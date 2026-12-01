@@ -121,8 +121,8 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
             "codex_workflows",
         ),
         (
-            records::<crate::opencode_model::Workflow>(&read, OPENCODE, &selected)?,
-            "opencode_workflows",
+            records::<crate::harness_model::Workflow>(&read, HARNESS, &selected)?,
+            "harness_workflows",
         ),
         (
             records::<crate::browser_action::Action>(&read, ACTIONS, &selected)?,
@@ -164,7 +164,7 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
         .iter()
         .chain(legacy.workflows.values().map(|w| &w.source))
         .chain(legacy.codex_workflows.values().map(|w| &w.source))
-        .chain(legacy.opencode_workflows.values().map(|w| &w.source))
+        .chain(legacy.harness_workflows.values().map(|w| &w.source))
         .collect();
     for source in known {
         assert_eq!(sources[&source.id], json!({"kind":"known","source":source}));
@@ -221,13 +221,17 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
             panic!("fixture Codex binding changed");
         }
     }
-    for workflow in bound.opencode_workflows.values_mut() {
-        if let crate::opencode_model::Binding::ReleaseUnknown {
-            previous: Some(identity),
+    for workflow in bound.harness_workflows.values_mut() {
+        if let crate::harness_model::Binding::ReleaseUnknown {
+            previous: Some(session),
         } = &workflow.binding
         {
-            workflow.binding = crate::opencode_model::Binding::Bound {
-                identity: identity.clone(),
+            workflow.binding = crate::harness_model::Binding::Bound {
+                session: session.clone(),
+                selection: Some(crate::harness_model::Selection {
+                    model: "fixture-model".into(),
+                    mode: "build".into(),
+                }),
             };
         } else {
             panic!("fixture OpenCode binding changed");
@@ -252,8 +256,8 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
             serde_json::to_value(&bound.codex_workflows)?,
         ),
         (
-            records::<crate::opencode_model::Workflow>(&bound_read, OPENCODE, &selected)?,
-            serde_json::to_value(&bound.opencode_workflows)?,
+            records::<crate::harness_model::Workflow>(&bound_read, HARNESS, &selected)?,
+            serde_json::to_value(&bound.harness_workflows)?,
         ),
     ] {
         assert_eq!(serde_json::to_value(values)?, expected);

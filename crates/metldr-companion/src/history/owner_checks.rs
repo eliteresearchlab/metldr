@@ -72,7 +72,6 @@ fn owner(
             tx,
             pi_profile: None,
             codex_profile: None,
-            opencode_profile: None,
             native_permissions: BTreeMap::new(),
             pi_ui: Default::default(),
             codex_input: Default::default(),
@@ -429,7 +428,7 @@ fn native_choices_survive_a_flat_result_without_loading_native_runs() -> Result<
                 .next()
                 .map(|(id, w)| (id.clone(), w.source.clone(), "codex_sessions")),
             Kind::Opencode => legacy
-                .opencode_workflows
+                .harness_workflows
                 .iter()
                 .next()
                 .map(|(id, w)| (id.clone(), w.source.clone(), "opencode_sessions")),
@@ -449,7 +448,7 @@ fn native_choices_survive_a_flat_result_without_loading_native_runs() -> Result<
         assert!(
             state.workflows.is_empty()
                 && state.codex_workflows.is_empty()
-                && state.opencode_workflows.is_empty()
+                && state.harness_workflows.is_empty()
         );
         let (mut owner, _, wire) = owner(disk, state, history, "127.0.0.1:1".parse()?)?;
         match kind {
@@ -458,7 +457,7 @@ fn native_choices_survive_a_flat_result_without_loading_native_runs() -> Result<
                 owner.codex_profile = Some(legacy.codex_workflows[&workflow].profile.clone())
             }
             Kind::Opencode => {
-                owner.opencode_profile = Some(legacy.opencode_workflows[&workflow].profile.clone())
+                owner.agent_runtime.profiles.insert("opencode", legacy.harness_workflows[&workflow].profile.clone());
             }
             Kind::Claude => continue,
         }

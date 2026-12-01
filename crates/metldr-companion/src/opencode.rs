@@ -1,4 +1,6 @@
-mod stream;
+//! The OpenCode adapter on the generic harness path (B1.12): it runs the installed CLI over
+//! ACP with the per-run MetLDR browser MCP server, turns its permission requests into native
+//! permission cards, and binds the session with the model and mode it opened with.
 
 use crate::{
     Result,
@@ -7,27 +9,52 @@ use crate::{
     browser_mcp::Server,
     browser_worker::{BROWSER_POLICY, Tools},
     flow::Event,
-    model::Source,
-    opencode_model::{Binding, Identity, Profile, Selection},
+    harness_model::{Job, Selection},
 };
-use metldr_opencode_session::{McpServer, OpenCodeSession, Session};
+use metldr_opencode_session::{McpServer, OpenCodeSession, Session, SessionId};
+use serde_json::Value;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
 
-pub(super) struct Job {
-    pub run: String,
-    pub workflow: String,
-    pub profile: Profile,
-    pub binding: Binding,
-    pub source: Source,
-    pub target: crate::browser_action::Target,
-    pub text: String,
+mod stream;
+
+/// Checks a saved OpenCode session id.
+pub(crate) fn valid_session(session: &str) -> Result<()> {
+    SessionId::saved(session).map(|_| ())
 }
 
-pub(super) fn execute(
+/// The model and mode among OpenCode's config options: each exactly once, with a current value.
+fn selection(options: &[Value]) -> Result<Selection> {
+    let (mut model, mut mode) = (None, None);
+    if options.len() > 64 {
+        return Err("too many OpenCode config options".into());
+    }
+    for option in options {
+        let slot = match option["id"].as_str() {
+            Some("model") => &mut model,
+            Some("mode") => &mut mode,
+            _ => continue,
+        };
+        let value = option["currentValue"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+            .ok_or("OpenCode config option has invalid current value")?;
+        if slot.replace(value.to_owned()).is_some() {
+            return Err("duplicate OpenCode model or mode option".into());
+        }
+    }
+    let selection = Selection {
+        model: model.ok_or("OpenCode model option missing")?,
+        mode: mode.ok_or("OpenCode mode option missing")?,
+    };
+    selection.validate()?;
+    Ok(selection)
+}
+
+pub(crate) fn execute(
     job: Job,
     stop: Arc<AtomicBool>,
     tx: mpsc::SyncSender<Event>,
@@ -41,7 +68,7 @@ pub(super) fn execute(
     })();
     let (result, released) =
         result.unwrap_or_else(|error| (Outcome::Failed(error.to_string()), true));
-    let _ = tx.send(Event::OpenCodeSettled {
+    let _ = tx.send(Event::HarnessSettled {
         run: job.run,
         result,
         released,
@@ -109,8 +136,8 @@ async fn native(
     failed: &AtomicBool,
     tx: &mpsc::SyncSender<Event>,
 ) -> Result<(Outcome, bool)> {
-    let session = match job.binding.resume()? {
-        Some(id) => Session::Resume(id),
+    let session = match job.binding.resume("opencode")? {
+        Some(id) => Session::Resume(SessionId::saved(&id)?),
         None => Session::New,
     };
     let mut session = OpenCodeSession::open(
@@ -122,9 +149,9 @@ async fn native(
     .await?;
     let result=async {
         if failed.load(Ordering::Acquire) { return Err("OpenCode browser service ended before its prompt".into()); }
-        let identity=Identity {session:session.id().as_str().into(),selection:Selection::from_options(session.config_options())?};
+        let selection = selection(session.config_options())?;
         let (ack,receipt)=mpsc::sync_channel(1);
-        tx.try_send(Event::OpenCodeBound {run:job.run.clone(),workflow:job.workflow.clone(),identity:identity.clone(),ack})
+        tx.try_send(Event::HarnessBound {run:job.run.clone(),workflow:job.workflow.clone(),session:session.id().as_str().into(),selection:Some(selection.clone()),ack})
             .map_err(|_|"OpenCode binding owner is unavailable")?;
         let bound_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         let ready = loop {
@@ -142,7 +169,7 @@ async fn native(
         if !ready || stop.load(Ordering::Acquire) { return Ok(Outcome::Cancelled); }
         let message=format!("{}\n\n{BROWSER_POLICY}\nmetldr browser tools are available through tools.metldr in your normal execute tool. Native tool permissions and metldr browser approvals are separate decisions.",agent::message(&job.text,&job.source)?);
         session.prompt(&message).await?;
-        stream::run(job,&mut session,&identity.selection,stop,failed,tx).await
+        stream::run(job,&mut session,&selection,stop,failed,tx).await
     }.await;
     if result.is_err() {
         let _ = session.cancel().await;
@@ -157,4 +184,25 @@ async fn native(
         }),
         true,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn selection_reads_one_current_model_and_mode() {
+        let options = [
+            json!({"id":"model","currentValue":"vendor/model"}),
+            json!({"id":"mode","currentValue":"build"}),
+            json!({"id":"temperature"}),
+        ];
+        assert_eq!(
+            selection(&options).unwrap(),
+            Selection { model: "vendor/model".into(), mode: "build".into() }
+        );
+        let duplicate = [options[0].clone(), options[0].clone(), options[1].clone()];
+        assert!(selection(&duplicate).is_err());
+    }
 }

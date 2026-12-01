@@ -106,14 +106,13 @@ fn native_group(
                 value.revision = 2;
                 value.binding = crate::codex_model::Binding::Pending;
             }
-            NativeWorkflow::OpenCode(value) => {
+            NativeWorkflow::Harness(value) => {
                 value.source = source.clone();
                 value.last_run = run_id.clone();
                 value.revision = 2;
-                value.binding = crate::opencode_model::Binding::Pending;
+                value.binding = crate::harness_model::Binding::Pending;
             }
-            _ => unreachable!("fixtures build no harness workflows"),
-        }
+                    }
         let input_digest = format!("{:064x}", group * 3 + kind + 1);
         let launch = match &workflow {
             NativeWorkflow::Pi(_) => Launch::Pi {
@@ -127,14 +126,14 @@ fn native_group(
                 selection: None,
                 activity: Vec::new(),
             },
-            NativeWorkflow::OpenCode(_) => Launch::OpenCode {
+            NativeWorkflow::Harness(value) => Launch::Harness {
                 input_digest,
+                harness: value.harness.clone(),
                 workflow: workflow_id,
                 selection: None,
                 activity: Vec::new(),
             },
-            _ => unreachable!("fixtures build no harness workflows"),
-        };
+                    };
         edit.admit_native(
             scope,
             &format!("load-native-{group}-{kind}"),
@@ -185,25 +184,22 @@ fn native_group(
                     model: "fixture-model".into(),
                 });
             }
-            NativeWorkflow::OpenCode(value) => {
-                let selected = crate::opencode_model::Selection {
+            NativeWorkflow::Harness(value) => {
+                let selected = crate::harness_model::Selection {
                     model: "fixture-model".into(),
                     mode: "build".into(),
                 };
-                value.binding = crate::opencode_model::Binding::Bound {
-                    identity: crate::opencode_model::Identity {
-                        session: format!("session_load_{group}"),
-                        selection: selected.clone(),
-                    },
+                value.binding = crate::harness_model::Binding::Bound {
+                    session: format!("session_load_{group}"),
+                    selection: Some(selected.clone()),
                 };
                 value.revision += 1;
-                let Launch::OpenCode { selection, .. } = &mut task.launch else {
+                let Launch::Harness { selection, .. } = &mut task.launch else {
                     return Err("native kind mismatch".into());
                 };
                 *selection = Some(selected);
             }
-            _ => unreachable!("fixtures build no harness workflows"),
-        }
+                    }
         edit.put_native(&execution, task)?;
         let (action, created) = edit.propose_browser(
             &execution,
@@ -293,9 +289,9 @@ fn history_load_real_relationships() -> Result<()> {
                 .ok_or("Codex template absent")?
                 .clone(),
         ),
-        NativeWorkflow::OpenCode(
+        NativeWorkflow::Harness(
             templates
-                .opencode_workflows
+                .harness_workflows
                 .values()
                 .next()
                 .ok_or("OpenCode template absent")?
@@ -326,7 +322,7 @@ fn history_load_real_relationships() -> Result<()> {
         (
             crate::agent_settings::Kind::Opencode,
             templates
-                .opencode_workflows
+                .harness_workflows
                 .values()
                 .next()
                 .unwrap()
@@ -501,7 +497,7 @@ fn history_load_real_relationships() -> Result<()> {
             ("native_targets", NATIVE_TARGETS),
             ("pi_workflows", PI),
             ("codex_workflows", CODEX),
-            ("opencode_workflows", OPENCODE),
+            ("harness_workflows", HARNESS),
         ] {
             counts.insert(name, read.open_table(table)?.len()?);
         }

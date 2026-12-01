@@ -12,7 +12,6 @@ pub(crate) struct View<'a> {
     pub(crate) browser_actions: &'a BTreeMap<String, crate::browser_action::Action>,
     pi_profile: Option<&'a crate::agent_model::Profile>,
     codex_profile: Option<&'a crate::codex_model::Profile>,
-    opencode_profile: Option<&'a crate::opencode_model::Profile>,
     permissions: &'a BTreeMap<String, PendingPermission>,
     pi_ui: &'a BTreeMap<String, crate::pi_ui::State>,
     codex_input: &'a BTreeMap<String, crate::codex_input::State>,
@@ -35,7 +34,6 @@ impl Owner {
                 browser_actions: &self.browser_view,
                 pi_profile: self.pi_profile.as_ref(),
                 codex_profile: self.codex_profile.as_ref(),
-                opencode_profile: self.opencode_profile.as_ref(),
                 permissions: &self.native_permissions,
                 pi_ui: &self.pi_ui,
                 codex_input: &self.codex_input,
@@ -72,7 +70,9 @@ impl View<'_> {
             ),
             (
                 Kind::Opencode,
-                self.opencode_profile
+                self.agent_runtime
+                    .profiles
+                    .get("opencode")
                     .map(crate::agent_model::digest)
                     .transpose()?,
             ),
@@ -106,7 +106,7 @@ impl View<'_> {
             state,
             self.pi_profile,
             self.codex_profile,
-            self.opencode_profile,
+            &self.agent_runtime.profiles,
             self.permissions,
             self.pi_ui,
             self.codex_input,

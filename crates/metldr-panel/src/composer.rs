@@ -290,7 +290,7 @@ pub(crate) async fn dispatch(
         }
         Destination::Pi => flow.pi_prompt(scope, source, text).await,
         Destination::Codex => flow.codex_prompt(scope, source, text, codex_mode).await,
-        Destination::OpenCode => flow.opencode_prompt(scope, source, text).await,
+        Destination::OpenCode => flow.harness_prompt(scope, "opencode", source, text).await,
         Destination::Continue { workflow, revision } => {
             flow.pi_follow_up(scope, workflow, revision, &source, text).await
         }
@@ -299,7 +299,7 @@ pub(crate) async fn dispatch(
                 .await
         }
         Destination::ContinueOpenCode { workflow, revision } => {
-            flow.opencode_follow_up(scope, workflow, revision, &source, text)
+            flow.harness_follow_up(scope, "opencode", workflow, revision, &source, text)
                 .await
         }
         Destination::Claude => flow.harness_prompt(scope, "claude", source, text).await,

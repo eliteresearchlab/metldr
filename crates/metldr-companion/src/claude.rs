@@ -136,6 +136,7 @@ async fn native(
         run: job.run.clone(),
         workflow: job.workflow.clone(),
         session: session.id().as_str().into(),
+        selection: None,
         ack,
     })
     .map_err(|_| "Claude Code binding owner is unavailable")?;

@@ -275,11 +275,11 @@ impl Store {
                     .ok_or("missing Codex browser source")?
                     .source
             }
-            Some(crate::agent_model::Launch::OpenCode { workflow, .. }) => {
+            Some(crate::agent_model::Launch::Harness { workflow, .. }) => {
                 &self
-                    .opencode_workflows
+                    .harness_workflows
                     .get(workflow)
-                    .ok_or("missing OpenCode browser source")?
+                    .ok_or("missing harness browser source")?
                     .source
             }
             _ => self.view.source.as_ref().ok_or("missing browser source")?,

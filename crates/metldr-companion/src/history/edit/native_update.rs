@@ -43,11 +43,11 @@ impl Edit<'_> {
                         ..
                     }
                 ) | (
-                    Launch::OpenCode {
+                    Launch::Harness {
                         selection: None,
                         ..
                     },
-                    Launch::OpenCode {
+                    Launch::Harness {
                         selection: Some(_),
                         ..
                     }
@@ -184,36 +184,26 @@ fn validate_launch(before: &Launch, after: &Launch) -> Result<()> {
             prefix(a, b)
         }
         (
-            Launch::OpenCode {
-                activity: a,
-                selection: old,
-                ..
-            },
-            Launch::OpenCode {
-                activity: b,
-                selection: new,
-                ..
-            },
-        ) => {
-            if old.is_some() && serde_json::to_vec(old)? != serde_json::to_vec(new)? {
-                return Err("OpenCode launch selection changed".into());
-            }
-            prefix(a, b)
-        }
-        (
             Launch::Harness {
                 activity: a,
                 harness: ha,
                 workflow: wa,
+                selection: old,
                 ..
             },
             Launch::Harness {
                 activity: b,
                 harness: hb,
                 workflow: wb,
+                selection: new,
                 ..
             },
-        ) if ha == hb && wa == wb => prefix(a, b),
+        ) if ha == hb && wa == wb => {
+            if old.is_some() && old != new {
+                return Err("harness launch selection changed".into());
+            }
+            prefix(a, b)
+        }
         _ => Err("native launch kind changed".into()),
     }
 }

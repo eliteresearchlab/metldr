@@ -164,10 +164,11 @@ pub(super) fn legacy() -> Store {
         "agent",
         None,
         Status::Complete,
-        Launch::OpenCode {
+        Launch::Harness {
             input_digest: "4".repeat(64),
+            harness: "opencode".into(),
             workflow: format!("{STORE}:032"),
-            selection: Some(crate::opencode_model::Selection {
+            selection: Some(crate::harness_model::Selection {
                 model: "fixture-model".into(),
                 mode: "build".into(),
             }),
@@ -209,7 +210,7 @@ pub(super) fn legacy() -> Store {
         executable: "/owned/bin/codex".into(),
         workspace: "/owned/workspace".into(),
     };
-    let opencode_profile = crate::opencode_model::Profile {
+    let opencode_profile = crate::harness_model::Profile {
         executable: "/owned/bin/opencode".into(),
         workspace: "/owned/workspace".into(),
     };
@@ -247,23 +248,18 @@ pub(super) fn legacy() -> Store {
             },
         },
     );
-    let mut opencode_workflows = BTreeMap::new();
-    opencode_workflows.insert(
+    let mut harness_workflows = BTreeMap::new();
+    harness_workflows.insert(
         format!("{STORE}:032"),
-        crate::opencode_model::Workflow {
+        crate::harness_model::Workflow {
+            harness: "opencode".into(),
             fingerprint: fixture_fingerprint(&opencode_profile),
             profile: opencode_profile,
             source: opencode_source,
             revision: 4,
             last_run: format!("{STORE}:11"),
-            binding: crate::opencode_model::Binding::ReleaseUnknown {
-                previous: Some(crate::opencode_model::Identity {
-                    session: "session_fixture_1".into(),
-                    selection: crate::opencode_model::Selection {
-                        model: "fixture-model".into(),
-                        mode: "build".into(),
-                    },
-                }),
+            binding: crate::harness_model::Binding::ReleaseUnknown {
+                previous: Some("session_fixture_1".into()),
             },
         },
     );
@@ -382,8 +378,7 @@ pub(super) fn legacy() -> Store {
         launches,
         workflows,
         codex_workflows,
-        opencode_workflows,
-        harness_workflows: Default::default(),
+        harness_workflows,
         browser_actions,
         providers,
         agent_settings,

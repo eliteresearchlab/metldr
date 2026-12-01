@@ -7,19 +7,19 @@ use crate::{
 pub(super) fn interrupt(state: &mut Store) -> Result<()> {
     let mut changed = state.interrupt_browser()?;
     for run in &mut state.view.runs {
-        if let Some(Launch::OpenCode { workflow, .. }) = state.launches.get(&run.id) {
+        if let Some(Launch::Harness { workflow, .. }) = state.launches.get(&run.id) {
             if run.status.terminal() && run.status != Status::Interrupted {
                 continue;
             }
             let binding = &mut state
-                .opencode_workflows
+                .harness_workflows
                 .get_mut(workflow)
-                .ok_or("missing interrupted OpenCode workflow")?
+                .ok_or("missing interrupted harness workflow")?
                 .binding;
             if run.status == Status::Interrupted
                 && matches!(
                     binding,
-                    crate::opencode_model::Binding::ReleaseUnknown { .. }
+                    crate::harness_model::Binding::ReleaseUnknown { .. }
                 )
             {
                 continue;

@@ -152,8 +152,6 @@ pub(super) struct Store {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) codex_workflows: BTreeMap<String, crate::codex_model::Workflow>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(super) opencode_workflows: BTreeMap<String, crate::opencode_model::Workflow>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) harness_workflows: BTreeMap<String, crate::harness_model::Workflow>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) browser_actions: BTreeMap<String, crate::browser_action::Action>,
@@ -364,20 +362,6 @@ pub(super) enum ConversationAction {
         text: String,
         mode: crate::codex_input::TurnMode,
     },
-    #[serde(rename = "opencode_prompt")]
-    OpenCodePrompt {
-        source: String,
-        text: String,
-    },
-    #[serde(rename = "opencode_follow_up")]
-    OpenCodeFollowUp {
-        workflow: String,
-        revision: u64,
-        /// The chat's current page when it moved since the session began (B1.12.4b).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        source: Option<String>,
-        text: String,
-    },
     /// A new turn for a harness on the generic path, named by its registry key.
     HarnessPrompt {
         harness: String,
@@ -472,7 +456,6 @@ impl Store {
         }
         crate::browser_action::validate(self, valid_id)?;
         crate::codex_model::validate(self)?;
-        crate::opencode_model::validate(self)?;
         crate::harness_model::validate(self)?;
         crate::agent_model::validate(self)
     }

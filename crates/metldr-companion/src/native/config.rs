@@ -268,11 +268,11 @@ impl Config {
         Ok(Some(profile))
     }
 
-    pub(super) fn opencode_profile(&self) -> Result<Option<crate::opencode_model::Profile>> {
+    pub(super) fn opencode_profile(&self) -> Result<Option<crate::harness_model::Profile>> {
         let Some(path) = &self.opencode_profile else {
             return Ok(None);
         };
-        let mut profile: crate::opencode_model::Profile =
+        let mut profile: crate::harness_model::Profile =
             serde_json::from_slice(&read_bounded(path)?)?;
         profile.validate()?;
         profile.executable = profile.executable.canonicalize()?;

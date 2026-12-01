@@ -8,13 +8,12 @@ use crate::{
 use std::sync::atomic::Ordering;
 
 fn matches_kind(launch: &Launch, kind: Kind) -> bool {
-    matches!(
-        (launch, kind),
-        (Launch::Pi { .. }, Kind::Pi)
-            | (Launch::Codex { .. }, Kind::Codex)
-            | (Launch::OpenCode { .. }, Kind::Opencode)
-            | (Launch::Harness { .. }, Kind::Claude)
-    )
+    match launch {
+        Launch::Pi { .. } => kind == Kind::Pi,
+        Launch::Codex { .. } => kind == Kind::Codex,
+        Launch::Harness { harness, .. } => crate::harness_model::is_kind(harness, kind),
+        _ => false,
+    }
 }
 
 impl Owner {

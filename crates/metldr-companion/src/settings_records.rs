@@ -22,7 +22,7 @@ pub(crate) fn viewed_run(state: &Store) -> Option<String> {
         )
         .chain(
             state
-                .opencode_workflows
+                .harness_workflows
                 .values()
                 .map(|workflow| workflow.last_run.as_str()),
         )

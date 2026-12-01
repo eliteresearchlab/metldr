@@ -102,7 +102,7 @@ impl Owner {
             &next,
             self.pi_profile.as_ref(),
             self.codex_profile.as_ref(),
-            self.opencode_profile.as_ref(),
+            &self.agent_runtime.profiles,
             &self.native_permissions,
             &self.pi_ui,
             &self.codex_input,
@@ -279,10 +279,15 @@ impl Owner {
         let kind = match state.launches.get(run) {
             Some(crate::agent_model::Launch::Pi { .. }) => crate::agent_settings::Kind::Pi,
             Some(crate::agent_model::Launch::Codex { .. }) => crate::agent_settings::Kind::Codex,
-            Some(crate::agent_model::Launch::OpenCode { .. }) => {
-                crate::agent_settings::Kind::Opencode
+            Some(crate::agent_model::Launch::Harness { harness, .. }) => {
+                match crate::harness_model::adapter(harness) {
+                    Ok(adapter) => adapter.kind,
+                    Err(_) => {
+                        let _ = ack.try_send(None);
+                        return Ok(());
+                    }
+                }
             }
-            Some(crate::agent_model::Launch::Harness { .. }) => crate::agent_settings::Kind::Claude,
             _ => {
                 let _ = ack.try_send(None);
                 return Ok(());

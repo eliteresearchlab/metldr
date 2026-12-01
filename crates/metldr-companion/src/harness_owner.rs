@@ -83,6 +83,7 @@ impl Owner {
         run: &str,
         workflow: &str,
         session: String,
+        selection: Option<crate::harness_model::Selection>,
         ack: mpsc::SyncSender<std::result::Result<bool, String>>,
     ) -> Result<()> {
         let result = self.native_change(run, move |_, launch, native| {
@@ -90,12 +91,14 @@ impl Owner {
                 return Err("harness binding workflow mismatch".into());
             };
             crate::harness_model::valid_session(&w.harness, &session)?;
+            selection.as_ref().map(crate::harness_model::Selection::validate).transpose()?;
             if w.last_run != run {
                 return Err("harness binding workflow mismatch".into());
             }
+            let bound = crate::harness_model::Binding::Bound { session, selection: selection.clone() };
             match &w.binding {
-                crate::harness_model::Binding::Bound { session: old } if old != &session => {
-                    return Err("harness session identity changed".into());
+                old @ crate::harness_model::Binding::Bound { .. } if old != &bound => {
+                    return Err("harness session identity or selection changed".into());
                 }
                 crate::harness_model::Binding::ReleaseUnknown { .. } => {
                     return Err("harness session ownership is unknown".into());
@@ -103,16 +106,20 @@ impl Owner {
                 _ => (),
             }
             let Launch::Harness {
-                workflow: bound, ..
+                workflow: launched,
+                selection: launched_selection,
+                ..
             } = launch
             else {
                 return Err("harness binding has no launch".into());
             };
-            if bound.as_str() != workflow {
-                return Err("harness launch binding changed".into());
+            if launched.as_str() != workflow || launched_selection.is_some() {
+                return Err("harness launch binding changed or repeated".into());
             }
-            let changed = !matches!(&w.binding, crate::harness_model::Binding::Bound { .. });
-            w.binding = crate::harness_model::Binding::Bound { session };
+            // A newly recorded selection is a binding acknowledgement too, so it moves the revision.
+            let changed = w.binding != bound || selection.is_some();
+            *launched_selection = selection;
+            w.binding = bound;
             if changed {
                 w.revision = w
                     .revision

@@ -796,7 +796,6 @@ impl Edit<'_> {
             launches: BTreeMap::from([(run.id.clone(), launch.clone())]),
             workflows: BTreeMap::new(),
             codex_workflows: BTreeMap::new(),
-            opencode_workflows: BTreeMap::new(),
             harness_workflows: Default::default(),
             browser_actions: BTreeMap::new(),
             providers: self.profile.providers.clone(),

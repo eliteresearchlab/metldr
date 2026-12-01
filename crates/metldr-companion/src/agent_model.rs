@@ -157,13 +157,6 @@ pub(super) enum Launch {
         #[serde(default)]
         activity: Vec<Activity>,
     },
-    #[serde(rename = "opencode")]
-    OpenCode {
-        input_digest: String,
-        workflow: String,
-        selection: Option<crate::opencode_model::Selection>,
-        activity: Vec<Activity>,
-    },
     Text {
         input_digest: String,
         protocol: crate::provider_settings::Protocol,
@@ -174,6 +167,9 @@ pub(super) enum Launch {
         input_digest: String,
         harness: String,
         workflow: String,
+        /// The model and mode the session reported, once it opened (OpenCode).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection: Option<crate::harness_model::Selection>,
         activity: Vec<Activity>,
     },
 }
@@ -183,7 +179,6 @@ impl Launch {
         match self {
             Self::Pi { workflow, .. }
             | Self::Codex { workflow, .. }
-            | Self::OpenCode { workflow, .. }
             | Self::Harness { workflow, .. } => Some(workflow),
             _ => None,
         }
@@ -195,7 +190,6 @@ impl Launch {
         match self {
             Self::Pi { .. } => HarnessId::Pi.label(),
             Self::Codex { .. } => HarnessId::Codex.label(),
-            Self::OpenCode { .. } => HarnessId::OpenCode.label(),
             Self::Harness { harness, .. } => HarnessId::from_key(harness).map_or("Agent", |id| id.label()),
             Self::Messages { .. } | Self::ConfiguredMessages { .. } => "Messages",
             Self::ConfiguredResponses { .. } => "Responses",
@@ -210,7 +204,6 @@ impl Launch {
         match self {
             Self::Pi { activity, .. }
             | Self::Codex { activity, .. }
-            | Self::OpenCode { activity, .. }
             | Self::Harness { activity, .. } => Some(activity),
             _ => None,
         }
@@ -220,7 +213,6 @@ impl Launch {
         match self {
             Self::Pi { activity, .. }
             | Self::Codex { activity, .. }
-            | Self::OpenCode { activity, .. }
             | Self::Harness { activity, .. } => Some(activity),
             _ => None,
         }
@@ -237,7 +229,6 @@ impl Launch {
             | Self::Fixture { input_digest }
             | Self::Pi { input_digest, .. }
             | Self::Codex { input_digest, .. }
-            | Self::OpenCode { input_digest, .. }
             | Self::Harness { input_digest, .. } => Some(input_digest),
             Self::Text { input_digest, .. } => Some(input_digest),
         }
@@ -303,7 +294,7 @@ pub(super) fn validate(state: &Store) -> Result<()> {
         } else if run.kind == "agent"
             && !matches!(
                 launch,
-                Launch::Codex { .. } | Launch::OpenCode { .. } | Launch::Harness { .. }
+                Launch::Codex { .. } | Launch::Harness { .. }
             )
         {
             return Err("agent task has no native launch".into());

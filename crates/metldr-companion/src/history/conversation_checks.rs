@@ -316,10 +316,10 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
         tx.current_execution(&current, id)
             .and_then(|execution| tx.native_task(&execution, id))
     })?;
-    let super::NativeWorkflow::OpenCode(workflow) = unknown.workflow else {
+    let super::NativeWorkflow::Harness(workflow) = unknown.workflow else {
         panic!("wrong native family")
     };
-    assert!(workflow.binding.resume().is_err());
+    assert!(workflow.binding.resume(&workflow.harness).is_err());
     let final_profile = profile(&reopened)?;
     assert_eq!(final_profile["providers"], settled["providers"]);
     assert_eq!(final_profile["agents"], settled["agents"]);

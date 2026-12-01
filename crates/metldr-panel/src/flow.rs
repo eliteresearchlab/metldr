@@ -558,34 +558,6 @@ impl FlowClient {
         .await
     }
 
-    pub(crate) async fn opencode_prompt(
-        &self,
-        scope: metldr_history_pages::Scope,
-        source: SourceId,
-        text: UserText,
-    ) -> Result<RunId> {
-        let latest = self.inner.protocol.borrow();
-        if latest.latest.as_ref().and_then(PageView::source) != Some(&source) {
-            return Err(FlowError::NoSource);
-        }
-        if latest
-            .latest
-            .as_ref()
-            .and_then(|view| view.opencode_profile.as_ref())
-            .is_none()
-        {
-            return Err(FlowError::InvalidInput(
-                "OpenCode configuration is unavailable.".into(),
-            ));
-        }
-        drop(latest);
-        self.start(
-            scope,
-            json!({"op":"opencode_prompt","source":source,"text":text.as_str()}),
-        )
-        .await
-    }
-
     pub(crate) async fn pi_follow_up(
         &self,
         scope: metldr_history_pages::Scope,
@@ -662,9 +634,15 @@ impl FlowClient {
         source: SourceId,
         text: UserText,
     ) -> Result<RunId> {
-        if self.inner.protocol.borrow().latest.as_ref().and_then(PageView::source) != Some(&source) {
+        let latest = self.inner.protocol.borrow();
+        let view = latest.latest.as_ref();
+        if view.and_then(PageView::source) != Some(&source) {
             return Err(FlowError::NoSource);
         }
+        if harness == "opencode" && view.is_none_or(|view| view.opencode_profile.is_none()) {
+            return Err(FlowError::InvalidInput("OpenCode configuration is unavailable.".into()));
+        }
+        drop(latest);
         self.start(
             scope,
             json!({"op":"harness_prompt","harness":harness,"source":source,"text":text.as_str()}),
@@ -682,7 +660,8 @@ impl FlowClient {
         text: UserText,
     ) -> Result<RunId> {
         let available = self.inner.protocol.borrow().latest.as_ref().is_some_and(|view| {
-            view.claude_sessions.iter().any(|session| {
+            let sessions = if harness == "opencode" { &view.opencode_sessions } else { &view.claude_sessions };
+            sessions.iter().any(|session| {
                 session.workflow == workflow
                     && session.revision == revision
                     && session.ready
@@ -695,39 +674,6 @@ impl FlowClient {
             ));
         }
         self.start(scope, json!({"op":"harness_follow_up","harness":harness,"workflow":workflow,"revision":revision,"source":source,"text":text.as_str()})).await
-    }
-
-    pub(crate) async fn opencode_follow_up(
-        &self,
-        scope: metldr_history_pages::Scope,
-        workflow: RunId,
-        revision: u64,
-        source: &SourceId,
-        text: UserText,
-    ) -> Result<RunId> {
-        let available = self
-            .inner
-            .protocol
-            .borrow()
-            .latest
-            .as_ref()
-            .is_some_and(|view| {
-                view.opencode_profile.as_ref().is_some_and(|profile| {
-                    view.opencode_sessions.iter().any(|session| {
-                        session.workflow == workflow
-                            && session.revision == revision
-                            && session.ready
-                            && session.profile == profile.fingerprint
-                            && view.source() == Some(source)
-                    })
-                })
-            });
-        if !available {
-            return Err(FlowError::InvalidInput(
-                "The selected OpenCode session is unavailable.".into(),
-            ));
-        }
-        self.start(scope, json!({"op":"opencode_follow_up","workflow":workflow,"revision":revision,"source":source,"text":text.as_str()})).await
     }
 
     pub(crate) async fn native_permission(

@@ -58,7 +58,7 @@ impl Edit<'_> {
             for (table, kind) in [
                 (PI, Kind::Pi),
                 (CODEX, Kind::Codex),
-                (OPENCODE, Kind::Opencode),
+                // Every harness on the generic path shares one table; its key names the harness.
                 (HARNESS, Kind::Claude),
             ] {
                 let mut cursor: Option<String> = None;
@@ -107,12 +107,11 @@ impl Edit<'_> {
                     storage(|| {
                         if workflow_id(&task.launch)? != id
                             || task.workflow.last_run() != latest
-                            || !matches!(
-                                (kind, &task.workflow),
-                                (Kind::Pi, NativeWorkflow::Pi(_))
-                                    | (Kind::Codex, NativeWorkflow::Codex(_))
-                                    | (Kind::Opencode, NativeWorkflow::OpenCode(_))
-                            )
+                            || !match (kind, &task.workflow) {
+                                (Kind::Pi, NativeWorkflow::Pi(_)) | (Kind::Codex, NativeWorkflow::Codex(_)) => true,
+                                (Kind::Claude, NativeWorkflow::Harness(w)) => crate::harness_model::adapter(&w.harness).is_ok(),
+                                _ => false,
+                            }
                         {
                             return Err("recovery workflow head or kind differs".into());
                         }
@@ -149,7 +148,6 @@ fn block(workflow: &mut NativeWorkflow) {
     match workflow {
         NativeWorkflow::Pi(value) => value.binding.block_recovery(),
         NativeWorkflow::Codex(value) => value.binding.block_recovery(),
-        NativeWorkflow::OpenCode(value) => value.binding.block_recovery(),
         NativeWorkflow::Harness(value) => value.binding.block_recovery(),
     }
 }
