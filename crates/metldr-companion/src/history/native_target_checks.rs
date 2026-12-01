@@ -198,7 +198,7 @@ fn imported_native_destinations_and_latest_runs_survive_reopen_and_reject_wrong_
     );
     let codex_workflow = workflow.clone();
     let open = &legacy.view.runs[10].id;
-    let Launch::OpenCode { workflow, .. } = &legacy.launches[open] else {
+    let Launch::Harness { workflow, .. } = &legacy.launches[open] else {
         return Err("OpenCode fixture changed".into());
     };
     assert_eq!(

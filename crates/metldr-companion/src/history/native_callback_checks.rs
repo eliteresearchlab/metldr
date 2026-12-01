@@ -72,7 +72,6 @@ fn owner(
             tx,
             pi_profile: None,
             codex_profile: None,
-            opencode_profile: None,
             native_permissions: BTreeMap::new(),
             pi_ui: Default::default(),
             codex_input: Default::default(),
@@ -132,9 +131,9 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                     .remove("0123456789abcdef0123456789abcdef:031")
                     .unwrap(),
             ),
-            _ => NativeWorkflow::OpenCode(
+            _ => NativeWorkflow::Harness(
                 legacy
-                    .opencode_workflows
+                    .harness_workflows
                     .remove("0123456789abcdef0123456789abcdef:032")
                     .unwrap(),
             ),
@@ -154,24 +153,22 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                 value.binding = crate::codex_model::Binding::Pending;
                 NativeWorkflow::Codex(value)
             }
-            NativeWorkflow::OpenCode(mut value) => {
+            NativeWorkflow::Harness(mut value) => {
                 value.source = source.clone();
                 value.last_run.clear();
                 value.revision = 2;
-                value.binding = crate::opencode_model::Binding::Pending;
-                NativeWorkflow::OpenCode(value)
+                value.binding = crate::harness_model::Binding::Pending;
+                NativeWorkflow::Harness(value)
             }
-            _ => unreachable!("fixtures build no harness workflows"),
-        };
+                    };
         let (workflow_id, run) = history.edit(|edit| {
             let workflow_id = edit.id()?;
             let run = edit.id()?;
             match &mut workflow {
                 NativeWorkflow::Pi(w) => w.last_run = run.clone(),
                 NativeWorkflow::Codex(w) => w.last_run = run.clone(),
-                NativeWorkflow::OpenCode(w) => w.last_run = run.clone(),
-                _ => unreachable!("fixtures build no harness workflows"),
-            }
+                NativeWorkflow::Harness(w) => w.last_run = run.clone(),
+                            }
             let launch = match &workflow {
                 NativeWorkflow::Pi(_) => Launch::Pi {
                     input_digest: "a".repeat(64),
@@ -184,14 +181,14 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                     selection: None,
                     activity: vec![],
                 },
-                NativeWorkflow::OpenCode(_) => Launch::OpenCode {
+                NativeWorkflow::Harness(w) => Launch::Harness {
                     input_digest: "c".repeat(64),
+                    harness: w.harness.clone(),
                     workflow: workflow_id.clone(),
                     selection: None,
                     activity: vec![],
                 },
-                _ => unreachable!("fixtures build no harness workflows"),
-            };
+                            };
             edit.admit_native(
                 &selection,
                 &format!("callback-{engine}"),
@@ -240,16 +237,11 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                     },
                     tx,
                 ),
-                _ => owner.opencode_bound(
+                _ => owner.harness_bound(
                     &run,
                     &workflow_id,
-                    crate::opencode_model::Identity {
-                        session: "session_fixture_1".into(),
-                        selection: crate::opencode_model::Selection {
-                            model: "fixture-model".into(),
-                            mode: "build".into(),
-                        },
-                    },
+                    "session_fixture_1".into(),
+                    Some(crate::harness_model::Selection { model: "fixture-model".into(), mode: "build".into() }),
                     tx,
                 ),
             };
@@ -335,7 +327,7 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         match engine {
             "pi" => owner.pi_activity(&run, event)?,
             "codex" => owner.codex_activity(&run, event)?,
-            _ => owner.opencode_activity(&run, event)?,
+            _ => owner.harness_activity(&run, event)?,
         }
         let mut progress = crate::tool_report::Call::new("callback-tool-1")?;
         progress.title = Some(crate::tool_report::Preview::text(
@@ -359,7 +351,7 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         let activities = match &saved.launch {
             Launch::Pi { activity, .. }
             | Launch::Codex { activity, .. }
-            | Launch::OpenCode { activity, .. } => activity,
+            | Launch::Harness { activity, .. } => activity,
             _ => unreachable!(),
         };
         assert_eq!(activities.len(), 1);
@@ -373,7 +365,7 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                 let events = match &mut task.launch {
                     Launch::Pi { activity, .. }
                     | Launch::Codex { activity, .. }
-                    | Launch::OpenCode { activity, .. } => activity,
+                    | Launch::Harness { activity, .. } => activity,
                     _ => unreachable!(),
                 };
                 match invalid {
@@ -398,7 +390,7 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         match engine {
             "pi" => owner.pi_activity(&run, completed)?,
             "codex" => owner.codex_activity(&run, completed)?,
-            _ => owner.opencode_activity(&run, completed)?,
+            _ => owner.harness_activity(&run, completed)?,
         }
         let count = frames.lock().unwrap().len();
         let mut late = progress.clone();
@@ -419,7 +411,7 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         match engine {
             "pi" => owner.pi_activity(&run, activity("ignored-after-stop"))?,
             "codex" => owner.codex_activity(&run, activity("ignored-after-stop"))?,
-            _ => owner.opencode_activity(&run, activity("ignored-after-stop"))?,
+            _ => owner.harness_activity(&run, activity("ignored-after-stop"))?,
         }
         progress.title = Some(crate::tool_report::Preview::text("Late update", 256));
         owner.tool_progress(&run, progress)?;
@@ -436,9 +428,8 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         let revision = match &reopened_task.workflow {
             NativeWorkflow::Pi(w) => w.revision,
             NativeWorkflow::Codex(w) => w.revision,
-            NativeWorkflow::OpenCode(w) => w.revision,
-            _ => unreachable!("fixtures build no harness workflows"),
-        };
+            NativeWorkflow::Harness(w) => w.revision,
+                    };
         assert_eq!(revision, 3);
         match (&reopened_task.workflow, &reopened_task.launch) {
             (NativeWorkflow::Pi(w), Launch::Pi { .. }) => {
@@ -456,14 +447,14 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                 );
             }
             (
-                NativeWorkflow::OpenCode(w),
-                Launch::OpenCode {
+                NativeWorkflow::Harness(w),
+                Launch::Harness {
                     selection: Some(s), ..
                 },
             ) => {
                 assert_eq!(s.model, "fixture-model");
                 assert!(
-                    matches!(&w.binding, crate::opencode_model::Binding::Bound { identity } if identity.session == "session_fixture_1")
+                    matches!(&w.binding, crate::harness_model::Binding::Bound { session, .. } if session == "session_fixture_1")
                 );
             }
             _ => return Err("native callback changed engine identity".into()),
@@ -497,16 +488,11 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                         },
                         tx,
                     ),
-                    _ => owner.opencode_bound(
+                    _ => owner.harness_bound(
                         "stale-run",
                         &workflow_id,
-                        crate::opencode_model::Identity {
-                            session: "session_fixture_1".into(),
-                            selection: crate::opencode_model::Selection {
-                                model: "fixture-model".into(),
-                                mode: "build".into(),
-                            },
-                        },
+                        "session_fixture_1".into(),
+                        Some(crate::harness_model::Selection { model: "fixture-model".into(), mode: "build".into() }),
                         tx,
                     ),
                 };

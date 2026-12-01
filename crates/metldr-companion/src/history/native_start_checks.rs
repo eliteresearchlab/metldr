@@ -82,7 +82,8 @@ impl Engine {
                 text: "first prompt".into(),
                 mode: crate::codex_input::TurnMode::Configured,
             },
-            Self::OpenCode => crate::model::ConversationAction::OpenCodePrompt {
+            Self::OpenCode => crate::model::ConversationAction::HarnessPrompt {
+                harness: "opencode".into(),
                 source: source.into(),
                 text: "first prompt".into(),
             },
@@ -101,7 +102,8 @@ impl Engine {
                 text: "second prompt".into(),
                 mode: crate::codex_input::TurnMode::Configured,
             },
-            Self::OpenCode => crate::model::ConversationAction::OpenCodeFollowUp {
+            Self::OpenCode => crate::model::ConversationAction::HarnessFollowUp {
+                harness: "opencode".into(),
                 workflow: workflow.into(),
                 revision, source: None,
                 text: "second prompt".into(),
@@ -176,7 +178,6 @@ fn setup(
         tx,
         pi_profile: None,
         codex_profile: None,
-        opencode_profile: None,
         native_permissions: BTreeMap::new(),
         pi_ui: Default::default(),
         codex_input: Default::default(),
@@ -218,7 +219,6 @@ fn reopen(owner: Owner) -> crate::Result<Owner> {
         agent_runtime: Default::default(),
         pi_profile: None,
         codex_profile: None,
-        opencode_profile: None,
         ..owner
     })
 }
@@ -258,7 +258,7 @@ fn seed_bound_and_terminal(owner: &mut Owner, run: &str, dir: &PathBuf) -> crate
     let workflow_id = match &task.launch {
         Launch::Pi { workflow, .. }
         | Launch::Codex { workflow, .. }
-        | Launch::OpenCode { workflow, .. } => workflow.clone(),
+        | Launch::Harness { workflow, .. } => workflow.clone(),
         _ => unreachable!(),
     };
     task.run.status = Status::Complete;
@@ -282,20 +282,17 @@ fn seed_bound_and_terminal(owner: &mut Owner, run: &str, dir: &PathBuf) -> crate
             };
             w.revision += 1;
         }
-        NativeWorkflow::OpenCode(w) => {
-            w.binding = crate::opencode_model::Binding::Bound {
-                identity: crate::opencode_model::Identity {
-                    session: "session_fixture_1".into(),
-                    selection: crate::opencode_model::Selection {
-                        model: "owned-model".into(),
-                        mode: "build".into(),
-                    },
-                },
+        NativeWorkflow::Harness(w) => {
+            w.binding = crate::harness_model::Binding::Bound {
+                session: "session_fixture_1".into(),
+                selection: Some(crate::harness_model::Selection {
+                    model: "owned-model".into(),
+                    mode: "build".into(),
+                }),
             };
             w.revision += 1;
         }
-        _ => unreachable!("fixtures build no harness workflows"),
-    }
+            }
     match &mut task.launch {
         Launch::Codex { selection, .. } => {
             *selection = Some(crate::codex_model::Selection {
@@ -303,8 +300,8 @@ fn seed_bound_and_terminal(owner: &mut Owner, run: &str, dir: &PathBuf) -> crate
                 model: "owned-model".into(),
             })
         }
-        Launch::OpenCode { selection, .. } => {
-            *selection = Some(crate::opencode_model::Selection {
+        Launch::Harness { selection, .. } => {
+            *selection = Some(crate::harness_model::Selection {
                 model: "owned-model".into(),
                 mode: "build".into(),
             })
@@ -354,7 +351,7 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
                     Engine::Codex
                 )
                 | (
-                    Launch::OpenCode {
+                    Launch::Harness {
                         selection: None,
                         ..
                     },
@@ -364,9 +361,8 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
         let revision = match &first.workflow {
             NativeWorkflow::Pi(w) => w.revision,
             NativeWorkflow::Codex(w) => w.revision,
-            NativeWorkflow::OpenCode(w) => w.revision,
-            _ => unreachable!("fixtures build no harness workflows"),
-        };
+            NativeWorkflow::Harness(w) => w.revision,
+                    };
         assert_eq!(revision, 2);
         assert_eq!(first.run.source, source);
         let history = &mut owner.record_history;
@@ -403,9 +399,8 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
         let next_revision = match &next_task.workflow {
             NativeWorkflow::Pi(w) => w.revision,
             NativeWorkflow::Codex(w) => w.revision,
-            NativeWorkflow::OpenCode(w) => w.revision,
-            _ => unreachable!("fixtures build no harness workflows"),
-        };
+            NativeWorkflow::Harness(w) => w.revision,
+                    };
         assert_eq!(next_revision, 4);
         assert_eq!(next_task.run.source, source);
         let history = &mut owner.record_history;
@@ -443,7 +438,7 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
         match &mut moved {
             crate::model::ConversationAction::PiFollowUp { source, .. }
             | crate::model::ConversationAction::CodexFollowUp { source, .. }
-            | crate::model::ConversationAction::OpenCodeFollowUp { source, .. } => {
+            | crate::model::ConversationAction::HarnessFollowUp { source, .. } => {
                 *source = Some(moved_to.id.clone())
             }
             _ => unreachable!(),
@@ -486,7 +481,7 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
         match &mut changed {
             crate::model::ConversationAction::PiPrompt { text, .. }
             | crate::model::ConversationAction::CodexPrompt { text, .. }
-            | crate::model::ConversationAction::OpenCodePrompt { text, .. } => {
+            | crate::model::ConversationAction::HarnessPrompt { text, .. } => {
                 *text = "changed request".into()
             }
             _ => unreachable!(),

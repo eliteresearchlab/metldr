@@ -26,8 +26,6 @@ impl Owner {
             | Action::PiFollowUp { .. }
             | Action::CodexPrompt { .. }
             | Action::CodexFollowUp { .. }
-            | Action::OpenCodePrompt { .. }
-            | Action::OpenCodeFollowUp { .. }
             | Action::HarnessPrompt { .. }
             | Action::HarnessFollowUp { .. } => (),
             Action::Capture { .. }
@@ -125,10 +123,6 @@ impl Owner {
             }
             (Action::PiPrompt { .. } | Action::PiFollowUp { .. }, Launch::Pi { .. })
             | (Action::CodexPrompt { .. } | Action::CodexFollowUp { .. }, Launch::Codex { .. })
-            | (
-                Action::OpenCodePrompt { .. } | Action::OpenCodeFollowUp { .. },
-                Launch::OpenCode { .. },
-            )
             | (
                 Action::HarnessPrompt { .. } | Action::HarnessFollowUp { .. },
                 Launch::Harness { .. },

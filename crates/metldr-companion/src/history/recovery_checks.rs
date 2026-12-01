@@ -81,10 +81,10 @@ fn recovery_fixture() -> Result<Store> {
         },
     };
     state
-        .opencode_workflows
+        .harness_workflows
         .get_mut("0123456789abcdef0123456789abcdef:032")
         .unwrap()
-        .binding = crate::opencode_model::Binding::Pending;
+        .binding = crate::harness_model::Binding::Pending;
     state
         .browser_actions
         .get_mut("0123456789abcdef0123456789abcdef:051")
@@ -250,8 +250,8 @@ fn snapshot(history: &mut History, scope: &Selection) -> Result<serde_json::Valu
         ("pi", serde_json::to_value(raw_bytes(history, PI)?)?),
         ("codex", serde_json::to_value(raw_bytes(history, CODEX)?)?),
         (
-            "opencode",
-            serde_json::to_value(raw_bytes(history, OPENCODE)?)?,
+            "harness",
+            serde_json::to_value(raw_bytes(history, HARNESS)?)?,
         ),
         (
             "actions",
@@ -332,7 +332,7 @@ fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<
     for (id, expected_revision, kind) in [
         ("030", 3, "Pi"),
         ("031", 2, "Codex"),
-        ("032", 4, "OpenCode"),
+        ("032", 4, "Harness"),
     ] {
         let workflow =
             history.edit(|edit| edit.native_workflow(&scope, &format!("{}:{id}", scope.store)))?;

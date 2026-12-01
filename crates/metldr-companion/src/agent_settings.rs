@@ -168,10 +168,13 @@ impl Profile {
             Self::Opencode {
                 executable,
                 workspace,
-            } => NativeProfile::Opencode(crate::opencode_model::Profile {
-                executable,
-                workspace,
-            }),
+            } => NativeProfile::Harness(
+                "opencode",
+                crate::harness_model::Profile {
+                    executable,
+                    workspace,
+                },
+            ),
             Self::Claude {
                 executable,
                 workspace,
@@ -188,7 +191,6 @@ impl Profile {
 pub(super) enum NativeProfile {
     Pi(crate::agent_model::Profile),
     Codex(crate::codex_model::Profile),
-    Opencode(crate::opencode_model::Profile),
     /// A harness on the generic path, by registry key.
     Harness(&'static str, crate::harness_model::Profile),
 }
@@ -459,21 +461,14 @@ impl Owner {
                     }
                 })
             }
-            Kind::Opencode => {
-                self.opencode_profile = p.and_then(|p| {
-                    if let NativeProfile::Opencode(v) = p {
-                        Some(v)
-                    } else {
-                        None
-                    }
-                })
-            }
-            Kind::Claude => match p {
+            Kind::Opencode | Kind::Claude => match p {
                 Some(NativeProfile::Harness(key, profile)) => {
                     self.agent_runtime.profiles.insert(key, profile);
                 }
                 _ => {
-                    self.agent_runtime.profiles.remove("claude");
+                    if let Some(adapter) = crate::harness_model::ADAPTERS.iter().find(|adapter| adapter.kind == k) {
+                        self.agent_runtime.profiles.remove(adapter.key);
+                    }
                 }
             },
         }
@@ -549,7 +544,6 @@ mod checks {
             tx,
             pi_profile: None,
             codex_profile: None,
-            opencode_profile: None,
             native_permissions: Default::default(),
             pi_ui: Default::default(),
             codex_input: Default::default(),

@@ -25,12 +25,12 @@ pub(crate) fn route(route: &RunRoute) -> String {
         RunRoute::Harness { harness, .. } if harness == "claude" => {
             "Claude Code native session. Claude Code manages its model, account, tools and permissions.".to_string()
         }
-        RunRoute::Harness { .. } => "Native agent session.".to_string(),
-        RunRoute::OpenCode { model, mode, .. } => format!(
+        RunRoute::Harness { harness, model, mode, .. } if harness == "opencode" => format!(
             "OpenCode native session{}{}.",
             model.as_ref().map(|value| format!(" using model {value}")).unwrap_or_default(),
             mode.as_ref().map(|value| format!(" in {value} mode")).unwrap_or_default(),
         ),
+        RunRoute::Harness { .. } => "Native agent session.".to_string(),
     }
 }
 

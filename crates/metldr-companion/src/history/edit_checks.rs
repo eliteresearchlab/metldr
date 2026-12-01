@@ -41,7 +41,7 @@ fn empty_snapshot() -> Result<Vec<u8>> {
     state.launches.clear();
     state.workflows.clear();
     state.codex_workflows.clear();
-    state.opencode_workflows.clear();
+    state.harness_workflows.clear();
     state.browser_actions.clear();
     state.validate()?;
     Ok(serde_json::to_vec(&state)?)

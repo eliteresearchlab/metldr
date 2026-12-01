@@ -806,16 +806,13 @@ pub(crate) enum RunRoute {
         provider: Option<String>,
         model: Option<String>,
     },
-    #[serde(rename = "opencode")]
-    OpenCode {
-        workflow: RunId,
-        model: Option<String>,
-        mode: Option<String>,
-    },
-    /// A harness on the generic path, by registry key.
+    /// A harness on the generic path, by registry key, with the model and mode its session
+    /// reported (OpenCode).
     Harness {
         harness: String,
         workflow: RunId,
+        model: Option<String>,
+        mode: Option<String>,
     },
 }
 
@@ -830,10 +827,8 @@ impl RunRoute {
             | Self::HttpsGoogleInteractions { model, .. }
             | Self::Text { model, .. }
             | Self::Pi { model, .. } => model,
-            Self::Codex { model, .. } | Self::OpenCode { model, .. } => {
-                model.as_deref().unwrap_or_default()
-            }
-            Self::Harness { harness, .. } => harness,
+            Self::Codex { model, .. } => model.as_deref().unwrap_or_default(),
+            Self::Harness { harness, model, .. } => model.as_deref().unwrap_or(harness),
             Self::LegacyUnspecified | Self::Fixture => "",
         }
     }
@@ -1644,12 +1639,12 @@ impl PageView {
                 || !runs.iter().any(|run| {
                     run.id == permission.run
                         && !run.status.is_terminal()
-                        && matches!(
-                            (&permission.agent, &run.route),
-                            (NativePermissionAgent::Codex, RunRoute::Codex { .. })
-                                | (NativePermissionAgent::Opencode, RunRoute::OpenCode { .. })
-                                | (NativePermissionAgent::Claude, RunRoute::Harness { .. })
-                        )
+                        && match (&permission.agent, &run.route) {
+                            (NativePermissionAgent::Codex, RunRoute::Codex { .. }) => true,
+                            (NativePermissionAgent::Opencode, RunRoute::Harness { harness, .. }) => harness == "opencode",
+                            (NativePermissionAgent::Claude, RunRoute::Harness { harness, .. }) => harness == "claude",
+                            _ => false,
+                        }
                 })
                 || !valid_label(&permission.tool, 128)
                 || !valid_label(&permission.title, 256)
@@ -2486,7 +2481,7 @@ mod tests {
         view["runs"][0]["kind"] = serde_json::json!("agent");
         view["runs"][0]["status"] = serde_json::json!("running");
         view["runs"][0]["route"] = serde_json::json!({
-            "kind":"opencode", "workflow":format!("{STORE}:3"), "model":"model-a", "mode":"default"
+            "kind":"harness", "harness":"opencode", "workflow":format!("{STORE}:3"), "model":"model-a", "mode":"default"
         });
         view["opencode_profile"] = serde_json::json!({"fingerprint":"a".repeat(64)});
         view["opencode_sessions"] = serde_json::json!([{
@@ -2505,7 +2500,7 @@ mod tests {
         ]);
         let decoded = PageView::decode(&serde_json::to_vec(&view).unwrap()).unwrap();
         assert_eq!(decoded.runs[0].activity.len(), 64);
-        assert!(matches!(decoded.runs[0].route, RunRoute::OpenCode { .. }));
+        assert!(matches!(&decoded.runs[0].route, RunRoute::Harness { harness, .. } if harness == "opencode"));
         assert_eq!(decoded.native_permissions[0].options[0].name, "Allow once");
 
         view["native_permissions"][0]["options"] = serde_json::json!([

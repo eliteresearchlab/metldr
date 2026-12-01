@@ -124,7 +124,6 @@ impl WireRun {
                     &self.route,
                     RunRoute::Pi { .. }
                         | RunRoute::Codex { .. }
-                        | RunRoute::OpenCode { .. }
                         | RunRoute::Harness { .. }
                 ))
             || self.conversation.iter().any(|entry| matches!(entry,
@@ -162,7 +161,6 @@ impl WireRun {
                     &self.route,
                     RunRoute::Pi { .. }
                         | RunRoute::Codex { .. }
-                        | RunRoute::OpenCode { .. }
                         | RunRoute::Harness { .. }
                 ))
             || matches!(&self.route, RunRoute::Pi { workflow, provider, model }
@@ -172,10 +170,9 @@ impl WireRun {
                     || provider.is_some() != model.is_some()
                     || provider.as_ref().is_some_and(|value| !valid_label(value, 128))
                     || model.as_ref().is_some_and(|value| !valid_label(value, 128)))
-            || matches!(&self.route, RunRoute::Harness { harness, workflow }
-                if harness != "claude" || !valid_id(workflow.as_str()))
-            || matches!(&self.route, RunRoute::OpenCode { workflow, model, mode }
-                if !valid_id(workflow.as_str())
+            || matches!(&self.route, RunRoute::Harness { harness, workflow, model, mode }
+                if !matches!(harness.as_str(), "claude" | "opencode")
+                    || !valid_id(workflow.as_str())
                     || model.is_some() != mode.is_some()
                     || model.as_ref().is_some_and(|value| !valid_label(value, 128))
                     || mode.as_ref().is_some_and(|value| !valid_label(value, 128)))

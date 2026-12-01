@@ -237,7 +237,7 @@ fn saved_reads_page_details_and_fail_closed() -> Result<()> {
         (8, "023", "text", "complete"),
         (9, "033", "pi", "interrupted"),
         (10, "034", "codex", "complete"),
-        (11, "035", "opencode", "complete"),
+        (11, "035", "harness", "complete"),
         (80, "01", "fixture", "complete"),
     ] {
         let id = legacy_id(&selection.store, number);

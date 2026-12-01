@@ -67,7 +67,6 @@ fn owner(disk: Disk, state: Store, history: History) -> Owner {
         tx,
         pi_profile: None,
         codex_profile: None,
-        opencode_profile: None,
         native_permissions: BTreeMap::new(),
         pi_ui: Default::default(),
         codex_input: Default::default(),

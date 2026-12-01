@@ -55,9 +55,9 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                 .remove("0123456789abcdef0123456789abcdef:031")
                 .unwrap(),
         ),
-        NativeWorkflow::OpenCode(
+        NativeWorkflow::Harness(
             legacy
-                .opencode_workflows
+                .harness_workflows
                 .remove("0123456789abcdef0123456789abcdef:032")
                 .unwrap(),
         ),
@@ -128,14 +128,13 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                     value.source = source.clone();
                     value.binding = crate::codex_model::Binding::Pending;
                 }
-                NativeWorkflow::OpenCode(value) => {
+                NativeWorkflow::Harness(value) => {
                     value.last_run = run_id.clone();
                     value.revision = 2;
                     value.source = source.clone();
-                    value.binding = crate::opencode_model::Binding::Pending;
+                    value.binding = crate::harness_model::Binding::Pending;
                 }
-                _ => unreachable!("fixtures build no harness workflows"),
-            }
+                            }
             let launch = match &workflow {
                 NativeWorkflow::Pi(_) => Launch::Pi {
                     input_digest: "a".repeat(64),
@@ -148,14 +147,14 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                     selection: None,
                     activity: Vec::new(),
                 },
-                NativeWorkflow::OpenCode(_) => Launch::OpenCode {
+                NativeWorkflow::Harness(w) => Launch::Harness {
                     input_digest: "c".repeat(64),
+                    harness: w.harness.clone(),
                     workflow: workflow_id.clone(),
                     selection: None,
                     activity: Vec::new(),
                 },
-                _ => unreachable!("fixtures build no harness workflows"),
-            };
+                            };
             edit.admit_native(
                 &selection,
                 &format!("native-acceptance-{index}"),
@@ -196,8 +195,8 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                         *selection = saved.clone();
                     }
                 }
-                Launch::OpenCode { selection, .. } => {
-                    if let Launch::OpenCode {
+                Launch::Harness { selection, .. } => {
+                    if let Launch::Harness {
                         selection: saved, ..
                     } = &legacy.launches[&legacy.view.runs[10].id]
                     {
@@ -231,24 +230,21 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                     assert_eq!(selection.provider, "fixture-provider");
                     value.revision += 1;
                 }
-                NativeWorkflow::OpenCode(value) => {
-                    let Launch::OpenCode {
+                NativeWorkflow::Harness(value) => {
+                    let Launch::Harness {
                         selection: Some(selection),
                         ..
                     } = &task.launch
                     else {
                         return Err("OpenCode selection missing".into());
                     };
-                    value.binding = crate::opencode_model::Binding::Bound {
-                        identity: crate::opencode_model::Identity {
-                            session: "session_fixture_1".into(),
-                            selection: selection.clone(),
-                        },
+                    value.binding = crate::harness_model::Binding::Bound {
+                        session: "session_fixture_1".into(),
+                        selection: Some(selection.clone()),
                     };
                     value.revision += 1;
                 }
-                _ => unreachable!("fixtures build no harness workflows"),
-            }
+                            }
             edit.current_execution(&selection, &task.run.id)
                 .and_then(|execution| edit.put_native(&execution, task))
         })?;
@@ -300,15 +296,14 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                     if identity.thread == "thread-fixture-1" && identity.session == "session-fixture-1")
                 );
             }
-            NativeWorkflow::OpenCode(value) => {
+            NativeWorkflow::Harness(value) => {
                 assert_eq!(value.revision, 3);
                 assert!(
-                    matches!(&value.binding, crate::opencode_model::Binding::Bound { identity }
-                    if identity.session == "session_fixture_1")
+                    matches!(&value.binding, crate::harness_model::Binding::Bound { session, .. }
+                    if session == "session_fixture_1")
                 );
             }
-            _ => unreachable!("fixtures build no harness workflows"),
-        }
+                    }
         let (latest, target) = history.edit(|edit| edit.native_latest(&selection, workflow_id))?;
         assert_eq!(&latest, run_id);
         assert_eq!(
@@ -321,7 +316,7 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
         assert_eq!(
             project.workflows.len()
                 + project.codex_workflows.len()
-                + project.opencode_workflows.len(),
+                + project.harness_workflows.len(),
             1
         );
 
@@ -351,12 +346,11 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                     w.last_run = run_id.clone();
                     w.revision += 1;
                 }
-                NativeWorkflow::OpenCode(w) => {
+                NativeWorkflow::Harness(w) => {
                     w.last_run = run_id.clone();
                     w.revision += 1;
                 }
-                _ => unreachable!("fixtures build no harness workflows"),
-            }
+                            }
             let mut launch = previous.launch.clone();
             match &mut launch {
                 Launch::Pi { activity, .. } => activity.clear(),
@@ -368,7 +362,7 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                     activity.clear();
                     *selection = None;
                 }
-                Launch::OpenCode {
+                Launch::Harness {
                     activity,
                     selection,
                     ..
@@ -405,7 +399,7 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                 (Launch::Codex { selection, .. }, Launch::Codex { selection: old, .. }) => {
                     *selection = old.clone()
                 }
-                (Launch::OpenCode { selection, .. }, Launch::OpenCode { selection: old, .. }) => {
+                (Launch::Harness { selection, .. }, Launch::Harness { selection: old, .. }) => {
                     *selection = old.clone()
                 }
                 _ => (),
@@ -413,9 +407,8 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
             match &mut task.workflow {
                 NativeWorkflow::Pi(w) => w.revision += 1,
                 NativeWorkflow::Codex(w) => w.revision += 1,
-                NativeWorkflow::OpenCode(w) => w.revision += 1,
-                _ => unreachable!("fixtures build no harness workflows"),
-            }
+                NativeWorkflow::Harness(w) => w.revision += 1,
+                            }
             edit.current_execution(&selection, &task.run.id)
                 .and_then(|execution| edit.put_native(&execution, task))
         })?;

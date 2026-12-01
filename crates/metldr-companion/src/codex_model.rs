@@ -145,7 +145,7 @@ pub(super) fn validate(state: &Store) -> Result<()> {
         if !valid_id(id)
             || !valid_id(&w.source.id)
             || state.workflows.contains_key(id)
-            || state.opencode_workflows.contains_key(id)
+            || state.harness_workflows.contains_key(id)
             || state.view.runs.iter().any(|r| &r.id == id)
             || w.revision == 0
             || w.fingerprint != digest(&w.profile)?

@@ -135,7 +135,6 @@ pub(super) fn run() -> Result<()> {
         tx,
         pi_profile: fixture_profiles.0,
         codex_profile: fixture_profiles.1,
-        opencode_profile: fixture_profiles.2,
         native_permissions: BTreeMap::new(),
         pi_ui: Default::default(),
         codex_input: Default::default(),
@@ -154,6 +153,9 @@ pub(super) fn run() -> Result<()> {
         edit.recover(scope)?;
         Ok(((), Some(edit.project_latest(scope)?)))
     })?;
+    if let Some(profile) = fixture_profiles.2 {
+        owner.agent_runtime.profiles.insert("opencode", profile);
+    }
     owner.transport.start(owner.tx.clone())?;
     for kind in [
         crate::agent_settings::Kind::Pi,
@@ -312,12 +314,6 @@ pub(super) fn run() -> Result<()> {
                 result,
                 released,
             } => owner.agent_settled(&run, result, closed, released)?,
-            Event::OpenCodeBound {
-                run,
-                workflow,
-                identity,
-                ack,
-            } => owner.opencode_bound(&run, &workflow, identity, ack)?,
             Event::NativePermission {
                 run,
                 key,
@@ -327,13 +323,7 @@ pub(super) fn run() -> Result<()> {
             Event::NativePermissionResolved { run, key } => {
                 owner.native_permission_resolved(&run, key)?
             }
-            Event::OpenCodeActivity { run, activity } => owner.opencode_activity(&run, activity)?,
-            Event::OpenCodeSettled {
-                run,
-                result,
-                released,
-            }
-            | Event::HarnessSettled {
+            Event::HarnessSettled {
                 run,
                 result,
                 released,
@@ -342,8 +332,9 @@ pub(super) fn run() -> Result<()> {
                 run,
                 workflow,
                 session,
+                selection,
                 ack,
-            } => owner.harness_bound(&run, &workflow, session, ack)?,
+            } => owner.harness_bound(&run, &workflow, session, selection, ack)?,
             Event::HarnessActivity { run, activity } => owner.harness_activity(&run, activity)?,
         }
     }

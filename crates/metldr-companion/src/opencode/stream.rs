@@ -148,7 +148,7 @@ pub(super) async fn run(
                     let options = update["configOptions"]
                         .as_array()
                         .ok_or("OpenCode configuration update is malformed")?;
-                    if Selection::from_options(options)? != *selection {
+                    if super::selection(options)? != *selection {
                         return Err("OpenCode native model or mode changed during the task".into());
                     }
                 }
@@ -238,7 +238,7 @@ fn activity(
         if *count > 32 {
             return Err("OpenCode native activity exceeds application bound".into());
         }
-        tx.send(Event::OpenCodeActivity {
+        tx.send(Event::HarnessActivity {
             run: job.run.clone(),
             activity: Activity {
                 outcome: None,

@@ -126,7 +126,6 @@ fn make_owner_without_plan(directory: &Directory) -> crate::Result<(Owner, Strin
             tx,
             pi_profile: None,
             codex_profile: None,
-            opencode_profile: None,
             native_permissions: BTreeMap::new(),
             pi_ui: Default::default(),
             codex_input: Default::default(),
