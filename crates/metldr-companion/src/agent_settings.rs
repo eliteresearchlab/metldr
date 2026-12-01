@@ -466,7 +466,9 @@ impl Owner {
                     self.agent_runtime.profiles.insert(key, profile);
                 }
                 _ => {
-                    self.agent_runtime.profiles.remove(if k == Kind::Claude { "claude" } else { "opencode" });
+                    if let Some(adapter) = crate::harness_model::ADAPTERS.iter().find(|adapter| adapter.kind == k) {
+                        self.agent_runtime.profiles.remove(adapter.key);
+                    }
                 }
             },
         }

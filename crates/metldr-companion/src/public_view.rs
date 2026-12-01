@@ -152,21 +152,17 @@ pub(super) fn render(
         let ready = fingerprint.as_deref() == Some(&w.fingerprint) && state.view.runs.iter().any(|r|r.id == w.last_run && r.status.terminal()) && w.binding.resume().is_ok_and(|id|id.is_some());
         json!({"workflow":id,"source":w.source.id,"profile":w.fingerprint,"revision":w.revision,"ready":ready})
     }).collect());
-    // Harnesses on the generic path, each under its registry key: the ready profile's
-    // fingerprint, and the saved sessions a later turn can continue.
-    for (key, profile) in harness_profiles {
-        let fingerprint = digest(profile)?;
-        view[format!("{key}_profile")] = json!({"fingerprint":fingerprint});
-        view[format!("{key}_sessions")] = Value::Array(state.harness_workflows.iter().filter(|(_, w)| w.harness == *key).map(|(id,w)| {
-            let ready = fingerprint == w.fingerprint && state.view.runs.iter().any(|r|r.id == w.last_run && r.status.terminal()) && w.binding.resume(&w.harness).is_ok_and(|id|id.is_some());
-            json!({"workflow":id,"source":w.source.id,"profile":w.fingerprint,"revision":w.revision,"ready":ready})
-        }).collect());
-    }
-    for key in ["opencode", "claude"] {
-        if !harness_profiles.contains_key(key) {
-            view[format!("{key}_profile")] = Value::Null;
-        }
-    }
+    // OpenCode, a harness on the generic path: its ready profile's fingerprint and the saved
+    // sessions a later turn can continue. Claude Code's sessions come from the native choices.
+    let fingerprint = harness_profiles.get("opencode").map(digest).transpose()?;
+    view["opencode_profile"] = fingerprint
+        .as_ref()
+        .map(|fingerprint| json!({"fingerprint":fingerprint}))
+        .unwrap_or(Value::Null);
+    view["opencode_sessions"] = Value::Array(state.harness_workflows.iter().filter(|(_, w)| w.harness == "opencode").map(|(id,w)| {
+        let ready = fingerprint.as_deref() == Some(&w.fingerprint) && state.view.runs.iter().any(|r|r.id == w.last_run && r.status.terminal()) && w.binding.resume(&w.harness).is_ok_and(|id|id.is_some());
+        json!({"workflow":id,"source":w.source.id,"profile":w.fingerprint,"revision":w.revision,"ready":ready})
+    }).collect());
     view["native_permissions"] = Value::Array(native_permissions.iter().filter(|(_,pending)| {
         state.view.runs.iter().any(|run| run.id == pending.run)
     }).map(|(request,pending)| {
