@@ -20,14 +20,18 @@ pub(crate) struct Adapter {
     pub valid_session: fn(&str) -> Result<()>,
     /// Whether a turn takes a mode (Codex: configured or plan) and steering corrections.
     pub turns: bool,
-    pub execute: fn(
-        Job,
-        Arc<AtomicBool>,
-        mpsc::SyncSender<crate::flow::Event>,
-        tokio::sync::mpsc::Receiver<crate::browser_io::Notice>,
-        Option<crate::native_correction::Receiver>,
-    ),
+    pub execute: Execute,
 }
+
+/// Runs one job: its stop flag, the flow's event sender, browser notices and, for an agent
+/// that takes turns, its steering corrections.
+pub(crate) type Execute = fn(
+    Job,
+    Arc<AtomicBool>,
+    mpsc::SyncSender<crate::flow::Event>,
+    tokio::sync::mpsc::Receiver<crate::browser_io::Notice>,
+    Option<crate::native_correction::Receiver>,
+);
 
 pub(crate) const ADAPTERS: &[Adapter] = &[
     Adapter {
