@@ -4,7 +4,7 @@ use crate::{
     agent_model::{Launch, digest},
     browser_action::{Binding, Intent, Outcome, Phase, Proposal},
     browser_owner::Event,
-    codex_model::{self, Workflow},
+    harness_model::{self, Workflow},
     flow::{Operation, Owner},
     model::{Command, Page, Request, Run, Source, Status},
     store::Disk,
@@ -67,28 +67,29 @@ fn make_owner_without_plan(directory: &Directory) -> crate::Result<(Owner, Strin
         corrections: Vec::new(),
         ledger: None,
     });
-    let profile = codex_model::Profile {
+    let profile = harness_model::Profile {
         executable: PathBuf::from("/usr/bin/true"),
         workspace: directory.0.join("workspace"),
     };
     let workflow = Workflow {
+        harness: "codex".into(),
         fingerprint: digest(&profile)?,
         profile,
         source,
         revision: 1,
         last_run: run.clone(),
-        binding: codex_model::Binding::Bound {
-            identity: codex_model::Identity {
-                thread: "thread-fixture-1".into(),
-                session: "codex-session-fixture".into(),
-            },
+        binding: harness_model::Binding::Bound {
+            session: "thread-fixture-1".into(),
+            native: Some("codex-session-fixture".into()),
+            selection: None,
         },
     };
-    state.codex_workflows.insert(workflow_id.clone(), workflow);
+    state.harness_workflows.insert(workflow_id.clone(), workflow);
     state.launches.insert(
         run.clone(),
-        Launch::Codex {
+        Launch::Harness {
             input_digest: "a".repeat(64),
+            harness: "codex".into(),
             workflow: workflow_id,
             selection: None,
             activity: vec![],
@@ -125,7 +126,6 @@ fn make_owner_without_plan(directory: &Directory) -> crate::Result<(Owner, Strin
             )]),
             tx,
             pi_profile: None,
-            codex_profile: None,
             native_permissions: BTreeMap::new(),
             pi_ui: Default::default(),
             codex_input: Default::default(),
@@ -374,7 +374,7 @@ fn actual_owner_browser_lifecycle_is_record_durable_and_fails_closed() -> crate:
         let task = edit
             .current_execution(&scope, &run)
             .and_then(|execution| edit.native_task(&execution, &run))?;
-        let Launch::Codex { workflow, .. } = task.launch else {
+        let Launch::Harness { workflow, .. } = task.launch else {
             return Err("fixture launch changed".into());
         };
         edit.native_latest(&scope, &workflow)
@@ -443,8 +443,8 @@ fn actual_owner_browser_lifecycle_is_record_durable_and_fails_closed() -> crate:
     assert!(owner.browser_approval.is_none());
     owner.agent_settled(&run, AgentOutcome::Cancelled, false, true)?;
     assert!(matches!(
-        &owner.state.codex_workflows.values().next().unwrap().binding,
-        codex_model::Binding::Bound { .. }
+        &owner.state.harness_workflows.values().next().unwrap().binding,
+        harness_model::Binding::Bound { .. }
     ));
 
     let second_dir = Directory::new()?;
@@ -493,12 +493,12 @@ fn actual_owner_browser_lifecycle_is_record_durable_and_fails_closed() -> crate:
     assert!(matches!(
         &stopped
             .state
-            .codex_workflows
+            .harness_workflows
             .values()
             .next()
             .unwrap()
             .binding,
-        codex_model::Binding::ReleaseUnknown { .. }
+        harness_model::Binding::ReleaseUnknown { .. }
     ));
 
     let failure_dir = Directory::new()?;

@@ -134,7 +134,6 @@ pub(super) fn run() -> Result<()> {
         operations: BTreeMap::new(),
         tx,
         pi_profile: fixture_profiles.0,
-        codex_profile: fixture_profiles.1,
         native_permissions: BTreeMap::new(),
         pi_ui: Default::default(),
         codex_input: Default::default(),
@@ -153,6 +152,9 @@ pub(super) fn run() -> Result<()> {
         edit.recover(scope)?;
         Ok(((), Some(edit.project_latest(scope)?)))
     })?;
+    if let Some(profile) = fixture_profiles.1 {
+        owner.agent_runtime.profiles.insert("codex", profile);
+    }
     if let Some(profile) = fixture_profiles.2 {
         owner.agent_runtime.profiles.insert("opencode", profile);
     }
@@ -301,19 +303,6 @@ pub(super) fn run() -> Result<()> {
                 result,
                 released,
             } => owner.agent_settled(&run, result, closed, released)?,
-            Event::CodexBound {
-                run,
-                workflow,
-                identity,
-                selection,
-                ack,
-            } => owner.codex_bound(&run, &workflow, identity, selection, ack)?,
-            Event::CodexActivity { run, activity } => owner.codex_activity(&run, activity)?,
-            Event::CodexSettled {
-                run,
-                result,
-                released,
-            } => owner.agent_settled(&run, result, closed, released)?,
             Event::NativePermission {
                 run,
                 key,
@@ -332,9 +321,11 @@ pub(super) fn run() -> Result<()> {
                 run,
                 workflow,
                 session,
+                native,
                 selection,
+                sticky,
                 ack,
-            } => owner.harness_bound(&run, &workflow, session, selection, ack)?,
+            } => owner.harness_bound(&run, &workflow, session, native, selection, sticky, ack)?,
             Event::HarnessActivity { run, activity } => owner.harness_activity(&run, activity)?,
         }
     }

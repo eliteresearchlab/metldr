@@ -74,7 +74,6 @@ pub(super) fn browser_actions(actions: &BTreeMap<String, crate::browser_action::
 pub(super) fn render(
     state: &Store,
     profile: Option<&Profile>,
-    codex_profile: Option<&crate::codex_model::Profile>,
     harness_profiles: &BTreeMap<&'static str, crate::harness_model::Profile>,
     native_permissions: &std::collections::BTreeMap<String, crate::flow::PendingPermission>,
     pi_ui: &BTreeMap<String, crate::pi_ui::State>,
@@ -143,26 +142,20 @@ pub(super) fn render(
         let ready=fingerprint.as_deref()==Some(&w.fingerprint) && state.view.runs.iter().any(|r|r.id==w.last_run && r.status.terminal()) && w.binding.resume_path().is_ok_and(|path|path.is_some());
         json!({"workflow":id,"source":w.source.id,"profile":w.fingerprint,"revision":w.revision,"ready":ready})
     }).collect());
-    let fingerprint = codex_profile.map(digest).transpose()?;
-    view["codex_profile"] = fingerprint
-        .as_ref()
-        .map(|fingerprint| json!({"fingerprint":fingerprint}))
-        .unwrap_or(Value::Null);
-    view["codex_sessions"] = Value::Array(state.codex_workflows.iter().map(|(id,w)| {
-        let ready = fingerprint.as_deref() == Some(&w.fingerprint) && state.view.runs.iter().any(|r|r.id == w.last_run && r.status.terminal()) && w.binding.resume().is_ok_and(|id|id.is_some());
-        json!({"workflow":id,"source":w.source.id,"profile":w.fingerprint,"revision":w.revision,"ready":ready})
-    }).collect());
-    // OpenCode, a harness on the generic path: its ready profile's fingerprint and the saved
-    // sessions a later turn can continue. Claude Code's sessions come from the native choices.
-    let fingerprint = harness_profiles.get("opencode").map(digest).transpose()?;
-    view["opencode_profile"] = fingerprint
-        .as_ref()
-        .map(|fingerprint| json!({"fingerprint":fingerprint}))
-        .unwrap_or(Value::Null);
-    view["opencode_sessions"] = Value::Array(state.harness_workflows.iter().filter(|(_, w)| w.harness == "opencode").map(|(id,w)| {
-        let ready = fingerprint.as_deref() == Some(&w.fingerprint) && state.view.runs.iter().any(|r|r.id == w.last_run && r.status.terminal()) && w.binding.resume(&w.harness).is_ok_and(|id|id.is_some());
-        json!({"workflow":id,"source":w.source.id,"profile":w.fingerprint,"revision":w.revision,"ready":ready})
-    }).collect());
+    // Codex and OpenCode, harnesses on the generic path: each ready profile's fingerprint and
+    // the saved sessions a later turn can continue, in the fields the side panel reads. Claude
+    // Code's sessions come from the native choices.
+    for key in ["codex", "opencode"] {
+        let fingerprint = harness_profiles.get(key).map(digest).transpose()?;
+        view[format!("{key}_profile")] = fingerprint
+            .as_ref()
+            .map(|fingerprint| json!({"fingerprint":fingerprint}))
+            .unwrap_or(Value::Null);
+        view[format!("{key}_sessions")] = Value::Array(state.harness_workflows.iter().filter(|(_, w)| w.harness == key).map(|(id,w)| {
+            let ready = fingerprint.as_deref() == Some(&w.fingerprint) && state.view.runs.iter().any(|r|r.id == w.last_run && r.status.terminal()) && w.binding.resume(&w.harness).is_ok_and(|id|id.is_some());
+            json!({"workflow":id,"source":w.source.id,"profile":w.fingerprint,"revision":w.revision,"ready":ready})
+        }).collect());
+    }
     view["native_permissions"] = Value::Array(native_permissions.iter().filter(|(_,pending)| {
         state.view.runs.iter().any(|run| run.id == pending.run)
     }).map(|(request,pending)| {
@@ -204,19 +197,12 @@ pub(super) fn run_record(state: &Store, record: &crate::model::Run) -> Result<Va
             let w = state.workflows.get(workflow).ok_or("missing workflow")?;
             json!({"kind":"pi","workflow":workflow,"provider":w.profile.provider,"model":w.profile.model})
         }
-        Launch::Codex {
-            workflow,
-            selection,
-            ..
-        } => {
-            json!({"kind":"codex","workflow":workflow,"provider":selection.as_ref().map(|s|&s.provider),"model":selection.as_ref().map(|s|&s.model)})
-        }
         Launch::Harness {
             harness,
             workflow,
             selection,
             ..
-        } => json!({"kind":"harness","harness":harness,"workflow":workflow,"model":selection.as_ref().map(|s|&s.model),"mode":selection.as_ref().map(|s|&s.mode)}),
+        } => json!({"kind":"harness","harness":harness,"workflow":workflow,"model":selection.as_ref().map(|s|&s.model),"mode":selection.as_ref().and_then(|s|s.mode.as_ref()),"provider":selection.as_ref().and_then(|s|s.provider.as_ref())}),
     };
     run["activity"] = match launch.activity() {
         Some(activity) => serde_json::to_value(activity)?,

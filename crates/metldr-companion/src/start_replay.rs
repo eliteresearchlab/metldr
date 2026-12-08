@@ -24,8 +24,6 @@ impl Owner {
             | Action::ChatTask { .. }
             | Action::PiPrompt { .. }
             | Action::PiFollowUp { .. }
-            | Action::CodexPrompt { .. }
-            | Action::CodexFollowUp { .. }
             | Action::HarnessPrompt { .. }
             | Action::HarnessFollowUp { .. } => (),
             Action::Capture { .. }
@@ -122,7 +120,6 @@ impl Owner {
                 json!({"source":source,"text":text,"origin":origin,"route":binding.public_chat_completions()})
             }
             (Action::PiPrompt { .. } | Action::PiFollowUp { .. }, Launch::Pi { .. })
-            | (Action::CodexPrompt { .. } | Action::CodexFollowUp { .. }, Launch::Codex { .. })
             | (
                 Action::HarnessPrompt { .. } | Action::HarnessFollowUp { .. },
                 Launch::Harness { .. },

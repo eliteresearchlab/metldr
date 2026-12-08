@@ -138,7 +138,6 @@ fn import_owner(
             .collect(),
         tx,
         pi_profile: None,
-        codex_profile: None,
         native_permissions: BTreeMap::new(),
         pi_ui: Default::default(),
         codex_input: Default::default(),
@@ -946,12 +945,12 @@ fn offscreen_native_input_keeps_selected_state_and_recovers_its_owner() -> Resul
     history.edit(|edit| edit.recover(&selected))?;
     let task = history.edit(|edit| edit.native_task(&execution, &run))?;
     assert_eq!(task.run.status, Status::Interrupted);
-    let super::NativeWorkflow::Codex(workflow) = task.workflow else {
+    let super::NativeWorkflow::Harness(workflow) = task.workflow else {
         return Err("native recovery changed workflow kind".into());
     };
     assert!(matches!(
         workflow.binding,
-        crate::codex_model::Binding::ReleaseUnknown { .. }
+        crate::harness_model::Binding::ReleaseUnknown { .. }
     ));
     assert_eq!(history.selection()?, selected);
     let view = history.edit(|edit| edit.project_latest(&selected))?;
@@ -1026,15 +1025,15 @@ fn add_native_sibling(original: &mut crate::model::Store, first: &str) -> Result
             original.workflows.insert(workflow_id.clone(), value);
             *workflow = workflow_id;
         }
-        crate::agent_model::Launch::Codex {
+        crate::agent_model::Launch::Harness {
             workflow,
             selection,
             ..
         } => {
-            let mut value = original.codex_workflows[workflow].clone();
+            let mut value = original.harness_workflows[workflow].clone();
             value.last_run = second.clone();
-            value.binding = crate::codex_model::Binding::Pending;
-            original.codex_workflows.insert(workflow_id.clone(), value);
+            value.binding = crate::harness_model::Binding::Pending;
+            original.harness_workflows.insert(workflow_id.clone(), value);
             *workflow = workflow_id;
             *selection = None;
         }

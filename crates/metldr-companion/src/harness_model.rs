@@ -13,16 +13,19 @@ use std::{
 };
 
 /// One harness on the generic path. Adding a harness is one adapter module and one entry
-/// in [`ADAPTERS`]; Pi and Codex keep their own records until they migrate.
+/// in [`ADAPTERS`]; Pi keeps its own records until it migrates.
 pub(crate) struct Adapter {
     pub key: &'static str,
     pub kind: crate::agent_settings::Kind,
     pub valid_session: fn(&str) -> Result<()>,
+    /// Whether a turn takes a mode (Codex: configured or plan) and steering corrections.
+    pub turns: bool,
     pub execute: fn(
         Job,
         Arc<AtomicBool>,
         mpsc::SyncSender<crate::flow::Event>,
         tokio::sync::mpsc::Receiver<crate::browser_io::Notice>,
+        Option<crate::native_correction::Receiver>,
     ),
 }
 
@@ -31,13 +34,22 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
         key: "claude",
         kind: crate::agent_settings::Kind::Claude,
         valid_session: crate::claude::valid_session,
+        turns: false,
         execute: crate::claude::execute,
     },
     Adapter {
         key: "opencode",
         kind: crate::agent_settings::Kind::Opencode,
         valid_session: crate::opencode::valid_session,
+        turns: false,
         execute: crate::opencode::execute,
+    },
+    Adapter {
+        key: "codex",
+        kind: crate::agent_settings::Kind::Codex,
+        valid_session: crate::codex::valid_session,
+        turns: true,
+        execute: crate::codex::execute,
     },
 ];
 
@@ -62,6 +74,8 @@ pub(crate) struct Job {
     pub source: Source,
     pub target: crate::browser_action::Target,
     pub text: String,
+    /// The turn's mode, for a harness that takes one.
+    pub mode: Option<crate::codex_input::TurnMode>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -87,26 +101,35 @@ impl Profile {
     }
 }
 
+/// Checks a harness's own session id kept beside its thread.
+pub(crate) fn valid_native(native: Option<&str>) -> Result<()> {
+    if native.is_some_and(|s| s.is_empty() || s.len() > 256 || s.chars().any(char::is_control)) {
+        return Err("invalid harness native session identity".into());
+    }
+    Ok(())
+}
+
 /// Checks a native session id for `harness`.
 pub(crate) fn valid_session(harness: &str, session: &str) -> Result<()> {
     (adapter(harness)?.valid_session)(session)
 }
 
-/// The model and mode a harness session runs with, as the harness reports them when it opens
-/// (OpenCode); a later turn must find the same ones.
+/// The model a harness session runs with, as the harness reports it once the session opens,
+/// with its mode (OpenCode) or provider (Codex).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selection {
     pub model: String,
-    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 impl Selection {
     pub fn validate(&self) -> Result<()> {
-        if [&self.model, &self.mode]
-            .into_iter()
-            .any(|s| s.trim().is_empty() || s.len() > 128 || s.chars().any(char::is_control))
-        {
+        let invalid = |s: &str| s.trim().is_empty() || s.len() > 128 || s.chars().any(char::is_control);
+        if invalid(&self.model) || self.mode.as_deref().is_some_and(invalid) || self.provider.as_deref().is_some_and(invalid) {
             return Err("invalid harness model selection".into());
         }
         Ok(())
@@ -119,6 +142,10 @@ pub(crate) enum Binding {
     Pending,
     Bound {
         session: String,
+        /// The harness's own session id inside a resumable thread (Codex), which stays the same
+        /// across turns.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         selection: Option<Selection>,
     },
@@ -140,7 +167,7 @@ impl Binding {
         match (self, after) {
             (Self::Pending, Self::Pending | Self::Bound { .. })
             | (Self::Pending, Self::ReleaseUnknown { previous: None }) => true,
-            (Self::Bound { session: a, selection: x }, Self::Bound { session: b, selection: y }) => a == b && x == y,
+            (Self::Bound { session: a, native: m, selection: x }, Self::Bound { session: b, native: n, selection: y }) => a == b && m == n && x == y,
             (
                 Self::Bound { session, .. },
                 Self::ReleaseUnknown {
@@ -156,8 +183,9 @@ impl Binding {
     pub fn resume(&self, harness: &str) -> Result<Option<String>> {
         match self {
             Self::Pending => Ok(None),
-            Self::Bound { session, selection } => {
+            Self::Bound { session, native, selection } => {
                 valid_session(harness, session)?;
+                valid_native(native.as_deref())?;
                 selection.as_ref().map(Selection::validate).transpose()?;
                 Ok(Some(session.clone()))
             }
@@ -189,8 +217,9 @@ impl Workflow {
         self.profile.validate()?;
         crate::model::check_page_fields(&self.source.page)?;
         match &self.binding {
-            Binding::Bound { session, selection } => {
+            Binding::Bound { session, native, selection } => {
                 selection.as_ref().map(Selection::validate).transpose()?;
+                valid_native(native.as_deref())?;
                 valid_session(&self.harness, session)
             }
             Binding::ReleaseUnknown {
@@ -203,7 +232,7 @@ impl Workflow {
 
 /// Checks saved harness workflows against the runs that launched them.
 pub(crate) fn validate(state: &Store) -> Result<()> {
-    let native = state.workflows.len() + state.codex_workflows.len();
+    let native = state.workflows.len();
     if native + state.harness_workflows.len() > 16 {
         return Err("too many native workflows".into());
     }
@@ -252,7 +281,6 @@ pub(crate) fn validate(state: &Store) -> Result<()> {
         if !valid_id(id)
             || !valid_id(&w.source.id)
             || state.workflows.contains_key(id)
-            || state.codex_workflows.contains_key(id)
             || last.is_none_or(|run| run.id != w.last_run)
         {
             return Err("invalid harness workflow identity".into());
@@ -271,12 +299,14 @@ mod tests {
         assert_eq!(Binding::Pending.resume("claude").unwrap(), None);
         let bound = Binding::Bound {
             session: session.into(),
+            native: None,
             selection: None,
         };
         assert_eq!(bound.resume("claude").unwrap().as_deref(), Some(session));
         assert!(
             Binding::Bound {
                 session: "../x".into(),
+                native: None,
                 selection: None,
             }
             .resume("claude")
@@ -285,9 +315,6 @@ mod tests {
         let mut lost = bound.clone();
         lost.block_recovery();
         assert!(lost.resume("claude").is_err());
-        assert!(
-            adapter("codex").is_err(),
-            "codex keeps its own records until it migrates"
-        );
+        assert!(adapter("pi").is_err(), "pi keeps its own records until it migrates");
     }
 }

@@ -49,9 +49,9 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                 .remove("0123456789abcdef0123456789abcdef:030")
                 .unwrap(),
         ),
-        NativeWorkflow::Codex(
+        NativeWorkflow::Harness(
             legacy
-                .codex_workflows
+                .harness_workflows
                 .remove("0123456789abcdef0123456789abcdef:031")
                 .unwrap(),
         ),
@@ -122,12 +122,6 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                     value.source = source.clone();
                     value.binding = PiBinding::Pending;
                 }
-                NativeWorkflow::Codex(value) => {
-                    value.last_run = run_id.clone();
-                    value.revision = 2;
-                    value.source = source.clone();
-                    value.binding = crate::codex_model::Binding::Pending;
-                }
                 NativeWorkflow::Harness(value) => {
                     value.last_run = run_id.clone();
                     value.revision = 2;
@@ -139,12 +133,6 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                 NativeWorkflow::Pi(_) => Launch::Pi {
                     input_digest: "a".repeat(64),
                     workflow: workflow_id.clone(),
-                    activity: Vec::new(),
-                },
-                NativeWorkflow::Codex(_) => Launch::Codex {
-                    input_digest: "b".repeat(64),
-                    workflow: workflow_id.clone(),
-                    selection: None,
                     activity: Vec::new(),
                 },
                 NativeWorkflow::Harness(w) => Launch::Harness {
@@ -187,18 +175,11 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                 .current_execution(&selection, &run_id)
                 .and_then(|execution| edit.native_task(&execution, &run_id))?;
             match &mut task.launch {
-                Launch::Codex { selection, .. } => {
-                    if let Launch::Codex {
-                        selection: saved, ..
-                    } = &legacy.launches[&legacy.view.runs[9].id]
-                    {
-                        *selection = saved.clone();
-                    }
-                }
-                Launch::Harness { selection, .. } => {
+                Launch::Harness { harness, selection, .. } => {
+                    let index = if harness == "codex" { 9 } else { 10 };
                     if let Launch::Harness {
                         selection: saved, ..
-                    } = &legacy.launches[&legacy.view.runs[10].id]
+                    } = &legacy.launches[&legacy.view.runs[index].id]
                     {
                         *selection = saved.clone();
                     }
@@ -213,34 +194,20 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                     };
                     value.revision += 1;
                 }
-                NativeWorkflow::Codex(value) => {
-                    let Launch::Codex {
-                        selection: Some(selection),
-                        ..
-                    } = &task.launch
-                    else {
-                        return Err("Codex selection missing".into());
-                    };
-                    value.binding = crate::codex_model::Binding::Bound {
-                        identity: crate::codex_model::Identity {
-                            thread: "thread-fixture-1".into(),
-                            session: "session-fixture-1".into(),
-                        },
-                    };
-                    assert_eq!(selection.provider, "fixture-provider");
-                    value.revision += 1;
-                }
                 NativeWorkflow::Harness(value) => {
                     let Launch::Harness {
                         selection: Some(selection),
                         ..
                     } = &task.launch
                     else {
-                        return Err("OpenCode selection missing".into());
+                        return Err("harness selection missing".into());
                     };
-                    value.binding = crate::harness_model::Binding::Bound {
-                        session: "session_fixture_1".into(),
-                        selection: Some(selection.clone()),
+                    // Codex keeps its provider and model per turn; OpenCode binds its model and mode.
+                    value.binding = if value.harness == "codex" {
+                        assert_eq!(selection.provider.as_deref(), Some("fixture-provider"));
+                        crate::harness_model::Binding::Bound { session: "thread-fixture-1".into(), native: Some("session-fixture-1".into()), selection: None }
+                    } else {
+                        crate::harness_model::Binding::Bound { session: "session_fixture_1".into(), native: None, selection: Some(selection.clone()) }
                     };
                     value.revision += 1;
                 }
@@ -289,18 +256,12 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                 assert!(matches!(&value.binding, PiBinding::Bound { id, path }
                     if id == "pi-session-1" && path == "/owned/sessions/pi-session-1.jsonl"));
             }
-            NativeWorkflow::Codex(value) => {
-                assert_eq!(value.revision, 3);
-                assert!(
-                    matches!(&value.binding, crate::codex_model::Binding::Bound { identity }
-                    if identity.thread == "thread-fixture-1" && identity.session == "session-fixture-1")
-                );
-            }
             NativeWorkflow::Harness(value) => {
                 assert_eq!(value.revision, 3);
+                let expected = if value.harness == "codex" { "thread-fixture-1" } else { "session_fixture_1" };
                 assert!(
                     matches!(&value.binding, crate::harness_model::Binding::Bound { session, .. }
-                    if session == "session_fixture_1")
+                    if session == expected)
                 );
             }
                     }
@@ -314,9 +275,7 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
         assert_eq!(project.view.runs.len(), 1);
         assert_eq!(project.view.runs[0].id, *run_id);
         assert_eq!(
-            project.workflows.len()
-                + project.codex_workflows.len()
-                + project.harness_workflows.len(),
+            project.workflows.len() + project.harness_workflows.len(),
             1
         );
 
@@ -342,10 +301,6 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                     w.last_run = run_id.clone();
                     w.revision += 1;
                 }
-                NativeWorkflow::Codex(w) => {
-                    w.last_run = run_id.clone();
-                    w.revision += 1;
-                }
                 NativeWorkflow::Harness(w) => {
                     w.last_run = run_id.clone();
                     w.revision += 1;
@@ -354,14 +309,6 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
             let mut launch = previous.launch.clone();
             match &mut launch {
                 Launch::Pi { activity, .. } => activity.clear(),
-                Launch::Codex {
-                    activity,
-                    selection,
-                    ..
-                } => {
-                    activity.clear();
-                    *selection = None;
-                }
                 Launch::Harness {
                     activity,
                     selection,
@@ -396,9 +343,6 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                 .current_execution(&selection, &next_id)
                 .and_then(|execution| edit.native_task(&execution, &next_id))?;
             match (&mut task.launch, &previous.launch) {
-                (Launch::Codex { selection, .. }, Launch::Codex { selection: old, .. }) => {
-                    *selection = old.clone()
-                }
                 (Launch::Harness { selection, .. }, Launch::Harness { selection: old, .. }) => {
                     *selection = old.clone()
                 }
@@ -406,7 +350,6 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
             }
             match &mut task.workflow {
                 NativeWorkflow::Pi(w) => w.revision += 1,
-                NativeWorkflow::Codex(w) => w.revision += 1,
                 NativeWorkflow::Harness(w) => w.revision += 1,
                             }
             edit.current_execution(&selection, &task.run.id)

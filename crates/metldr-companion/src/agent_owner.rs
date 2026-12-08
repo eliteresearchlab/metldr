@@ -181,7 +181,6 @@ impl Owner {
             if !released || disconnected || uncertain || correction_uncertain {
                 match &mut task.workflow {
                     crate::history::NativeWorkflow::Pi(w) => w.binding.block_recovery(),
-                    crate::history::NativeWorkflow::Codex(w) => w.binding.block_recovery(),
                     crate::history::NativeWorkflow::Harness(w) => w.binding.block_recovery(),
                 }
             }

@@ -34,15 +34,6 @@ impl Edit<'_> {
             let selected = matches!(
                 (&before.launch, &task.launch),
                 (
-                    Launch::Codex {
-                        selection: None,
-                        ..
-                    },
-                    Launch::Codex {
-                        selection: Some(_),
-                        ..
-                    }
-                ) | (
                     Launch::Harness {
                         selection: None,
                         ..
@@ -166,23 +157,6 @@ fn validate_launch(before: &Launch, after: &Launch) -> Result<()> {
     }
     match (before, after) {
         (Launch::Pi { activity: a, .. }, Launch::Pi { activity: b, .. }) => prefix(a, b),
-        (
-            Launch::Codex {
-                activity: a,
-                selection: old,
-                ..
-            },
-            Launch::Codex {
-                activity: b,
-                selection: new,
-                ..
-            },
-        ) => {
-            if old.is_some() && serde_json::to_vec(old)? != serde_json::to_vec(new)? {
-                return Err("Codex launch selection changed".into());
-            }
-            prefix(a, b)
-        }
         (
             Launch::Harness {
                 activity: a,

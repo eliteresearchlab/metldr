@@ -38,10 +38,7 @@ impl<'a> Input<'a> {
             ConversationAction::PiPrompt { source, text } => {
                 (Kind::Pi, Origin::Source(source), text)
             }
-            ConversationAction::CodexPrompt { source, text, .. } => {
-                (Kind::Codex, Origin::Source(source), text)
-            }
-            ConversationAction::HarnessPrompt { harness, source, text } => {
+            ConversationAction::HarnessPrompt { harness, source, text, .. } => {
                 (crate::harness_model::adapter(harness)?.kind, Origin::Source(source), text)
             }
             ConversationAction::HarnessFollowUp {
@@ -61,12 +58,6 @@ impl<'a> Input<'a> {
                 text,
                 ..
             } => (Kind::Pi, Origin::Workflow(workflow, *revision), text),
-            ConversationAction::CodexFollowUp {
-                workflow,
-                revision,
-                text,
-                ..
-            } => (Kind::Codex, Origin::Workflow(workflow, *revision), text),
             _ => return Err("invalid native command".into()),
         };
         if text.trim().is_empty() || text.len() > 1024 {
@@ -74,7 +65,6 @@ impl<'a> Input<'a> {
         }
         let moved = match command {
             ConversationAction::PiFollowUp { source, .. }
-            | ConversationAction::CodexFollowUp { source, .. }
             | ConversationAction::HarnessFollowUp { source, .. } => source.as_deref(),
             _ => None,
         };
@@ -106,7 +96,6 @@ impl Owner {
             .ok_or("saved native request is absent")?;
         let fingerprint = match (&workflow, input.kind) {
             (NativeWorkflow::Pi(value), Kind::Pi) => &value.fingerprint,
-            (NativeWorkflow::Codex(value), Kind::Codex) => &value.fingerprint,
             (NativeWorkflow::Harness(value), kind)
                 if crate::harness_model::is_kind(&value.harness, kind) =>
             {
@@ -131,7 +120,6 @@ impl Owner {
         let input = Input::parse(command)?;
         let fingerprint = match (&profile, input.kind) {
             (NativeProfile::Pi(profile), Kind::Pi) => digest(profile)?,
-            (NativeProfile::Codex(profile), Kind::Codex) => digest(profile)?,
             (NativeProfile::Harness(key, profile), kind)
                 if crate::harness_model::is_kind(key, kind) =>
             {
@@ -263,14 +251,6 @@ fn new_workflow(profile: NativeProfile, source: Source, fingerprint: String) -> 
             last_run: String::new(),
             binding: crate::agent_model::Binding::Pending,
         }),
-        NativeProfile::Codex(profile) => NativeWorkflow::Codex(crate::codex_model::Workflow {
-            profile,
-            fingerprint,
-            source,
-            revision: 1,
-            last_run: String::new(),
-            binding: crate::codex_model::Binding::Pending,
-        }),
         NativeProfile::Harness(harness, profile) => {
             NativeWorkflow::Harness(crate::harness_model::Workflow {
                 harness: harness.into(),
@@ -296,11 +276,6 @@ fn validate_followup(
             if w.revision == revision && w.fingerprint == fingerprint =>
         {
             w.binding.resume_path()?.is_some()
-        }
-        (NativeWorkflow::Codex(w), NativeProfile::Codex(_))
-            if w.revision == revision && w.fingerprint == fingerprint =>
-        {
-            w.binding.resume()?.is_some()
         }
         (NativeWorkflow::Harness(w), NativeProfile::Harness(harness, _))
             if w.harness == *harness && w.revision == revision && w.fingerprint == fingerprint =>
@@ -337,15 +312,6 @@ fn records(
             Launch::Pi {
                 input_digest,
                 workflow: workflow.into(),
-                activity: vec![],
-            }
-        }
-        NativeWorkflow::Codex(w) => {
-            advance!(w);
-            Launch::Codex {
-                input_digest,
-                workflow: workflow.into(),
-                selection: None,
                 activity: vec![],
             }
         }

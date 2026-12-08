@@ -264,7 +264,7 @@ pub(super) fn fit_wire(reply: &mut Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_model::{Activity, Launch};
+    use crate::agent_model::Activity;
     use serde_json::json;
 
     #[test]
@@ -345,11 +345,6 @@ mod tests {
 
     #[test]
     fn native_details_preserve_legacy_reports_and_partial_updates() {
-        let old_codex: Launch = serde_json::from_value(json!({
-            "kind":"codex", "input_digest":"d", "workflow":"w", "selection":null
-        }))
-        .unwrap();
-        assert!(matches!(old_codex, Launch::Codex { activity, .. } if activity.is_empty()));
         let legacy: Activity =
             serde_json::from_value(json!({"tool":"read","phase":"started"})).unwrap();
         assert!(legacy.call.is_none());

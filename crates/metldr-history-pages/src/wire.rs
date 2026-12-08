@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Identity, Result, valid_token};
 
-pub const WIRE_VERSION: u8 = 27;
+pub const WIRE_VERSION: u8 = 28;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

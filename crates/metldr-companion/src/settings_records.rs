@@ -16,12 +16,6 @@ pub(crate) fn viewed_run(state: &Store) -> Option<String> {
         .map(|workflow| workflow.last_run.as_str())
         .chain(
             state
-                .codex_workflows
-                .values()
-                .map(|workflow| workflow.last_run.as_str()),
-        )
-        .chain(
-            state
                 .harness_workflows
                 .values()
                 .map(|workflow| workflow.last_run.as_str()),

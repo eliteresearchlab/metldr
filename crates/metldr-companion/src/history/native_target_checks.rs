@@ -189,7 +189,7 @@ fn imported_native_destinations_and_latest_runs_survive_reopen_and_reject_wrong_
             .and_then(|execution| edit.native_initial_target(&execution, &pi)))?,
         pi_initial
     );
-    let Launch::Codex { workflow, .. } = &legacy.launches[&codex] else {
+    let Launch::Harness { workflow, .. } = &legacy.launches[&codex] else {
         return Err("Codex fixture changed".into());
     };
     assert_eq!(

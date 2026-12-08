@@ -63,7 +63,7 @@ fn with_owner_seed(
     if codex {
         use crate::{
             agent_model::{Launch, digest},
-            codex_model::{Binding as ThreadBinding, Profile, Workflow},
+            harness_model::{Binding as ThreadBinding, Profile, Workflow},
         };
         let workflow = state.id().unwrap();
         let profile = Profile {
@@ -71,9 +71,10 @@ fn with_owner_seed(
             workspace: "/work".into(),
         };
         let source = state.view.source.as_ref().unwrap().clone();
-        state.codex_workflows.insert(
+        state.harness_workflows.insert(
             workflow.clone(),
             Workflow {
+                harness: "codex".into(),
                 fingerprint: digest(&profile).unwrap(),
                 profile,
                 source,
@@ -84,8 +85,9 @@ fn with_owner_seed(
         );
         state.launches.insert(
             run.clone(),
-            Launch::Codex {
+            Launch::Harness {
                 input_digest: "0".repeat(64),
+                harness: "codex".into(),
                 workflow: workflow.clone(),
                 selection: None,
                 activity: vec![],
@@ -161,7 +163,6 @@ fn with_owner_seed(
         )]),
         tx,
         pi_profile: None,
-        codex_profile: None,
         native_permissions: BTreeMap::new(),
         pi_ui: Default::default(),
         codex_input: Default::default(),
@@ -198,7 +199,7 @@ pub(crate) fn saved(owner: &mut Owner) -> Store {
 }
 
 fn bind_codex(owner: &Owner) -> String {
-    owner.state.codex_workflows.keys().next().unwrap().clone()
+    owner.state.harness_workflows.keys().next().unwrap().clone()
 }
 
 #[test]
@@ -281,13 +282,10 @@ fn codex_browser_follow_up_uses_the_verified_destination() {
             .unwrap();
         for turn in 0..2 {
             state.view.runs.last_mut().unwrap().status = Status::Complete;
-            if let Some(crate::agent_model::Launch::Codex { selection, .. }) =
+            if let Some(crate::agent_model::Launch::Harness { selection, .. }) =
                 state.launches.get_mut(&field.run)
             {
-                *selection = Some(crate::codex_model::Selection {
-                    provider: "owned".into(),
-                    model: "owned".into(),
-                });
+                *selection = Some(crate::harness_model::Selection { model: "owned".into(), mode: None, provider: Some("owned".into()) });
             }
             let run = state.id().unwrap();
             let mut record = state.view.runs.last().unwrap().clone();
@@ -296,14 +294,15 @@ fn codex_browser_follow_up_uses_the_verified_destination() {
             state.view.runs.push(record);
             state.launches.insert(
                 run.clone(),
-                crate::agent_model::Launch::Codex {
+                crate::agent_model::Launch::Harness {
                     input_digest: "0".repeat(64),
+                    harness: "codex".into(),
                     workflow: workflow.clone(),
                     selection: None,
                     activity: vec![],
                 },
             );
-            state.codex_workflows.get_mut(&workflow).unwrap().last_run = run.clone();
+            state.harness_workflows.get_mut(&workflow).unwrap().last_run = run.clone();
             field.run = run;
             field.tool_use_id = format!("follow-up-{turn}");
             let mut stale = field.clone();
@@ -323,20 +322,17 @@ fn codex_browser_follow_up_uses_the_verified_destination() {
         assert_eq!(serde_json::to_value(&state.view.source).unwrap(), source);
         let mut unrelated = state.clone();
         unrelated.view.runs.last_mut().unwrap().status = Status::Complete;
-        if let Some(crate::agent_model::Launch::Codex { selection, .. }) =
+        if let Some(crate::agent_model::Launch::Harness { selection, .. }) =
             unrelated.launches.get_mut(&field.run)
         {
-            *selection = Some(crate::codex_model::Selection {
-                provider: "owned".into(),
-                model: "owned".into(),
-            });
+            *selection = Some(crate::harness_model::Selection { model: "owned".into(), mode: None, provider: Some("owned".into()) });
         }
         let other_workflow = unrelated.id().unwrap();
         let other_run = unrelated.id().unwrap();
-        let mut other = unrelated.codex_workflows[&workflow].clone();
+        let mut other = unrelated.harness_workflows[&workflow].clone();
         other.last_run = other_run.clone();
         unrelated
-            .codex_workflows
+            .harness_workflows
             .insert(other_workflow.clone(), other);
         let mut other_record = unrelated.view.runs.last().unwrap().clone();
         other_record.id = other_run.clone();
@@ -344,8 +340,9 @@ fn codex_browser_follow_up_uses_the_verified_destination() {
         unrelated.view.runs.push(other_record);
         unrelated.launches.insert(
             other_run.clone(),
-            crate::agent_model::Launch::Codex {
+            crate::agent_model::Launch::Harness {
                 input_digest: "0".repeat(64),
+                harness: "codex".into(),
                 workflow: other_workflow,
                 selection: None,
                 activity: vec![],
@@ -372,8 +369,8 @@ fn native_browser_actions_keep_the_workflow_source_and_block_uncertain_recovery(
             |state, proposal| {
                 if pi {
                     use crate::agent_model::{Binding, Launch, Profile, Workflow, digest};
-                    let workflow = state.codex_workflows.keys().next().unwrap().clone();
-                    let old = state.codex_workflows.remove(&workflow).unwrap();
+                    let workflow = state.harness_workflows.keys().next().unwrap().clone();
+                    let old = state.harness_workflows.remove(&workflow).unwrap();
                     let profile = Profile {
                         executable: "/tool/pi".into(),
                         workspace: "/work".into(),
@@ -467,12 +464,12 @@ fn native_browser_actions_keep_the_workflow_source_and_block_uncertain_recovery(
                 } else {
                     assert!(
                         stored
-                            .codex_workflows
+                            .harness_workflows
                             .values()
                             .next()
                             .unwrap()
                             .binding
-                            .resume()
+                            .resume("codex")
                             .is_err()
                     );
                 }
@@ -566,7 +563,6 @@ fn saved_fixture_start_replays_but_cannot_retarget_https() {
     fn public(owner: &Owner) -> serde_json::Value {
         crate::public_view::render(
             &owner.state,
-            None,
             None,
             &Default::default(),
             &owner.native_permissions,
@@ -991,7 +987,6 @@ fn browser_owner_saves_approval_dispatch_and_observation_before_acknowledging() 
         assert_eq!(state.browser_actions.len(), 1);
         let projected = crate::public_view::render(
             &state,
-            None,
             None,
             &Default::default(),
             &owner.native_permissions,

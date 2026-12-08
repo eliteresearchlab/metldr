@@ -182,7 +182,6 @@ impl Edit<'_> {
                 starts: BTreeMap::new(),
                 launches,
                 workflows: BTreeMap::new(),
-                codex_workflows: BTreeMap::new(),
                 harness_workflows: Default::default(),
                 browser_actions: BTreeMap::new(),
                 providers: self.profile.providers.clone(),

@@ -48,7 +48,8 @@ fn selection(options: &[Value]) -> Result<Selection> {
     }
     let selection = Selection {
         model: model.ok_or("OpenCode model option missing")?,
-        mode: mode.ok_or("OpenCode mode option missing")?,
+        mode: Some(mode.ok_or("OpenCode mode option missing")?),
+        provider: None,
     };
     selection.validate()?;
     Ok(selection)
@@ -59,6 +60,7 @@ pub(crate) fn execute(
     stop: Arc<AtomicBool>,
     tx: mpsc::SyncSender<Event>,
     events: tokio::sync::mpsc::Receiver<Notice>,
+    _corrections: Option<crate::native_correction::Receiver>,
 ) {
     let result = (|| -> Result<(Outcome, bool)> {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -151,7 +153,7 @@ async fn native(
         if failed.load(Ordering::Acquire) { return Err("OpenCode browser service ended before its prompt".into()); }
         let selection = selection(session.config_options())?;
         let (ack,receipt)=mpsc::sync_channel(1);
-        tx.try_send(Event::HarnessBound {run:job.run.clone(),workflow:job.workflow.clone(),session:session.id().as_str().into(),selection:Some(selection.clone()),ack})
+        tx.try_send(Event::HarnessBound {run:job.run.clone(),workflow:job.workflow.clone(),session:session.id().as_str().into(),native:None,selection:Some(selection.clone()),sticky:true,ack})
             .map_err(|_|"OpenCode binding owner is unavailable")?;
         let bound_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         let ready = loop {
@@ -200,7 +202,7 @@ mod tests {
         ];
         assert_eq!(
             selection(&options).unwrap(),
-            Selection { model: "vendor/model".into(), mode: "build".into() }
+            Selection { model: "vendor/model".into(), mode: Some("build".into()), provider: None }
         );
         let duplicate = [options[0].clone(), options[0].clone(), options[1].clone()];
         assert!(selection(&duplicate).is_err());

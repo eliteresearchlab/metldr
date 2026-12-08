@@ -19,12 +19,15 @@ impl Owner {
         scope: &crate::history::Selection,
         command: ConversationAction,
     ) -> Result<()> {
-        let harness = match &command {
-            ConversationAction::HarnessPrompt { harness, .. }
-            | ConversationAction::HarnessFollowUp { harness, .. } => harness.clone(),
+        let (harness, mode) = match &command {
+            ConversationAction::HarnessPrompt { harness, mode, .. }
+            | ConversationAction::HarnessFollowUp { harness, mode, .. } => (harness.clone(), *mode),
             _ => return Err("invalid harness command".into()),
         };
         let adapter = crate::harness_model::adapter(&harness)?;
+        if mode.is_some() && !adapter.turns {
+            return Err("this agent takes no turn mode".into());
+        }
         self.prepare_agent(adapter.kind)?;
         let (key, profile) = self
             .agent_runtime
@@ -59,43 +62,58 @@ impl Owner {
             source: w.source.clone(),
             target,
             text,
+            mode,
         };
         let (slot, events) = crate::browser_io::Slot::new(job.target.tab);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let tx = self.tx.clone();
+        let (correction, corrections) = if adapter.turns {
+            let (slot, receiver) = crate::native_correction::channel(&run, &tx);
+            (Some(slot), Some(receiver))
+        } else {
+            (None, None)
+        };
         let execute = adapter.execute;
-        let worker = thread::spawn(move || execute(job, worker_stop, tx, events));
+        let worker = thread::spawn(move || execute(job, worker_stop, tx, events, corrections));
         self.operations.insert(
             run.clone(),
             Operation {
                 stop,
                 worker,
-                correction: None,
+                correction,
                 browser_io: Some(Box::new(slot)),
             },
         );
         self.emit(self.started_reply(request, scope, &run)?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn harness_bound(
         &mut self,
         run: &str,
         workflow: &str,
         session: String,
+        native: Option<String>,
         selection: Option<crate::harness_model::Selection>,
+        sticky: bool,
         ack: mpsc::SyncSender<std::result::Result<bool, String>>,
     ) -> Result<()> {
-        let result = self.native_change(run, move |_, launch, native| {
-            let crate::history::NativeWorkflow::Harness(w) = native else {
+        let result = self.native_change(run, move |_, launch, state| {
+            let crate::history::NativeWorkflow::Harness(w) = state else {
                 return Err("harness binding workflow mismatch".into());
             };
             crate::harness_model::valid_session(&w.harness, &session)?;
+            crate::harness_model::valid_native(native.as_deref())?;
             selection.as_ref().map(crate::harness_model::Selection::validate).transpose()?;
             if w.last_run != run {
                 return Err("harness binding workflow mismatch".into());
             }
-            let bound = crate::harness_model::Binding::Bound { session, selection: selection.clone() };
+            let bound = crate::harness_model::Binding::Bound {
+                session,
+                native,
+                selection: if sticky { selection.clone() } else { None },
+            };
             match &w.binding {
                 old @ crate::harness_model::Binding::Bound { .. } if old != &bound => {
                     return Err("harness session identity or selection changed".into());

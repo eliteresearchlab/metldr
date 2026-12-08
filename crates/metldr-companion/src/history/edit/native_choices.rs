@@ -49,15 +49,13 @@ impl NativeChoices {
 fn table(kind: Kind) -> TableDefinition<'static, &'static str, &'static [u8]> {
     match kind {
         Kind::Pi => PI,
-        Kind::Codex => CODEX,
-        Kind::Opencode | Kind::Claude => HARNESS,
+        Kind::Codex | Kind::Opencode | Kind::Claude => HARNESS,
     }
 }
 
 fn fingerprint(workflow: &NativeWorkflow) -> (Kind, &str) {
     match workflow {
         NativeWorkflow::Pi(w) => (Kind::Pi, &w.fingerprint),
-        NativeWorkflow::Codex(w) => (Kind::Codex, &w.fingerprint),
         NativeWorkflow::Harness(w) => (
             crate::harness_model::adapter(&w.harness).map_or(Kind::Claude, |adapter| adapter.kind),
             &w.fingerprint,
@@ -143,8 +141,7 @@ impl Reader<'_> {
         }
         Ok(match kind {
             Kind::Pi => load!(PI, crate::agent_model::Workflow, Pi),
-            Kind::Codex => load!(CODEX, crate::codex_model::Workflow, Codex),
-            Kind::Opencode | Kind::Claude => load!(HARNESS, crate::harness_model::Workflow, Harness),
+            Kind::Codex | Kind::Opencode | Kind::Claude => load!(HARNESS, crate::harness_model::Workflow, Harness),
         })
     }
 
@@ -184,7 +181,6 @@ impl Reader<'_> {
             starts: BTreeMap::new(),
             launches: BTreeMap::from([(workflow.last_run().to_owned(), launch.value)]),
             workflows: BTreeMap::new(),
-            codex_workflows: BTreeMap::new(),
             harness_workflows: Default::default(),
             browser_actions: BTreeMap::new(),
             providers: profile.providers.clone(),
@@ -194,7 +190,6 @@ impl Reader<'_> {
         state.validate()?;
         let resumable = match &workflow {
             NativeWorkflow::Pi(w) => w.binding.resume_path().is_ok_and(|path| path.is_some()),
-            NativeWorkflow::Codex(w) => w.binding.resume().is_ok_and(|value| value.is_some()),
             NativeWorkflow::Harness(w) => w
                 .binding
                 .resume(&w.harness)

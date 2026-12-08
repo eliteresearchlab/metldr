@@ -30,26 +30,6 @@ pub(super) fn interrupt(state: &mut Store) -> Result<()> {
             changed = true;
             continue;
         }
-        if let Some(Launch::Codex { workflow, .. }) = state.launches.get(&run.id) {
-            if run.status.terminal() && run.status != Status::Interrupted {
-                continue;
-            }
-            let binding = &mut state
-                .codex_workflows
-                .get_mut(workflow)
-                .ok_or("missing interrupted Codex workflow")?
-                .binding;
-            if run.status == Status::Interrupted
-                && matches!(binding, crate::codex_model::Binding::ReleaseUnknown { .. })
-            {
-                continue;
-            }
-            run.status = Status::Interrupted;
-            run.error = Some("native host restarted; native session ownership is unknown".into());
-            binding.block_recovery();
-            changed = true;
-            continue;
-        }
         let workflow = match state.launches.get(&run.id) {
             Some(Launch::Pi { workflow, .. }) => Some(workflow),
             _ => None,

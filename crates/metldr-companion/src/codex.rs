@@ -1,14 +1,17 @@
+//! The Codex adapter on the generic harness path (B1.12): it runs the installed CLI's app server
+//! with MetLDR's browser tools, forwards steering corrections and native approvals and input
+//! forms, and binds the thread with the provider and model it opened with.
+
 use crate::native_correction::Receiver;
 use crate::{
     Result,
     agent::{self, Outcome},
     browser_io::{Client, Notice},
     browser_worker::{BROWSER_POLICY, Tools, decode_call, definitions},
-    codex_model::{Binding, Identity, Profile, Selection},
     flow::Event,
-    model::Source,
+    harness_model::{Job, Selection},
 };
-use metldr_codex_session::{CodexSession, Thread, ToolSpec};
+use metldr_codex_session::{CodexSession, Thread, ThreadId, ToolSpec};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -20,24 +23,26 @@ mod input;
 mod review;
 mod stream;
 
-pub(super) struct Job {
-    pub run: String,
-    pub workflow: String,
-    pub profile: Profile,
-    pub binding: Binding,
-    pub source: Source,
-    pub target: crate::browser_action::Target,
-    pub text: String,
-    pub mode: crate::codex_input::TurnMode,
+/// Checks a saved Codex thread id.
+pub(crate) fn valid_session(thread: &str) -> Result<()> {
+    ThreadId::saved(thread).map(|_| ())
 }
 
-pub(super) fn execute(
+pub(crate) fn execute(
     job: Job,
     stop: Arc<AtomicBool>,
     tx: mpsc::SyncSender<Event>,
     events: tokio::sync::mpsc::Receiver<Notice>,
-    mut corrections: Receiver,
+    corrections: Option<Receiver>,
 ) {
+    let Some(mut corrections) = corrections else {
+        let _ = tx.send(Event::HarnessSettled {
+            run: job.run,
+            result: Outcome::Failed("Codex turn has no correction channel".into()),
+            released: true,
+        });
+        return;
+    };
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -53,7 +58,7 @@ pub(super) fn execute(
         Ok(result) => result,
         Err(error) => (Outcome::Failed(error.to_string()), true),
     };
-    let _ = tx.send(Event::CodexSettled {
+    let _ = tx.send(Event::HarnessSettled {
         run: job.run,
         result,
         released,
@@ -70,7 +75,7 @@ async fn execute_inner(
     if stop.load(Ordering::Acquire) {
         return (Outcome::Cancelled, true);
     }
-    let thread = match job.binding.resume() {
+    let thread = match job.binding.resume("codex").and_then(|id| id.map(|id| ThreadId::saved(&id)).transpose()) {
         Ok(Some(id)) => Thread::Resume(id),
         Ok(None) => Thread::New {
             tools: definitions()

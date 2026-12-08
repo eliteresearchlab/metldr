@@ -45,17 +45,11 @@ impl WireRun {
                         || self.corrections.entries[..index]
                             .iter()
                             .any(|previous| previous.request == receipt.request)
-                        || matches!(
-                            (&self.route, &receipt.state),
-                            (
-                                RunRoute::Pi { .. },
-                                crate::model::CorrectionState::CodexAccepted
-                            ) | (
-                                RunRoute::Codex { .. },
-                                crate::model::CorrectionState::PiQueued
-                                    | crate::model::CorrectionState::PiHandled
-                            )
-                        )
+                        || match &receipt.state {
+                            crate::model::CorrectionState::CodexAccepted => matches!(&self.route, RunRoute::Pi { .. }),
+                            crate::model::CorrectionState::PiQueued | crate::model::CorrectionState::PiHandled => self.route.is_harness("codex"),
+                            _ => false,
+                        }
                 })
             || self
                 .corrections
@@ -84,7 +78,7 @@ impl WireRun {
                         || self.status.is_terminal())
                 })
             || (!self.corrections.entries.is_empty()
-                && !matches!(&self.route, RunRoute::Pi { .. } | RunRoute::Codex { .. }))
+                && !(self.route.is_harness("codex") || matches!(&self.route, RunRoute::Pi { .. })))
             || self.activity.iter().any(|item| {
                 !valid_label(&item.tool, 128)
                     || !matches!(
@@ -123,7 +117,6 @@ impl WireRun {
                 && !matches!(
                     &self.route,
                     RunRoute::Pi { .. }
-                        | RunRoute::Codex { .. }
                         | RunRoute::Harness { .. }
                 ))
             || self.conversation.iter().any(|entry| matches!(entry,
@@ -160,22 +153,22 @@ impl WireRun {
                 != matches!(
                     &self.route,
                     RunRoute::Pi { .. }
-                        | RunRoute::Codex { .. }
                         | RunRoute::Harness { .. }
                 ))
             || matches!(&self.route, RunRoute::Pi { workflow, provider, model }
                 if !valid_id(workflow.as_str()) || !valid_label(provider, 128) || !valid_label(model, 128))
-            || matches!(&self.route, RunRoute::Codex { workflow, provider, model }
+            || matches!(&self.route, RunRoute::Harness { harness, workflow, model, mode, provider }
                 if !valid_id(workflow.as_str())
-                    || provider.is_some() != model.is_some()
-                    || provider.as_ref().is_some_and(|value| !valid_label(value, 128))
-                    || model.as_ref().is_some_and(|value| !valid_label(value, 128)))
-            || matches!(&self.route, RunRoute::Harness { harness, workflow, model, mode }
-                if !matches!(harness.as_str(), "claude" | "opencode")
-                    || !valid_id(workflow.as_str())
-                    || model.is_some() != mode.is_some()
                     || model.as_ref().is_some_and(|value| !valid_label(value, 128))
-                    || mode.as_ref().is_some_and(|value| !valid_label(value, 128)))
+                    || mode.as_ref().is_some_and(|value| !valid_label(value, 128))
+                    || provider.as_ref().is_some_and(|value| !valid_label(value, 128))
+                    || match harness.as_str() {
+                        // OpenCode reports a model with its mode, Codex with its provider.
+                        "opencode" => model.is_some() != mode.is_some() || provider.is_some(),
+                        "codex" => model.is_some() != provider.is_some() || mode.is_some(),
+                        "claude" => model.is_some() || mode.is_some() || provider.is_some(),
+                        _ => true,
+                    })
             || self.ledger.as_ref().is_some_and(|ledger| !ledger.valid())
         {
             return Err(FlowError::Protocol("invalid saved run".into()));

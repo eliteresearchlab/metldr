@@ -11,7 +11,6 @@ pub(crate) struct View<'a> {
     pub(crate) state: &'a Store,
     pub(crate) browser_actions: &'a BTreeMap<String, crate::browser_action::Action>,
     pi_profile: Option<&'a crate::agent_model::Profile>,
-    codex_profile: Option<&'a crate::codex_model::Profile>,
     permissions: &'a BTreeMap<String, PendingPermission>,
     pi_ui: &'a BTreeMap<String, crate::pi_ui::State>,
     codex_input: &'a BTreeMap<String, crate::codex_input::State>,
@@ -33,7 +32,6 @@ impl Owner {
                 state: &self.state,
                 browser_actions: &self.browser_view,
                 pi_profile: self.pi_profile.as_ref(),
-                codex_profile: self.codex_profile.as_ref(),
                 permissions: &self.native_permissions,
                 pi_ui: &self.pi_ui,
                 codex_input: &self.codex_input,
@@ -64,7 +62,9 @@ impl View<'_> {
             ),
             (
                 Kind::Codex,
-                self.codex_profile
+                self.agent_runtime
+                    .profiles
+                    .get("codex")
                     .map(crate::agent_model::digest)
                     .transpose()?,
             ),
@@ -105,7 +105,6 @@ impl View<'_> {
         let mut view = crate::public_view::render(
             state,
             self.pi_profile,
-            self.codex_profile,
             &self.agent_runtime.profiles,
             self.permissions,
             self.pi_ui,

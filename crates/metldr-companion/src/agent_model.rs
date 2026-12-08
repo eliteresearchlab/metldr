@@ -150,13 +150,6 @@ pub(super) enum Launch {
         workflow: String,
         activity: Vec<Activity>,
     },
-    Codex {
-        input_digest: String,
-        workflow: String,
-        selection: Option<crate::codex_model::Selection>,
-        #[serde(default)]
-        activity: Vec<Activity>,
-    },
     Text {
         input_digest: String,
         protocol: crate::provider_settings::Protocol,
@@ -178,7 +171,6 @@ impl Launch {
     pub fn native_workflow(&self) -> Option<&str> {
         match self {
             Self::Pi { workflow, .. }
-            | Self::Codex { workflow, .. }
             | Self::Harness { workflow, .. } => Some(workflow),
             _ => None,
         }
@@ -189,7 +181,6 @@ impl Launch {
         use metldr_harness::HarnessId;
         match self {
             Self::Pi { .. } => HarnessId::Pi.label(),
-            Self::Codex { .. } => HarnessId::Codex.label(),
             Self::Harness { harness, .. } => HarnessId::from_key(harness).map_or("Agent", |id| id.label()),
             Self::Messages { .. } | Self::ConfiguredMessages { .. } => "Messages",
             Self::ConfiguredResponses { .. } => "Responses",
@@ -203,7 +194,6 @@ impl Launch {
     pub fn activity(&self) -> Option<&[Activity]> {
         match self {
             Self::Pi { activity, .. }
-            | Self::Codex { activity, .. }
             | Self::Harness { activity, .. } => Some(activity),
             _ => None,
         }
@@ -212,7 +202,6 @@ impl Launch {
     pub fn activity_mut(&mut self) -> Option<&mut Vec<Activity>> {
         match self {
             Self::Pi { activity, .. }
-            | Self::Codex { activity, .. }
             | Self::Harness { activity, .. } => Some(activity),
             _ => None,
         }
@@ -228,7 +217,6 @@ impl Launch {
             | Self::ConfiguredMessages { input_digest, .. }
             | Self::Fixture { input_digest }
             | Self::Pi { input_digest, .. }
-            | Self::Codex { input_digest, .. }
             | Self::Harness { input_digest, .. } => Some(input_digest),
             Self::Text { input_digest, .. } => Some(input_digest),
         }
@@ -294,7 +282,7 @@ pub(super) fn validate(state: &Store) -> Result<()> {
         } else if run.kind == "agent"
             && !matches!(
                 launch,
-                Launch::Codex { .. } | Launch::Harness { .. }
+                Launch::Harness { .. }
             )
         {
             return Err("agent task has no native launch".into());

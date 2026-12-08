@@ -268,13 +268,6 @@ impl Store {
                     .ok_or("missing Pi browser source")?
                     .source
             }
-            Some(crate::agent_model::Launch::Codex { workflow, .. }) => {
-                &self
-                    .codex_workflows
-                    .get(workflow)
-                    .ok_or("missing Codex browser source")?
-                    .source
-            }
             Some(crate::agent_model::Launch::Harness { workflow, .. }) => {
                 &self
                     .harness_workflows
