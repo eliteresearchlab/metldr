@@ -25,7 +25,7 @@ impl Owner {
             _ => return Err("invalid harness command".into()),
         };
         let adapter = crate::harness_model::adapter(&harness)?;
-        if mode.is_some() && !adapter.turns {
+        if mode.is_some() && !adapter.modes {
             return Err("this agent takes no turn mode".into());
         }
         self.prepare_agent(adapter.kind)?;
@@ -63,12 +63,13 @@ impl Owner {
             target,
             text,
             mode,
+            directory: self.disk.directory.clone(),
         };
         let (slot, events) = crate::browser_io::Slot::new(job.target.tab);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let tx = self.tx.clone();
-        let (correction, corrections) = if adapter.turns {
+        let (correction, corrections) = if adapter.steering {
             let (slot, receiver) = crate::native_correction::channel(&run, &tx);
             (Some(slot), Some(receiver))
         } else {

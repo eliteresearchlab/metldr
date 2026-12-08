@@ -9,7 +9,6 @@ use std::sync::atomic::Ordering;
 
 fn matches_kind(launch: &Launch, kind: Kind) -> bool {
     match launch {
-        Launch::Pi { .. } => kind == Kind::Pi,
         Launch::Harness { harness, .. } => crate::harness_model::is_kind(harness, kind),
         _ => false,
     }

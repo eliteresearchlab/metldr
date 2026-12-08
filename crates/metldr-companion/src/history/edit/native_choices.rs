@@ -32,7 +32,7 @@ impl NativeChoices {
     pub(crate) fn apply(&self, view: &mut Value) -> Result<()> {
         for kind in Kind::ALL {
             let field = match kind {
-                Kind::Pi => "agent_sessions",
+                Kind::Pi => "pi_sessions",
                 Kind::Codex => "codex_sessions",
                 Kind::Opencode => "opencode_sessions",
                 Kind::Claude => "claude_sessions",
@@ -46,16 +46,12 @@ impl NativeChoices {
     }
 }
 
-fn table(kind: Kind) -> TableDefinition<'static, &'static str, &'static [u8]> {
-    match kind {
-        Kind::Pi => PI,
-        Kind::Codex | Kind::Opencode | Kind::Claude => HARNESS,
-    }
+fn table(_: Kind) -> TableDefinition<'static, &'static str, &'static [u8]> {
+    HARNESS
 }
 
 fn fingerprint(workflow: &NativeWorkflow) -> (Kind, &str) {
     match workflow {
-        NativeWorkflow::Pi(w) => (Kind::Pi, &w.fingerprint),
         NativeWorkflow::Harness(w) => (
             crate::harness_model::adapter(&w.harness).map_or(Kind::Claude, |adapter| adapter.kind),
             &w.fingerprint,
@@ -140,8 +136,7 @@ impl Reader<'_> {
             }};
         }
         Ok(match kind {
-            Kind::Pi => load!(PI, crate::agent_model::Workflow, Pi),
-            Kind::Codex | Kind::Opencode | Kind::Claude => load!(HARNESS, crate::harness_model::Workflow, Harness),
+            Kind::Pi | Kind::Codex | Kind::Opencode | Kind::Claude => load!(HARNESS, crate::harness_model::Workflow, Harness),
         })
     }
 
@@ -180,7 +175,6 @@ impl Reader<'_> {
             next: profile.next,
             starts: BTreeMap::new(),
             launches: BTreeMap::from([(workflow.last_run().to_owned(), launch.value)]),
-            workflows: BTreeMap::new(),
             harness_workflows: Default::default(),
             browser_actions: BTreeMap::new(),
             providers: profile.providers.clone(),
@@ -189,7 +183,6 @@ impl Reader<'_> {
         workflow.install(id, &mut state);
         state.validate()?;
         let resumable = match &workflow {
-            NativeWorkflow::Pi(w) => w.binding.resume_path().is_ok_and(|path| path.is_some()),
             NativeWorkflow::Harness(w) => w
                 .binding
                 .resume(&w.harness)

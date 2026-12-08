@@ -1,7 +1,7 @@
 use super::{History, NativeWorkflow, fixture, schema::*};
 use crate::{
     Result,
-    agent_model::{Activity, Binding as PiBinding, Launch},
+    agent_model::{Activity, Launch},
     flow::{Event, Operation, Owner},
     model::{Run, Status},
     store::Disk,
@@ -70,7 +70,6 @@ fn owner(
                 },
             )]),
             tx,
-            pi_profile: None,
             native_permissions: BTreeMap::new(),
             pi_ui: Default::default(),
             codex_input: Default::default(),
@@ -118,9 +117,9 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                 .ok_or("missing source".into())
         })?;
         let workflow = match engine {
-            "pi" => NativeWorkflow::Pi(
+            "pi" => NativeWorkflow::Harness(
                 legacy
-                    .workflows
+                    .harness_workflows
                     .remove("0123456789abcdef0123456789abcdef:030")
                     .unwrap(),
             ),
@@ -138,13 +137,6 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
             ),
         };
         let mut workflow = match workflow {
-            NativeWorkflow::Pi(mut value) => {
-                value.source = source.clone();
-                value.last_run.clear();
-                value.revision = 2;
-                value.binding = PiBinding::Pending;
-                NativeWorkflow::Pi(value)
-            }
             NativeWorkflow::Harness(mut value) => {
                 value.source = source.clone();
                 value.last_run.clear();
@@ -157,15 +149,9 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
             let workflow_id = edit.id()?;
             let run = edit.id()?;
             match &mut workflow {
-                NativeWorkflow::Pi(w) => w.last_run = run.clone(),
                 NativeWorkflow::Harness(w) => w.last_run = run.clone(),
                             }
             let launch = match &workflow {
-                NativeWorkflow::Pi(_) => Launch::Pi {
-                    input_digest: "a".repeat(64),
-                    workflow: workflow_id.clone(),
-                    activity: vec![],
-                },
                 NativeWorkflow::Harness(w) => Launch::Harness {
                     input_digest: "c".repeat(64),
                     harness: w.harness.clone(),
@@ -200,13 +186,13 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         let ack = |owner: &mut Owner| {
             let (tx, rx) = mpsc::sync_channel(1);
             let result = match engine {
-                "pi" => owner.pi_bound(
+                "pi" => owner.harness_bound(
                     &run,
                     &workflow_id,
-                    PiBinding::Bound {
-                        id: "pi-session-1".into(),
-                        path: "/owned/sessions/pi-session-1.jsonl".into(),
-                    },
+                    "pi-session-1".into(),
+                    Some("/owned/sessions/pi-session-1.jsonl".into()),
+                    Some(crate::harness_model::Selection { model: "fixture-model".into(), mode: None, provider: Some("fixture-provider".into()) }),
+                    false,
                     tx,
                 ),
                 "codex" => owner.harness_bound(
@@ -308,7 +294,6 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         }
         let event = activity("callback-tool-1");
         match engine {
-            "pi" => owner.pi_activity(&run, event)?,
             "codex" => owner.harness_activity(&run, event)?,
             _ => owner.harness_activity(&run, event)?,
         }
@@ -332,8 +317,7 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         })?;
         assert!(serde_json::to_string(&saved.run.output)?.contains("callback-tool-1"));
         let activities = match &saved.launch {
-            Launch::Pi { activity, .. }
-            | Launch::Harness { activity, .. } => activity,
+            Launch::Harness { activity, .. } => activity,
             _ => unreachable!(),
         };
         assert_eq!(activities.len(), 1);
@@ -345,8 +329,7 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                     .current_execution(&selection, &run)
                     .and_then(|execution| edit.native_task(&execution, &run))?;
                 let events = match &mut task.launch {
-                    Launch::Pi { activity, .. }
-                    | Launch::Harness { activity, .. } => activity,
+                    Launch::Harness { activity, .. } => activity,
                     _ => unreachable!(),
                 };
                 match invalid {
@@ -369,7 +352,6 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
             ..activity("callback-tool-1")
         };
         match engine {
-            "pi" => owner.pi_activity(&run, completed)?,
             "codex" => owner.harness_activity(&run, completed)?,
             _ => owner.harness_activity(&run, completed)?,
         }
@@ -390,7 +372,6 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                 .and_then(|execution| edit.put_run(&execution, record))
         })?;
         match engine {
-            "pi" => owner.pi_activity(&run, activity("ignored-after-stop"))?,
             "codex" => owner.harness_activity(&run, activity("ignored-after-stop"))?,
             _ => owner.harness_activity(&run, activity("ignored-after-stop"))?,
         }
@@ -407,14 +388,10 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                 .and_then(|execution| edit.native_task(&execution, &run))
         })?;
         let revision = match &reopened_task.workflow {
-            NativeWorkflow::Pi(w) => w.revision,
             NativeWorkflow::Harness(w) => w.revision,
                     };
         assert_eq!(revision, 3);
         match (&reopened_task.workflow, &reopened_task.launch) {
-            (NativeWorkflow::Pi(w), Launch::Pi { .. }) => {
-                assert!(matches!(&w.binding, PiBinding::Bound { id, .. } if id == "pi-session-1"))
-            }
             (
                 NativeWorkflow::Harness(w),
                 Launch::Harness {
@@ -422,7 +399,11 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                 },
             ) => {
                 assert_eq!(s.model, "fixture-model");
-                let expected = if engine == "codex" { "thread-fixture-1" } else { "session_fixture_1" };
+                let expected = match engine {
+                    "pi" => "pi-session-1",
+                    "codex" => "thread-fixture-1",
+                    _ => "session_fixture_1",
+                };
                 assert!(
                     matches!(&w.binding, crate::harness_model::Binding::Bound { session, .. } if session == expected)
                 );
@@ -436,13 +417,13 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
             let (stale, stale_ack) = {
                 let (tx, rx) = mpsc::sync_channel(1);
                 let result = match engine {
-                    "pi" => owner.pi_bound(
+                    "pi" => owner.harness_bound(
                         "stale-run",
                         &workflow_id,
-                        PiBinding::Bound {
-                            id: "pi-session-1".into(),
-                            path: "/owned/sessions/pi-session-1.jsonl".into(),
-                        },
+                        "pi-session-1".into(),
+                        Some("/owned/sessions/pi-session-1.jsonl".into()),
+                        Some(crate::harness_model::Selection { model: "fixture-model".into(), mode: None, provider: Some("fixture-provider".into()) }),
+                        false,
                         tx,
                     ),
                     "codex" => owner.harness_bound(

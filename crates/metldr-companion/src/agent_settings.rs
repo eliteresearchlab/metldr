@@ -150,14 +150,20 @@ impl Profile {
                 provider,
                 model,
                 offline,
-            } => NativeProfile::Pi(crate::agent_model::Profile {
-                executable,
-                workspace,
-                session_dir,
-                provider,
-                model,
-                offline,
-            }),
+            } => NativeProfile::Harness(
+                "pi",
+                crate::harness_model::Profile {
+                    executable,
+                    workspace,
+                    session_dir: Some(session_dir),
+                    selection: Some(crate::harness_model::Selection {
+                        model,
+                        mode: None,
+                        provider: Some(provider),
+                    }),
+                    offline,
+                },
+            ),
             Self::Codex {
                 executable,
                 workspace,
@@ -166,6 +172,9 @@ impl Profile {
                 crate::harness_model::Profile {
                     executable,
                     workspace,
+                    session_dir: None,
+                    selection: None,
+                    offline: false,
                 },
             ),
             Self::Opencode {
@@ -176,6 +185,9 @@ impl Profile {
                 crate::harness_model::Profile {
                     executable,
                     workspace,
+                    session_dir: None,
+                    selection: None,
+                    offline: false,
                 },
             ),
             Self::Claude {
@@ -186,13 +198,15 @@ impl Profile {
                 crate::harness_model::Profile {
                     executable,
                     workspace,
+                    session_dir: None,
+                    selection: None,
+                    offline: false,
                 },
             ),
         })
     }
 }
 pub(super) enum NativeProfile {
-    Pi(crate::agent_model::Profile),
     /// A harness on the generic path, by registry key.
     Harness(&'static str, crate::harness_model::Profile),
 }
@@ -444,26 +458,15 @@ impl Owner {
         self.reply_view(Some(id), "view", true)
     }
     fn set_agent_profile(&mut self, k: Kind, p: Option<NativeProfile>) {
-        match k {
-            Kind::Pi => {
-                self.pi_profile = p.and_then(|p| {
-                    if let NativeProfile::Pi(v) = p {
-                        Some(v)
-                    } else {
-                        None
-                    }
-                })
+        match p {
+            Some(NativeProfile::Harness(key, profile)) => {
+                self.agent_runtime.profiles.insert(key, profile);
             }
-            Kind::Codex | Kind::Opencode | Kind::Claude => match p {
-                Some(NativeProfile::Harness(key, profile)) => {
-                    self.agent_runtime.profiles.insert(key, profile);
+            None => {
+                if let Some(adapter) = crate::harness_model::ADAPTERS.iter().find(|adapter| adapter.kind == k) {
+                    self.agent_runtime.profiles.remove(adapter.key);
                 }
-                _ => {
-                    if let Some(adapter) = crate::harness_model::ADAPTERS.iter().find(|adapter| adapter.kind == k) {
-                        self.agent_runtime.profiles.remove(adapter.key);
-                    }
-                }
-            },
+            }
         }
     }
     pub(crate) fn refresh_agent_runtime(&mut self, k: Kind) {
@@ -535,7 +538,6 @@ mod checks {
             subscribers: Default::default(),
             operations: BTreeMap::new(),
             tx,
-            pi_profile: None,
             native_permissions: Default::default(),
             pi_ui: Default::default(),
             codex_input: Default::default(),

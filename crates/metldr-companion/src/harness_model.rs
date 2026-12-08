@@ -13,18 +13,20 @@ use std::{
 };
 
 /// One harness on the generic path. Adding a harness is one adapter module and one entry
-/// in [`ADAPTERS`]; Pi keeps its own records until it migrates.
+/// in [`ADAPTERS`].
 pub(crate) struct Adapter {
     pub key: &'static str,
     pub kind: crate::agent_settings::Kind,
     pub valid_session: fn(&str) -> Result<()>,
-    /// Whether a turn takes a mode (Codex: configured or plan) and steering corrections.
-    pub turns: bool,
+    /// Whether a running turn takes steering corrections (Pi and Codex).
+    pub steering: bool,
+    /// Whether a turn takes a mode (Codex: configured or plan).
+    pub modes: bool,
     pub execute: Execute,
 }
 
 /// Runs one job: its stop flag, the flow's event sender, browser notices and, for an agent
-/// that takes turns, its steering corrections.
+/// that takes steering, its corrections.
 pub(crate) type Execute = fn(
     Job,
     Arc<AtomicBool>,
@@ -35,24 +37,35 @@ pub(crate) type Execute = fn(
 
 pub(crate) const ADAPTERS: &[Adapter] = &[
     Adapter {
+        key: "pi",
+        kind: crate::agent_settings::Kind::Pi,
+        valid_session: crate::agent::valid_session,
+        steering: true,
+        modes: false,
+        execute: crate::agent::execute,
+    },
+    Adapter {
         key: "claude",
         kind: crate::agent_settings::Kind::Claude,
         valid_session: crate::claude::valid_session,
-        turns: false,
+        steering: false,
+        modes: false,
         execute: crate::claude::execute,
     },
     Adapter {
         key: "opencode",
         kind: crate::agent_settings::Kind::Opencode,
         valid_session: crate::opencode::valid_session,
-        turns: false,
+        steering: false,
+        modes: false,
         execute: crate::opencode::execute,
     },
     Adapter {
         key: "codex",
         kind: crate::agent_settings::Kind::Codex,
         valid_session: crate::codex::valid_session,
-        turns: true,
+        steering: true,
+        modes: true,
         execute: crate::codex::execute,
     },
 ];
@@ -80,6 +93,8 @@ pub(crate) struct Job {
     pub text: String,
     /// The turn's mode, for a harness that takes one.
     pub mode: Option<crate::codex_input::TurnMode>,
+    /// The companion's state directory, where a harness keeps its per run files.
+    pub directory: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -87,11 +102,21 @@ pub(crate) struct Job {
 pub(crate) struct Profile {
     pub executable: PathBuf,
     pub workspace: PathBuf,
+    /// Where the harness keeps its session files, for a harness that is told (Pi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_dir: Option<PathBuf>,
+    /// The provider and model every session runs with, for a harness that is told (Pi).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Selection>,
+    /// Whether the harness runs without its network features (Pi).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
 }
 
 impl Profile {
     pub fn validate(&self) -> Result<()> {
-        for path in [&self.executable, &self.workspace] {
+        self.selection.as_ref().map(Selection::validate).transpose()?;
+        for path in [&self.executable, &self.workspace].into_iter().chain(&self.session_dir) {
             if !path.is_absolute()
                 || path.to_string_lossy().len() > 2048
                 || path
@@ -105,9 +130,9 @@ impl Profile {
     }
 }
 
-/// Checks a harness's own session id kept beside its thread.
+/// Checks a harness's own session key kept beside its session id.
 pub(crate) fn valid_native(native: Option<&str>) -> Result<()> {
-    if native.is_some_and(|s| s.is_empty() || s.len() > 256 || s.chars().any(char::is_control)) {
+    if native.is_some_and(|s| s.is_empty() || s.len() > 2048 || s.chars().any(char::is_control)) {
         return Err("invalid harness native session identity".into());
     }
     Ok(())
@@ -146,8 +171,8 @@ pub(crate) enum Binding {
     Pending,
     Bound {
         session: String,
-        /// The harness's own session id inside a resumable thread (Codex), which stays the same
-        /// across turns.
+        /// The harness's own key for the session, which stays the same across turns: the
+        /// session id inside a resumable thread (Codex) or the session file (Pi).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         native: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,6 +249,13 @@ impl Workflow {
             Binding::Bound { session, native, selection } => {
                 selection.as_ref().map(Selection::validate).transpose()?;
                 valid_native(native.as_deref())?;
+                // A Pi session file lies in the profile's session folder.
+                if let (Some(folder), Some(file)) = (&self.profile.session_dir, native) {
+                    let file = std::path::Path::new(file);
+                    if file.parent() != Some(folder.as_path()) || file.extension().is_none_or(|s| s != "jsonl") {
+                        return Err("invalid native session binding".into());
+                    }
+                }
                 valid_session(&self.harness, session)
             }
             Binding::ReleaseUnknown {
@@ -236,8 +268,7 @@ impl Workflow {
 
 /// Checks saved harness workflows against the runs that launched them.
 pub(crate) fn validate(state: &Store) -> Result<()> {
-    let native = state.workflows.len();
-    if native + state.harness_workflows.len() > 16 {
+    if state.harness_workflows.len() > 16 {
         return Err("too many native workflows".into());
     }
     let valid_id = |id: &str| {
@@ -284,7 +315,6 @@ pub(crate) fn validate(state: &Store) -> Result<()> {
             .find(|run| launched(&run.id).is_some_and(|(_, w)| w == id));
         if !valid_id(id)
             || !valid_id(&w.source.id)
-            || state.workflows.contains_key(id)
             || last.is_none_or(|run| run.id != w.last_run)
         {
             return Err("invalid harness workflow identity".into());
@@ -319,6 +349,6 @@ mod tests {
         let mut lost = bound.clone();
         lost.block_recovery();
         assert!(lost.resume("claude").is_err());
-        assert!(adapter("pi").is_err(), "pi keeps its own records until it migrates");
+        assert!(adapter("gemini").is_err());
     }
 }

@@ -6,7 +6,6 @@ use crate::{
 
 #[derive(Clone, serde::Serialize)]
 pub(crate) enum NativeWorkflow {
-    Pi(crate::agent_model::Workflow),
     Harness(crate::harness_model::Workflow),
 }
 
@@ -14,10 +13,7 @@ impl NativeWorkflow {
     pub(super) fn pending(&self) -> bool {
         matches!(
             self,
-            Self::Pi(crate::agent_model::Workflow {
-                binding: crate::agent_model::Binding::Pending,
-                ..
-            }) | Self::Harness(crate::harness_model::Workflow {
+            Self::Harness(crate::harness_model::Workflow {
                 binding: crate::harness_model::Binding::Pending,
                 ..
             })
@@ -27,10 +23,7 @@ impl NativeWorkflow {
     pub(super) fn bound(&self) -> bool {
         matches!(
             self,
-            Self::Pi(crate::agent_model::Workflow {
-                binding: crate::agent_model::Binding::Bound { .. },
-                ..
-            }) | Self::Harness(crate::harness_model::Workflow {
+            Self::Harness(crate::harness_model::Workflow {
                 binding: crate::harness_model::Binding::Bound { .. },
                 ..
             })
@@ -53,7 +46,6 @@ impl NativeWorkflow {
             }};
         }
         match &mut restored {
-            Self::Pi(value) => restore!(value),
             Self::Harness(value) => restore!(value),
         }
         if serde_json::to_vec(self)? != serde_json::to_vec(&restored)? {
@@ -65,28 +57,24 @@ impl NativeWorkflow {
     /// Moves the workflow to the chat's current page; admission checks that it is selected.
     pub(crate) fn set_source(&mut self, source: Source) {
         match self {
-            Self::Pi(workflow) => workflow.source = source,
             Self::Harness(workflow) => workflow.source = source,
         }
     }
 
     pub(crate) fn source(&self) -> &Source {
         match self {
-            Self::Pi(workflow) => &workflow.source,
             Self::Harness(workflow) => &workflow.source,
         }
     }
 
     pub(super) fn revision(&self) -> u64 {
         match self {
-            Self::Pi(workflow) => workflow.revision,
             Self::Harness(workflow) => workflow.revision,
         }
     }
 
     pub(crate) fn last_run(&self) -> &str {
         match self {
-            Self::Pi(workflow) => &workflow.last_run,
             Self::Harness(workflow) => &workflow.last_run,
         }
     }
@@ -94,16 +82,12 @@ impl NativeWorkflow {
     pub(super) fn matches(&self, launch: &Launch) -> bool {
         matches!(
             (self, launch),
-            (Self::Pi(_), Launch::Pi { .. })
-                | (Self::Harness(_), Launch::Harness { .. })
+            (Self::Harness(_), Launch::Harness { .. })
         )
     }
 
     pub(crate) fn install(&self, id: &str, state: &mut Store) {
         match self {
-            Self::Pi(workflow) => {
-                state.workflows.insert(id.to_owned(), workflow.clone());
-            }
             Self::Harness(workflow) => {
                 state
                     .harness_workflows
@@ -122,14 +106,6 @@ impl NativeWorkflow {
             before_revision,
             after_revision,
         ) = match (self, after) {
-            (Self::Pi(before), Self::Pi(after)) => (
-                before.profile == after.profile,
-                before.fingerprint == after.fingerprint,
-                before.source.id == after.source.id && before.source.page == after.source.page,
-                before.last_run == after.last_run,
-                before.revision,
-                after.revision,
-            ),
             (Self::Harness(before), Self::Harness(after)) if before.harness == after.harness => (
                 before.profile == after.profile,
                 before.fingerprint == after.fingerprint,
@@ -151,44 +127,6 @@ impl NativeWorkflow {
         }
 
         let binding_valid = match (self, after) {
-            (Self::Pi(before), Self::Pi(after)) => match (&before.binding, &after.binding) {
-                (crate::agent_model::Binding::Pending, crate::agent_model::Binding::Pending)
-                | (
-                    crate::agent_model::Binding::Pending,
-                    crate::agent_model::Binding::Bound { .. },
-                )
-                | (
-                    crate::agent_model::Binding::Pending,
-                    crate::agent_model::Binding::ReleaseUnknown { previous: None },
-                ) => true,
-                (
-                    crate::agent_model::Binding::Bound {
-                        id: before_id,
-                        path: before_path,
-                    },
-                    crate::agent_model::Binding::Bound {
-                        id: after_id,
-                        path: after_path,
-                    },
-                ) => before_id == after_id && before_path == after_path,
-                (
-                    crate::agent_model::Binding::Bound { id, path },
-                    crate::agent_model::Binding::ReleaseUnknown {
-                        previous: Some(previous),
-                    },
-                ) => id == &previous.id && path == &previous.path,
-                (
-                    crate::agent_model::Binding::ReleaseUnknown { previous: before },
-                    crate::agent_model::Binding::ReleaseUnknown { previous: after },
-                ) => match (before, after) {
-                    (None, None) => true,
-                    (Some(before), Some(after)) => {
-                        before.id == after.id && before.path == after.path
-                    }
-                    _ => false,
-                },
-                _ => false,
-            },
             (Self::Harness(before), Self::Harness(after)) => {
                 before.binding.can_become(&after.binding)
             }

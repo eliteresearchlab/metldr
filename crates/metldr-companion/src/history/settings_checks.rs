@@ -65,7 +65,6 @@ fn owner(disk: Disk, state: Store, history: History) -> Owner {
         subscribers: BTreeMap::new(),
         operations: BTreeMap::new(),
         tx,
-        pi_profile: None,
         native_permissions: BTreeMap::new(),
         pi_ui: Default::default(),
         codex_input: Default::default(),
@@ -104,11 +103,11 @@ fn record_settings_reload_admit_replay_and_reject_stale_aggregate() -> Result<()
         .starts
         .insert("settings-fixture-latest".into(), latest.clone());
     let workflow = state
-        .workflows
+        .harness_workflows
         .get_mut("0123456789abcdef0123456789abcdef:030")
         .unwrap();
     workflow.last_run = latest;
-    workflow.binding = crate::agent_model::Binding::Pending;
+    workflow.binding = crate::harness_model::Binding::Pending;
     state.validate()?;
     disk.save(&state)?;
     let snapshot = fs::read(directory.0.join("snapshot.json"))?;

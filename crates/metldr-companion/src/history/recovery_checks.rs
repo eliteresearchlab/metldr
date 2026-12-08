@@ -66,10 +66,10 @@ fn recovery_fixture() -> Result<Store> {
             .status = status;
     }
     state
-        .workflows
+        .harness_workflows
         .get_mut("0123456789abcdef0123456789abcdef:030")
         .unwrap()
-        .binding = crate::agent_model::Binding::Pending;
+        .binding = crate::harness_model::Binding::Pending;
     state
         .harness_workflows
         .get_mut("0123456789abcdef0123456789abcdef:031")
@@ -192,12 +192,12 @@ fn interrupted_pending_or_bound_head(
     directory: &Directory,
     disk: &crate::store::Disk,
     file: &str,
-    binding: crate::agent_model::Binding,
+    binding: crate::harness_model::Binding,
 ) -> Result<()> {
     let mut state = fixture::legacy();
     crate::recovery::interrupt(&mut state)?;
     state
-        .workflows
+        .harness_workflows
         .get_mut("0123456789abcdef0123456789abcdef:030")
         .unwrap()
         .binding = binding;
@@ -222,11 +222,12 @@ fn interrupted_pending_or_bound_head(
     assert_eq!(run_launch_records(&history, id)?, before_records);
     assert!(matches!(
         history.edit(|edit| edit.native_workflow(&scope, "0123456789abcdef0123456789abcdef:030"))?,
-        super::edit::NativeWorkflow::Pi(crate::agent_model::Workflow {
+        super::edit::NativeWorkflow::Harness(crate::harness_model::Workflow {
+            harness,
             revision: 3,
-            binding: crate::agent_model::Binding::ReleaseUnknown { .. },
+            binding: crate::harness_model::Binding::ReleaseUnknown { .. },
             ..
-        })
+        }) if harness == "pi"
     ));
     Ok(())
 }
@@ -242,7 +243,6 @@ fn snapshot(history: &mut History, scope: &Selection) -> Result<serde_json::Valu
             serde_json::to_value(raw_bytes(history, LAUNCHES)?)?,
         ),
         ("starts", serde_json::to_value(raw_bytes(history, STARTS)?)?),
-        ("pi", serde_json::to_value(raw_bytes(history, PI)?)?),
         (
             "harness",
             serde_json::to_value(raw_bytes(history, HARNESS)?)?,
@@ -324,7 +324,7 @@ fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<
         serde_json::to_value(&before_settings.1)?
     );
     for (id, expected_revision, kind) in [
-        ("030", 3, "Pi"),
+        ("030", 3, "Harness"),
         ("031", 2, "Harness"),
         ("032", 4, "Harness"),
     ] {
@@ -437,10 +437,10 @@ fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<
         .unwrap()
         .status = Status::Running;
     predispatch
-        .workflows
+        .harness_workflows
         .get_mut("0123456789abcdef0123456789abcdef:030")
         .unwrap()
-        .binding = crate::agent_model::Binding::Pending;
+        .binding = crate::harness_model::Binding::Pending;
     predispatch
         .browser_actions
         .get_mut("0123456789abcdef0123456789abcdef:051")
@@ -473,15 +473,16 @@ fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<
         &directory,
         &disk,
         "interrupted-pending.redb",
-        crate::agent_model::Binding::Pending,
+        crate::harness_model::Binding::Pending,
     )?;
     interrupted_pending_or_bound_head(
         &directory,
         &disk,
         "interrupted-bound.redb",
-        crate::agent_model::Binding::Bound {
-            id: "pi-session-1".into(),
-            path: "/owned/sessions/pi-session-1.jsonl".into(),
+        crate::harness_model::Binding::Bound {
+            session: "pi-session-1".into(),
+            native: Some("/owned/sessions/pi-session-1.jsonl".into()),
+            selection: None,
         },
     )?;
 
@@ -492,7 +493,7 @@ fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<
     let latest = "0123456789abcdef0123456789abcdef:12";
     headed.view.runs.push(Run {
         id: latest.into(),
-        source: headed.workflows[workflow].source.id.clone(),
+        source: headed.harness_workflows[workflow].source.id.clone(),
         kind: "agent".into(),
         question: None,
         status: Status::Complete,
@@ -503,17 +504,20 @@ fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<
     });
     headed.launches.insert(
         latest.into(),
-        Launch::Pi {
+        Launch::Harness {
             input_digest: "f".repeat(64),
+            harness: "pi".into(),
             workflow: workflow.into(),
+            selection: None,
             activity: Vec::new(),
         },
     );
-    let pi = headed.workflows.get_mut(workflow).unwrap();
+    let pi = headed.harness_workflows.get_mut(workflow).unwrap();
     pi.last_run = latest.into();
-    pi.binding = crate::agent_model::Binding::Bound {
-        id: "pi-session-1".into(),
-        path: "/owned/sessions/pi-session-1.jsonl".into(),
+    pi.binding = crate::harness_model::Binding::Bound {
+        session: "pi-session-1".into(),
+        native: Some("/owned/sessions/pi-session-1.jsonl".into()),
+        selection: None,
     };
     headed.validate()?;
     let head_path = directory.0.join("completed-head.redb");
@@ -532,13 +536,13 @@ fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<
     assert_eq!(
         serde_json::to_value(
             head_history.edit(|edit| edit.native_workflow(&head_scope, workflow))?
-        )?["Pi"]["last_run"],
+        )?["Harness"]["last_run"],
         latest
     );
     assert_eq!(
         serde_json::to_value(
             head_history.edit(|edit| edit.native_workflow(&head_scope, workflow))?
-        )?["Pi"]["binding"]["kind"],
+        )?["Harness"]["binding"]["kind"],
         "bound"
     );
 

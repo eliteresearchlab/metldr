@@ -101,7 +101,7 @@ fn imported_native_destinations_and_latest_runs_survive_reopen_and_reject_wrong_
     legacy.browser_actions.clear();
     let pi = legacy.view.runs[8].id.clone();
     legacy.view.runs[8].status = Status::Complete;
-    let Launch::Pi {
+    let Launch::Harness {
         workflow: pi_workflow,
         ..
     } = legacy.launches[&pi].clone()
@@ -128,8 +128,11 @@ fn imported_native_destinations_and_latest_runs_survive_reopen_and_reject_wrong_
             navigate(&mut legacy, &last, &first, "pi-third-document", &redirect)?;
         }
     }
-    // The old Pi validator accepts an earlier last_run; preserve it and index actual creation order.
-    assert_eq!(legacy.workflows[&pi_workflow].last_run, pi);
+    legacy
+        .harness_workflows
+        .get_mut(&pi_workflow)
+        .ok_or("Pi fixture changed")?
+        .last_run = last.clone();
     let codex = legacy.view.runs[9].id.clone();
     let codex_initial = legacy.native_browser_target(&codex)?;
     let codex_middle = navigate(

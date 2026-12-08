@@ -23,7 +23,7 @@ impl Target {
     pub fn matches(&self, launch: &Launch) -> bool {
         match (self, launch) {
             (Self::Codex(_), Launch::Harness { harness, .. }) => harness == "codex",
-            (Self::Pi, Launch::Pi { .. }) => true,
+            (Self::Pi, Launch::Harness { harness, .. }) => harness == "pi",
             _ => false,
         }
     }

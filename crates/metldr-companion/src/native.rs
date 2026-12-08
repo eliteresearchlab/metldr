@@ -52,7 +52,7 @@ pub(super) fn run() -> Result<()> {
                 .selection,
             crate::agent_settings::Selection::Unmanaged
         ) {
-            config.profile()?
+            config.pi_profile()?
         } else {
             None
         },
@@ -133,7 +133,6 @@ pub(super) fn run() -> Result<()> {
         subscribers: BTreeMap::new(),
         operations: BTreeMap::new(),
         tx,
-        pi_profile: fixture_profiles.0,
         native_permissions: BTreeMap::new(),
         pi_ui: Default::default(),
         codex_input: Default::default(),
@@ -152,6 +151,9 @@ pub(super) fn run() -> Result<()> {
         edit.recover(scope)?;
         Ok(((), Some(edit.project_latest(scope)?)))
     })?;
+    if let Some(profile) = fixture_profiles.0 {
+        owner.agent_runtime.profiles.insert("pi", profile);
+    }
     if let Some(profile) = fixture_profiles.1 {
         owner.agent_runtime.profiles.insert("codex", profile);
     }
@@ -282,14 +284,7 @@ pub(super) fn run() -> Result<()> {
                 result,
                 ledger,
             } => owner.settled(&run, result, ledger, closed)?,
-            Event::PiBound {
-                run,
-                workflow,
-                binding,
-                ack,
-            } => owner.pi_bound(&run, &workflow, binding, ack)?,
             Event::ToolProgress { run, call } => owner.tool_progress(&run, call)?,
-            Event::PiActivity { run, activity } => owner.pi_activity(&run, activity)?,
             Event::PiUi { run, change } => owner.pi_ui_change(&run, change)?,
             Event::CodexInput {
                 run,
@@ -298,11 +293,6 @@ pub(super) fn run() -> Result<()> {
                 answer,
             } => owner.codex_input_offer(&run, key, prompt, answer)?,
             Event::CodexInputWithdraw { run, key } => owner.codex_input_withdraw(&run, &key)?,
-            Event::PiSettled {
-                run,
-                result,
-                released,
-            } => owner.agent_settled(&run, result, closed, released)?,
             Event::NativePermission {
                 run,
                 key,

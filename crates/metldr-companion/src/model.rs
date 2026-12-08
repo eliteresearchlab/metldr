@@ -148,7 +148,6 @@ pub(super) struct Store {
     pub(super) next: u64,
     pub(super) starts: BTreeMap<String, String>,
     pub(super) launches: BTreeMap<String, crate::agent_model::Launch>,
-    pub(super) workflows: BTreeMap<String, crate::agent_model::Workflow>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) harness_workflows: BTreeMap<String, crate::harness_model::Workflow>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -333,18 +332,6 @@ pub(super) enum ConversationAction {
     },
     Stop {
         run: String,
-    },
-    PiPrompt {
-        source: String,
-        text: String,
-    },
-    PiFollowUp {
-        workflow: String,
-        revision: u64,
-        /// The chat's current page when it moved since the session began (B1.12.4b).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        source: Option<String>,
-        text: String,
     },
     /// A new turn for a harness on the generic path, named by its registry key.
     HarnessPrompt {

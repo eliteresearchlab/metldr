@@ -97,7 +97,6 @@ impl Edit<'_> {
             (1, Target::from(&workflow.source().page))
         };
         match &launch {
-            Launch::Pi { activity, .. } if activity.is_empty() => (),
             Launch::Harness {
                 activity,
                 selection,

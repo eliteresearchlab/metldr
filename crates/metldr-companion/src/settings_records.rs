@@ -11,15 +11,9 @@ use serde_json::{Value, json};
 pub(crate) fn viewed_run(state: &Store) -> Option<String> {
     // A native projection also includes its workflow head when viewing an older task.
     let latest = state
-        .workflows
+        .harness_workflows
         .values()
         .map(|workflow| workflow.last_run.as_str())
-        .chain(
-            state
-                .harness_workflows
-                .values()
-                .map(|workflow| workflow.last_run.as_str()),
-        )
         .next();
     state
         .view

@@ -30,36 +30,11 @@ pub(super) fn interrupt(state: &mut Store) -> Result<()> {
             changed = true;
             continue;
         }
-        let workflow = match state.launches.get(&run.id) {
-            Some(Launch::Pi { workflow, .. }) => Some(workflow),
-            _ => None,
-        };
-        if run.status.terminal() && (run.status != Status::Interrupted || workflow.is_none()) {
-            continue;
-        }
-        if run.status == Status::Interrupted
-            && workflow.is_some_and(|id| {
-                state.workflows.get(id).is_some_and(|w| {
-                    matches!(
-                        w.binding,
-                        crate::agent_model::Binding::ReleaseUnknown { .. }
-                    )
-                })
-            })
-        {
+        if run.status.terminal() {
             continue;
         }
         run.status = Status::Interrupted;
         run.error = Some("native host restarted".into());
-        if let Some(workflow) = workflow {
-            state
-                .workflows
-                .get_mut(workflow)
-                .ok_or("missing interrupted Pi workflow")?
-                .binding
-                .block_recovery();
-            run.error = Some("native host restarted; native session ownership is unknown".into());
-        }
         changed = true;
     }
     changed |= state.seal_outputs()?;

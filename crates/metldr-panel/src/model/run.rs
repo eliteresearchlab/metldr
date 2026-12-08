@@ -46,7 +46,7 @@ impl WireRun {
                             .iter()
                             .any(|previous| previous.request == receipt.request)
                         || match &receipt.state {
-                            crate::model::CorrectionState::CodexAccepted => matches!(&self.route, RunRoute::Pi { .. }),
+                            crate::model::CorrectionState::CodexAccepted => self.route.is_harness("pi"),
                             crate::model::CorrectionState::PiQueued | crate::model::CorrectionState::PiHandled => self.route.is_harness("codex"),
                             _ => false,
                         }
@@ -78,7 +78,7 @@ impl WireRun {
                         || self.status.is_terminal())
                 })
             || (!self.corrections.entries.is_empty()
-                && !(self.route.is_harness("codex") || matches!(&self.route, RunRoute::Pi { .. })))
+                && !(self.route.is_harness("codex") || self.route.is_harness("pi")))
             || self.activity.iter().any(|item| {
                 !valid_label(&item.tool, 128)
                     || !matches!(
@@ -114,11 +114,7 @@ impl WireRun {
                     })
             })
             || (!self.activity.is_empty()
-                && !matches!(
-                    &self.route,
-                    RunRoute::Pi { .. }
-                        | RunRoute::Harness { .. }
-                ))
+                && !matches!(&self.route, RunRoute::Harness { .. }))
             || self.conversation.iter().any(|entry| matches!(entry,
                 ProjectedEntry::Artifact { id, .. } if !valid_id(id.as_str())
                     || !matches!(&self.route, RunRoute::Text { protocol: super::Protocol::Responses, .. })))
@@ -150,22 +146,16 @@ impl WireRun {
             || matches!(&self.route, RunRoute::Text { protocol, endpoint, model, revision, fingerprint, .. }
                 if !valid_endpoint(*protocol, endpoint) || !valid_ascii_label(model, 128) || *revision == 0 || !valid_fingerprint(fingerprint))
             || (matches!(self.kind, RunKind::Agent)
-                != matches!(
-                    &self.route,
-                    RunRoute::Pi { .. }
-                        | RunRoute::Harness { .. }
-                ))
-            || matches!(&self.route, RunRoute::Pi { workflow, provider, model }
-                if !valid_id(workflow.as_str()) || !valid_label(provider, 128) || !valid_label(model, 128))
+                != matches!(&self.route, RunRoute::Harness { .. }))
             || matches!(&self.route, RunRoute::Harness { harness, workflow, model, mode, provider }
                 if !valid_id(workflow.as_str())
                     || model.as_ref().is_some_and(|value| !valid_label(value, 128))
                     || mode.as_ref().is_some_and(|value| !valid_label(value, 128))
                     || provider.as_ref().is_some_and(|value| !valid_label(value, 128))
                     || match harness.as_str() {
-                        // OpenCode reports a model with its mode, Codex with its provider.
+                        // OpenCode reports a model with its mode, Pi and Codex with their provider.
                         "opencode" => model.is_some() != mode.is_some() || provider.is_some(),
-                        "codex" => model.is_some() != provider.is_some() || mode.is_some(),
+                        "pi" | "codex" => model.is_some() != provider.is_some() || mode.is_some(),
                         "claude" => model.is_some() || mode.is_some() || provider.is_some(),
                         _ => true,
                     })

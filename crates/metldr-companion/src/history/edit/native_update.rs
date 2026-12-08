@@ -156,7 +156,6 @@ fn validate_launch(before: &Launch, after: &Launch) -> Result<()> {
         Ok(())
     }
     match (before, after) {
-        (Launch::Pi { activity: a, .. }, Launch::Pi { activity: b, .. }) => prefix(a, b),
         (
             Launch::Harness {
                 activity: a,

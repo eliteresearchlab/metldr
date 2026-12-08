@@ -17,8 +17,7 @@ pub(crate) struct NativeTask {
 
 pub(super) fn workflow_id(launch: &Launch) -> Result<&str> {
     match launch {
-        Launch::Pi { workflow, .. }
-        | Launch::Harness { workflow, .. } => Ok(workflow),
+        Launch::Harness { workflow, .. } => Ok(workflow),
         _ => Err("task has no native workflow".into()),
     }
 }
@@ -78,7 +77,6 @@ impl Edit<'_> {
                 }};
             }
             let saved = match launch {
-                Launch::Pi { .. } => load!(PI, crate::agent_model::Workflow, Pi),
                 Launch::Harness { .. } => {
                     load!(HARNESS, crate::harness_model::Workflow, Harness)
                 }
@@ -113,7 +111,6 @@ impl Edit<'_> {
             next: self.profile.next,
             starts: BTreeMap::new(),
             launches: BTreeMap::from([(task.run.id.clone(), task.launch.clone())]),
-            workflows: BTreeMap::new(),
             harness_workflows: Default::default(),
             browser_actions: BTreeMap::new(),
             providers: self.profile.providers.clone(),
@@ -196,7 +193,6 @@ impl Edit<'_> {
             }};
         }
         match workflow {
-            NativeWorkflow::Pi(value) => save!(PI, value),
             NativeWorkflow::Harness(value) => save!(HARNESS, value),
         }
         Ok(())

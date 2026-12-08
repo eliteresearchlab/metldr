@@ -170,7 +170,7 @@ pub(crate) struct PageView {
     pub(crate) runs: Vec<RunView>,
     pub(crate) native_correction: Option<NativeCorrectionView>,
     pub(crate) pi_profile: Option<PiProfileView>,
-    pub(crate) agent_sessions: Vec<AgentSessionView>,
+    pub(crate) pi_sessions: Vec<AgentSessionView>,
     pub(crate) codex_profile: Option<CodexProfileView>,
     pub(crate) codex_sessions: Vec<AgentSessionView>,
     pub(crate) opencode_profile: Option<CodexProfileView>,
@@ -796,13 +796,8 @@ pub(crate) enum RunRoute {
         revision: u64,
         fingerprint: String,
     },
-    Pi {
-        workflow: RunId,
-        provider: String,
-        model: String,
-    },
-    /// A harness on the generic path, by registry key, with the model its session reported and
-    /// its mode (OpenCode) or provider (Codex).
+    /// A harness by registry key, with the model its session reported and its mode (OpenCode)
+    /// or provider (Pi, Codex).
     Harness {
         harness: String,
         workflow: RunId,
@@ -827,8 +822,7 @@ impl RunRoute {
             | Self::HttpsChatCompletions { model, .. }
             | Self::HttpsResponses { model, .. }
             | Self::HttpsGoogleInteractions { model, .. }
-            | Self::Text { model, .. }
-            | Self::Pi { model, .. } => model,
+            | Self::Text { model, .. } => model,
             Self::Harness { harness, model, .. } => model.as_deref().unwrap_or(harness),
             Self::LegacyUnspecified | Self::Fixture => "",
         }
@@ -1243,7 +1237,7 @@ struct WireView {
     native_correction: Option<NativeCorrectionView>,
     #[serde(deserialize_with = "Option::deserialize")]
     pi_profile: Option<PiProfileView>,
-    agent_sessions: Vec<AgentSessionView>,
+    pi_sessions: Vec<AgentSessionView>,
     #[serde(default, deserialize_with = "Option::deserialize")]
     codex_profile: Option<CodexProfileView>,
     #[serde(default)]
@@ -1441,7 +1435,7 @@ impl PageView {
         if wire.store.len() != 32
             || !wire.store.bytes().all(|byte| byte.is_ascii_hexdigit())
             || wire.runs.len() > MAX_RUNS
-            || wire.agent_sessions.len() > MAX_RUNS
+            || wire.pi_sessions.len() > MAX_RUNS
             || wire.codex_sessions.len() > MAX_RUNS
             || wire.opencode_sessions.len() > MAX_RUNS
             || wire.claude_sessions.len() > MAX_RUNS
@@ -1495,7 +1489,7 @@ impl PageView {
                 return Err(FlowError::Protocol("invalid Pi profile".into()));
             }
         let mut sessions = std::collections::BTreeSet::new();
-        for session in &wire.agent_sessions {
+        for session in &wire.pi_sessions {
             if !valid_id(session.workflow.as_str())
                 || !valid_id(session.source.as_str())
                 || !sessions.insert(session.workflow.as_str())
@@ -1561,7 +1555,7 @@ impl PageView {
                 ));
             };
             if run.status.is_terminal()
-                || !(run.route.is_harness("codex") || matches!(&run.route, RunRoute::Pi { .. }))
+                || !(run.route.is_harness("codex") || run.route.is_harness("pi"))
                 || (correction.available
                     && (run.status != RunStatus::Running
                         || run.corrections.total >= MAX_CORRECTIONS as u8
@@ -1586,7 +1580,7 @@ impl PageView {
             if !valid_id(ui.run.as_str())
                 || !runs
                     .iter()
-                    .any(|run| run.id == ui.run && matches!(&run.route, RunRoute::Pi { .. }))
+                    .any(|run| run.id == ui.run && run.route.is_harness("pi"))
                 || runs
                     .iter()
                     .any(|run| run.id == ui.run && run.status.is_terminal())
@@ -1904,7 +1898,7 @@ impl PageView {
             runs,
             native_correction: wire.native_correction,
             pi_profile: wire.pi_profile,
-            agent_sessions: wire.agent_sessions,
+            pi_sessions: wire.pi_sessions,
             codex_profile: wire.codex_profile,
             codex_sessions: wire.codex_sessions,
             opencode_profile: wire.opencode_profile,
@@ -2118,7 +2112,7 @@ mod tests {
     }
 
     const STORE: &str = "0123456789abcdef0123456789abcdef";
-    const VALID: &str = r#"{"approval_mode":"ask","sequence":2,"store":"0123456789abcdef0123456789abcdef","selection":{"store":"0123456789abcdef0123456789abcdef","conversation":"0123456789abcdef0123456789abcdef:100","epoch":"1"},"source":{"id":"0123456789abcdef0123456789abcdef:1","tab":4,"document":"doc-1","url":"http://127.0.0.1:43123/article","title":"North report","text":"The North project reports an amount of 17 units."},"runs":[{"id":"0123456789abcdef0123456789abcdef:2","source":"0123456789abcdef0123456789abcdef:1","kind":"summary","question":null,"status":"complete","output":"North reports 17 units.","conversation":[],"error":null,"route":{"kind":"fixture"},"activity":[],"corrections":{"total":0,"entries":[]}}],"native_correction":null,"pi_profile":null,"agent_sessions":[],"browser_route":null}"#;
+    const VALID: &str = r#"{"approval_mode":"ask","sequence":2,"store":"0123456789abcdef0123456789abcdef","selection":{"store":"0123456789abcdef0123456789abcdef","conversation":"0123456789abcdef0123456789abcdef:100","epoch":"1"},"source":{"id":"0123456789abcdef0123456789abcdef:1","tab":4,"document":"doc-1","url":"http://127.0.0.1:43123/article","title":"North report","text":"The North project reports an amount of 17 units."},"runs":[{"id":"0123456789abcdef0123456789abcdef:2","source":"0123456789abcdef0123456789abcdef:1","kind":"summary","question":null,"status":"complete","output":"North reports 17 units.","conversation":[],"error":null,"route":{"kind":"fixture"},"activity":[],"corrections":{"total":0,"entries":[]}}],"native_correction":null,"pi_profile":null,"pi_sessions":[],"browser_route":null}"#;
 
     #[test]
     fn task_plan_decodes_only_for_a_current_run() {
@@ -2187,7 +2181,7 @@ mod tests {
         let mut absent: serde_json::Value = serde_json::from_str(VALID).unwrap();
         absent.as_object_mut().unwrap().remove("source");
         assert!(PageView::decode(&serde_json::to_vec(&absent).unwrap()).is_err());
-        for field in ["pi_profile", "agent_sessions"] {
+        for field in ["pi_profile", "pi_sessions"] {
             let mut absent: serde_json::Value = serde_json::from_str(VALID).unwrap();
             absent.as_object_mut().unwrap().remove(field);
             assert!(PageView::decode(&serde_json::to_vec(&absent).unwrap()).is_err());
@@ -2248,7 +2242,7 @@ mod tests {
         frame["runs"][0]["kind"] = serde_json::json!("agent");
         frame["runs"][0]["status"] = serde_json::json!("running");
         frame["runs"][0]["route"] = serde_json::json!({
-            "kind":"pi", "workflow":format!("{STORE}:3"), "provider":"fixture", "model":"fixture"
+            "kind":"harness", "harness":"pi", "workflow":format!("{STORE}:3"), "provider":"fixture", "model":"fixture", "mode":null
         });
         frame["pi_ui"] = serde_json::json!({
             "run":format!("{STORE}:2"),
@@ -2323,10 +2317,12 @@ mod tests {
         let mut frame: serde_json::Value = serde_json::from_str(VALID).unwrap();
         frame["runs"][0]["kind"] = serde_json::json!("agent");
         frame["runs"][0]["route"] = serde_json::json!({
-            "kind": "pi",
+            "kind": "harness",
+            "harness": "pi",
             "workflow": format!("{STORE}:2"),
             "provider": "fixture",
-            "model": "fixture"
+            "model": "fixture",
+            "mode": null
         });
         frame["runs"][0]["activity"] = serde_json::json!([{
             "tool": "read_file",
@@ -2527,20 +2523,20 @@ mod tests {
         let mut view: serde_json::Value = serde_json::from_str(VALID).unwrap();
         view["runs"][0]["kind"] = serde_json::json!("agent");
         view["runs"][0]["route"] = serde_json::json!({
-            "kind":"pi", "workflow":format!("{STORE}:3"), "provider":"probe", "model":"probe"
+            "kind":"harness", "harness":"pi", "workflow":format!("{STORE}:3"), "provider":"probe", "model":"probe", "mode":null
         });
         view["runs"][0]["activity"] = serde_json::json!([{"tool":"read","phase":"completed"}]);
         let fingerprint = "a".repeat(64);
         view["pi_profile"] =
             serde_json::json!({"fingerprint":fingerprint,"provider":"probe","model":"probe"});
-        view["agent_sessions"] = serde_json::json!([{
+        view["pi_sessions"] = serde_json::json!([{
             "workflow":format!("{STORE}:3"),"source":format!("{STORE}:1"),
             "profile":fingerprint,"revision":1,"ready":true
         }]);
         let decoded = PageView::decode(&serde_json::to_vec(&view).unwrap()).unwrap();
-        assert!(matches!(decoded.runs[0].route, RunRoute::Pi { .. }));
-        assert_eq!(decoded.agent_sessions[0].revision, 1);
-        view["agent_sessions"][0]["native_path"] = serde_json::json!("/private/session.jsonl");
+        assert!(decoded.runs[0].route.is_harness("pi"));
+        assert_eq!(decoded.pi_sessions[0].revision, 1);
+        view["pi_sessions"][0]["native_path"] = serde_json::json!("/private/session.jsonl");
         assert!(PageView::decode(&serde_json::to_vec(&view).unwrap()).is_err());
     }
 

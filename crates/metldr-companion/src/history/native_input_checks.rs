@@ -63,16 +63,17 @@ fn input_fixture(engine: &str, bound: bool) -> Result<(Directory, crate::model::
     record.output = metldr_conversation::Content::native();
     original.browser_actions.clear();
     if bound {
-        let workflow = original.workflows.values_mut().next().unwrap();
+        let workflow = original.harness_workflows.values_mut().next().unwrap();
         let sessions = directory.0.join("sessions");
         fs::create_dir(&sessions)?;
         let path = sessions.join("pi-session-1.jsonl");
         fs::write(&path, b"owned session fixture\n")?;
-        workflow.profile.session_dir = sessions;
+        workflow.profile.session_dir = Some(sessions);
         workflow.fingerprint = crate::agent_model::digest(&workflow.profile)?;
-        workflow.binding = crate::agent_model::Binding::Bound {
-            id: "pi-session-1".into(),
-            path,
+        workflow.binding = crate::harness_model::Binding::Bound {
+            session: "pi-session-1".into(),
+            native: Some(path.to_str().ok_or("non UTF8 fixture path")?.into()),
+            selection: None,
         };
     }
     original.validate()?;
@@ -137,7 +138,6 @@ fn import_owner(
             })
             .collect(),
         tx,
-        pi_profile: None,
         native_permissions: BTreeMap::new(),
         pi_ui: Default::default(),
         codex_input: Default::default(),
@@ -328,10 +328,10 @@ fn native_corrections_fence_duplicates_stop_and_uncertain_session_reuse() -> Res
             edit.current_execution(&scope, &run)
                 .and_then(|execution| edit.native_task(&execution, &run))
         })?;
-        let super::NativeWorkflow::Pi(workflow) = admitted_task.workflow else {
+        let super::NativeWorkflow::Harness(workflow) = admitted_task.workflow else {
             panic!("Pi fixture")
         };
-        assert!(workflow.binding.resume_path()?.is_some());
+        assert!(workflow.binding.resume("pi")?.is_some());
         assert!(
             owner
                 .correct_native("correction-1", &scope, &run, "Changed")
@@ -374,16 +374,16 @@ fn native_corrections_fence_duplicates_stop_and_uncertain_session_reuse() -> Res
             (Phase::Uncertain { .. }, true) | (Phase::NotSent { .. }, false)
         ));
         assert!(saved.run.status.terminal());
-        let super::NativeWorkflow::Pi(workflow) = saved.workflow else {
+        let super::NativeWorkflow::Harness(workflow) = saved.workflow else {
             panic!("Pi fixture")
         };
         if dispatch || restart {
             assert!(
-                workflow.binding.resume_path().is_err(),
+                workflow.binding.resume("pi").is_err(),
                 "uncertain correction must block reuse"
             );
         } else {
-            assert!(workflow.binding.resume_path()?.is_some());
+            assert!(workflow.binding.resume("pi")?.is_some());
         }
         owner.correct_native("correction-1", &scope, &run, "Keep the exact correction.")?;
         assert!(receiver.take().is_err());
@@ -1018,13 +1018,6 @@ fn add_native_sibling(original: &mut crate::model::Store, first: &str) -> Result
     let workflow_id = original.id()?;
     let mut launch = original.launches[first].clone();
     match &mut launch {
-        crate::agent_model::Launch::Pi { workflow, .. } => {
-            let mut value = original.workflows[workflow].clone();
-            value.last_run = second.clone();
-            value.binding = crate::agent_model::Binding::Pending;
-            original.workflows.insert(workflow_id.clone(), value);
-            *workflow = workflow_id;
-        }
         crate::agent_model::Launch::Harness {
             workflow,
             selection,

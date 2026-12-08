@@ -100,7 +100,6 @@ impl Owner {
         );
         let view = match crate::public_view::render(
             &next,
-            self.pi_profile.as_ref(),
             &self.agent_runtime.profiles,
             &self.native_permissions,
             &self.pi_ui,
@@ -276,7 +275,6 @@ impl Owner {
         }
         let state = self.native_input_state(run)?;
         let kind = match state.launches.get(run) {
-            Some(crate::agent_model::Launch::Pi { .. }) => crate::agent_settings::Kind::Pi,
             Some(crate::agent_model::Launch::Harness { harness, .. }) => {
                 match crate::harness_model::adapter(harness) {
                     Ok(adapter) => adapter.kind,

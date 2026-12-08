@@ -1,5 +1,5 @@
 use super::{Edit, NativeWorkflow, Selection, native_task::workflow_id, record, storage};
-use crate::{Result, agent_model::Launch, agent_settings::Kind, history::schema::*, model::Status};
+use crate::{Result, agent_model::Launch, history::schema::*, model::Status};
 use redb::{ReadableTable, ReadableTableMetadata};
 use std::ops::Bound;
 
@@ -55,11 +55,9 @@ impl Edit<'_> {
                 Ok(())
             })?;
 
-            for (table, kind) in [
-                (PI, Kind::Pi),
-                // Every harness on the generic path shares one table; its key names the harness.
-                (HARNESS, Kind::Claude),
-            ] {
+            // Every harness shares one table; a workflow's key names its harness.
+            {
+                let table = HARNESS;
                 let mut cursor: Option<String> = None;
                 loop {
                     let next = storage(|| {
@@ -106,10 +104,8 @@ impl Edit<'_> {
                     storage(|| {
                         if workflow_id(&task.launch)? != id
                             || task.workflow.last_run() != latest
-                            || !match (kind, &task.workflow) {
-                                (Kind::Pi, NativeWorkflow::Pi(_)) => true,
-                                (Kind::Claude, NativeWorkflow::Harness(w)) => crate::harness_model::adapter(&w.harness).is_ok(),
-                                _ => false,
+                            || !match &task.workflow {
+                                NativeWorkflow::Harness(w) => crate::harness_model::adapter(&w.harness).is_ok(),
                             }
                         {
                             return Err("recovery workflow head or kind differs".into());
@@ -145,7 +141,6 @@ impl Edit<'_> {
 
 fn block(workflow: &mut NativeWorkflow) {
     match workflow {
-        NativeWorkflow::Pi(value) => value.binding.block_recovery(),
         NativeWorkflow::Harness(value) => value.binding.block_recovery(),
     }
 }

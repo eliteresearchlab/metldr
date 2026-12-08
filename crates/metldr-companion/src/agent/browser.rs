@@ -1,10 +1,11 @@
-use super::{Job, Outcome};
+use super::Outcome;
 use crate::{
     Result,
     browser_io::{Client, Notice},
     browser_mcp::Server,
     browser_worker::Tools,
     flow::Event,
+    harness_model::Job,
     native_correction::Receiver,
 };
 use metldr_pi_session::McpServer;
@@ -23,9 +24,17 @@ pub(crate) fn execute(
     stop: Arc<AtomicBool>,
     tx: mpsc::SyncSender<Event>,
     events: tokio::sync::mpsc::Receiver<Notice>,
-    corrections: Receiver,
+    corrections: Option<Receiver>,
 ) {
     let run = job.run.clone();
+    let Some(corrections) = corrections else {
+        let _ = tx.send(Event::HarnessSettled {
+            run,
+            result: Outcome::Failed("Pi turn has no correction channel".into()),
+            released: true,
+        });
+        return;
+    };
     let result = (|| -> Result<(Outcome, bool)> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -34,7 +43,7 @@ pub(crate) fn execute(
     })();
     let (result, released) =
         result.unwrap_or_else(|error| (Outcome::Failed(error.to_string()), true));
-    let _ = tx.send(Event::PiSettled {
+    let _ = tx.send(Event::HarnessSettled {
         run,
         result,
         released,
@@ -58,7 +67,7 @@ async fn execute_inner(
     let (address, token) = server.endpoint();
     let ready = server.ready();
     let registration =
-        McpServer::http(name(&job.run), address, token, job.registration_dir.clone());
+        McpServer::http(name(&job.run), address, token, job.directory.join("pi-browser"));
     let registration = match registration {
         Ok(registration) => registration,
         Err(error) => return (Outcome::Failed(error.to_string()), true),

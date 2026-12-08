@@ -70,6 +70,9 @@ fn make_owner_without_plan(directory: &Directory) -> crate::Result<(Owner, Strin
     let profile = harness_model::Profile {
         executable: PathBuf::from("/usr/bin/true"),
         workspace: directory.0.join("workspace"),
+        session_dir: None,
+        selection: None,
+        offline: false,
     };
     let workflow = Workflow {
         harness: "codex".into(),
@@ -125,7 +128,6 @@ fn make_owner_without_plan(directory: &Directory) -> crate::Result<(Owner, Strin
                 },
             )]),
             tx,
-            pi_profile: None,
             native_permissions: BTreeMap::new(),
             pi_ui: Default::default(),
             codex_input: Default::default(),

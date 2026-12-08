@@ -13,11 +13,10 @@ pub(crate) fn route(route: &RunRoute) -> String {
             "{} page questions, model {model}, HTTPS endpoint {endpoint}. Sends the saved page and completed answers from this page and provider selection.",
             protocol.label()
         ),
-        RunRoute::Pi {
-            provider, model, ..
-        } => format!(
-            "Pi configured provider {provider}, model {model}. Pi manages its endpoint, account, tools and permissions."
-        ),
+        RunRoute::Harness { harness, provider, model, .. } if harness == "pi" => match (provider, model) {
+            (Some(provider), Some(model)) => format!("Pi configured provider {provider}, model {model}. Pi manages its endpoint, account, tools and permissions."),
+            _ => "Pi native session. Pi manages its provider, endpoint, account, tools and permissions.".to_string(),
+        },
         RunRoute::Harness { harness, provider, model, .. } if harness == "codex" => match (provider, model) {
             (Some(provider), Some(model)) => format!("Codex configured provider {provider}, model {model}. Codex manages its endpoint, account, tools and permissions."),
             _ => "Codex native session. Codex manages its provider, endpoint, account, tools and permissions.".to_string(),

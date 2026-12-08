@@ -113,10 +113,6 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
             "launches",
         ),
         (
-            records::<crate::agent_model::Workflow>(&read, PI, &selected)?,
-            "workflows",
-        ),
-        (
             records::<crate::harness_model::Workflow>(&read, HARNESS, &selected)?,
             "harness_workflows",
         ),
@@ -158,7 +154,7 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
         .view
         .source
         .iter()
-        .chain(legacy.workflows.values().map(|w| &w.source))
+        .chain(legacy.harness_workflows.values().map(|w| &w.source))
         .chain(legacy.harness_workflows.values().map(|w| &w.source))
         .chain(legacy.harness_workflows.values().map(|w| &w.source))
         .collect();
@@ -192,19 +188,6 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
         assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
     }
     let mut bound = legacy.clone();
-    for workflow in bound.workflows.values_mut() {
-        if let crate::agent_model::Binding::ReleaseUnknown {
-            previous: Some(previous),
-        } = &workflow.binding
-        {
-            workflow.binding = crate::agent_model::Binding::Bound {
-                id: previous.id.clone(),
-                path: previous.path.clone(),
-            };
-        } else {
-            panic!("fixture Pi binding changed");
-        }
-    }
     for workflow in bound.harness_workflows.values_mut() {
         if let crate::harness_model::Binding::ReleaseUnknown {
             previous: Some(session),
@@ -216,7 +199,9 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
                 mode: Some("build".into()),
                 provider: None,
             });
-            workflow.binding = crate::harness_model::Binding::Bound { session: session.clone(), native: None, selection };
+            // Pi keeps its session file beside the session id.
+            let native = (workflow.harness == "pi").then(|| format!("/owned/sessions/{session}.jsonl"));
+            workflow.binding = crate::harness_model::Binding::Bound { session: session.clone(), native, selection };
         } else {
             panic!("fixture harness binding changed");
         }
@@ -231,10 +216,6 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
     let bound_history = History::open(&bound_path, disk.lease())?;
     let bound_read = bound_history.db.begin_read()?;
     for (values, expected) in [
-        (
-            records::<crate::agent_model::Workflow>(&bound_read, PI, &selected)?,
-            serde_json::to_value(&bound.workflows)?,
-        ),
         (
             records::<crate::harness_model::Workflow>(&bound_read, HARNESS, &selected)?,
             serde_json::to_value(&bound.harness_workflows)?,
@@ -268,7 +249,7 @@ fn refuses_invalid_imports_and_existing_destinations_without_overwrite() -> Resu
         assert!(!path.exists());
     }
     let mut conflict = legacy.clone();
-    let source = conflict.workflows.values_mut().next().unwrap();
+    let source = conflict.harness_workflows.values_mut().next().unwrap();
     source.source.id = conflict.view.source.as_ref().unwrap().id.clone();
     let id = source.source.id.clone();
     conflict.view.runs[8].source = id;

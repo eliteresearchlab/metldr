@@ -131,9 +131,11 @@ pub(super) fn legacy() -> Store {
         "agent",
         None,
         Status::Running,
-        Launch::Pi {
+        Launch::Harness {
             input_digest: "2".repeat(64),
+            harness: "pi".into(),
             workflow: format!("{STORE}:030"),
+            selection: None,
             activity: vec![Activity {
                 tool: "browser.search".into(),
                 phase: "started".into(),
@@ -201,40 +203,46 @@ pub(super) fn legacy() -> Store {
         output.end(Ending::Complete).unwrap();
     }
 
-    let pi_profile = crate::agent_model::Profile {
+    let pi_profile = crate::harness_model::Profile {
         executable: "/owned/bin/pi".into(),
         workspace: "/owned/workspace".into(),
-        session_dir: "/owned/sessions".into(),
-        provider: "fixture-provider".into(),
-        model: "fixture-model".into(),
+        session_dir: Some("/owned/sessions".into()),
+        selection: Some(crate::harness_model::Selection {
+            model: "fixture-model".into(),
+            mode: None,
+            provider: Some("fixture-provider".into()),
+        }),
         offline: true,
     };
     let codex_profile = crate::harness_model::Profile {
         executable: "/owned/bin/codex".into(),
         workspace: "/owned/workspace".into(),
+        session_dir: None,
+        selection: None,
+        offline: false,
     };
     let opencode_profile = crate::harness_model::Profile {
         executable: "/owned/bin/opencode".into(),
         workspace: "/owned/workspace".into(),
+        session_dir: None,
+        selection: None,
+        offline: false,
     };
-    let mut workflows = BTreeMap::new();
-    workflows.insert(
+    let mut harness_workflows = BTreeMap::new();
+    harness_workflows.insert(
         format!("{STORE}:030"),
-        crate::agent_model::Workflow {
+        crate::harness_model::Workflow {
+            harness: "pi".into(),
             fingerprint: fixture_fingerprint(&pi_profile),
             profile: pi_profile,
             source: pi_source,
             revision: 3,
             last_run: format!("{STORE}:09"),
-            binding: crate::agent_model::Binding::ReleaseUnknown {
-                previous: Some(crate::agent_model::NativeSession {
-                    id: "pi-session-1".into(),
-                    path: "/owned/sessions/pi-session-1.jsonl".into(),
-                }),
+            binding: crate::harness_model::Binding::ReleaseUnknown {
+                previous: Some("pi-session-1".into()),
             },
         },
     );
-    let mut harness_workflows = BTreeMap::new();
     harness_workflows.insert(
         format!("{STORE}:031"),
         crate::harness_model::Workflow {
@@ -376,7 +384,6 @@ pub(super) fn legacy() -> Store {
         next: 60,
         starts: BTreeMap::new(),
         launches,
-        workflows,
         harness_workflows,
         browser_actions,
         providers,

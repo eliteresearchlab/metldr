@@ -100,16 +100,6 @@ pub(super) enum Event {
         result: std::result::Result<(), String>,
         ledger: Option<metldr_conversation::Ledger>,
     },
-    PiBound {
-        run: String,
-        workflow: String,
-        binding: crate::agent_model::Binding,
-        ack: std::sync::mpsc::SyncSender<std::result::Result<bool, String>>,
-    },
-    PiActivity {
-        run: String,
-        activity: crate::agent_model::Activity,
-    },
     PiUi {
         run: String,
         change: crate::agent::ui::Change,
@@ -123,11 +113,6 @@ pub(super) enum Event {
     CodexInputWithdraw {
         run: String,
         key: metldr_codex_session::InputId,
-    },
-    PiSettled {
-        run: String,
-        result: crate::agent::Outcome,
-        released: bool,
     },
     NativePermission {
         run: String,
@@ -211,7 +196,6 @@ pub(super) struct Owner {
     pub(super) subscribers: BTreeMap<String, Subscription>,
     pub(super) operations: BTreeMap<String, Operation>,
     pub(super) tx: SyncSender<Event>,
-    pub(super) pi_profile: Option<crate::agent_model::Profile>,
     pub(super) native_permissions: BTreeMap<String, PendingPermission>,
     pub(super) pi_ui: BTreeMap<String, crate::pi_ui::State>,
     pub(super) codex_input: BTreeMap<String, crate::codex_input::State>,
@@ -559,8 +543,6 @@ impl Owner {
                     .edit(|edit| edit.set_approval_mode(&scope.conversation, mode))?;
                 self.reply_view(Some(id), "view", true)
             }
-            command @ (ConversationAction::PiPrompt { .. }
-            | ConversationAction::PiFollowUp { .. }) => self.pi_start(id, scope, command),
             command @ (ConversationAction::HarnessPrompt { .. }
             | ConversationAction::HarnessFollowUp { .. }) => self.harness_start(id, scope, command),
             ConversationAction::NativePermission {

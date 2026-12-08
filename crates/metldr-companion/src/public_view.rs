@@ -1,6 +1,6 @@
 use crate::{
     Result,
-    agent_model::{Launch, Profile, digest},
+    agent_model::{Launch, digest},
     model::Store,
 };
 use serde_json::{Value, json};
@@ -73,7 +73,6 @@ pub(super) fn browser_actions(actions: &BTreeMap<String, crate::browser_action::
 
 pub(super) fn render(
     state: &Store,
-    profile: Option<&Profile>,
     harness_profiles: &BTreeMap<&'static str, crate::harness_model::Profile>,
     native_permissions: &std::collections::BTreeMap<String, crate::flow::PendingPermission>,
     pi_ui: &BTreeMap<String, crate::pi_ui::State>,
@@ -133,24 +132,19 @@ pub(super) fn render(
         *run = run_record(state, record)?;
         run["corrections"] = crate::native_correction::public(record, true);
     }
-    let fingerprint = profile.map(digest).transpose()?;
-    view["pi_profile"] = match (profile, &fingerprint) {
-        (Some(p), Some(f)) => json!({"fingerprint":f,"provider":p.provider,"model":p.model}),
-        _ => Value::Null,
-    };
-    view["agent_sessions"]=Value::Array(state.workflows.iter().map(|(id,w)| {
-        let ready=fingerprint.as_deref()==Some(&w.fingerprint) && state.view.runs.iter().any(|r|r.id==w.last_run && r.status.terminal()) && w.binding.resume_path().is_ok_and(|path|path.is_some());
-        json!({"workflow":id,"source":w.source.id,"profile":w.fingerprint,"revision":w.revision,"ready":ready})
-    }).collect());
-    // Codex and OpenCode, harnesses on the generic path: each ready profile's fingerprint and
-    // the saved sessions a later turn can continue, in the fields the side panel reads. Claude
-    // Code's sessions come from the native choices.
-    for key in ["codex", "opencode"] {
-        let fingerprint = harness_profiles.get(key).map(digest).transpose()?;
-        view[format!("{key}_profile")] = fingerprint
-            .as_ref()
-            .map(|fingerprint| json!({"fingerprint":fingerprint}))
-            .unwrap_or(Value::Null);
+    // Pi, Codex and OpenCode: each ready profile's fingerprint (with Pi's provider and model)
+    // and the saved sessions a later turn can continue, in the fields the side panel reads.
+    // Claude Code's sessions come from the native choices.
+    for key in ["pi", "codex", "opencode"] {
+        let profile = harness_profiles.get(key);
+        let fingerprint = profile.map(digest).transpose()?;
+        view[format!("{key}_profile")] = match (profile, &fingerprint) {
+            (Some(profile), Some(fingerprint)) => match &profile.selection {
+                Some(selection) => json!({"fingerprint":fingerprint,"provider":selection.provider,"model":selection.model}),
+                None => json!({"fingerprint":fingerprint}),
+            },
+            _ => Value::Null,
+        };
         view[format!("{key}_sessions")] = Value::Array(state.harness_workflows.iter().filter(|(_, w)| w.harness == key).map(|(id,w)| {
             let ready = fingerprint.as_deref() == Some(&w.fingerprint) && state.view.runs.iter().any(|r|r.id == w.last_run && r.status.terminal()) && w.binding.resume(&w.harness).is_ok_and(|id|id.is_some());
             json!({"workflow":id,"source":w.source.id,"profile":w.fingerprint,"revision":w.revision,"ready":ready})
@@ -193,10 +187,6 @@ pub(super) fn run_record(state: &Store, record: &crate::model::Run) -> Result<Va
         }),
         Launch::LegacyUnspecified => json!({"kind":"legacy_unspecified"}),
         Launch::Fixture { .. } => json!({"kind":"fixture"}),
-        Launch::Pi { workflow, .. } => {
-            let w = state.workflows.get(workflow).ok_or("missing workflow")?;
-            json!({"kind":"pi","workflow":workflow,"provider":w.profile.provider,"model":w.profile.model})
-        }
         Launch::Harness {
             harness,
             workflow,

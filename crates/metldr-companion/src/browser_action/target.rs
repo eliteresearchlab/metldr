@@ -64,14 +64,6 @@ impl Store {
     }
     pub(crate) fn native_browser_target(&self, run: &str) -> Result<Target> {
         let (workflow, source) = match self.launches.get(run) {
-            Some(crate::agent_model::Launch::Pi { workflow, .. }) => (
-                workflow,
-                &self
-                    .workflows
-                    .get(workflow)
-                    .ok_or("missing Pi workflow")?
-                    .source,
-            ),
             Some(crate::agent_model::Launch::Harness { workflow, .. }) => (
                 workflow,
                 &self
@@ -87,7 +79,7 @@ impl Store {
             if prior.id == run {
                 return Ok(target);
             }
-            if matches!(self.launches.get(&prior.id), Some(crate::agent_model::Launch::Pi { workflow: other, .. } | crate::agent_model::Launch::Harness { workflow: other, .. }) if other == workflow)
+            if matches!(self.launches.get(&prior.id), Some(crate::agent_model::Launch::Harness { workflow: other, .. }) if other == workflow)
                 && let Some((binding, url)) =
                     self.navigation_destination(&prior.id, Some(&target))?
             {
