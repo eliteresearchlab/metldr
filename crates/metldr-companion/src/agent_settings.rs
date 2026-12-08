@@ -150,7 +150,7 @@ impl Profile {
                 provider,
                 model,
                 offline,
-            } => NativeProfile::Harness(
+            } => NativeProfile(
                 "pi",
                 crate::harness_model::Profile {
                     executable,
@@ -167,7 +167,7 @@ impl Profile {
             Self::Codex {
                 executable,
                 workspace,
-            } => NativeProfile::Harness(
+            } => NativeProfile(
                 "codex",
                 crate::harness_model::Profile {
                     executable,
@@ -180,7 +180,7 @@ impl Profile {
             Self::Opencode {
                 executable,
                 workspace,
-            } => NativeProfile::Harness(
+            } => NativeProfile(
                 "opencode",
                 crate::harness_model::Profile {
                     executable,
@@ -193,7 +193,7 @@ impl Profile {
             Self::Claude {
                 executable,
                 workspace,
-            } => NativeProfile::Harness(
+            } => NativeProfile(
                 "claude",
                 crate::harness_model::Profile {
                     executable,
@@ -206,10 +206,8 @@ impl Profile {
         })
     }
 }
-pub(super) enum NativeProfile {
-    /// A harness on the generic path, by registry key.
-    Harness(&'static str, crate::harness_model::Profile),
-}
+/// A resolved agent profile and the registry key of the harness it runs.
+pub(super) struct NativeProfile(pub &'static str, pub crate::harness_model::Profile);
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
@@ -459,7 +457,7 @@ impl Owner {
     }
     fn set_agent_profile(&mut self, k: Kind, p: Option<NativeProfile>) {
         match p {
-            Some(NativeProfile::Harness(key, profile)) => {
+            Some(NativeProfile(key, profile)) => {
                 self.agent_runtime.profiles.insert(key, profile);
             }
             None => {

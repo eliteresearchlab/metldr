@@ -51,12 +51,10 @@ fn table(_: Kind) -> TableDefinition<'static, &'static str, &'static [u8]> {
 }
 
 fn fingerprint(workflow: &NativeWorkflow) -> (Kind, &str) {
-    match workflow {
-        NativeWorkflow::Harness(w) => (
-            crate::harness_model::adapter(&w.harness).map_or(Kind::Claude, |adapter| adapter.kind),
-            &w.fingerprint,
-        ),
-    }
+    (
+        crate::harness_model::adapter(&workflow.harness).map_or(Kind::Claude, |adapter| adapter.kind),
+        &workflow.fingerprint,
+    )
 }
 
 /// One chat keeps its agent sessions on every page it visits (B1.12.4b), so the page is not
@@ -125,19 +123,7 @@ impl Reader<'_> {
     }
 
     fn workflow(&self, kind: Kind, id: &str) -> Result<Record<NativeWorkflow>> {
-        macro_rules! load {
-            ($table:ident, $ty:ty, $variant:ident) => {{
-                let record: Record<$ty> = self.record($table, id)?;
-                Record {
-                    conversation: record.conversation,
-                    revision: record.revision,
-                    value: NativeWorkflow::$variant(record.value),
-                }
-            }};
-        }
-        Ok(match kind {
-            Kind::Pi | Kind::Codex | Kind::Opencode | Kind::Claude => load!(HARNESS, crate::harness_model::Workflow, Harness),
-        })
+        self.record(table(kind), id)
     }
 
     fn entry(&self, profile: &Profile, kind: Kind, id: &str) -> Result<Entry> {
@@ -182,12 +168,10 @@ impl Reader<'_> {
         };
         workflow.install(id, &mut state);
         state.validate()?;
-        let resumable = match &workflow {
-            NativeWorkflow::Harness(w) => w
-                .binding
-                .resume(&w.harness)
-                .is_ok_and(|value| value.is_some()),
-        };
+        let resumable = workflow
+            .binding
+            .resume(&workflow.harness)
+            .is_ok_and(|value| value.is_some());
         let (_, fingerprint) = fingerprint(&workflow);
         Ok(Entry {
             conversation: saved.conversation,
@@ -197,7 +181,7 @@ impl Reader<'_> {
                 workflow: id.into(),
                 source: source.id.clone(),
                 profile: fingerprint.into(),
-                revision: workflow.revision(),
+                revision: workflow.revision,
                 ready: terminal && resumable,
             },
         })

@@ -328,9 +328,7 @@ fn native_corrections_fence_duplicates_stop_and_uncertain_session_reuse() -> Res
             edit.current_execution(&scope, &run)
                 .and_then(|execution| edit.native_task(&execution, &run))
         })?;
-        let super::NativeWorkflow::Harness(workflow) = admitted_task.workflow else {
-            panic!("Pi fixture")
-        };
+        let workflow = admitted_task.workflow;
         assert!(workflow.binding.resume("pi")?.is_some());
         assert!(
             owner
@@ -374,9 +372,7 @@ fn native_corrections_fence_duplicates_stop_and_uncertain_session_reuse() -> Res
             (Phase::Uncertain { .. }, true) | (Phase::NotSent { .. }, false)
         ));
         assert!(saved.run.status.terminal());
-        let super::NativeWorkflow::Harness(workflow) = saved.workflow else {
-            panic!("Pi fixture")
-        };
+        let workflow = saved.workflow;
         if dispatch || restart {
             assert!(
                 workflow.binding.resume("pi").is_err(),
@@ -945,9 +941,7 @@ fn offscreen_native_input_keeps_selected_state_and_recovers_its_owner() -> Resul
     history.edit(|edit| edit.recover(&selected))?;
     let task = history.edit(|edit| edit.native_task(&execution, &run))?;
     assert_eq!(task.run.status, Status::Interrupted);
-    let super::NativeWorkflow::Harness(workflow) = task.workflow else {
-        return Err("native recovery changed workflow kind".into());
-    };
+    let workflow = task.workflow;
     assert!(matches!(
         workflow.binding,
         crate::harness_model::Binding::ReleaseUnknown { .. }

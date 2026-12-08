@@ -104,9 +104,7 @@ impl Edit<'_> {
                     storage(|| {
                         if workflow_id(&task.launch)? != id
                             || task.workflow.last_run() != latest
-                            || !match &task.workflow {
-                                NativeWorkflow::Harness(w) => crate::harness_model::adapter(&w.harness).is_ok(),
-                            }
+                            || crate::harness_model::adapter(&task.workflow.harness).is_err()
                         {
                             return Err("recovery workflow head or kind differs".into());
                         }
@@ -140,7 +138,5 @@ impl Edit<'_> {
 }
 
 fn block(workflow: &mut NativeWorkflow) {
-    match workflow {
-        NativeWorkflow::Harness(value) => value.binding.block_recovery(),
-    }
+    workflow.binding.block_recovery();
 }

@@ -65,23 +65,11 @@ impl Edit<'_> {
         launch: &Launch,
     ) -> Result<Record<NativeWorkflow>> {
         storage(|| {
-            macro_rules! load {
-                ($table:ident, $ty:ty, $variant:ident) => {{
-                    let saved: Record<$ty> =
-                        record(self.write, $table, id)?.ok_or("native workflow is absent")?;
-                    Record {
-                        conversation: saved.conversation,
-                        revision: saved.revision,
-                        value: NativeWorkflow::$variant(saved.value),
-                    }
-                }};
+            if !matches!(launch, Launch::Harness { .. }) {
+                return Err("task has no native workflow".into());
             }
-            let saved = match launch {
-                Launch::Harness { .. } => {
-                    load!(HARNESS, crate::harness_model::Workflow, Harness)
-                }
-                _ => return Err("task has no native workflow".into()),
-            };
+            let saved: Record<NativeWorkflow> =
+                record(self.write, HARNESS, id)?.ok_or("native workflow is absent")?;
             let source = saved.value.source();
             if saved.conversation != conversation
                 || !self.valid_id(id)
@@ -179,22 +167,15 @@ impl Edit<'_> {
             name,
             workflow,
         )?;
-        macro_rules! save {
-            ($table:ident, $value:expr) => {{
-                self.write.open_table($table)?.insert(
-                    name,
-                    encode(&Record {
-                        conversation: conversation.to_owned(),
-                        revision,
-                        value: $value,
-                    })?
-                    .as_slice(),
-                )?;
-            }};
-        }
-        match workflow {
-            NativeWorkflow::Harness(value) => save!(HARNESS, value),
-        }
+        self.write.open_table(HARNESS)?.insert(
+            name,
+            encode(&Record {
+                conversation: conversation.to_owned(),
+                revision,
+                value: workflow,
+            })?
+            .as_slice(),
+        )?;
         Ok(())
     }
 }

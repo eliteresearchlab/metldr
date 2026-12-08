@@ -39,7 +39,7 @@ impl Owner {
             request,
             scope,
             &command,
-            crate::agent_settings::NativeProfile::Harness(key, profile),
+            crate::agent_settings::NativeProfile(key, profile),
         )?
         else {
             return Ok(());
@@ -51,9 +51,7 @@ impl Owner {
             text,
             target,
         } = admission;
-        let crate::history::NativeWorkflow::Harness(w) = value else {
-            return Err("harness admission workflow mismatch".into());
-        };
+        let w = value;
         let job = crate::harness_model::Job {
             run: run.clone(),
             workflow,
@@ -101,9 +99,7 @@ impl Owner {
         ack: mpsc::SyncSender<std::result::Result<bool, String>>,
     ) -> Result<()> {
         let result = self.native_change(run, move |_, launch, state| {
-            let crate::history::NativeWorkflow::Harness(w) = state else {
-                return Err("harness binding workflow mismatch".into());
-            };
+            let w = state;
             crate::harness_model::valid_session(&w.harness, &session)?;
             crate::harness_model::valid_native(native.as_deref())?;
             selection.as_ref().map(crate::harness_model::Selection::validate).transpose()?;

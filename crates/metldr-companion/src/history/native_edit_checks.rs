@@ -1,4 +1,4 @@
-use super::{History, edit::NativeWorkflow, fixture, schema::*};
+use super::{History, fixture, schema::*};
 use crate::{
     Result,
     agent_model::{Activity, Launch},
@@ -42,26 +42,14 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
             .ok_or("missing current source".into())
     })?;
 
-    let mut cases = vec![
-        NativeWorkflow::Harness(
+    let mut cases: Vec<_> = ["030", "031", "032"]
+        .map(|id| {
             legacy
                 .harness_workflows
-                .remove("0123456789abcdef0123456789abcdef:030")
-                .unwrap(),
-        ),
-        NativeWorkflow::Harness(
-            legacy
-                .harness_workflows
-                .remove("0123456789abcdef0123456789abcdef:031")
-                .unwrap(),
-        ),
-        NativeWorkflow::Harness(
-            legacy
-                .harness_workflows
-                .remove("0123456789abcdef0123456789abcdef:032")
-                .unwrap(),
-        ),
-    ];
+                .remove(&format!("0123456789abcdef0123456789abcdef:{id}"))
+                .unwrap()
+        })
+        .into();
 
     let rollback: Result<()> = history.edit(|edit| {
         let workflow_id = edit.id()?;
@@ -69,16 +57,11 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
         let source = edit
             .selected_source(&selection)?
             .ok_or("missing current source")?;
-        let mut workflow = match &cases[0] {
-            NativeWorkflow::Harness(workflow) => NativeWorkflow::Harness(workflow.clone()),
-            _ => unreachable!(),
-        };
-        if let NativeWorkflow::Harness(workflow) = &mut workflow {
-            workflow.last_run = run_id.clone();
-            workflow.revision = 2;
-            workflow.source = source.clone();
-            workflow.binding = crate::harness_model::Binding::Pending;
-        }
+        let mut workflow = cases[0].clone();
+        workflow.last_run = run_id.clone();
+        workflow.revision = 2;
+        workflow.source = source.clone();
+        workflow.binding = crate::harness_model::Binding::Pending;
         edit.admit_native(
             &selection,
             "native-rollback",
@@ -117,23 +100,18 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
             let source = edit
                 .selected_source(&selection)?
                 .ok_or("missing current source")?;
-            match &mut workflow {
-                NativeWorkflow::Harness(value) => {
-                    value.last_run = run_id.clone();
-                    value.revision = 2;
-                    value.source = source.clone();
-                    value.binding = crate::harness_model::Binding::Pending;
-                }
-                            }
-            let launch = match &workflow {
-                NativeWorkflow::Harness(w) => Launch::Harness {
-                    input_digest: "c".repeat(64),
-                    harness: w.harness.clone(),
-                    workflow: workflow_id.clone(),
-                    selection: None,
-                    activity: Vec::new(),
-                },
-                            };
+            let value = &mut workflow;
+            value.last_run = run_id.clone();
+            value.revision = 2;
+            value.source = source.clone();
+            value.binding = crate::harness_model::Binding::Pending;
+            let launch = Launch::Harness {
+                input_digest: "c".repeat(64),
+                harness: workflow.harness.clone(),
+                workflow: workflow_id.clone(),
+                selection: None,
+                activity: Vec::new(),
+            };
             edit.admit_native(
                 &selection,
                 &format!("native-acceptance-{index}"),
@@ -184,27 +162,26 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                 }
                 _ => (),
             }
-            match &mut task.workflow {
-                NativeWorkflow::Harness(value) => {
-                    let Launch::Harness {
-                        selection: Some(selection),
-                        ..
-                    } = &task.launch
-                    else {
-                        return Err("harness selection missing".into());
-                    };
-                    // Codex keeps its provider and model per turn; OpenCode binds its model and mode.
-                    value.binding = if value.harness == "pi" {
-                        crate::harness_model::Binding::Bound { session: "pi-session-1".into(), native: Some("/owned/sessions/pi-session-1.jsonl".into()), selection: None }
-                    } else if value.harness == "codex" {
-                        assert_eq!(selection.provider.as_deref(), Some("fixture-provider"));
-                        crate::harness_model::Binding::Bound { session: "thread-fixture-1".into(), native: Some("session-fixture-1".into()), selection: None }
-                    } else {
-                        crate::harness_model::Binding::Bound { session: "session_fixture_1".into(), native: None, selection: Some(selection.clone()) }
-                    };
-                    value.revision += 1;
-                }
-                            }
+            {
+                let value = &mut task.workflow;
+                let Launch::Harness {
+                    selection: Some(selection),
+                    ..
+                } = &task.launch
+                else {
+                    return Err("harness selection missing".into());
+                };
+                // Codex keeps its provider and model per turn; OpenCode binds its model and mode.
+                value.binding = if value.harness == "pi" {
+                    crate::harness_model::Binding::Bound { session: "pi-session-1".into(), native: Some("/owned/sessions/pi-session-1.jsonl".into()), selection: None }
+                } else if value.harness == "codex" {
+                    assert_eq!(selection.provider.as_deref(), Some("fixture-provider"));
+                    crate::harness_model::Binding::Bound { session: "thread-fixture-1".into(), native: Some("session-fixture-1".into()), selection: None }
+                } else {
+                    crate::harness_model::Binding::Bound { session: "session_fixture_1".into(), native: None, selection: Some(selection.clone()) }
+                };
+                value.revision += 1;
+            }
             edit.current_execution(&selection, &task.run.id)
                 .and_then(|execution| edit.put_native(&execution, task))
         })?;
@@ -243,20 +220,17 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
         assert_eq!(task.run.output.text(), format!("native output {index}"));
         assert_eq!(task.run.question.as_deref(), Some("acceptance question"));
         assert_eq!(task.run.source, original_source.id);
-        match &task.workflow {
-            NativeWorkflow::Harness(value) => {
-                assert_eq!(value.revision, 3);
-                let expected = match value.harness.as_str() {
-                    "pi" => "pi-session-1",
-                    "codex" => "thread-fixture-1",
-                    _ => "session_fixture_1",
-                };
-                assert!(
-                    matches!(&value.binding, crate::harness_model::Binding::Bound { session, .. }
-                    if session == expected)
-                );
-            }
-                    }
+        let value = &task.workflow;
+        assert_eq!(value.revision, 3);
+        let expected = match value.harness.as_str() {
+            "pi" => "pi-session-1",
+            "codex" => "thread-fixture-1",
+            _ => "session_fixture_1",
+        };
+        assert!(
+            matches!(&value.binding, crate::harness_model::Binding::Bound { session, .. }
+            if session == expected)
+        );
         let (latest, target) = history.edit(|edit| edit.native_latest(&selection, workflow_id))?;
         assert_eq!(&latest, run_id);
         assert_eq!(
@@ -288,12 +262,9 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
         let next_id = history.edit(|edit| {
             let run_id = edit.id()?;
             let mut workflow = previous.workflow.clone();
-            match &mut workflow {
-                NativeWorkflow::Harness(w) => {
-                    w.last_run = run_id.clone();
-                    w.revision += 1;
-                }
-                            }
+            let w = &mut workflow;
+            w.last_run = run_id.clone();
+            w.revision += 1;
             let mut launch = previous.launch.clone();
             match &mut launch {
                 Launch::Harness {
@@ -335,9 +306,8 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                 }
                 _ => (),
             }
-            match &mut task.workflow {
-                NativeWorkflow::Harness(w) => w.revision += 1,
-                            }
+            let w = &mut task.workflow;
+            w.revision += 1;
             edit.current_execution(&selection, &task.run.id)
                 .and_then(|execution| edit.put_native(&execution, task))
         })?;
@@ -392,9 +362,7 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                 let mut task = edit
                     .current_execution(&selection, &next_id)
                     .and_then(|execution| edit.native_task(&execution, &next_id))?;
-                let NativeWorkflow::Harness(workflow) = &mut task.workflow else {
-                    unreachable!()
-                };
+                let workflow = &mut task.workflow;
                 assert_eq!(workflow.revision, 5);
                 workflow.binding.block_recovery();
                 edit.current_execution(&selection, &task.run.id)
@@ -404,9 +372,7 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                 edit.current_execution(&selection, &next_id)
                     .and_then(|execution| edit.native_task(&execution, &next_id))
             })?;
-            let NativeWorkflow::Harness(workflow) = &blocked.workflow else {
-                unreachable!()
-            };
+            let workflow = &blocked.workflow;
             assert_eq!(workflow.revision, 5);
             assert!(matches!(workflow.binding, crate::harness_model::Binding::ReleaseUnknown { .. }));
             assert!(
@@ -437,7 +403,7 @@ fn native_admission_binding_continuation_and_terminal_output_persist() -> Result
                                 selection: None,
                                 activity: Vec::new(),
                             },
-                            NativeWorkflow::Harness(workflow),
+                            workflow,
                         )
                     })
                     .is_err()

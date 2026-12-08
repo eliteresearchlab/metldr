@@ -299,9 +299,7 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
         tx.current_execution(&current, id)
             .and_then(|execution| tx.native_task(&execution, id))
     })?;
-    let super::NativeWorkflow::Harness(workflow) = task.workflow else {
-        panic!("wrong native family")
-    };
+    let workflow = task.workflow;
     assert_eq!(
         workflow.binding.resume(&workflow.harness)?.unwrap().as_str(),
         "thread-fixture-1"
@@ -311,9 +309,7 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
         tx.current_execution(&current, id)
             .and_then(|execution| tx.native_task(&execution, id))
     })?;
-    let super::NativeWorkflow::Harness(workflow) = unknown.workflow else {
-        panic!("wrong native family")
-    };
+    let workflow = unknown.workflow;
     assert!(workflow.binding.resume(&workflow.harness).is_err());
     let final_profile = profile(&reopened)?;
     assert_eq!(final_profile["providers"], settled["providers"]);

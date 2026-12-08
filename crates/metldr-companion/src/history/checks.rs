@@ -215,14 +215,14 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
     )?);
     let bound_history = History::open(&bound_path, disk.lease())?;
     let bound_read = bound_history.db.begin_read()?;
-    for (values, expected) in [
-        (
-            records::<crate::harness_model::Workflow>(&bound_read, HARNESS, &selected)?,
-            serde_json::to_value(&bound.harness_workflows)?,
-        ),
-    ] {
-        assert_eq!(serde_json::to_value(values)?, expected);
-    }
+    assert_eq!(
+        serde_json::to_value(records::<crate::harness_model::Workflow>(
+            &bound_read,
+            HARNESS,
+            &selected
+        )?)?,
+        serde_json::to_value(&bound.harness_workflows)?
+    );
     println!(
         "history import passed: {} exact input bytes, 11 runs, 11 receipts, 12 sources, 3 native workflows, 3 actions",
         original.len()

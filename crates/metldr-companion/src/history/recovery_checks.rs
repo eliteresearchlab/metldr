@@ -222,12 +222,12 @@ fn interrupted_pending_or_bound_head(
     assert_eq!(run_launch_records(&history, id)?, before_records);
     assert!(matches!(
         history.edit(|edit| edit.native_workflow(&scope, "0123456789abcdef0123456789abcdef:030"))?,
-        super::edit::NativeWorkflow::Harness(crate::harness_model::Workflow {
+        crate::harness_model::Workflow {
             harness,
             revision: 3,
             binding: crate::harness_model::Binding::ReleaseUnknown { .. },
             ..
-        }) if harness == "pi"
+        } if harness == "pi"
     ));
     Ok(())
 }
@@ -323,16 +323,12 @@ fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<
         serde_json::to_value(&recovered_profile.agents)?,
         serde_json::to_value(&before_settings.1)?
     );
-    for (id, expected_revision, kind) in [
-        ("030", 3, "Harness"),
-        ("031", 2, "Harness"),
-        ("032", 4, "Harness"),
-    ] {
+    for (id, expected_revision) in [("030", 3), ("031", 2), ("032", 4)] {
         let workflow =
             history.edit(|edit| edit.native_workflow(&scope, &format!("{}:{id}", scope.store)))?;
         let wire = serde_json::to_value(workflow)?;
-        assert_eq!(wire[kind]["revision"], expected_revision);
-        assert!(wire[kind]["binding"]["kind"] == "release_unknown");
+        assert_eq!(wire["revision"], expected_revision);
+        assert!(wire["binding"]["kind"] == "release_unknown");
     }
     assert_eq!(
         counts(&history)?,
@@ -420,10 +416,10 @@ fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<
     assert_eq!(recovered.status, Status::Interrupted);
     assert!(matches!(
         history.edit(|edit| edit.native_workflow(&scope, &format!("{}:031", scope.store)))?,
-        super::edit::NativeWorkflow::Harness(crate::harness_model::Workflow {
+        crate::harness_model::Workflow {
             binding: crate::harness_model::Binding::ReleaseUnknown { .. },
             ..
-        })
+        }
     ));
 
     // A pending action follows the same recovery path but records that dispatch never began.
@@ -536,13 +532,13 @@ fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<
     assert_eq!(
         serde_json::to_value(
             head_history.edit(|edit| edit.native_workflow(&head_scope, workflow))?
-        )?["Harness"]["last_run"],
+        )?["last_run"],
         latest
     );
     assert_eq!(
         serde_json::to_value(
             head_history.edit(|edit| edit.native_workflow(&head_scope, workflow))?
-        )?["Harness"]["binding"]["kind"],
+        )?["binding"]["kind"],
         "bound"
     );
 

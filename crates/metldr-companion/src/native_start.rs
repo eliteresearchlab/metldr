@@ -84,14 +84,10 @@ impl Owner {
             .record_history
             .edit(|edit| edit.native_request_workflow(scope, request))?
             .ok_or("saved native request is absent")?;
-        let fingerprint = match (&workflow, input.kind) {
-            (NativeWorkflow::Harness(value), kind)
-                if crate::harness_model::is_kind(&value.harness, kind) =>
-            {
-                &value.fingerprint
-            }
-            _ => return Err("request identity already names a different task kind".into()),
-        };
+        if !crate::harness_model::is_kind(&workflow.harness, input.kind) {
+            return Err("request identity already names a different task kind".into());
+        }
+        let fingerprint = &workflow.fingerprint;
         if matches!(input.origin,Origin::Source(source) if source != workflow.source().id) {
             return Err("source differs from the original native request".into());
         }
@@ -107,14 +103,10 @@ impl Owner {
         profile: NativeProfile,
     ) -> Result<Option<Admission>> {
         let input = Input::parse(command)?;
-        let fingerprint = match (&profile, input.kind) {
-            (NativeProfile::Harness(key, profile), kind)
-                if crate::harness_model::is_kind(key, kind) =>
-            {
-                digest(profile)?
-            }
-            _ => return Err("native command and profile differ".into()),
-        };
+        if !crate::harness_model::is_kind(profile.0, input.kind) {
+            return Err("native command and profile differ".into());
+        }
+        let fingerprint = digest(&profile.1)?;
         let (source, prior) = self.record_history.edit(|edit| {
             if let Some(workflow) = edit.native_request_workflow(scope, request)? {
                 let source = workflow.source().clone();
@@ -230,18 +222,15 @@ fn run_number(id: &str) -> Result<u64> {
 }
 
 fn new_workflow(profile: NativeProfile, source: Source, fingerprint: String) -> NativeWorkflow {
-    match profile {
-        NativeProfile::Harness(harness, profile) => {
-            NativeWorkflow::Harness(crate::harness_model::Workflow {
-                harness: harness.into(),
-                profile,
-                fingerprint,
-                source,
-                revision: 1,
-                last_run: String::new(),
-                binding: crate::harness_model::Binding::Pending,
-            })
-        }
+    let NativeProfile(harness, profile) = profile;
+    NativeWorkflow {
+        harness: harness.into(),
+        profile,
+        fingerprint,
+        source,
+        revision: 1,
+        last_run: String::new(),
+        binding: crate::harness_model::Binding::Pending,
     }
 }
 
@@ -251,15 +240,10 @@ fn validate_followup(
     revision: u64,
     fingerprint: &str,
 ) -> Result<()> {
-    let ready = match (value, profile) {
-        (NativeWorkflow::Harness(w), NativeProfile::Harness(harness, _))
-            if w.harness == *harness && w.revision == revision && w.fingerprint == fingerprint =>
-        {
-            w.binding.resume(&w.harness)?.is_some()
-        }
-        _ => return Err("native workflow revision profile or kind changed".into()),
-    };
-    if !ready {
+    if value.harness != profile.0 || value.revision != revision || value.fingerprint != fingerprint {
+        return Err("native workflow revision profile or kind changed".into());
+    }
+    if value.binding.resume(&value.harness)?.is_none() {
         return Err("native workflow revision profile or binding changed".into());
     }
     Ok(())
@@ -281,17 +265,13 @@ fn records(
             $w.last_run = run.into();
         }};
     }
-    let launch = match &mut value {
-        NativeWorkflow::Harness(w) => {
-            advance!(w);
-            Launch::Harness {
-                input_digest,
-                harness: w.harness.clone(),
-                workflow: workflow.into(),
-                selection: None,
-                activity: vec![],
-            }
-        }
+    advance!(value);
+    let launch = Launch::Harness {
+        input_digest,
+        harness: value.harness.clone(),
+        workflow: workflow.into(),
+        selection: None,
+        activity: vec![],
     };
     let record = Run {
         id: run.into(),

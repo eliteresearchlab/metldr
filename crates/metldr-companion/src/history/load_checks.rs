@@ -93,24 +93,19 @@ fn native_group(
         let workflow_id = edit.id()?;
         let run_id = edit.id()?;
         let mut workflow = template.clone();
-        match &mut workflow {
-            NativeWorkflow::Harness(value) => {
-                value.source = source.clone();
-                value.last_run = run_id.clone();
-                value.revision = 2;
-                value.binding = crate::harness_model::Binding::Pending;
-            }
-                    }
+        let value = &mut workflow;
+        value.source = source.clone();
+        value.last_run = run_id.clone();
+        value.revision = 2;
+        value.binding = crate::harness_model::Binding::Pending;
         let input_digest = format!("{:064x}", group * 3 + kind + 1);
-        let launch = match &workflow {
-            NativeWorkflow::Harness(value) => Launch::Harness {
-                input_digest,
-                harness: value.harness.clone(),
-                workflow: workflow_id,
-                selection: None,
-                activity: Vec::new(),
-            },
-                    };
+        let launch = Launch::Harness {
+            input_digest,
+            harness: workflow.harness.clone(),
+            workflow: workflow_id,
+            selection: None,
+            activity: Vec::new(),
+        };
         edit.admit_native(
             scope,
             &format!("load-native-{group}-{kind}"),
@@ -130,30 +125,27 @@ fn native_group(
         )?;
         let execution = edit.current_execution(scope, &run_id)?;
         let mut task = edit.native_task(&execution, &run_id)?;
-        match &mut task.workflow {
-            NativeWorkflow::Harness(value) => {
-                // Codex keeps its provider and model per turn; OpenCode binds its model and mode.
-                let selected = if value.harness == "pi" {
-                    let id = format!("load-pi-{group}");
-                    let folder = value.profile.session_dir.as_ref().ok_or("Pi template has no session folder")?;
-                    let file = folder.join(format!("{id}.jsonl")).to_str().ok_or("non UTF8 fixture path")?.to_owned();
-                    value.binding = crate::harness_model::Binding::Bound { session: id, native: Some(file), selection: None };
-                    crate::harness_model::Selection { model: "fixture-model".into(), mode: None, provider: Some("fixture-provider".into()) }
-                } else if value.harness == "codex" {
-                    value.binding = crate::harness_model::Binding::Bound { session: format!("thread-load-{group}"), native: Some(format!("session-load-{group}")), selection: None };
-                    crate::harness_model::Selection { model: "fixture-model".into(), mode: None, provider: Some("fixture-provider".into()) }
-                } else {
-                    let selected = crate::harness_model::Selection { model: "fixture-model".into(), mode: Some("build".into()), provider: None };
-                    value.binding = crate::harness_model::Binding::Bound { session: format!("session_load_{group}"), native: None, selection: Some(selected.clone()) };
-                    selected
-                };
-                value.revision += 1;
-                let Launch::Harness { selection, .. } = &mut task.launch else {
-                    return Err("native kind mismatch".into());
-                };
-                *selection = Some(selected);
-            }
-                    }
+        let value = &mut task.workflow;
+        // Codex keeps its provider and model per turn; OpenCode binds its model and mode.
+        let selected = if value.harness == "pi" {
+            let id = format!("load-pi-{group}");
+            let folder = value.profile.session_dir.as_ref().ok_or("Pi template has no session folder")?;
+            let file = folder.join(format!("{id}.jsonl")).to_str().ok_or("non UTF8 fixture path")?.to_owned();
+            value.binding = crate::harness_model::Binding::Bound { session: id, native: Some(file), selection: None };
+            crate::harness_model::Selection { model: "fixture-model".into(), mode: None, provider: Some("fixture-provider".into()) }
+        } else if value.harness == "codex" {
+            value.binding = crate::harness_model::Binding::Bound { session: format!("thread-load-{group}"), native: Some(format!("session-load-{group}")), selection: None };
+            crate::harness_model::Selection { model: "fixture-model".into(), mode: None, provider: Some("fixture-provider".into()) }
+        } else {
+            let selected = crate::harness_model::Selection { model: "fixture-model".into(), mode: Some("build".into()), provider: None };
+            value.binding = crate::harness_model::Binding::Bound { session: format!("session_load_{group}"), native: None, selection: Some(selected.clone()) };
+            selected
+        };
+        value.revision += 1;
+        let Launch::Harness { selection, .. } = &mut task.launch else {
+            return Err("native kind mismatch".into());
+        };
+        *selection = Some(selected);
         edit.put_native(&execution, task)?;
         let (action, created) = edit.propose_browser(
             &execution,
@@ -235,9 +227,9 @@ fn history_load_real_relationships() -> Result<()> {
             .ok_or("harness template absent")
     };
     let native_templates = [
-        NativeWorkflow::Harness(template("pi")?),
-        NativeWorkflow::Harness(template("codex")?),
-        NativeWorkflow::Harness(template("opencode")?),
+        template("pi")?,
+        template("codex")?,
+        template("opencode")?,
     ];
     let native_profiles = BTreeMap::from([
         (crate::agent_settings::Kind::Pi, template("pi")?.fingerprint),

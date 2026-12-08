@@ -59,9 +59,7 @@ impl Owner {
                 )
             });
             if !released || disconnected || uncertain || correction_uncertain {
-                match &mut task.workflow {
-                    crate::history::NativeWorkflow::Harness(w) => w.binding.block_recovery(),
-                }
+                task.workflow.binding.block_recovery();
             }
             task.run.status = if disconnected {
                 Status::Interrupted

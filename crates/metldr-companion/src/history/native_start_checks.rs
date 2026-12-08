@@ -1,4 +1,4 @@
-use super::{History, NativeWorkflow, schema::*};
+use super::{History, schema::*};
 use crate::{
     agent_model::Launch,
     agent_settings::{Kind, Profile, Receipt, Selection as AgentSelection},
@@ -264,22 +264,19 @@ fn seed_bound_and_terminal(owner: &mut Owner, run: &str, dir: &PathBuf) -> crate
         _ => unreachable!(),
     };
     task.run.status = Status::Complete;
-    match &mut task.workflow {
-        NativeWorkflow::Harness(w) => {
-            // Codex keeps its provider and model per turn; OpenCode binds its model and mode.
-            w.binding = if w.harness == "pi" {
-                let path = dir.join("sessions").join("session.jsonl");
-                fs::write(&path, b"owned session\n")?;
-                let path = fs::canonicalize(path)?;
-                crate::harness_model::Binding::Bound { session: "owned-session".into(), native: Some(path.to_str().ok_or("non UTF8 path")?.into()), selection: None }
-            } else if w.harness == "codex" {
-                crate::harness_model::Binding::Bound { session: "thread-fixture-1".into(), native: Some("owned-session".into()), selection: None }
-            } else {
-                crate::harness_model::Binding::Bound { session: "session_fixture_1".into(), native: None, selection: Some(crate::harness_model::Selection { model: "owned-model".into(), mode: Some("build".into()), provider: None }) }
-            };
-            w.revision += 1;
-        }
-            }
+    let w = &mut task.workflow;
+    // Codex keeps its provider and model per turn; OpenCode binds its model and mode.
+    w.binding = if w.harness == "pi" {
+        let path = dir.join("sessions").join("session.jsonl");
+        fs::write(&path, b"owned session\n")?;
+        let path = fs::canonicalize(path)?;
+        crate::harness_model::Binding::Bound { session: "owned-session".into(), native: Some(path.to_str().ok_or("non UTF8 path")?.into()), selection: None }
+    } else if w.harness == "codex" {
+        crate::harness_model::Binding::Bound { session: "thread-fixture-1".into(), native: Some("owned-session".into()), selection: None }
+    } else {
+        crate::harness_model::Binding::Bound { session: "session_fixture_1".into(), native: None, selection: Some(crate::harness_model::Selection { model: "owned-model".into(), mode: Some("build".into()), provider: None }) }
+    };
+    w.revision += 1;
     match &mut task.launch {
         Launch::Harness { harness, selection, .. } => {
             *selection = Some(if harness == "codex" || harness == "pi" {
@@ -346,9 +343,7 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
                     Engine::OpenCode
                 )
         ));
-        let revision = match &first.workflow {
-            NativeWorkflow::Harness(w) => w.revision,
-                    };
+        let revision = first.workflow.revision;
         assert_eq!(revision, 2);
         assert_eq!(first.run.source, source);
         let history = &mut owner.record_history;
@@ -382,9 +377,7 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
         })?;
         let next = owner.state.view.runs.last().unwrap().id.clone();
         let next_task = task(&mut owner, &next)?;
-        let next_revision = match &next_task.workflow {
-            NativeWorkflow::Harness(w) => w.revision,
-                    };
+        let next_revision = next_task.workflow.revision;
         assert_eq!(next_revision, 4);
         assert_eq!(next_task.run.source, source);
         let history = &mut owner.record_history;

@@ -46,7 +46,7 @@ impl Edit<'_> {
             );
             if ((before.workflow.pending() && task.workflow.bound()) || selected)
                 && (!task.workflow.bound()
-                    || before.workflow.revision().checked_add(1) != Some(task.workflow.revision()))
+                    || before.workflow.revision.checked_add(1) != Some(task.workflow.revision))
             {
                 return Err("native binding acknowledgement has no matching revision".into());
             }
@@ -57,7 +57,7 @@ impl Edit<'_> {
                 if before.run.status != Status::Interrupted
                     || serde_json::to_vec(&before.run)? != serde_json::to_vec(&task.run)?
                     || serde_json::to_vec(&before.launch)? != serde_json::to_vec(&task.launch)?
-                    || task.workflow.revision() != before.workflow.revision()
+                    || task.workflow.revision != before.workflow.revision
                     || task.workflow.pending()
                     || task.workflow.bound()
                 {

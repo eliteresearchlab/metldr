@@ -87,7 +87,7 @@ impl Edit<'_> {
         } else {
             self.new_record_id(name)?;
             if !workflow.pending()
-                || workflow.revision() != 2
+                || workflow.revision != 2
                 || self.selected_source(scope)?.as_ref().is_none_or(|s| {
                     s.id != workflow.source().id || s.page != workflow.source().page
                 })

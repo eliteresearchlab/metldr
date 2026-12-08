@@ -1,4 +1,4 @@
-use super::{History, NativeWorkflow, fixture, schema::*};
+use super::{History, fixture, schema::*};
 use crate::{
     Result,
     agent_model::{Activity, Launch},
@@ -116,50 +116,31 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
             edit.selected_source(&selection)?
                 .ok_or("missing source".into())
         })?;
-        let workflow = match engine {
-            "pi" => NativeWorkflow::Harness(
-                legacy
-                    .harness_workflows
-                    .remove("0123456789abcdef0123456789abcdef:030")
-                    .unwrap(),
-            ),
-            "codex" => NativeWorkflow::Harness(
-                legacy
-                    .harness_workflows
-                    .remove("0123456789abcdef0123456789abcdef:031")
-                    .unwrap(),
-            ),
-            _ => NativeWorkflow::Harness(
-                legacy
-                    .harness_workflows
-                    .remove("0123456789abcdef0123456789abcdef:032")
-                    .unwrap(),
-            ),
+        let id = match engine {
+            "pi" => "030",
+            "codex" => "031",
+            _ => "032",
         };
-        let mut workflow = match workflow {
-            NativeWorkflow::Harness(mut value) => {
-                value.source = source.clone();
-                value.last_run.clear();
-                value.revision = 2;
-                value.binding = crate::harness_model::Binding::Pending;
-                NativeWorkflow::Harness(value)
-            }
-                    };
+        let workflow = legacy
+            .harness_workflows
+            .remove(&format!("0123456789abcdef0123456789abcdef:{id}"))
+            .unwrap();
+        let mut workflow = workflow;
+        workflow.source = source.clone();
+        workflow.last_run.clear();
+        workflow.revision = 2;
+        workflow.binding = crate::harness_model::Binding::Pending;
         let (workflow_id, run) = history.edit(|edit| {
             let workflow_id = edit.id()?;
             let run = edit.id()?;
-            match &mut workflow {
-                NativeWorkflow::Harness(w) => w.last_run = run.clone(),
-                            }
-            let launch = match &workflow {
-                NativeWorkflow::Harness(w) => Launch::Harness {
-                    input_digest: "c".repeat(64),
-                    harness: w.harness.clone(),
-                    workflow: workflow_id.clone(),
-                    selection: None,
-                    activity: vec![],
-                },
-                            };
+            workflow.last_run = run.clone();
+            let launch = Launch::Harness {
+                input_digest: "c".repeat(64),
+                harness: workflow.harness.clone(),
+                workflow: workflow_id.clone(),
+                selection: None,
+                activity: vec![],
+            };
             edit.admit_native(
                 &selection,
                 &format!("callback-{engine}"),
@@ -232,11 +213,11 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
             })?;
             assert!(matches!(
                 saved.workflow,
-                NativeWorkflow::Harness(crate::harness_model::Workflow {
+                crate::harness_model::Workflow {
                     binding: crate::harness_model::Binding::Bound { .. },
                     revision: 3,
                     ..
-                })
+                }
             ));
             assert_eq!(fs::read(directory.0.join("snapshot.json"))?, snapshot);
             owner.browser_io_finish(&run);
@@ -387,13 +368,11 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
             edit.current_execution(&selection, &run)
                 .and_then(|execution| edit.native_task(&execution, &run))
         })?;
-        let revision = match &reopened_task.workflow {
-            NativeWorkflow::Harness(w) => w.revision,
-                    };
+        let revision = reopened_task.workflow.revision;
         assert_eq!(revision, 3);
         match (&reopened_task.workflow, &reopened_task.launch) {
             (
-                NativeWorkflow::Harness(w),
+                w,
                 Launch::Harness {
                     selection: Some(s), ..
                 },
