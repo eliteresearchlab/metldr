@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{CodexFormField, CodexInputPrompt, CodexInputView, RunRoute, RunStatus};
+use crate::model::{CodexFormField, CodexInputPrompt, CodexInputView, RunStatus};
 use serde_json::{Map, Value, json};
 
 mod answer;
@@ -59,7 +59,7 @@ impl State {
             .as_ref()
             .and_then(|ui| view.runs.iter().find(|r| r.id == ui.run))
             .is_some_and(|run| {
-                matches!(&run.route, RunRoute::Codex { .. }) && run.status == RunStatus::Running
+                run.route.is_harness("codex") && run.status == RunStatus::Running
             });
         Self {
             connected: core.flow().is_connected(),

@@ -100,12 +100,6 @@ fn native_group(
                 value.revision = 2;
                 value.binding = crate::agent_model::Binding::Pending;
             }
-            NativeWorkflow::Codex(value) => {
-                value.source = source.clone();
-                value.last_run = run_id.clone();
-                value.revision = 2;
-                value.binding = crate::codex_model::Binding::Pending;
-            }
             NativeWorkflow::Harness(value) => {
                 value.source = source.clone();
                 value.last_run = run_id.clone();
@@ -118,12 +112,6 @@ fn native_group(
             NativeWorkflow::Pi(_) => Launch::Pi {
                 input_digest,
                 workflow: workflow_id,
-                activity: Vec::new(),
-            },
-            NativeWorkflow::Codex(_) => Launch::Codex {
-                input_digest,
-                workflow: workflow_id,
-                selection: None,
                 activity: Vec::new(),
             },
             NativeWorkflow::Harness(value) => Launch::Harness {
@@ -168,30 +156,15 @@ fn native_group(
                 };
                 value.revision += 1;
             }
-            NativeWorkflow::Codex(value) => {
-                value.binding = crate::codex_model::Binding::Bound {
-                    identity: crate::codex_model::Identity {
-                        thread: format!("thread-load-{group}"),
-                        session: format!("session-load-{group}"),
-                    },
-                };
-                value.revision += 1;
-                let Launch::Codex { selection, .. } = &mut task.launch else {
-                    return Err("native kind mismatch".into());
-                };
-                *selection = Some(crate::codex_model::Selection {
-                    provider: "fixture-provider".into(),
-                    model: "fixture-model".into(),
-                });
-            }
             NativeWorkflow::Harness(value) => {
-                let selected = crate::harness_model::Selection {
-                    model: "fixture-model".into(),
-                    mode: "build".into(),
-                };
-                value.binding = crate::harness_model::Binding::Bound {
-                    session: format!("session_load_{group}"),
-                    selection: Some(selected.clone()),
+                // Codex keeps its provider and model per turn; OpenCode binds its model and mode.
+                let selected = if value.harness == "codex" {
+                    value.binding = crate::harness_model::Binding::Bound { session: format!("thread-load-{group}"), native: Some(format!("session-load-{group}")), selection: None };
+                    crate::harness_model::Selection { model: "fixture-model".into(), mode: None, provider: Some("fixture-provider".into()) }
+                } else {
+                    let selected = crate::harness_model::Selection { model: "fixture-model".into(), mode: Some("build".into()), provider: None };
+                    value.binding = crate::harness_model::Binding::Bound { session: format!("session_load_{group}"), native: None, selection: Some(selected.clone()) };
+                    selected
                 };
                 value.revision += 1;
                 let Launch::Harness { selection, .. } = &mut task.launch else {
@@ -281,9 +254,9 @@ fn history_load_real_relationships() -> Result<()> {
                 .ok_or("Pi template absent")?
                 .clone(),
         ),
-        NativeWorkflow::Codex(
+        NativeWorkflow::Harness(
             templates
-                .codex_workflows
+                .harness_workflows
                 .values()
                 .next()
                 .ok_or("Codex template absent")?
@@ -312,7 +285,7 @@ fn history_load_real_relationships() -> Result<()> {
         (
             crate::agent_settings::Kind::Codex,
             templates
-                .codex_workflows
+                .harness_workflows
                 .values()
                 .next()
                 .unwrap()
@@ -496,7 +469,6 @@ fn history_load_real_relationships() -> Result<()> {
             ("actions", ACTIONS),
             ("native_targets", NATIVE_TARGETS),
             ("pi_workflows", PI),
-            ("codex_workflows", CODEX),
             ("harness_workflows", HARNESS),
         ] {
             counts.insert(name, read.open_table(table)?.len()?);

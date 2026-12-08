@@ -13,20 +13,20 @@ pub(super) async fn run(
     corrections: &mut Receiver,
 ) -> Result<Outcome> {
     let info = session.info();
-    let identity = Identity {
-        thread: info.id.as_str().into(),
-        session: info.session_id.clone(),
-    };
     let selection = Selection {
-        provider: info.provider.clone(),
         model: info.model.clone(),
+        mode: None,
+        provider: Some(info.provider.clone()),
     };
     let (ack, committed) = mpsc::sync_channel(1);
-    tx.send(Event::CodexBound {
+    tx.send(Event::HarnessBound {
         run: job.run.clone(),
         workflow: job.workflow.clone(),
-        identity,
-        selection,
+        session: info.id.as_str().into(),
+        native: Some(info.session_id.clone()),
+        selection: Some(selection),
+        // The provider and model belong to the turn; a later turn may use others.
+        sticky: false,
         ack,
     })?;
     if !committed.recv_timeout(Duration::from_secs(5))?? || stop.load(Ordering::Acquire) {
@@ -34,7 +34,7 @@ pub(super) async fn run(
     }
     let prompt = agent::message(&job.text, &job.source)?;
     let turn = session
-        .prompt(&format!("{prompt}\n\n{BROWSER_POLICY}"), job.mode.native())
+        .prompt(&format!("{prompt}\n\n{BROWSER_POLICY}"), job.mode.unwrap_or(crate::codex_input::TurnMode::Configured).native())
         .await?;
     let target = Target::Codex(turn.clone());
     corrections.ready(target.clone())?;
@@ -233,7 +233,7 @@ pub(super) async fn run(
                     text: p.text,
                     truncated: p.truncated,
                 };
-                tx.send(Event::CodexActivity {
+                tx.send(Event::HarnessActivity {
                     run: job.run.clone(),
                     activity: crate::agent_model::Activity {
                         tool: report.tool,

@@ -161,10 +161,13 @@ impl Profile {
             Self::Codex {
                 executable,
                 workspace,
-            } => NativeProfile::Codex(crate::codex_model::Profile {
-                executable,
-                workspace,
-            }),
+            } => NativeProfile::Harness(
+                "codex",
+                crate::harness_model::Profile {
+                    executable,
+                    workspace,
+                },
+            ),
             Self::Opencode {
                 executable,
                 workspace,
@@ -190,7 +193,6 @@ impl Profile {
 }
 pub(super) enum NativeProfile {
     Pi(crate::agent_model::Profile),
-    Codex(crate::codex_model::Profile),
     /// A harness on the generic path, by registry key.
     Harness(&'static str, crate::harness_model::Profile),
 }
@@ -452,16 +454,7 @@ impl Owner {
                     }
                 })
             }
-            Kind::Codex => {
-                self.codex_profile = p.and_then(|p| {
-                    if let NativeProfile::Codex(v) = p {
-                        Some(v)
-                    } else {
-                        None
-                    }
-                })
-            }
-            Kind::Opencode | Kind::Claude => match p {
+            Kind::Codex | Kind::Opencode | Kind::Claude => match p {
                 Some(NativeProfile::Harness(key, profile)) => {
                     self.agent_runtime.profiles.insert(key, profile);
                 }
@@ -543,7 +536,6 @@ mod checks {
             operations: BTreeMap::new(),
             tx,
             pi_profile: None,
-            codex_profile: None,
             native_permissions: Default::default(),
             pi_ui: Default::default(),
             codex_input: Default::default(),

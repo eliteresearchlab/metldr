@@ -86,7 +86,7 @@ impl State {
             view.runs.iter().any(|run| {
                 run.id == target.run
                     && run.status == RunStatus::Running
-                    && matches!(&run.route, RunRoute::Codex { .. } | RunRoute::Pi { .. })
+                    && (run.route.is_harness("codex") || matches!(&run.route, RunRoute::Pi { .. }))
             })
         });
         let available = connected

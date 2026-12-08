@@ -38,6 +38,7 @@ pub(crate) fn execute(
     stop: Arc<AtomicBool>,
     tx: mpsc::SyncSender<Event>,
     events: tokio::sync::mpsc::Receiver<Notice>,
+    _corrections: Option<crate::native_correction::Receiver>,
 ) {
     let result = (|| -> Result<(Outcome, bool)> {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -136,7 +137,9 @@ async fn native(
         run: job.run.clone(),
         workflow: job.workflow.clone(),
         session: session.id().as_str().into(),
+        native: None,
         selection: None,
+        sticky: false,
         ack,
     })
     .map_err(|_| "Claude Code binding owner is unavailable")?;

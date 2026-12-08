@@ -18,7 +18,7 @@ pub(crate) fn route(route: &RunRoute) -> String {
         } => format!(
             "Pi configured provider {provider}, model {model}. Pi manages its endpoint, account, tools and permissions."
         ),
-        RunRoute::Codex { provider, model, .. } => match (provider, model) {
+        RunRoute::Harness { harness, provider, model, .. } if harness == "codex" => match (provider, model) {
             (Some(provider), Some(model)) => format!("Codex configured provider {provider}, model {model}. Codex manages its endpoint, account, tools and permissions."),
             _ => "Codex native session. Codex manages its provider, endpoint, account, tools and permissions.".to_string(),
         },

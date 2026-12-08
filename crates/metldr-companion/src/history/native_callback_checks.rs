@@ -71,7 +71,6 @@ fn owner(
             )]),
             tx,
             pi_profile: None,
-            codex_profile: None,
             native_permissions: BTreeMap::new(),
             pi_ui: Default::default(),
             codex_input: Default::default(),
@@ -125,9 +124,9 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                     .remove("0123456789abcdef0123456789abcdef:030")
                     .unwrap(),
             ),
-            "codex" => NativeWorkflow::Codex(
+            "codex" => NativeWorkflow::Harness(
                 legacy
-                    .codex_workflows
+                    .harness_workflows
                     .remove("0123456789abcdef0123456789abcdef:031")
                     .unwrap(),
             ),
@@ -146,13 +145,6 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                 value.binding = PiBinding::Pending;
                 NativeWorkflow::Pi(value)
             }
-            NativeWorkflow::Codex(mut value) => {
-                value.source = source.clone();
-                value.last_run.clear();
-                value.revision = 2;
-                value.binding = crate::codex_model::Binding::Pending;
-                NativeWorkflow::Codex(value)
-            }
             NativeWorkflow::Harness(mut value) => {
                 value.source = source.clone();
                 value.last_run.clear();
@@ -166,19 +158,12 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
             let run = edit.id()?;
             match &mut workflow {
                 NativeWorkflow::Pi(w) => w.last_run = run.clone(),
-                NativeWorkflow::Codex(w) => w.last_run = run.clone(),
                 NativeWorkflow::Harness(w) => w.last_run = run.clone(),
                             }
             let launch = match &workflow {
                 NativeWorkflow::Pi(_) => Launch::Pi {
                     input_digest: "a".repeat(64),
                     workflow: workflow_id.clone(),
-                    activity: vec![],
-                },
-                NativeWorkflow::Codex(_) => Launch::Codex {
-                    input_digest: "b".repeat(64),
-                    workflow: workflow_id.clone(),
-                    selection: None,
                     activity: vec![],
                 },
                 NativeWorkflow::Harness(w) => Launch::Harness {
@@ -224,24 +209,22 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                     },
                     tx,
                 ),
-                "codex" => owner.codex_bound(
+                "codex" => owner.harness_bound(
                     &run,
                     &workflow_id,
-                    crate::codex_model::Identity {
-                        thread: "thread-fixture-1".into(),
-                        session: "codex-session-fixture".into(),
-                    },
-                    crate::codex_model::Selection {
-                        provider: "fixture-provider".into(),
-                        model: "fixture-model".into(),
-                    },
+                    "thread-fixture-1".into(),
+                    Some("codex-session-fixture".into()),
+                    Some(crate::harness_model::Selection { model: "fixture-model".into(), mode: None, provider: Some("fixture-provider".into()) }),
+                    false,
                     tx,
                 ),
                 _ => owner.harness_bound(
                     &run,
                     &workflow_id,
                     "session_fixture_1".into(),
-                    Some(crate::harness_model::Selection { model: "fixture-model".into(), mode: "build".into() }),
+                    None,
+                    Some(crate::harness_model::Selection { model: "fixture-model".into(), mode: Some("build".into()), provider: None }),
+                    true,
                     tx,
                 ),
             };
@@ -263,8 +246,8 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
             })?;
             assert!(matches!(
                 saved.workflow,
-                NativeWorkflow::Codex(crate::codex_model::Workflow {
-                    binding: crate::codex_model::Binding::Bound { .. },
+                NativeWorkflow::Harness(crate::harness_model::Workflow {
+                    binding: crate::harness_model::Binding::Bound { .. },
                     revision: 3,
                     ..
                 })
@@ -286,7 +269,7 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
             })?;
             assert!(matches!(
                 durable.launch,
-                Launch::Codex {
+                Launch::Harness {
                     selection: Some(_),
                     ..
                 }
@@ -326,7 +309,7 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         let event = activity("callback-tool-1");
         match engine {
             "pi" => owner.pi_activity(&run, event)?,
-            "codex" => owner.codex_activity(&run, event)?,
+            "codex" => owner.harness_activity(&run, event)?,
             _ => owner.harness_activity(&run, event)?,
         }
         let mut progress = crate::tool_report::Call::new("callback-tool-1")?;
@@ -350,7 +333,6 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         assert!(serde_json::to_string(&saved.run.output)?.contains("callback-tool-1"));
         let activities = match &saved.launch {
             Launch::Pi { activity, .. }
-            | Launch::Codex { activity, .. }
             | Launch::Harness { activity, .. } => activity,
             _ => unreachable!(),
         };
@@ -364,7 +346,6 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                     .and_then(|execution| edit.native_task(&execution, &run))?;
                 let events = match &mut task.launch {
                     Launch::Pi { activity, .. }
-                    | Launch::Codex { activity, .. }
                     | Launch::Harness { activity, .. } => activity,
                     _ => unreachable!(),
                 };
@@ -389,7 +370,7 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         };
         match engine {
             "pi" => owner.pi_activity(&run, completed)?,
-            "codex" => owner.codex_activity(&run, completed)?,
+            "codex" => owner.harness_activity(&run, completed)?,
             _ => owner.harness_activity(&run, completed)?,
         }
         let count = frames.lock().unwrap().len();
@@ -410,7 +391,7 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         })?;
         match engine {
             "pi" => owner.pi_activity(&run, activity("ignored-after-stop"))?,
-            "codex" => owner.codex_activity(&run, activity("ignored-after-stop"))?,
+            "codex" => owner.harness_activity(&run, activity("ignored-after-stop"))?,
             _ => owner.harness_activity(&run, activity("ignored-after-stop"))?,
         }
         progress.title = Some(crate::tool_report::Preview::text("Late update", 256));
@@ -427,7 +408,6 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         })?;
         let revision = match &reopened_task.workflow {
             NativeWorkflow::Pi(w) => w.revision,
-            NativeWorkflow::Codex(w) => w.revision,
             NativeWorkflow::Harness(w) => w.revision,
                     };
         assert_eq!(revision, 3);
@@ -436,25 +416,15 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                 assert!(matches!(&w.binding, PiBinding::Bound { id, .. } if id == "pi-session-1"))
             }
             (
-                NativeWorkflow::Codex(w),
-                Launch::Codex {
-                    selection: Some(s), ..
-                },
-            ) => {
-                assert_eq!(s.model, "fixture-model");
-                assert!(
-                    matches!(&w.binding, crate::codex_model::Binding::Bound { identity } if identity.thread == "thread-fixture-1")
-                );
-            }
-            (
                 NativeWorkflow::Harness(w),
                 Launch::Harness {
                     selection: Some(s), ..
                 },
             ) => {
                 assert_eq!(s.model, "fixture-model");
+                let expected = if engine == "codex" { "thread-fixture-1" } else { "session_fixture_1" };
                 assert!(
-                    matches!(&w.binding, crate::harness_model::Binding::Bound { session, .. } if session == "session_fixture_1")
+                    matches!(&w.binding, crate::harness_model::Binding::Bound { session, .. } if session == expected)
                 );
             }
             _ => return Err("native callback changed engine identity".into()),
@@ -475,24 +445,22 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
                         },
                         tx,
                     ),
-                    "codex" => owner.codex_bound(
+                    "codex" => owner.harness_bound(
                         "stale-run",
                         &workflow_id,
-                        crate::codex_model::Identity {
-                            thread: "thread-fixture-1".into(),
-                            session: "codex-session-fixture".into(),
-                        },
-                        crate::codex_model::Selection {
-                            provider: "fixture-provider".into(),
-                            model: "fixture-model".into(),
-                        },
+                        "thread-fixture-1".into(),
+                        Some("codex-session-fixture".into()),
+                        Some(crate::harness_model::Selection { model: "fixture-model".into(), mode: None, provider: Some("fixture-provider".into()) }),
+                        false,
                         tx,
                     ),
                     _ => owner.harness_bound(
                         "stale-run",
                         &workflow_id,
                         "session_fixture_1".into(),
-                        Some(crate::harness_model::Selection { model: "fixture-model".into(), mode: "build".into() }),
+                        None,
+                        Some(crate::harness_model::Selection { model: "fixture-model".into(), mode: Some("build".into()), provider: None }),
+                        true,
                         tx,
                     ),
                 };

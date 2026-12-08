@@ -150,8 +150,6 @@ pub(super) struct Store {
     pub(super) launches: BTreeMap<String, crate::agent_model::Launch>,
     pub(super) workflows: BTreeMap<String, crate::agent_model::Workflow>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(super) codex_workflows: BTreeMap<String, crate::codex_model::Workflow>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) harness_workflows: BTreeMap<String, crate::harness_model::Workflow>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) browser_actions: BTreeMap<String, crate::browser_action::Action>,
@@ -348,25 +346,14 @@ pub(super) enum ConversationAction {
         source: Option<String>,
         text: String,
     },
-    CodexPrompt {
-        source: String,
-        text: String,
-        mode: crate::codex_input::TurnMode,
-    },
-    CodexFollowUp {
-        workflow: String,
-        revision: u64,
-        /// The chat's current page when it moved since the session began (B1.12.4b).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        source: Option<String>,
-        text: String,
-        mode: crate::codex_input::TurnMode,
-    },
     /// A new turn for a harness on the generic path, named by its registry key.
     HarnessPrompt {
         harness: String,
         source: String,
         text: String,
+        /// The turn's mode, for a harness that takes one (Codex).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<crate::codex_input::TurnMode>,
     },
     HarnessFollowUp {
         harness: String,
@@ -376,6 +363,9 @@ pub(super) enum ConversationAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
         text: String,
+        /// The turn's mode, for a harness that takes one (Codex).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<crate::codex_input::TurnMode>,
     },
     #[serde(rename = "native_permission")]
     NativePermission {
@@ -455,7 +445,6 @@ impl Store {
             }
         }
         crate::browser_action::validate(self, valid_id)?;
-        crate::codex_model::validate(self)?;
         crate::harness_model::validate(self)?;
         crate::agent_model::validate(self)
     }

@@ -148,12 +148,14 @@ pub(super) fn legacy() -> Store {
         "agent",
         None,
         Status::Complete,
-        Launch::Codex {
+        Launch::Harness {
             input_digest: "3".repeat(64),
+            harness: "codex".into(),
             workflow: format!("{STORE}:031"),
-            selection: Some(crate::codex_model::Selection {
-                provider: "fixture-provider".into(),
+            selection: Some(crate::harness_model::Selection {
                 model: "fixture-model".into(),
+                mode: None,
+                provider: Some("fixture-provider".into()),
             }),
             activity: Vec::new(),
         },
@@ -170,7 +172,8 @@ pub(super) fn legacy() -> Store {
             workflow: format!("{STORE}:032"),
             selection: Some(crate::harness_model::Selection {
                 model: "fixture-model".into(),
-                mode: "build".into(),
+                mode: Some("build".into()),
+                provider: None,
             }),
             activity: Vec::new(),
         },
@@ -206,7 +209,7 @@ pub(super) fn legacy() -> Store {
         model: "fixture-model".into(),
         offline: true,
     };
-    let codex_profile = crate::codex_model::Profile {
+    let codex_profile = crate::harness_model::Profile {
         executable: "/owned/bin/codex".into(),
         workspace: "/owned/workspace".into(),
     };
@@ -231,24 +234,21 @@ pub(super) fn legacy() -> Store {
             },
         },
     );
-    let mut codex_workflows = BTreeMap::new();
-    codex_workflows.insert(
+    let mut harness_workflows = BTreeMap::new();
+    harness_workflows.insert(
         format!("{STORE}:031"),
-        crate::codex_model::Workflow {
+        crate::harness_model::Workflow {
+            harness: "codex".into(),
             fingerprint: fixture_fingerprint(&codex_profile),
             profile: codex_profile,
             source: codex_source,
             revision: 2,
             last_run: format!("{STORE}:10"),
-            binding: crate::codex_model::Binding::ReleaseUnknown {
-                previous: Some(crate::codex_model::Identity {
-                    thread: "thread-fixture-1".into(),
-                    session: "session-fixture-1".into(),
-                }),
+            binding: crate::harness_model::Binding::ReleaseUnknown {
+                previous: Some("thread-fixture-1".into()),
             },
         },
     );
-    let mut harness_workflows = BTreeMap::new();
     harness_workflows.insert(
         format!("{STORE}:032"),
         crate::harness_model::Workflow {
@@ -377,7 +377,6 @@ pub(super) fn legacy() -> Store {
         starts: BTreeMap::new(),
         launches,
         workflows,
-        codex_workflows,
         harness_workflows,
         browser_actions,
         providers,

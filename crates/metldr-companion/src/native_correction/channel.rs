@@ -21,10 +21,11 @@ impl Target {
         }
     }
     pub fn matches(&self, launch: &Launch) -> bool {
-        matches!(
-            (self, launch),
-            (Self::Codex(_), Launch::Codex { .. }) | (Self::Pi, Launch::Pi { .. })
-        )
+        match (self, launch) {
+            (Self::Codex(_), Launch::Harness { harness, .. }) => harness == "codex",
+            (Self::Pi, Launch::Pi { .. }) => true,
+            _ => false,
+        }
     }
 }
 

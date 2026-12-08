@@ -553,7 +553,7 @@ impl FlowClient {
         drop(latest);
         self.start(
             scope,
-            json!({"op":"codex_prompt","source":source,"text":text.as_str(),"mode":mode}),
+            json!({"op":"harness_prompt","harness":"codex","source":source,"text":text.as_str(),"mode":mode}),
         )
         .await
     }
@@ -623,7 +623,7 @@ impl FlowClient {
                 "The selected Codex session is unavailable.".into(),
             ));
         }
-        self.start(scope, json!({"op":"codex_follow_up","workflow":workflow,"revision":revision,"source":source,"text":text.as_str(),"mode":mode})).await
+        self.start(scope, json!({"op":"harness_follow_up","harness":"codex","workflow":workflow,"revision":revision,"source":source,"text":text.as_str(),"mode":mode})).await
     }
 
     /// A new turn for a harness on the generic path.

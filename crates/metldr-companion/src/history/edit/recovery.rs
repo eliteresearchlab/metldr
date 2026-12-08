@@ -57,7 +57,6 @@ impl Edit<'_> {
 
             for (table, kind) in [
                 (PI, Kind::Pi),
-                (CODEX, Kind::Codex),
                 // Every harness on the generic path shares one table; its key names the harness.
                 (HARNESS, Kind::Claude),
             ] {
@@ -108,7 +107,7 @@ impl Edit<'_> {
                         if workflow_id(&task.launch)? != id
                             || task.workflow.last_run() != latest
                             || !match (kind, &task.workflow) {
-                                (Kind::Pi, NativeWorkflow::Pi(_)) | (Kind::Codex, NativeWorkflow::Codex(_)) => true,
+                                (Kind::Pi, NativeWorkflow::Pi(_)) => true,
                                 (Kind::Claude, NativeWorkflow::Harness(w)) => crate::harness_model::adapter(&w.harness).is_ok(),
                                 _ => false,
                             }
@@ -147,7 +146,6 @@ impl Edit<'_> {
 fn block(workflow: &mut NativeWorkflow) {
     match workflow {
         NativeWorkflow::Pi(value) => value.binding.block_recovery(),
-        NativeWorkflow::Codex(value) => value.binding.block_recovery(),
         NativeWorkflow::Harness(value) => value.binding.block_recovery(),
     }
 }

@@ -7,7 +7,6 @@ use crate::{
 #[derive(Clone, serde::Serialize)]
 pub(crate) enum NativeWorkflow {
     Pi(crate::agent_model::Workflow),
-    Codex(crate::codex_model::Workflow),
     Harness(crate::harness_model::Workflow),
 }
 
@@ -17,9 +16,6 @@ impl NativeWorkflow {
             self,
             Self::Pi(crate::agent_model::Workflow {
                 binding: crate::agent_model::Binding::Pending,
-                ..
-            }) | Self::Codex(crate::codex_model::Workflow {
-                binding: crate::codex_model::Binding::Pending,
                 ..
             }) | Self::Harness(crate::harness_model::Workflow {
                 binding: crate::harness_model::Binding::Pending,
@@ -33,9 +29,6 @@ impl NativeWorkflow {
             self,
             Self::Pi(crate::agent_model::Workflow {
                 binding: crate::agent_model::Binding::Bound { .. },
-                ..
-            }) | Self::Codex(crate::codex_model::Workflow {
-                binding: crate::codex_model::Binding::Bound { .. },
                 ..
             }) | Self::Harness(crate::harness_model::Workflow {
                 binding: crate::harness_model::Binding::Bound { .. },
@@ -61,7 +54,6 @@ impl NativeWorkflow {
         }
         match &mut restored {
             Self::Pi(value) => restore!(value),
-            Self::Codex(value) => restore!(value),
             Self::Harness(value) => restore!(value),
         }
         if serde_json::to_vec(self)? != serde_json::to_vec(&restored)? {
@@ -74,7 +66,6 @@ impl NativeWorkflow {
     pub(crate) fn set_source(&mut self, source: Source) {
         match self {
             Self::Pi(workflow) => workflow.source = source,
-            Self::Codex(workflow) => workflow.source = source,
             Self::Harness(workflow) => workflow.source = source,
         }
     }
@@ -82,7 +73,6 @@ impl NativeWorkflow {
     pub(crate) fn source(&self) -> &Source {
         match self {
             Self::Pi(workflow) => &workflow.source,
-            Self::Codex(workflow) => &workflow.source,
             Self::Harness(workflow) => &workflow.source,
         }
     }
@@ -90,7 +80,6 @@ impl NativeWorkflow {
     pub(super) fn revision(&self) -> u64 {
         match self {
             Self::Pi(workflow) => workflow.revision,
-            Self::Codex(workflow) => workflow.revision,
             Self::Harness(workflow) => workflow.revision,
         }
     }
@@ -98,7 +87,6 @@ impl NativeWorkflow {
     pub(crate) fn last_run(&self) -> &str {
         match self {
             Self::Pi(workflow) => &workflow.last_run,
-            Self::Codex(workflow) => &workflow.last_run,
             Self::Harness(workflow) => &workflow.last_run,
         }
     }
@@ -107,7 +95,6 @@ impl NativeWorkflow {
         matches!(
             (self, launch),
             (Self::Pi(_), Launch::Pi { .. })
-                | (Self::Codex(_), Launch::Codex { .. })
                 | (Self::Harness(_), Launch::Harness { .. })
         )
     }
@@ -116,11 +103,6 @@ impl NativeWorkflow {
         match self {
             Self::Pi(workflow) => {
                 state.workflows.insert(id.to_owned(), workflow.clone());
-            }
-            Self::Codex(workflow) => {
-                state
-                    .codex_workflows
-                    .insert(id.to_owned(), workflow.clone());
             }
             Self::Harness(workflow) => {
                 state
@@ -141,14 +123,6 @@ impl NativeWorkflow {
             after_revision,
         ) = match (self, after) {
             (Self::Pi(before), Self::Pi(after)) => (
-                before.profile == after.profile,
-                before.fingerprint == after.fingerprint,
-                before.source.id == after.source.id && before.source.page == after.source.page,
-                before.last_run == after.last_run,
-                before.revision,
-                after.revision,
-            ),
-            (Self::Codex(before), Self::Codex(after)) => (
                 before.profile == after.profile,
                 before.fingerprint == after.fingerprint,
                 before.source.id == after.source.id && before.source.page == after.source.page,
@@ -213,32 +187,6 @@ impl NativeWorkflow {
                     }
                     _ => false,
                 },
-                _ => false,
-            },
-            (Self::Codex(before), Self::Codex(after)) => match (&before.binding, &after.binding) {
-                (crate::codex_model::Binding::Pending, crate::codex_model::Binding::Pending)
-                | (
-                    crate::codex_model::Binding::Pending,
-                    crate::codex_model::Binding::Bound { .. },
-                )
-                | (
-                    crate::codex_model::Binding::Pending,
-                    crate::codex_model::Binding::ReleaseUnknown { previous: None },
-                ) => true,
-                (
-                    crate::codex_model::Binding::Bound { identity: before },
-                    crate::codex_model::Binding::Bound { identity: after },
-                ) => before == after,
-                (
-                    crate::codex_model::Binding::Bound { identity },
-                    crate::codex_model::Binding::ReleaseUnknown {
-                        previous: Some(previous),
-                    },
-                ) => identity == previous,
-                (
-                    crate::codex_model::Binding::ReleaseUnknown { previous: before },
-                    crate::codex_model::Binding::ReleaseUnknown { previous: after },
-                ) => before == after,
                 _ => false,
             },
             (Self::Harness(before), Self::Harness(after)) => {

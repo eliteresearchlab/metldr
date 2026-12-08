@@ -3,7 +3,7 @@ use redb::TableDefinition;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Write};
 
-pub(super) const FORMAT: u8 = 24;
+pub(super) const FORMAT: u8 = 25;
 const RECORD_MAX: usize = 2 * 1024 * 1024;
 pub(super) const META: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata");
 pub(super) const CONVERSATIONS: TableDefinition<&str, &[u8]> =
@@ -27,12 +27,11 @@ pub(super) const NATIVE_TARGETS: TableDefinition<&str, &[u8]> =
 pub(super) const NAVIGATION_HEADS: TableDefinition<&str, &str> =
     TableDefinition::new("navigation_heads");
 pub(super) const PI: TableDefinition<&str, &[u8]> = TableDefinition::new("pi_workflows");
-pub(super) const CODEX: TableDefinition<&str, &[u8]> = TableDefinition::new("codex_workflows");
 /// Workflows of harnesses on the generic path. Created on first write, so a read of an
 /// older history treats it as empty.
 pub(super) const HARNESS: TableDefinition<&str, &[u8]> = TableDefinition::new("harness_workflows");
 /// Every saved native workflow table; a workflow name lives in at most one.
-pub(super) const NATIVE_WORKFLOWS: [TableDefinition<&str, &[u8]>; 3] = [PI, CODEX, HARNESS];
+pub(super) const NATIVE_WORKFLOWS: [TableDefinition<&str, &[u8]>; 2] = [PI, HARNESS];
 pub(super) const ACTIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("actions");
 pub(super) const TASK_PLANS: TableDefinition<&str, &[u8]> = TableDefinition::new("task_plans");
 /// Each chat's approval mode as `ApprovalMode::byte`; a chat without an entry asks.
@@ -60,7 +59,6 @@ pub(super) fn require_base_tables(read: &redb::ReadTransaction) -> Result<()> {
         STARTS,
         NATIVE_TARGETS,
         PI,
-        CODEX,
         ACTIONS,
     ] {
         read.open_table(definition)?;

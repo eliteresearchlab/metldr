@@ -71,15 +71,10 @@ fn recovery_fixture() -> Result<Store> {
         .unwrap()
         .binding = crate::agent_model::Binding::Pending;
     state
-        .codex_workflows
+        .harness_workflows
         .get_mut("0123456789abcdef0123456789abcdef:031")
         .unwrap()
-        .binding = crate::codex_model::Binding::Bound {
-        identity: crate::codex_model::Identity {
-            thread: "thread-fixture-1".into(),
-            session: "session-fixture-1".into(),
-        },
-    };
+        .binding = crate::harness_model::Binding::Bound { session: "thread-fixture-1".into(), native: Some("session-fixture-1".into()), selection: None };
     state
         .harness_workflows
         .get_mut("0123456789abcdef0123456789abcdef:032")
@@ -248,7 +243,6 @@ fn snapshot(history: &mut History, scope: &Selection) -> Result<serde_json::Valu
         ),
         ("starts", serde_json::to_value(raw_bytes(history, STARTS)?)?),
         ("pi", serde_json::to_value(raw_bytes(history, PI)?)?),
-        ("codex", serde_json::to_value(raw_bytes(history, CODEX)?)?),
         (
             "harness",
             serde_json::to_value(raw_bytes(history, HARNESS)?)?,
@@ -331,7 +325,7 @@ fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<
     );
     for (id, expected_revision, kind) in [
         ("030", 3, "Pi"),
-        ("031", 2, "Codex"),
+        ("031", 2, "Harness"),
         ("032", 4, "Harness"),
     ] {
         let workflow =
@@ -426,8 +420,8 @@ fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<
     assert_eq!(recovered.status, Status::Interrupted);
     assert!(matches!(
         history.edit(|edit| edit.native_workflow(&scope, &format!("{}:031", scope.store)))?,
-        super::edit::NativeWorkflow::Codex(crate::codex_model::Workflow {
-            binding: crate::codex_model::Binding::ReleaseUnknown { .. },
+        super::edit::NativeWorkflow::Harness(crate::harness_model::Workflow {
+            binding: crate::harness_model::Binding::ReleaseUnknown { .. },
             ..
         })
     ));

@@ -85,7 +85,6 @@ impl Disk {
                     starts: BTreeMap::new(),
                     launches: BTreeMap::new(),
                     workflows: BTreeMap::new(),
-                    codex_workflows: BTreeMap::new(),
                     harness_workflows: Default::default(),
                     browser_actions: BTreeMap::new(),
                     providers: crate::provider_settings::Settings::default(),

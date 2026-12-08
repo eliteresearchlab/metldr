@@ -801,22 +801,24 @@ pub(crate) enum RunRoute {
         provider: String,
         model: String,
     },
-    Codex {
-        workflow: RunId,
-        provider: Option<String>,
-        model: Option<String>,
-    },
-    /// A harness on the generic path, by registry key, with the model and mode its session
-    /// reported (OpenCode).
+    /// A harness on the generic path, by registry key, with the model its session reported and
+    /// its mode (OpenCode) or provider (Codex).
     Harness {
         harness: String,
         workflow: RunId,
         model: Option<String>,
         mode: Option<String>,
+        #[serde(default)]
+        provider: Option<String>,
     },
 }
 
 impl RunRoute {
+    /// Whether this is a run of the harness with registry key `key`.
+    pub(crate) fn is_harness(&self, key: &str) -> bool {
+        matches!(self, Self::Harness { harness, .. } if harness == key)
+    }
+
     /// The model the route answered with, as Stats counts it.
     pub(crate) fn model(&self) -> &str {
         match self {
@@ -827,7 +829,6 @@ impl RunRoute {
             | Self::HttpsGoogleInteractions { model, .. }
             | Self::Text { model, .. }
             | Self::Pi { model, .. } => model,
-            Self::Codex { model, .. } => model.as_deref().unwrap_or_default(),
             Self::Harness { harness, model, .. } => model.as_deref().unwrap_or(harness),
             Self::LegacyUnspecified | Self::Fixture => "",
         }
@@ -1560,7 +1561,7 @@ impl PageView {
                 ));
             };
             if run.status.is_terminal()
-                || !matches!(&run.route, RunRoute::Codex { .. } | RunRoute::Pi { .. })
+                || !(run.route.is_harness("codex") || matches!(&run.route, RunRoute::Pi { .. }))
                 || (correction.available
                     && (run.status != RunStatus::Running
                         || run.corrections.total >= MAX_CORRECTIONS as u8
@@ -1612,7 +1613,7 @@ impl PageView {
             if !valid_id(ui.run.as_str())
                 || !runs
                     .iter()
-                    .any(|run| run.id == ui.run && matches!(&run.route, RunRoute::Codex { .. }))
+                    .any(|run| run.id == ui.run && run.route.is_harness("codex"))
                 || runs
                     .iter()
                     .any(|run| run.id == ui.run && run.status.is_terminal())
@@ -1640,7 +1641,7 @@ impl PageView {
                     run.id == permission.run
                         && !run.status.is_terminal()
                         && match (&permission.agent, &run.route) {
-                            (NativePermissionAgent::Codex, RunRoute::Codex { .. }) => true,
+                            (NativePermissionAgent::Codex, RunRoute::Harness { harness, .. }) => harness == "codex",
                             (NativePermissionAgent::Opencode, RunRoute::Harness { harness, .. }) => harness == "opencode",
                             (NativePermissionAgent::Claude, RunRoute::Harness { harness, .. }) => harness == "claude",
                             _ => false,
@@ -2206,7 +2207,7 @@ mod tests {
         let mut view: serde_json::Value = serde_json::from_str(VALID).unwrap();
         view["runs"][0]["kind"] = serde_json::json!("agent");
         view["runs"][0]["route"] = serde_json::json!({
-            "kind":"codex", "workflow":format!("{STORE}:3"), "provider":null, "model":null
+            "kind":"harness", "harness":"codex", "workflow":format!("{STORE}:3"), "provider":null, "model":null, "mode":null
         });
         view["runs"][0]["corrections"] = serde_json::json!({
             "total":1,
@@ -2294,7 +2295,7 @@ mod tests {
         frame["runs"][0]["kind"] = serde_json::json!("agent");
         frame["runs"][0]["status"] = serde_json::json!("running");
         frame["runs"][0]["route"] =
-            serde_json::json!({"kind":"codex","workflow":run.clone(),"provider":null,"model":null});
+            serde_json::json!({"kind":"harness","harness":"codex","workflow":run.clone(),"provider":null,"model":null,"mode":null});
         frame["codex_input"] = serde_json::json!({"run":run.clone(),"pending":[{"request":format!("{STORE}:3"),"prompt":{"kind":"questions","item":"setup","is_blocking":true,"questions":[{"id":"choice","header":"","text":"Pick one\nexactly","other":false,"options":[{"label":" A ","description":"Exact\nvalue"}]}]}}]});
         let decoded = PageView::decode(&serde_json::to_vec(&frame).unwrap()).unwrap();
         let CodexInputPrompt::Questions { questions, .. } =
@@ -2369,7 +2370,7 @@ mod tests {
     fn decodes_optional_activity_outcome_and_rejects_phase_mismatch() {
         let mut frame: serde_json::Value = serde_json::from_str(VALID).unwrap();
         frame["runs"][0]["kind"] = serde_json::json!("agent");
-        frame["runs"][0]["route"] = serde_json::json!({"kind":"codex", "workflow":format!("{STORE}:2"), "provider":null, "model":null});
+        frame["runs"][0]["route"] = serde_json::json!({"kind":"harness", "harness":"codex", "workflow":format!("{STORE}:2"), "provider":null, "model":null, "mode":null});
         frame["runs"][0]["activity"] = serde_json::json!([
             {"tool":"read", "phase":"completed", "outcome":"succeeded"},
             {"tool":"legacy", "phase":"completed"}
@@ -2516,7 +2517,7 @@ mod tests {
             {"id":"allow_once","name":"Allow once"}
         ]);
         view["runs"][0]["route"] = serde_json::json!({
-            "kind":"codex", "workflow":format!("{STORE}:3"), "provider":null, "model":null
+            "kind":"harness", "harness":"codex", "workflow":format!("{STORE}:3"), "provider":null, "model":null, "mode":null
         });
         assert!(PageView::decode(&serde_json::to_vec(&view).unwrap()).is_ok());
     }
@@ -2554,12 +2555,12 @@ mod tests {
         }]);
         view["runs"][0]["kind"] = serde_json::json!("agent");
         view["runs"][0]["route"] = serde_json::json!({
-            "kind":"codex", "workflow":format!("{STORE}:3"), "provider":null, "model":null
+            "kind":"harness", "harness":"codex", "workflow":format!("{STORE}:3"), "provider":null, "model":null, "mode":null
         });
         let decoded = PageView::decode(&serde_json::to_vec(&view).unwrap()).unwrap();
         assert!(matches!(
             decoded.runs[0].route,
-            RunRoute::Codex {
+            RunRoute::Harness {
                 provider: None,
                 model: None,
                 ..
@@ -2573,7 +2574,7 @@ mod tests {
                 .unwrap()
                 .runs[0]
                 .route,
-            RunRoute::Codex {
+            RunRoute::Harness {
                 provider: Some(_),
                 model: Some(_),
                 ..

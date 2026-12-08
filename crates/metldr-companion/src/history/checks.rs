@@ -117,10 +117,6 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
             "workflows",
         ),
         (
-            records::<crate::codex_model::Workflow>(&read, CODEX, &selected)?,
-            "codex_workflows",
-        ),
-        (
             records::<crate::harness_model::Workflow>(&read, HARNESS, &selected)?,
             "harness_workflows",
         ),
@@ -163,7 +159,7 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
         .source
         .iter()
         .chain(legacy.workflows.values().map(|w| &w.source))
-        .chain(legacy.codex_workflows.values().map(|w| &w.source))
+        .chain(legacy.harness_workflows.values().map(|w| &w.source))
         .chain(legacy.harness_workflows.values().map(|w| &w.source))
         .collect();
     for source in known {
@@ -209,32 +205,20 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
             panic!("fixture Pi binding changed");
         }
     }
-    for workflow in bound.codex_workflows.values_mut() {
-        if let crate::codex_model::Binding::ReleaseUnknown {
-            previous: Some(identity),
-        } = &workflow.binding
-        {
-            workflow.binding = crate::codex_model::Binding::Bound {
-                identity: identity.clone(),
-            };
-        } else {
-            panic!("fixture Codex binding changed");
-        }
-    }
     for workflow in bound.harness_workflows.values_mut() {
         if let crate::harness_model::Binding::ReleaseUnknown {
             previous: Some(session),
         } = &workflow.binding
         {
-            workflow.binding = crate::harness_model::Binding::Bound {
-                session: session.clone(),
-                selection: Some(crate::harness_model::Selection {
-                    model: "fixture-model".into(),
-                    mode: "build".into(),
-                }),
-            };
+            // OpenCode binds its model and mode with the session; Codex keeps them per turn.
+            let selection = (workflow.harness == "opencode").then(|| crate::harness_model::Selection {
+                model: "fixture-model".into(),
+                mode: Some("build".into()),
+                provider: None,
+            });
+            workflow.binding = crate::harness_model::Binding::Bound { session: session.clone(), native: None, selection };
         } else {
-            panic!("fixture OpenCode binding changed");
+            panic!("fixture harness binding changed");
         }
     }
     bound.validate()?;
@@ -250,10 +234,6 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
         (
             records::<crate::agent_model::Workflow>(&bound_read, PI, &selected)?,
             serde_json::to_value(&bound.workflows)?,
-        ),
-        (
-            records::<crate::codex_model::Workflow>(&bound_read, CODEX, &selected)?,
-            serde_json::to_value(&bound.codex_workflows)?,
         ),
         (
             records::<crate::harness_model::Workflow>(&bound_read, HARNESS, &selected)?,

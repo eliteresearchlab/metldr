@@ -66,13 +66,8 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let path = directory.0.join("history.redb");
     let mut legacy = fixture::legacy();
-    legacy.codex_workflows.values_mut().next().unwrap().binding =
-        crate::codex_model::Binding::Bound {
-            identity: crate::codex_model::Identity {
-                thread: "thread-fixture-1".into(),
-                session: "session-fixture-1".into(),
-            },
-        };
+    legacy.harness_workflows.values_mut().next().unwrap().binding =
+        crate::harness_model::Binding::Bound { session: "thread-fixture-1".into(), native: Some("session-fixture-1".into()), selection: None };
     legacy
         .starts
         .insert("old-run".into(), legacy.view.runs[0].id.clone());
@@ -304,11 +299,11 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
         tx.current_execution(&current, id)
             .and_then(|execution| tx.native_task(&execution, id))
     })?;
-    let super::NativeWorkflow::Codex(workflow) = task.workflow else {
+    let super::NativeWorkflow::Harness(workflow) = task.workflow else {
         panic!("wrong native family")
     };
     assert_eq!(
-        workflow.binding.resume()?.unwrap().as_str(),
+        workflow.binding.resume(&workflow.harness)?.unwrap().as_str(),
         "thread-fixture-1"
     );
     let unknown = reopened.edit(|tx| {

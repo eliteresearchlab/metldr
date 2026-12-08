@@ -98,11 +98,6 @@ impl Edit<'_> {
         };
         match &launch {
             Launch::Pi { activity, .. } if activity.is_empty() => (),
-            Launch::Codex {
-                activity,
-                selection,
-                ..
-            } if activity.is_empty() && selection.is_none() => (),
             Launch::Harness {
                 activity,
                 selection,

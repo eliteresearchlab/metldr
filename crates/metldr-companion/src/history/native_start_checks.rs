@@ -77,15 +77,17 @@ impl Engine {
                 source: source.into(),
                 text: "first prompt".into(),
             },
-            Self::Codex => crate::model::ConversationAction::CodexPrompt {
+            Self::Codex => crate::model::ConversationAction::HarnessPrompt {
+                harness: "codex".into(),
                 source: source.into(),
                 text: "first prompt".into(),
-                mode: crate::codex_input::TurnMode::Configured,
+                mode: Some(crate::codex_input::TurnMode::Configured),
             },
             Self::OpenCode => crate::model::ConversationAction::HarnessPrompt {
                 harness: "opencode".into(),
                 source: source.into(),
                 text: "first prompt".into(),
+                mode: None,
             },
         }
     }
@@ -96,17 +98,19 @@ impl Engine {
                 revision, source: None,
                 text: "second prompt".into(),
             },
-            Self::Codex => crate::model::ConversationAction::CodexFollowUp {
+            Self::Codex => crate::model::ConversationAction::HarnessFollowUp {
+                harness: "codex".into(),
                 workflow: workflow.into(),
                 revision, source: None,
                 text: "second prompt".into(),
-                mode: crate::codex_input::TurnMode::Configured,
+                mode: Some(crate::codex_input::TurnMode::Configured),
             },
             Self::OpenCode => crate::model::ConversationAction::HarnessFollowUp {
                 harness: "opencode".into(),
                 workflow: workflow.into(),
                 revision, source: None,
                 text: "second prompt".into(),
+                mode: None,
             },
         }
     }
@@ -177,7 +181,6 @@ fn setup(
         operations: BTreeMap::new(),
         tx,
         pi_profile: None,
-        codex_profile: None,
         native_permissions: BTreeMap::new(),
         pi_ui: Default::default(),
         codex_input: Default::default(),
@@ -218,7 +221,6 @@ fn reopen(owner: Owner) -> crate::Result<Owner> {
         browser_view: BTreeMap::new(),
         agent_runtime: Default::default(),
         pi_profile: None,
-        codex_profile: None,
         ..owner
     })
 }
@@ -257,7 +259,6 @@ fn seed_bound_and_terminal(owner: &mut Owner, run: &str, dir: &PathBuf) -> crate
     let mut task = task(owner, run)?;
     let workflow_id = match &task.launch {
         Launch::Pi { workflow, .. }
-        | Launch::Codex { workflow, .. }
         | Launch::Harness { workflow, .. } => workflow.clone(),
         _ => unreachable!(),
     };
@@ -273,37 +274,22 @@ fn seed_bound_and_terminal(owner: &mut Owner, run: &str, dir: &PathBuf) -> crate
             };
             w.revision += 1;
         }
-        NativeWorkflow::Codex(w) => {
-            w.binding = crate::codex_model::Binding::Bound {
-                identity: crate::codex_model::Identity {
-                    thread: "thread-fixture-1".into(),
-                    session: "owned-session".into(),
-                },
-            };
-            w.revision += 1;
-        }
         NativeWorkflow::Harness(w) => {
-            w.binding = crate::harness_model::Binding::Bound {
-                session: "session_fixture_1".into(),
-                selection: Some(crate::harness_model::Selection {
-                    model: "owned-model".into(),
-                    mode: "build".into(),
-                }),
+            // Codex keeps its provider and model per turn; OpenCode binds its model and mode.
+            w.binding = if w.harness == "codex" {
+                crate::harness_model::Binding::Bound { session: "thread-fixture-1".into(), native: Some("owned-session".into()), selection: None }
+            } else {
+                crate::harness_model::Binding::Bound { session: "session_fixture_1".into(), native: None, selection: Some(crate::harness_model::Selection { model: "owned-model".into(), mode: Some("build".into()), provider: None }) }
             };
             w.revision += 1;
         }
             }
     match &mut task.launch {
-        Launch::Codex { selection, .. } => {
-            *selection = Some(crate::codex_model::Selection {
-                provider: "owned-provider".into(),
-                model: "owned-model".into(),
-            })
-        }
-        Launch::Harness { selection, .. } => {
-            *selection = Some(crate::harness_model::Selection {
-                model: "owned-model".into(),
-                mode: "build".into(),
+        Launch::Harness { harness, selection, .. } => {
+            *selection = Some(if harness == "codex" {
+                crate::harness_model::Selection { model: "owned-model".into(), mode: None, provider: Some("owned-provider".into()) }
+            } else {
+                crate::harness_model::Selection { model: "owned-model".into(), mode: Some("build".into()), provider: None }
             })
         }
         _ => (),
@@ -344,7 +330,7 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
             (&first.launch, engine),
             (Launch::Pi { .. }, Engine::Pi)
                 | (
-                    Launch::Codex {
+                    Launch::Harness {
                         selection: None,
                         ..
                     },
@@ -360,7 +346,6 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
         ));
         let revision = match &first.workflow {
             NativeWorkflow::Pi(w) => w.revision,
-            NativeWorkflow::Codex(w) => w.revision,
             NativeWorkflow::Harness(w) => w.revision,
                     };
         assert_eq!(revision, 2);
@@ -398,7 +383,6 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
         let next_task = task(&mut owner, &next)?;
         let next_revision = match &next_task.workflow {
             NativeWorkflow::Pi(w) => w.revision,
-            NativeWorkflow::Codex(w) => w.revision,
             NativeWorkflow::Harness(w) => w.revision,
                     };
         assert_eq!(next_revision, 4);
@@ -437,7 +421,6 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
         let mut moved = engine.followup(&workflow, 5);
         match &mut moved {
             crate::model::ConversationAction::PiFollowUp { source, .. }
-            | crate::model::ConversationAction::CodexFollowUp { source, .. }
             | crate::model::ConversationAction::HarnessFollowUp { source, .. } => {
                 *source = Some(moved_to.id.clone())
             }
@@ -480,7 +463,6 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
         let mut changed = engine.initial(&source);
         match &mut changed {
             crate::model::ConversationAction::PiPrompt { text, .. }
-            | crate::model::ConversationAction::CodexPrompt { text, .. }
             | crate::model::ConversationAction::HarnessPrompt { text, .. } => {
                 *text = "changed request".into()
             }

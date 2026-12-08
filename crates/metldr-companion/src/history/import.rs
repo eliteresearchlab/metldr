@@ -41,7 +41,6 @@ impl Prepared {
             .source
             .iter()
             .chain(state.workflows.values().map(|w| &w.source))
-            .chain(state.codex_workflows.values().map(|w| &w.source))
             .chain(state.harness_workflows.values().map(|w| &w.source));
         for source in sources {
             match known.get(&source.id) {
@@ -122,7 +121,6 @@ impl Prepared {
             starts,
             launches,
             workflows,
-            codex_workflows,
             harness_workflows,
             browser_actions,
             providers,
@@ -274,7 +272,6 @@ impl Prepared {
             }
             copy_map!(LAUNCHES, launches);
             copy_map!(PI, workflows);
-            copy_map!(CODEX, codex_workflows);
             copy_map!(HARNESS, harness_workflows);
             {
                 let mut order = write.open_table(ACTION_ORDER)?;

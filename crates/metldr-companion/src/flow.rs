@@ -129,22 +129,6 @@ pub(super) enum Event {
         result: crate::agent::Outcome,
         released: bool,
     },
-    CodexBound {
-        run: String,
-        workflow: String,
-        identity: crate::codex_model::Identity,
-        selection: crate::codex_model::Selection,
-        ack: std::sync::mpsc::SyncSender<std::result::Result<bool, String>>,
-    },
-    CodexActivity {
-        run: String,
-        activity: crate::agent_model::Activity,
-    },
-    CodexSettled {
-        run: String,
-        result: crate::agent::Outcome,
-        released: bool,
-    },
     NativePermission {
         run: String,
         key: u64,
@@ -159,8 +143,12 @@ pub(super) enum Event {
         run: String,
         workflow: String,
         session: String,
-        /// The model and mode the session opened with, for a harness that reports them.
+        /// The harness's own session id inside the thread, for a harness that has one.
+        native: Option<String>,
+        /// The model the session opened with, for a harness that reports it.
         selection: Option<crate::harness_model::Selection>,
+        /// Whether the selection binds the session (OpenCode) or only the turn (Codex).
+        sticky: bool,
         ack: std::sync::mpsc::SyncSender<std::result::Result<bool, String>>,
     },
     HarnessActivity {
@@ -224,7 +212,6 @@ pub(super) struct Owner {
     pub(super) operations: BTreeMap<String, Operation>,
     pub(super) tx: SyncSender<Event>,
     pub(super) pi_profile: Option<crate::agent_model::Profile>,
-    pub(super) codex_profile: Option<crate::codex_model::Profile>,
     pub(super) native_permissions: BTreeMap<String, PendingPermission>,
     pub(super) pi_ui: BTreeMap<String, crate::pi_ui::State>,
     pub(super) codex_input: BTreeMap<String, crate::codex_input::State>,
@@ -574,8 +561,6 @@ impl Owner {
             }
             command @ (ConversationAction::PiPrompt { .. }
             | ConversationAction::PiFollowUp { .. }) => self.pi_start(id, scope, command),
-            command @ (ConversationAction::CodexPrompt { .. }
-            | ConversationAction::CodexFollowUp { .. }) => self.codex_start(id, scope, command),
             command @ (ConversationAction::HarnessPrompt { .. }
             | ConversationAction::HarnessFollowUp { .. }) => self.harness_start(id, scope, command),
             ConversationAction::NativePermission {
