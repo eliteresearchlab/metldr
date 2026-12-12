@@ -44,41 +44,16 @@ pub(super) fn run() -> Result<()> {
     let (disk, mut history) = History::load(config.state.clone())?;
     let scope = history.selection()?;
     let state = history.edit(|edit| edit.project(&scope, None))?;
-    let fixture_profiles = (
+    let mut agent_runtime = crate::agent_settings::Runtime::default();
+    for kind in crate::agent_settings::Kind::ALL {
         if matches!(
-            state
-                .agent_settings
-                .slot(crate::agent_settings::Kind::Pi)
-                .selection,
+            state.agent_settings.slot(kind).selection,
             crate::agent_settings::Selection::Unmanaged
-        ) {
-            config.pi_profile()?
-        } else {
-            None
-        },
-        if matches!(
-            state
-                .agent_settings
-                .slot(crate::agent_settings::Kind::Codex)
-                .selection,
-            crate::agent_settings::Selection::Unmanaged
-        ) {
-            config.codex_profile()?
-        } else {
-            None
-        },
-        if matches!(
-            state
-                .agent_settings
-                .slot(crate::agent_settings::Kind::Opencode)
-                .selection,
-            crate::agent_settings::Selection::Unmanaged
-        ) {
-            config.opencode_profile()?
-        } else {
-            None
-        },
-    );
+        ) && let Some(profile) = config.agent_profile(kind)?
+        {
+            agent_runtime.profiles.insert(kind.harness().key, profile);
+        }
+    }
     let transport = match config.mode {
         Mode::Stdio => Transport::stdio(),
         Mode::SocketOwner => {
@@ -126,7 +101,7 @@ pub(super) fn run() -> Result<()> {
     let mut owner = Owner {
         disk,
         settings: Default::default(),
-        agent_runtime: Default::default(),
+        agent_runtime,
         state,
         browser_view: BTreeMap::new(),
         fixture: config.fixture,
@@ -151,15 +126,6 @@ pub(super) fn run() -> Result<()> {
         edit.recover(scope)?;
         Ok(((), Some(edit.project_latest(scope)?)))
     })?;
-    if let Some(profile) = fixture_profiles.0 {
-        owner.agent_runtime.profiles.insert("pi", profile);
-    }
-    if let Some(profile) = fixture_profiles.1 {
-        owner.agent_runtime.profiles.insert("codex", profile);
-    }
-    if let Some(profile) = fixture_profiles.2 {
-        owner.agent_runtime.profiles.insert("opencode", profile);
-    }
     owner.transport.start(owner.tx.clone())?;
     owner.refresh_agent_profiles();
     if owner.state.providers.slots.values().any(|s| {

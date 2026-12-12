@@ -140,9 +140,9 @@ impl Profile {
             },
         })
     }
-    pub(super) fn native(&self) -> Result<NativeProfile> {
-        let p = self.resolve()?;
-        Ok(match p {
+    fn native(&self) -> Result<NativeProfile> {
+        let key = self.kind().harness().key;
+        let profile = match self.resolve()? {
             Self::Pi {
                 executable,
                 workspace,
@@ -150,60 +150,37 @@ impl Profile {
                 provider,
                 model,
                 offline,
-            } => NativeProfile(
-                "pi",
-                crate::harness_model::Profile {
-                    executable,
-                    workspace,
-                    session_dir: Some(session_dir),
-                    selection: Some(crate::harness_model::Selection {
-                        model,
-                        mode: None,
-                        provider: Some(provider),
-                    }),
-                    offline,
-                },
-            ),
+            } => crate::harness_model::Profile {
+                executable,
+                workspace,
+                session_dir: Some(session_dir),
+                selection: Some(crate::harness_model::Selection {
+                    model,
+                    mode: None,
+                    provider: Some(provider),
+                }),
+                offline,
+            },
             Self::Codex {
                 executable,
                 workspace,
-            } => NativeProfile(
-                "codex",
-                crate::harness_model::Profile {
-                    executable,
-                    workspace,
-                    session_dir: None,
-                    selection: None,
-                    offline: false,
-                },
-            ),
-            Self::Opencode {
+            }
+            | Self::Opencode {
                 executable,
                 workspace,
-            } => NativeProfile(
-                "opencode",
-                crate::harness_model::Profile {
-                    executable,
-                    workspace,
-                    session_dir: None,
-                    selection: None,
-                    offline: false,
-                },
-            ),
-            Self::Claude {
+            }
+            | Self::Claude {
                 executable,
                 workspace,
-            } => NativeProfile(
-                "claude",
-                crate::harness_model::Profile {
-                    executable,
-                    workspace,
-                    session_dir: None,
-                    selection: None,
-                    offline: false,
-                },
-            ),
-        })
+            } => crate::harness_model::Profile {
+                executable,
+                workspace,
+                session_dir: None,
+                selection: None,
+                offline: false,
+            },
+        };
+        Ok(NativeProfile(key, profile))
     }
 }
 /// A resolved agent profile and the registry key of the harness it runs.
