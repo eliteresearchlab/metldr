@@ -161,13 +161,7 @@ pub(super) fn run() -> Result<()> {
         owner.agent_runtime.profiles.insert("opencode", profile);
     }
     owner.transport.start(owner.tx.clone())?;
-    for kind in [
-        crate::agent_settings::Kind::Pi,
-        crate::agent_settings::Kind::Codex,
-        crate::agent_settings::Kind::Opencode,
-    ] {
-        owner.refresh_agent_runtime(kind);
-    }
+    owner.refresh_agent_profiles();
     if owner.state.providers.slots.values().any(|s| {
         matches!(
             s.selection,

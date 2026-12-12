@@ -448,12 +448,14 @@ impl Owner {
             return Err("agent settings are busy".into());
         }
         self.persist_settings(self.state.clone())?;
-        self.agent_runtime.states.clear();
-        for k in Kind::ALL {
-            self.refresh_agent_runtime(k)
-        }
+        self.refresh_agent_profiles();
         self.publish()?;
         self.reply_view(Some(id), "view", true)
+    }
+    pub(crate) fn refresh_agent_profiles(&mut self) {
+        for k in Kind::ALL {
+            self.refresh_agent_runtime(k);
+        }
     }
     fn set_agent_profile(&mut self, k: Kind, p: Option<NativeProfile>) {
         match p {
@@ -467,7 +469,7 @@ impl Owner {
             }
         }
     }
-    pub(crate) fn refresh_agent_runtime(&mut self, k: Kind) {
+    fn refresh_agent_runtime(&mut self, k: Kind) {
         match &self.state.agent_settings.slot(k).selection {
             Selection::Configured { profile } => match profile.native() {
                 Ok(p) => {
@@ -631,8 +633,21 @@ mod checks {
         let mut owner = make_owner(&state_dir);
         assert_eq!(owner.state.agent_settings.slot(Kind::Codex).revision, 1);
         owner.agent_remove("remove:1", Kind::Codex, 1).unwrap();
+        let claude = Profile::Claude {
+            executable: "/bin/sh".into(),
+            workspace: root.clone(),
+        };
+        owner.agent_save("save:2", 0, claude).unwrap();
         drop(owner);
-        let owner = make_owner(&state_dir);
+        let mut owner = make_owner(&state_dir);
+        owner.refresh_agent_profiles();
+        assert_eq!(owner.agent_runtime.states.get(&Kind::Claude), Some(&"ready"));
+        owner.agent_runtime = Runtime::default();
+        owner.state.agent_settings = Settings::default();
+        owner.refresh_saved_settings().unwrap();
+        assert_eq!(owner.agent_runtime.states.get(&Kind::Claude), Some(&"ready"));
+        assert!(owner.agent_runtime.profiles.contains_key("claude"));
+        assert!(!owner.agent_runtime.profiles.contains_key("codex"));
         assert_eq!(
             owner.state.agent_settings.slot(Kind::Codex).selection,
             Selection::Removed
