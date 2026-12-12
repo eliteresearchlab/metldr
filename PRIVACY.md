@@ -1,6 +1,6 @@
 # Privacy
 
-Updated 19 November 2026.
+Updated 12 December 2026.
 
 ## Where content goes
 
@@ -26,6 +26,8 @@ Installed agents' tools and metldr's browser tools can provide additional access
 
 The extension saves settings, cached summaries and page context in your browser. The companion saves conversations, results and recovery records on your computer. Installed agents can keep their own sessions and files.
 
+When the companion first opens history format 26, it starts with an empty chat and default provider and agent settings. It leaves earlier history files and any keys in the credential store on your computer. It does not import those chats or settings. Set up your connections again to use them with the new history.
+
 The extension also saves usage records in your browser, including page addresses, domains, session activity, model use and feature events. Automatic deletion after a set period is not currently enabled. Remove the extension's browser data to delete those records.
 
 API keys you add in the extension are encrypted with a key that cannot leave this browser profile, and only the encrypted form is saved, locally and never synced. Keys you add in the companion stay in its credential store, outside page scripts. Installed agents keep their own authentication.
@@ -34,6 +36,12 @@ Clearing the extension's cache or browser data does not remove companion records
 
 ## Browser access
 
-Page permissions let metldr add its controls and read content for its features. The browser agent asks for approval before supported page changes. Installed agents also have their own permission rules.
+Page permissions let metldr add its controls and read content for its features. Each chat has its own browser approval mode.
+
+* **Ask** is the default. You approve the plan and each proposed action.
+* **Auto** asks you to approve the plan. It can then perform some actions, including typing and clicking, without asking again.
+* **Full access** lets the browser agent approve plans and act without prompting you.
+
+In every mode, a secret entry requires separate consent. You type the secret in the panel for that one action. Installed agents also have their own permission rules.
 
 Review your selected connection and permissions before sharing private content. For questions, use the support contact on the [Chrome Web Store listing](https://chromewebstore.google.com/detail/kbfdmfgmmibkdnbfdaeganjckfgbfjlh).
