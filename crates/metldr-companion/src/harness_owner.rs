@@ -51,13 +51,12 @@ impl Owner {
             text,
             target,
         } = admission;
-        let w = value;
         let job = crate::harness_model::Job {
             run: run.clone(),
             workflow,
-            profile: w.profile.clone(),
-            binding: w.binding.clone(),
-            source: w.source.clone(),
+            profile: value.profile,
+            binding: value.binding,
+            source: value.source,
             target,
             text,
             mode,
@@ -98,8 +97,7 @@ impl Owner {
         sticky: bool,
         ack: mpsc::SyncSender<std::result::Result<bool, String>>,
     ) -> Result<()> {
-        let result = self.native_change(run, move |_, launch, state| {
-            let w = state;
+        let result = self.native_change(run, move |_, launch, w| {
             crate::harness_model::valid_session(&w.harness, &session)?;
             crate::harness_model::valid_native(native.as_deref())?;
             selection.as_ref().map(crate::harness_model::Selection::validate).transpose()?;

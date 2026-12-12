@@ -184,15 +184,12 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
     }
     let sources = records::<Provenance>(&read, SOURCES, &selected)?;
     assert_eq!(sources.len(), 12);
-    let known: Vec<_> = legacy
+    for source in legacy
         .view
         .source
         .iter()
         .chain(legacy.harness_workflows.values().map(|w| &w.source))
-        .chain(legacy.harness_workflows.values().map(|w| &w.source))
-        .chain(legacy.harness_workflows.values().map(|w| &w.source))
-        .collect();
-    for source in known {
+    {
         assert_eq!(sources[&source.id], json!({"kind":"known","source":source}));
     }
     for run in legacy.view.runs.iter().take(8) {

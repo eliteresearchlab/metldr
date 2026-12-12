@@ -256,16 +256,11 @@ fn records(
     text: &str,
     input_digest: String,
 ) -> Result<(NativeWorkflow, Run, Launch)> {
-    macro_rules! advance {
-        ($w:expr) => {{
-            $w.revision = $w
-                .revision
-                .checked_add(1)
-                .ok_or("native workflow revision exhausted")?;
-            $w.last_run = run.into();
-        }};
-    }
-    advance!(value);
+    value.revision = value
+        .revision
+        .checked_add(1)
+        .ok_or("native workflow revision exhausted")?;
+    value.last_run = run.into();
     let launch = Launch::Harness {
         input_digest,
         harness: value.harness.clone(),

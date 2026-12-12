@@ -320,28 +320,9 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
         let first = task(&mut owner, &run)?;
         assert_eq!(first.run.status, Status::Running);
         assert!(matches!(
-            (&first.launch, engine),
-            (
-                    Launch::Harness {
-                        selection: None,
-                        ..
-                    },
-                    Engine::Pi
-                )
-                | (
-                    Launch::Harness {
-                        selection: None,
-                        ..
-                    },
-                    Engine::Codex
-                )
-                | (
-                    Launch::Harness {
-                        selection: None,
-                        ..
-                    },
-                    Engine::OpenCode
-                )
+            &first.launch,
+            Launch::Harness { harness, selection: None, .. }
+                if crate::harness_model::is_kind(harness, engine.kind())
         ));
         let revision = first.workflow.revision;
         assert_eq!(revision, 2);

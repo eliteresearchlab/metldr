@@ -226,13 +226,6 @@ impl Edit<'_> {
 
     /// Whether `name` is a saved workflow of any native agent.
     pub(super) fn native_workflow_saved(&self, name: &str) -> Result<bool> {
-        storage(|| {
-            for table in NATIVE_WORKFLOWS {
-                if self.write.open_table(table)?.get(name)?.is_some() {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
+        storage(|| Ok(self.write.open_table(HARNESS)?.get(name)?.is_some()))
     }
 }

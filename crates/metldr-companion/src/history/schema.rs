@@ -26,11 +26,8 @@ pub(super) const NATIVE_TARGETS: TableDefinition<&str, &[u8]> =
     TableDefinition::new("native_targets");
 pub(super) const NAVIGATION_HEADS: TableDefinition<&str, &str> =
     TableDefinition::new("navigation_heads");
-/// Every saved agent workflow, keyed by workflow name; the record names its harness. Created on
-/// first write, so a read before then treats it as empty.
+/// All agents share one table keyed by workflow name. Each record identifies its harness.
 pub(super) const HARNESS: TableDefinition<&str, &[u8]> = TableDefinition::new("harness_workflows");
-/// Every saved native workflow table; a workflow name lives in at most one.
-pub(super) const NATIVE_WORKFLOWS: [TableDefinition<&str, &[u8]>; 1] = [HARNESS];
 pub(super) const ACTIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("actions");
 pub(super) const TASK_PLANS: TableDefinition<&str, &[u8]> = TableDefinition::new("task_plans");
 /// Each chat's approval mode as `ApprovalMode::byte`; a chat without an entry asks.
