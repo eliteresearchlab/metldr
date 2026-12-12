@@ -29,7 +29,7 @@ impl Edit<'_> {
             {
                 return Err("native task identity or route changed".into());
             }
-            before.workflow.validate_update(&task.workflow)?;
+            let workflow_changed = before.workflow.validate_update(&task.workflow)?;
             validate_launch(&before.launch, &task.launch)?;
             let selected = matches!(
                 (&before.launch, &task.launch),
@@ -81,8 +81,6 @@ impl Edit<'_> {
             let run_changed = serde_json::to_vec(&before.run)? != serde_json::to_vec(&task.run)?;
             let launch_changed =
                 serde_json::to_vec(&before.launch)? != serde_json::to_vec(&task.launch)?;
-            let workflow_changed =
-                serde_json::to_vec(&before.workflow)? != serde_json::to_vec(&task.workflow)?;
             if !run_changed && !launch_changed && !workflow_changed {
                 return Ok(());
             }
