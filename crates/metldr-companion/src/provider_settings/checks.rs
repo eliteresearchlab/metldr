@@ -1,5 +1,5 @@
 use super::*;
-use crate::{https_profile::Profile, model::Store};
+use crate::{history::History, https_profile::Profile};
 use metldr_native_credentials::{CredentialId, Error, Key, Vault};
 use serde_json::{Value, json};
 use std::{
@@ -40,7 +40,12 @@ impl Host {
                 }
             }
         });
-        Self { child, rx }
+        let mut host = Self { child, rx };
+        let ready = host.until(|frame| frame["kind"] == "ready");
+        if ready["view"]["provider_settings"]["busy"] == true {
+            host.idle();
+        }
+        host
     }
     fn until(&self, mut condition: impl FnMut(&Value) -> bool) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -98,16 +103,20 @@ impl Drop for Host {
     }
 }
 
-fn stored(root: &Path) -> Store {
-    serde_json::from_slice(&fs::read(root.join("snapshot.json")).unwrap()).unwrap()
+fn stored(root: &Path) -> Settings {
+    let (_disk, mut history) = History::load(root.to_owned()).unwrap();
+    history
+        .edit(|edit| edit.settings(&edit.selection()))
+        .unwrap()
+        .0
 }
 fn saved(root: &Path) -> (String, Connection, u64) {
-    let state = stored(root);
-    let slot = state.providers.slot(Protocol::Messages);
+    let providers = stored(root);
+    let slot = providers.slot(Protocol::Messages);
     let Selection::Configured { connection } = slot.selection else {
         panic!("configured connection required");
     };
-    (state.providers.scope.unwrap(), connection, slot.revision)
+    (providers.scope.unwrap(), connection, slot.revision)
 }
 fn row(view: &Value) -> &Value {
     &view["provider_settings"]["connections"][0]
@@ -182,23 +191,32 @@ fn owned_settings_consumer() {
         "browser_route":{"kind":"https","endpoint":endpoint_a,"model":crate::https_profile::FIXTURE_MODEL,"revision":1,"credential_env":"METLDR_UNUSED_OWNED_KEY","trust_ca":Path::new(env!("CARGO_MANIFEST_DIR")).join("test-tls/ca.pem")}});
     fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
     let mut host = Host::start(&config_path);
-    host.until(|frame| frame["kind"] == "ready");
     host.send("save:1", replace(&endpoint_a, 0, "owned-key-A"));
     assert_eq!(host.reply("save:1")["kind"], "view");
     assert_eq!(row(&host.idle())["revision"], 1);
+    host.close();
     let (scope, first, revision) = saved(&root);
     let old_profile = first
         .profile(Protocol::Messages, &scope, revision)
         .unwrap()
         .pin()
         .unwrap();
+    let mut host = Host::start(&config_path);
     host.send("save:stale", replace(&endpoint_b, 0, "owned-key-B"));
-    assert_eq!(host.reply("save:stale")["kind"], "error");
+    let stale = host.reply("save:stale");
+    assert_eq!(stale["kind"], "error");
+    assert!(
+        stale["message"]
+            .as_str()
+            .unwrap()
+            .contains("connection changed")
+    );
     host.send("save:2", replace(&endpoint_b, 1, "owned-key-B"));
     assert_eq!(host.reply("save:2")["kind"], "view");
     let view = host.idle();
     assert_eq!(row(&view)["revision"], 2);
     assert_eq!(row(&view)["state"], "ready");
+    host.close();
     let (_, second, revision) = saved(&root);
     let new_profile = second
         .profile(Protocol::Messages, &scope, revision)
@@ -214,9 +232,11 @@ fn owned_settings_consumer() {
     consume(&new_profile);
     server_a.join().unwrap();
     server_b.join().unwrap();
+    let mut host = Host::start(&config_path);
     host.send("save:keep", json!({"op":"provider_save","protocol":"messages","expected_revision":2,"endpoint":endpoint_b,"model":crate::https_profile::FIXTURE_MODEL,"key":{"kind":"keep"}}));
     assert_eq!(host.reply("save:keep")["kind"], "view");
     host.idle();
+    host.close();
     let (_, third, revision) = saved(&root);
     assert_eq!(revision, 3);
     assert_ne!(third.credential, second.credential);
@@ -230,6 +250,7 @@ fn owned_settings_consumer() {
     vault
         .remove(&CredentialId::parse(&third.credential).unwrap())
         .unwrap();
+    let mut host = Host::start(&config_path);
     host.send("refresh:missing", json!({"op":"provider_refresh"}));
     let missing = host.reply("refresh:missing");
     assert_eq!(row(&missing["view"])["state"], "missing");
@@ -242,7 +263,6 @@ fn owned_settings_consumer() {
     config["browser_route"]["credential_env"] = json!("invalid obsolete reference");
     fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
     let mut host = Host::start(&config_path);
-    host.until(|frame| frame["kind"] == "ready");
     assert_eq!(row(&host.idle())["state"], "ready");
     host.send("save:repair", replace(&endpoint_b, 3, "owned-key-C"));
     assert_eq!(
@@ -257,7 +277,6 @@ fn owned_settings_consumer() {
     assert_eq!(row(&host.idle())["state"], "removed");
     host.close();
     for after_put in [false, true] {
-        let mut state = stored(&root);
         let candidate = Connection {
             endpoint: endpoint_b.clone(),
             model: crate::https_profile::FIXTURE_MODEL.into(),
@@ -274,20 +293,25 @@ fn owned_settings_consumer() {
                 )
                 .unwrap();
         }
-        state.providers.pending = Some(Pending {
+        let pending = Pending {
             request: "save:interrupted".into(),
             protocol: Protocol::Messages,
             revision: 6,
             connection: candidate.clone(),
-        });
-        state.validate().unwrap();
-        fs::write(
-            root.join("snapshot.json"),
-            serde_json::to_vec(&state).unwrap(),
-        )
-        .unwrap();
+        };
+        {
+            let (_disk, mut history) = History::load(root.clone()).unwrap();
+            history
+                .edit(|edit| {
+                    let selection = edit.selection();
+                    let (providers, agents) = edit.settings(&selection)?;
+                    let mut next = providers.clone();
+                    next.pending = Some(pending);
+                    edit.replace_settings(&selection, &providers, &agents, next, agents.clone())
+                })
+                .unwrap();
+        }
         let mut host = Host::start(&config_path);
-        host.until(|frame| frame["kind"] == "ready");
         let view = host.idle();
         assert_eq!(row(&view)["state"], "removed");
         assert!(view["browser_route"].is_null());
@@ -297,7 +321,7 @@ fn owned_settings_consumer() {
             vault.read(&CredentialId::parse(&candidate.credential).unwrap()),
             Err(Error::Missing)
         ));
-        assert!(stored(&root).providers.pending.is_none());
+        assert!(stored(&root).pending.is_none());
     }
     assert!(old_profile.credential().unwrap().to_str().unwrap() == "owned-key-A");
 }
