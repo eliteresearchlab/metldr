@@ -139,7 +139,7 @@ async fn native(
     tx: &mpsc::SyncSender<Event>,
 ) -> Result<(Outcome, bool)> {
     let session = match job.binding.resume("opencode")? {
-        Some(id) => Session::Resume(SessionId::saved(&id)?),
+        Some(id) => Session::Resume(SessionId::saved(id)?),
         None => Session::New,
     };
     let mut session = OpenCodeSession::open(

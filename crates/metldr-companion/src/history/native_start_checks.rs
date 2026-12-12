@@ -422,6 +422,34 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
         owner = reopen(owner)?;
         let saved = saved_start(&owner.record_history, &request)?;
         assert_eq!(saved.run, run);
+        if matches!(engine, Engine::Pi) {
+            let pi = task(&mut owner, &moved_run)?.workflow;
+            let profiles = BTreeMap::from([(Kind::Pi, pi.fingerprint)]);
+            let ready = |owner: &Owner| -> crate::Result<bool> {
+                let mut view = serde_json::json!({});
+                owner.record_history
+                    .native_choices(
+                        &owner.record_history.selection()?,
+                        owner.state.view.source.as_ref(),
+                        &profiles,
+                    )?
+                    .apply(&mut view)?;
+                view["pi_sessions"][0]["ready"]
+                    .as_bool()
+                    .ok_or("missing Pi choice".into())
+            };
+            assert!(ready(&owner)?);
+            fs::remove_file(directory.0.join("sessions/session.jsonl"))?;
+            assert!(!ready(&owner)?);
+            let count = owner.state.view.runs.len();
+            owner.request(Request {
+                v: crate::WIRE_VERSION,
+                request: "missing-session".into(),
+                command: scoped(&owner, engine.followup(&workflow, pi.revision)),
+            })?;
+            assert_eq!(owner.state.view.runs.len(), count);
+            assert!(owner.operations.is_empty());
+        }
         owner.request(Request {
             v: crate::WIRE_VERSION,
             request: request.clone(),

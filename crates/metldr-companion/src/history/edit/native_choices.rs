@@ -142,10 +142,7 @@ impl Reader<'_> {
         };
         workflow.install(id, &mut state);
         state.validate()?;
-        let resumable = workflow
-            .binding
-            .resume(&workflow.harness)
-            .is_ok_and(|value| value.is_some());
+        let ready = terminal && matches!(workflow.binding.resume(&workflow.harness), Ok(Some(_)));
         Ok(Entry {
             conversation: saved.conversation,
             head,
@@ -155,7 +152,7 @@ impl Reader<'_> {
                 source: source.id.clone(),
                 profile: workflow.fingerprint,
                 revision: workflow.revision,
-                ready: terminal && resumable,
+                ready,
             },
         })
     }

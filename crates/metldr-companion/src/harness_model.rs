@@ -18,6 +18,8 @@ pub(crate) struct Adapter {
     pub key: &'static str,
     pub kind: crate::agent_settings::Kind,
     pub valid_session: fn(&str) -> Result<()>,
+    /// This harness also needs its on-disk session file to resume.
+    pub session_file: bool,
     /// Whether a running turn takes steering corrections (Pi and Codex).
     pub steering: bool,
     /// Whether a turn takes a mode (Codex: configured or plan).
@@ -40,6 +42,7 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
         key: "pi",
         kind: crate::agent_settings::Kind::Pi,
         valid_session: crate::agent::valid_session,
+        session_file: true,
         steering: true,
         modes: false,
         execute: crate::agent::execute,
@@ -48,6 +51,7 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
         key: "claude",
         kind: crate::agent_settings::Kind::Claude,
         valid_session: crate::claude::valid_session,
+        session_file: false,
         steering: false,
         modes: false,
         execute: crate::claude::execute,
@@ -56,6 +60,7 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
         key: "opencode",
         kind: crate::agent_settings::Kind::Opencode,
         valid_session: crate::opencode::valid_session,
+        session_file: false,
         steering: false,
         modes: false,
         execute: crate::opencode::execute,
@@ -64,6 +69,7 @@ pub(crate) const ADAPTERS: &[Adapter] = &[
         key: "codex",
         kind: crate::agent_settings::Kind::Codex,
         valid_session: crate::codex::valid_session,
+        session_file: false,
         steering: true,
         modes: true,
         execute: crate::codex::execute,
@@ -208,15 +214,24 @@ impl Binding {
         }
     }
 
-    /// The session to resume, `None` for a new one.
-    pub fn resume(&self, harness: &str) -> Result<Option<String>> {
+    /// The argument a harness needs to resume (session file or id), or none for a new session.
+    pub fn resume(&self, harness: &str) -> Result<Option<&str>> {
         match self {
             Self::Pending => Ok(None),
             Self::Bound { session, native, selection } => {
-                valid_session(harness, session)?;
+                let adapter = adapter(harness)?;
+                (adapter.valid_session)(session)?;
                 valid_native(native.as_deref())?;
                 selection.as_ref().map(Selection::validate).transpose()?;
-                Ok(Some(session.clone()))
+                if adapter.session_file {
+                    let file = native.as_ref().ok_or("saved session has no file")?;
+                    let path = std::path::Path::new(file);
+                    if !path.is_absolute() || !path.is_file() || path.canonicalize()? != path {
+                        return Err("saved session file is missing or changed".into());
+                    }
+                    return Ok(Some(file));
+                }
+                Ok(Some(session))
             }
             Self::ReleaseUnknown { .. } => Err("harness session ownership is unknown".into()),
         }
@@ -237,7 +252,10 @@ pub(crate) struct Workflow {
 
 impl Workflow {
     pub fn validate(&self) -> Result<()> {
-        if adapter(&self.harness).is_err()
+        let adapter = adapter(&self.harness)?;
+        if adapter.session_file != self.profile.session_dir.is_some()
+            || (adapter.session_file
+                && self.profile.selection.as_ref().is_none_or(|s| s.provider.is_none()))
             || self.revision == 0
             || self.fingerprint != digest(&self.profile)?
         {
@@ -250,9 +268,12 @@ impl Workflow {
                 selection.as_ref().map(Selection::validate).transpose()?;
                 valid_native(native.as_deref())?;
                 // A Pi session file lies in the profile's session folder.
-                if let (Some(folder), Some(file)) = (&self.profile.session_dir, native) {
+                if let Some(folder) = &self.profile.session_dir {
+                    let file = native.as_ref().ok_or("saved session has no file")?;
                     let file = std::path::Path::new(file);
-                    if file.parent() != Some(folder.as_path()) || file.extension().is_none_or(|s| s != "jsonl") {
+                    if file.parent() != Some(folder.as_path())
+                        || file.extension().is_none_or(|s| s != "jsonl")
+                    {
                         return Err("invalid native session binding".into());
                     }
                 }
@@ -336,7 +357,8 @@ mod tests {
             native: None,
             selection: None,
         };
-        assert_eq!(bound.resume("claude").unwrap().as_deref(), Some(session));
+        assert_eq!(bound.resume("claude").unwrap(), Some(session));
+        assert!(bound.resume("pi").is_err());
         assert!(
             Binding::Bound {
                 session: "../x".into(),

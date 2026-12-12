@@ -75,7 +75,7 @@ async fn execute_inner(
     if stop.load(Ordering::Acquire) {
         return (Outcome::Cancelled, true);
     }
-    let thread = match job.binding.resume("codex").and_then(|id| id.map(|id| ThreadId::saved(&id)).transpose()) {
+    let thread = match job.binding.resume("codex").and_then(|id| id.map(ThreadId::saved).transpose()) {
         Ok(Some(id)) => Thread::Resume(id),
         Ok(None) => Thread::New {
             tools: definitions()

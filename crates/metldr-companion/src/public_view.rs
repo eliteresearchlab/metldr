@@ -145,10 +145,18 @@ pub(super) fn render(
             },
             _ => Value::Null,
         };
-        view[format!("{key}_sessions")] = Value::Array(state.harness_workflows.iter().filter(|(_, w)| w.harness == key).map(|(id,w)| {
-            let ready = fingerprint.as_deref() == Some(&w.fingerprint) && state.view.runs.iter().any(|r|r.id == w.last_run && r.status.terminal()) && w.binding.resume(&w.harness).is_ok_and(|id|id.is_some());
-            json!({"workflow":id,"source":w.source.id,"profile":w.fingerprint,"revision":w.revision,"ready":ready})
-        }).collect());
+        if native_choices.is_some() {
+            continue;
+        }
+        let sessions = state.harness_workflows.iter()
+            .filter(|(_, w)| w.harness == key)
+            .map(|(id, w)| {
+                let ready = fingerprint.as_deref() == Some(&w.fingerprint)
+                    && state.view.runs.iter().any(|r| r.id == w.last_run && r.status.terminal())
+                    && matches!(w.binding.resume(key), Ok(Some(_)));
+                json!({"workflow":id,"source":w.source.id,"profile":w.fingerprint,"revision":w.revision,"ready":ready})
+            });
+        view[format!("{key}_sessions")] = Value::Array(sessions.collect());
     }
     view["native_permissions"] = Value::Array(native_permissions.iter().filter(|(_,pending)| {
         state.view.runs.iter().any(|run| run.id == pending.run)

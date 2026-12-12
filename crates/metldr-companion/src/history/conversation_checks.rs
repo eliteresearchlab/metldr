@@ -301,7 +301,7 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
     })?;
     let workflow = task.workflow;
     assert_eq!(
-        workflow.binding.resume(&workflow.harness)?.unwrap().as_str(),
+        workflow.binding.resume(&workflow.harness)?.unwrap(),
         "thread-fixture-1"
     );
     let unknown = reopened.edit(|tx| {

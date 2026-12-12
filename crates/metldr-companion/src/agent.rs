@@ -47,21 +47,6 @@ pub(crate) fn valid_session(id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The saved session file to resume, `None` for a new session.
-fn resume_path(binding: &Binding) -> Result<Option<std::path::PathBuf>> {
-    let Some(_) = binding.resume("pi")? else {
-        return Ok(None);
-    };
-    let Binding::Bound { native: Some(path), .. } = binding else {
-        return Err("saved Pi session has no file".into());
-    };
-    let path = std::path::PathBuf::from(path);
-    if !path.is_absolute() || !path.is_file() || path.canonicalize()? != path {
-        return Err("saved Pi session file is missing or changed".into());
-    }
-    Ok(Some(path))
-}
-
 pub(super) fn message(text: &str, source: &Source) -> Result<String> {
     let context = json!({"url":source.page.url,"title":source.page.title,"text":source.page.text});
     let quoted = serde_json::to_string(&context)?
@@ -84,7 +69,7 @@ fn native(
     if stop.load(Ordering::Acquire) {
         return Ok((Outcome::Cancelled, true));
     }
-    let resume = resume_path(&job.binding)?;
+    let resume = job.binding.resume("pi")?.map(std::path::PathBuf::from);
     let selection = job.profile.selection.as_ref().ok_or("Pi profile has no model")?;
     let mut pi = PiSession::spawn(PiProfile {
         executable: job.profile.executable.clone(),
