@@ -51,6 +51,7 @@ impl Proposal {
 }
 
 impl Store {
+    #[cfg(test)]
     pub(crate) fn native_browser_target_after(&self, run: &str) -> Result<Target> {
         let initial = self.native_browser_target(run)?;
         Ok(match self.navigation_destination(run, Some(&initial))? {

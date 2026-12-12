@@ -3,28 +3,15 @@ use crate::{Result, model::Store};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 struct OwnedDirectory(PathBuf);
 impl OwnedDirectory {
     fn new() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "history-import-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        fs::create_dir_all(&path).unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join(format!("history-import-{}", crate::store::new_id().unwrap()));
+        fs::create_dir(&path).unwrap();
         Self(path)
     }
 }
@@ -51,6 +38,47 @@ fn records<T: DeserializeOwned + Serialize>(
     Ok(records)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn upgrade_starts_empty_once_and_never_reopens_old_history() -> Result<()> {
+    let directory = OwnedDirectory::new();
+    let old = directory.0.join("history.redb");
+    let snapshot = directory.0.join("snapshot.json");
+    let legacy = fixture::legacy();
+    let original = serde_json::to_vec(&legacy)?;
+    fs::write(&snapshot, &original)?;
+    {
+        let disk = crate::store::Disk::lock(directory.0.clone())?;
+        let history = History::import_new(&old, &original, disk.lease())?;
+        let write = history.db.begin_write()?;
+        {
+            let mut meta = write.open_table(META)?;
+            let mut profile: Profile = decode(meta.get("profile")?.unwrap().value())?;
+            profile.format = 25;
+            meta.insert("profile", encode(&profile)?.as_slice())?;
+        }
+        write.commit()?;
+    }
+    let old_bytes = fs::read(&old)?;
+    let (disk, mut history) = History::load(directory.0.clone())?;
+    let fresh = history.selection()?;
+    assert_ne!(fresh.store, legacy.view.store);
+    let state = history.edit(|edit| edit.project_latest(&fresh))?;
+    assert!(state.view.runs.is_empty() && state.view.source.is_none());
+    assert!(state.harness_workflows.is_empty() && state.browser_actions.is_empty());
+    drop((history, disk));
+    let (disk, reopened) = History::load(directory.0.clone())?;
+    assert_eq!(reopened.selection()?, fresh);
+    drop((reopened, disk));
+    let current = directory.0.join("history-v26.redb");
+    fs::write(&current, b"invalid current database")?;
+    assert!(History::load(directory.0.clone()).is_err());
+    assert_eq!(fs::read(current)?, b"invalid current database");
+    assert!(fs::read(old)? == old_bytes);
+    assert!(fs::read(snapshot)? == original);
+    Ok(())
+}
+
 #[test]
 fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> {
     let directory = OwnedDirectory::new();
@@ -65,7 +93,6 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
     let mut original = serde_json::to_vec_pretty(&legacy)?;
     original.extend_from_slice(b"\n \t");
     assert!(original.len() <= crate::STORE_MAX);
-    let original_digest = format!("{:x}", Sha256::digest(&original));
     let expected = serde_json::to_value(&legacy)?;
     let selected = format!("{}:60", legacy.view.store);
     let path = directory.0.join("history.redb");
@@ -90,7 +117,6 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
     assert_eq!(profile.next, 61);
     assert_eq!(profile.epoch, 1);
     assert_eq!(profile.selected, selected);
-    assert_eq!(profile.legacy_sha256, original_digest);
     assert_eq!(
         serde_json::to_value(&profile.providers)?,
         expected["providers"]

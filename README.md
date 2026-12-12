@@ -113,6 +113,8 @@ In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unp
 
 Provider and agent tasks need the native companion. Run `make dev-install` after each change: it builds the extension and the companion and registers the companion with Chrome, Chromium, Brave and Edge. If `chrome://extensions` shows a different extension ID, run `metldr-companion install <id>`. `metldr-companion uninstall` removes the registration and keeps saved history.
 
+**Upgrading the companion** starts a new local history with format 26. Earlier chats and companion settings stay in the old files and do not appear in the new history. Set up your providers and installed agents again. Later launches reopen the new history.
+
 Use `npm run build:fast` while editing; `npm run build` makes the release build. Run `make check` before the `check-*` targets when a change touches a shared crate.
 
 [Privacy](PRIVACY.md)

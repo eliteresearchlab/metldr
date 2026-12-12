@@ -1,4 +1,4 @@
-use super::{History, import::Prepared};
+use super::{History, schema::*};
 use crate::{Result, store::Disk};
 use std::{
     fs::{self, File},
@@ -6,23 +6,36 @@ use std::{
     path::Path,
 };
 
-/// Opens the installed history, or creates one from the saved store (an empty one on a first
-/// start): built beside the final path, synced, then renamed into place, so a crash leaves
-/// either no history or a complete one.
+/// Format 26 starts a new history. Never read or overwrite the previous database or snapshot.
+/// Publish only after the new database is complete and synced.
 pub(super) fn load(disk: &Disk) -> Result<History> {
     let directory = &disk.directory;
-    let installed = directory.join("history.redb");
+    let installed = directory.join("history-v26.redb");
     if regular(&installed)? {
         return History::open(&installed, disk.lease());
     }
-    let snapshot = serde_json::to_vec(&disk.read_snapshot()?)?;
-    let prepared = Prepared::new(&snapshot)?;
-    let temporary = directory.join("history.import.redb");
+    let temporary = directory.join("history-v26.new");
     if regular(&temporary)? {
         fs::remove_file(&temporary)?;
     }
     let history = History::file(&temporary, true, disk.lease())?;
-    prepared.write(&history.db, &snapshot)?;
+    let store = crate::store::new_id()?;
+    let profile = Profile {
+        format: FORMAT,
+        selected: format!("{store}:1"),
+        store,
+        next: 2,
+        sequence: 0,
+        epoch: 1,
+        providers: Default::default(),
+        agents: Default::default(),
+    };
+    let conversation = Conversation {
+        id: profile.selected.clone(),
+        title: "New conversation".into(),
+        source: None,
+    };
+    initialize(&history.db, &profile, &conversation)?.commit()?;
     drop(history);
     File::open(&temporary)?.sync_all()?;
     fs::rename(&temporary, &installed)?;

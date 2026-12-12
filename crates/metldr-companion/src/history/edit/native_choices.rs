@@ -6,10 +6,7 @@ use crate::{
     history::schema::*,
     model::{Run, Source, Store, View},
 };
-use redb::{
-    ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
-    WriteTransaction,
-};
+use redb::{ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -302,11 +299,13 @@ pub(super) fn update_index(
     Ok(())
 }
 
+#[cfg(test)]
 pub(in crate::history) fn backfill<'a>(
     write: &WriteTransaction,
     profile: &Profile,
     ids: impl Iterator<Item = &'a str>,
 ) -> Result<()> {
+    use redb::ReadableTableMetadata;
     let mut order = write.open_table(NATIVE_CHOICES)?;
     if order.len()? != 0 {
         return Err("native choices upgrade index is not empty".into());

@@ -48,29 +48,70 @@ pub(super) const UNCERTAIN_RUNS: TableDefinition<&str, &str> =
 pub(super) const NATIVE_CHOICES: TableDefinition<(&str, u64), &str> =
     TableDefinition::new("native_choices");
 
+// A write creates these tables. A read must find them all without repairing a partial store.
+macro_rules! open_base_tables {
+    ($tx:expr) => {{
+        for table in [
+            META,
+            CONVERSATIONS,
+            SOURCES,
+            RUNS,
+            LAUNCHES,
+            STARTS,
+            NATIVE_TARGETS,
+            ACTIONS,
+            ARTIFACTS,
+            HARNESS,
+            SELECTIONS,
+        ] {
+            $tx.open_table(table)?;
+        }
+        for table in [
+            CONTEXT,
+            WORKFLOW_RUNS,
+            RUN_ORDER,
+            NAVIGATION_GRANTS,
+            NATIVE_CHOICES,
+        ] {
+            $tx.open_table(table)?;
+        }
+        for table in [NAVIGATION_HEADS, OPEN_ACTIONS, UNCERTAIN_RUNS] {
+            $tx.open_table(table)?;
+        }
+        $tx.open_table(CONVERSATION_ORDER)?;
+        $tx.open_table(ACTIVE_RUNS)?;
+        $tx.open_table(ACTION_ORDER)?;
+        $tx.open_table(ACTION_BY_TOOL)?;
+        $tx.open_table(super::summary::RUN_HEADERS)?;
+        $tx.open_table(super::summary::SOURCE_HEADERS)?;
+    }};
+}
+
 pub(super) fn require_base_tables(read: &redb::ReadTransaction) -> Result<()> {
-    for definition in [
-        META,
-        CONVERSATIONS,
-        SOURCES,
-        RUNS,
-        LAUNCHES,
-        STARTS,
-        NATIVE_TARGETS,
-        ACTIONS,
-    ] {
-        read.open_table(definition)?;
-    }
-    for definition in [CONTEXT, WORKFLOW_RUNS, RUN_ORDER, NAVIGATION_GRANTS] {
-        read.open_table(definition)?;
-    }
-    for definition in [NAVIGATION_HEADS, OPEN_ACTIONS, UNCERTAIN_RUNS] {
-        read.open_table(definition)?;
-    }
-    read.open_table(ACTIVE_RUNS)?;
-    read.open_table(ACTION_ORDER)?;
-    read.open_table(ACTION_BY_TOOL)?;
+    open_base_tables!(read);
     Ok(())
+}
+
+pub(super) fn initialize(
+    db: &redb::Database,
+    profile: &Profile,
+    conversation: &Conversation,
+) -> Result<redb::WriteTransaction> {
+    let mut write = db.begin_write()?;
+    write.set_durability(redb::Durability::Immediate)?;
+    write.set_two_phase_commit(true);
+    open_base_tables!(write);
+    write
+        .open_table(META)?
+        .insert("profile", encode(profile)?.as_slice())?;
+    write
+        .open_table(CONVERSATIONS)?
+        .insert(conversation.id.as_str(), encode(conversation)?.as_slice())?;
+    write.open_table(CONVERSATION_ORDER)?.insert(
+        conversation_number(profile, &conversation.id)?,
+        conversation.id.as_str(),
+    )?;
+    Ok(write)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,15 +123,20 @@ pub(super) struct Profile {
     pub sequence: u64,
     pub selected: String,
     pub epoch: u64,
-    pub legacy_sha256: String,
     pub providers: crate::provider_settings::Settings,
     pub agents: crate::agent_settings::Settings,
 }
 
 impl Profile {
     pub(super) fn validate(&self) -> Result<()> {
-        if self.format != FORMAT
-            || self.store.len() != 32
+        if self.format != FORMAT {
+            return Err(format!(
+                "unsupported history format {}, expected {FORMAT}",
+                self.format
+            )
+            .into());
+        }
+        if self.store.len() != 32
             || !self.store.bytes().all(|b| b.is_ascii_hexdigit())
             || self.next == 0
             || self.epoch == 0
