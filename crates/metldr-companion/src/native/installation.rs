@@ -163,15 +163,17 @@ mod tests {
         let path_a = a.state_path(&root, origin)?;
         let path_b = b.state_path(&root, origin)?;
         assert_ne!(path_a, path_b);
-        let (disk_a, history_a) = History::load(path_a.clone())?;
-        let first = history_a.selection()?;
-        assert!(History::load(path_a.clone()).is_err());
-        let (disk_b, history_b) = History::load(path_b)?;
-        assert_ne!(first.store, history_b.selection()?.store);
-        drop((history_a, disk_a));
-        let (reopened, restored) = History::load(a.state_path(&root, origin)?)?;
-        assert_eq!(restored.selection()?, first);
-        drop((restored, reopened, history_b, disk_b));
+        {
+            let (_disk_b, history_b) = History::load(path_b)?;
+            let first = {
+                let (_disk_a, history_a) = History::load(path_a.clone())?;
+                assert!(History::load(path_a.clone()).is_err());
+                history_a.selection()?
+            };
+            assert_ne!(first.store, history_b.selection()?.store);
+            let (_disk, restored) = History::load(a.state_path(&root, origin)?)?;
+            assert_eq!(restored.selection()?, first);
+        }
         fs::remove_dir_all(&path_a)?;
         symlink(&root, &path_a)?;
         assert!(a.state_path(&root, origin).is_err());

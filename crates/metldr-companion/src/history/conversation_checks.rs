@@ -66,8 +66,16 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let path = directory.0.join("history.redb");
     let mut legacy = fixture::legacy();
-    legacy.harness_workflows.values_mut().find(|w| w.harness == "codex").unwrap().binding =
-        crate::harness_model::Binding::Bound { session: "thread-fixture-1".into(), native: Some("session-fixture-1".into()), selection: None };
+    let codex = legacy
+        .harness_workflows
+        .values_mut()
+        .find(|workflow| workflow.harness == "codex")
+        .expect("fixture has a Codex session");
+    codex.binding = crate::harness_model::Binding::Bound {
+        session: "thread-fixture-1".into(),
+        native: Some("session-fixture-1".into()),
+        selection: None,
+    };
     legacy
         .starts
         .insert("old-run".into(), legacy.view.runs[0].id.clone());

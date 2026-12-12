@@ -60,16 +60,24 @@ fn upgrade_starts_empty_once_and_never_reopens_old_history() -> Result<()> {
         write.commit()?;
     }
     let old_bytes = fs::read(&old)?;
-    let (disk, mut history) = History::load(directory.0.clone())?;
-    let fresh = history.selection()?;
-    assert_ne!(fresh.store, legacy.view.store);
-    let state = history.edit(|edit| edit.project_latest(&fresh))?;
-    assert!(state.view.runs.is_empty() && state.view.source.is_none());
-    assert!(state.harness_workflows.is_empty() && state.browser_actions.is_empty());
-    drop((history, disk));
-    let (disk, reopened) = History::load(directory.0.clone())?;
-    assert_eq!(reopened.selection()?, fresh);
-    drop((reopened, disk));
+    let fresh = {
+        let (_disk, mut history) = History::load(directory.0.clone())?;
+        let selected = history.selection()?;
+        let state = history.edit(|edit| edit.project_latest(&selected))?;
+        assert_ne!(selected.store, legacy.view.store);
+        assert!(state.view.runs.is_empty() && state.view.source.is_none());
+        assert!(state.harness_workflows.is_empty() && state.browser_actions.is_empty());
+        assert_eq!(state.agent_settings, Default::default());
+        assert_eq!(
+            serde_json::to_value(state.providers)?,
+            serde_json::to_value(crate::provider_settings::Settings::default())?
+        );
+        selected
+    };
+    {
+        let (_disk, reopened) = History::load(directory.0.clone())?;
+        assert_eq!(reopened.selection()?, fresh);
+    }
     let current = directory.0.join("history-v26.redb");
     fs::write(&current, b"invalid current database")?;
     assert!(History::load(directory.0.clone()).is_err());
@@ -109,7 +117,9 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
     for (id, workflow) in &legacy.harness_workflows {
         let kind = crate::harness_model::adapter(&workflow.harness)?.kind;
         let key = crate::agent_model::digest(&(&selected, kind, &workflow.fingerprint))?;
-        let head = workflow.last_run.rsplit(':').next().unwrap().parse::<u64>()?;
+        let (store, number) = workflow.last_run.split_once(':').unwrap();
+        assert_eq!(store, profile.store);
+        let head = number.parse::<u64>()?;
         assert_eq!(choices.get((key.as_str(), head))?.unwrap().value(), id);
     }
     assert_eq!(profile.store, legacy.view.store);
