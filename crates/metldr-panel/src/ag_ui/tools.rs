@@ -185,7 +185,13 @@ pub(crate) mod checks {
                 ],
             }).unwrap(),
             error: None,
-            route: RunRoute::Harness {harness: "opencode".into(), workflow: id, model: Some("test/probe".into()), mode: Some("build".into())},
+            route: RunRoute::Harness {
+                harness: "opencode".into(),
+                workflow: id,
+                model: Some("test/probe".into()),
+                mode: Some("build".into()),
+                provider: None,
+            },
             activity: serde_json::from_value(serde_json::json!([
                 {"tool":"read","phase":"started","call":{"id":"call-1","input":{"text":"مرحبا 🌱","truncated":true}}},
                 {"tool":"read","phase":"completed","outcome":"succeeded","call":{"id":"call-1","output":{"text":"17 units","truncated":false}}},

@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{CorrectionHistory, CorrectionReceipt, CorrectionState, RunRoute, RunStatus};
+use crate::model::{CorrectionHistory, CorrectionReceipt, CorrectionState, RunStatus};
 
 mod observe;
 pub(super) use observe::Observer;

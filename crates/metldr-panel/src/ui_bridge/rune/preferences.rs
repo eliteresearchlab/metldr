@@ -611,7 +611,7 @@ mod checks {
                 .w_full()
                 .child(
                     col().key("preferences-theme").child(
-                        text("Selected theme")
+                        ::rune::text("Selected theme")
                             .key("theme-choice")
                             .role("button")
                             .focusable(!waiting)
@@ -629,7 +629,7 @@ mod checks {
                     "Appearance status",
                 ))
                 .child(
-                    text("Other control")
+                    ::rune::text("Other control")
                         .key("other")
                         .role("button")
                         .focusable(true),
