@@ -536,6 +536,19 @@ fn settlement(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_keeps_browser_tool_names_intact_and_the_store_id_private() {
+        let store = "0123456789abcdef0123456789abcdef";
+        let server = browser::name(&format!("{store}:{}", u64::MAX));
+        assert_ne!(server, browser::name(&format!("{store}:1")));
+        assert!(!server.contains(store));
+        for tool in &metldr_browser_tools::tools::TOOLS {
+            let name = format!("mcp__{server}__{}", tool.name);
+            assert!(name.len() <= 64, "Pi would shorten {name}");
+        }
+    }
+
     #[test]
     fn native_commands_keep_their_name_and_arguments() {
         let source: Source = serde_json::from_value(json!({"id":"source","tab":1,"document":"owned-document","url":"https://example.com/","title":"Owned","text":"page data"})).unwrap();

@@ -9,6 +9,7 @@ use crate::{
     native_correction::Receiver,
 };
 use metldr_pi_session::McpServer;
+use sha2::{Digest, Sha256};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -16,7 +17,9 @@ use std::sync::{
 };
 
 pub(super) fn name(run: &str) -> String {
-    format!("metldr_{}", run.replace(':', "_"))
+    // Pi shortens names over 64 bytes, including mcp__<server>__. Keep the
+    // full tool suffix and leave the persistent store id out of the prompt.
+    format!("metldr_{:.24x}", Sha256::digest(run))
 }
 
 pub(crate) fn execute(
