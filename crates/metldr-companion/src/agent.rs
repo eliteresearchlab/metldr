@@ -232,7 +232,7 @@ fn stream(
     let mut held_correction: Option<Command> = None;
     let mut pending_correction: Option<PendingPiCorrection> = None;
     let mut terminal_drain = None;
-    let mut activities = 0usize;
+    let browser_prefix = std::cell::LazyCell::new(|| format!("mcp__{}__", browser::name(&job.run)));
     let mut messages = messages::Messages::default();
     let mut stop_wait = StopWait::default();
     loop {
@@ -407,24 +407,16 @@ fn stream(
                 let name = v["toolName"]
                     .as_str()
                     .filter(|s| !s.is_empty() && s.len() <= 128)
-                    .ok_or("invalid Pi tool name")?
-                    .to_owned();
-                let prefix = format!("mcp__{}__", browser::name(&job.run));
-                let display_name = name
-                    .strip_prefix(&prefix)
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(&name)
-                    .to_owned();
+                    .ok_or("invalid Pi tool name")?;
                 let id = v["toolCallId"]
                     .as_str()
                     .filter(|s| !s.is_empty() && s.len() <= 128)
-                    .ok_or("invalid Pi tool identity")?
-                    .to_owned();
+                    .ok_or("invalid Pi tool identity")?;
                 if v["type"] == "tool_execution_update" {
-                    let (active_name, call) = tools
-                        .get_mut(&id)
-                        .ok_or("Pi tool progress has no matching start")?;
-                    if *active_name != name {
+                    let Some((active_name, call)) = tools.get_mut(id) else {
+                        return Err("Pi tool progress has no matching start".into());
+                    };
+                    if active_name != name {
                         return Err("Pi tool progress name changed".into());
                     }
                     let output = Preview::pi_result(&v["partialResult"])?;
@@ -434,60 +426,43 @@ fn stream(
                     }
                     continue;
                 }
-                let phase = if v["type"] == "tool_execution_start" {
-                    if seen_tools.len() >= 8 || !seen_tools.insert(id.clone()) {
+                // Each distinct call emits one start and at most one finish.
+                let (phase, call) = if v["type"] == "tool_execution_start" {
+                    if seen_tools.len() >= 8 || !seen_tools.insert(id.to_owned()) {
                         return Err("reused or excessive Pi tool identity".into());
                     }
-                    let mut call = Call::new(&id)?;
-                    call.title = Some(Preview::text(&name, 256));
+                    let mut call = Call::new(id)?;
+                    call.title = Some(Preview::text(name, 256));
                     if let Some(args) = v.get("args").filter(|value| !value.is_null()) {
                         call.input = Some(Preview::input(args));
                     }
-                    let report_call = call.clone();
-                    tools.insert(id.clone(), (name.clone(), call));
-                    tx.send(Event::HarnessActivity {
-                        run: job.run.clone(),
-                        activity: Activity {
-                            outcome: None,
-                            tool: display_name.clone(),
-                            phase: "started".into(),
-                            call: Some(report_call),
-                        },
-                    })?;
-                    activities += 1;
-                    if activities > 16 {
-                        return Err("Pi activity exceeds prototype bound".into());
-                    }
-                    continue;
+                    tools.insert(id.to_owned(), (name.to_owned(), call.clone()));
+                    ("started", call)
                 } else {
-                    let (active_name, mut call) = tools
-                        .remove(&id)
+                    let (_, mut call) = tools
+                        .remove(id)
+                        .filter(|(active, _)| active == name)
                         .ok_or("Pi tool end has no matching start")?;
-                    if active_name != name {
-                        return Err("Pi tool end has no matching start".into());
-                    }
                     call.output = Some(Preview::pi_result(&v["result"])?);
-                    if v["isError"] == false {
-                        ("completed", call)
-                    } else if v["isError"] == true {
-                        ("failed", call)
-                    } else {
-                        return Err("invalid Pi tool completion".into());
-                    }
+                    let failed = v["isError"].as_bool().ok_or("invalid Pi tool completion")?;
+                    (if failed { "failed" } else { "completed" }, call)
                 };
-                activities += 1;
-                if activities > 16 {
-                    return Err("Pi activity exceeds prototype bound".into());
-                }
+                let display_name = name
+                    .strip_prefix(browser_prefix.as_str())
+                    .filter(|suffix| !suffix.is_empty())
+                    .unwrap_or(name);
                 tx.send(Event::HarnessActivity {
                     run: job.run.clone(),
                     activity: Activity {
                         outcome: None,
-                        tool: display_name,
-                        phase: phase.0.into(),
-                        call: Some(phase.1),
+                        tool: display_name.into(),
+                        phase: phase.into(),
+                        call: Some(call),
                     },
                 })?;
+                if phase == "started" {
+                    continue;
+                }
             }
             Some("agent_settled") => (),
             Some("message_end") if v["message"]["role"] == "assistant" => {
