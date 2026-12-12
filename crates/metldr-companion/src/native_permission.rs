@@ -1,9 +1,17 @@
 use crate::{
     Result,
+    agent_settings::Kind,
     flow::{Owner, PendingPermission},
 };
 use serde_json::{Value, json};
 use std::sync::mpsc;
+
+fn permission_kind(details: &Value) -> Option<Kind> {
+    let kind = crate::harness_model::adapter(details["agent"].as_str()?)
+        .ok()?
+        .kind;
+    kind.harness().capabilities.native_approvals.then_some(kind)
+}
 
 impl Owner {
     pub(super) fn native_permission(
@@ -13,12 +21,7 @@ impl Owner {
         details: Value,
         ack: mpsc::SyncSender<Option<String>>,
     ) -> Result<()> {
-        let kind = match details["agent"].as_str() {
-            Some("codex") => Some(crate::agent_settings::Kind::Codex),
-            Some("opencode") => Some(crate::agent_settings::Kind::Opencode),
-            Some("claude") => Some(crate::agent_settings::Kind::Claude),
-            _ => None,
-        };
+        let kind = permission_kind(&details);
         let active = if let Some(kind) = kind {
             self.native_input_active(run, kind)?
         } else {
@@ -166,12 +169,8 @@ impl Owner {
         else {
             return Ok(());
         };
-        let kind = match self.native_permissions[&request].details["agent"].as_str() {
-            Some("codex") => crate::agent_settings::Kind::Codex,
-            Some("opencode") => crate::agent_settings::Kind::Opencode,
-            Some("claude") => crate::agent_settings::Kind::Claude,
-            _ => return Err("invalid native permission agent".into()),
-        };
+        let kind = permission_kind(&self.native_permissions[&request].details)
+            .ok_or("invalid native permission agent")?;
         let next = self.native_input_state(run)?;
         let pending = self
             .native_permissions
@@ -195,25 +194,17 @@ impl Owner {
         request: &str,
         option: Option<&str>,
     ) -> Result<()> {
-        let kind = match self
+        let pending = self
             .native_permissions
             .get(request)
-            .ok_or("stale native permission request")?
-            .details["agent"]
-            .as_str()
-        {
-            Some("codex") => crate::agent_settings::Kind::Codex,
-            Some("opencode") => crate::agent_settings::Kind::Opencode,
-            Some("claude") => crate::agent_settings::Kind::Claude,
-            _ => return Err("native permission agent is invalid".into()),
-        };
+            .ok_or("stale native permission request")?;
+        let kind = permission_kind(&pending.details).ok_or("native permission agent is invalid")?;
         if !self.native_input_active(run, kind)? {
             return Err("native permission is no longer accepting replies".into());
         }
-        let index = request.to_owned();
         let pending = self
             .native_permissions
-            .get(&index)
+            .get(request)
             .ok_or("stale native permission request")?;
         if pending.run != run {
             return Err("native permission run mismatch".into());
@@ -226,9 +217,9 @@ impl Owner {
                 return Err("native permission choice was not offered".into());
             }
         let next = self.native_input_state(run)?;
-        let pending = self
+        let (index, pending) = self
             .native_permissions
-            .remove(&index)
+            .remove_entry(request)
             .ok_or("stale native permission request")?;
         let result = self.commit_native_input(run, kind, next);
         if let Err(error) = result {
@@ -302,4 +293,20 @@ impl Owner {
         let _ = ack.try_send(None);
         result
     }
+}
+
+#[cfg(test)]
+#[test]
+fn saved_keys_select_the_right_adapter_and_supported_controls() {
+    for (kind, harness) in Kind::ALL.into_iter().zip(&metldr_harness::HARNESSES) {
+        let key = harness.key;
+        assert_eq!(json!(kind), key);
+        assert_eq!(kind.harness().id, harness.id);
+        assert_eq!(crate::harness_model::adapter(key).unwrap().kind, kind);
+        let permission = permission_kind(&json!({"agent":key}));
+        assert_eq!(permission, (kind != Kind::Pi).then_some(kind));
+        assert_eq!(harness.capabilities.steering, matches!(kind, Kind::Pi | Kind::Codex));
+    }
+    assert_eq!(permission_kind(&json!({"agent":"unknown"})), None);
+    assert_eq!(permission_kind(&Value::Null), None);
 }

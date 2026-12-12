@@ -21,25 +21,26 @@ impl Owner {
     ) -> Result<()> {
         let (harness, mode) = match &command {
             ConversationAction::HarnessPrompt { harness, mode, .. }
-            | ConversationAction::HarnessFollowUp { harness, mode, .. } => (harness.clone(), *mode),
+            | ConversationAction::HarnessFollowUp { harness, mode, .. } => (harness, *mode),
             _ => return Err("invalid harness command".into()),
         };
-        let adapter = crate::harness_model::adapter(&harness)?;
+        let adapter = crate::harness_model::adapter(harness)?;
         if mode.is_some() && !adapter.modes {
             return Err("this agent takes no turn mode".into());
         }
         self.prepare_agent(adapter.kind)?;
-        let (key, profile) = self
+        let harness = adapter.kind.harness();
+        let profile = self
             .agent_runtime
             .profiles
-            .get_key_value(harness.as_str())
-            .map(|(key, profile)| (*key, profile.clone()))
+            .get(harness.key)
+            .cloned()
             .ok_or("no trusted profile is configured for this agent")?;
         let Some(admission) = self.admit_native_start(
             request,
             scope,
             &command,
-            crate::agent_settings::NativeProfile(key, profile),
+            crate::agent_settings::NativeProfile(harness.key, profile),
         )?
         else {
             return Ok(());
@@ -66,7 +67,7 @@ impl Owner {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let tx = self.tx.clone();
-        let (correction, corrections) = if adapter.steering {
+        let (correction, corrections) = if harness.capabilities.steering {
             let (slot, receiver) = crate::native_correction::channel(&run, &tx);
             (Some(slot), Some(receiver))
         } else {

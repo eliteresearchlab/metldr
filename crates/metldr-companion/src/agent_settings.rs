@@ -305,14 +305,17 @@ pub(crate) struct Runtime {
     pub profiles: BTreeMap<&'static str, crate::harness_model::Profile>,
 }
 impl Kind {
-    pub(super) const ALL: [Kind; 4] = [Kind::Pi, Kind::Codex, Kind::Opencode, Kind::Claude];
-    fn harness(self) -> metldr_harness::HarnessId {
+    pub(super) const ALL: [Kind; metldr_harness::HARNESSES.len()] =
+        [Kind::Pi, Kind::Codex, Kind::Opencode, Kind::Claude];
+
+    pub(super) fn harness(self) -> &'static metldr_harness::Harness {
         match self {
             Self::Pi => metldr_harness::HarnessId::Pi,
             Self::Codex => metldr_harness::HarnessId::Codex,
             Self::Opencode => metldr_harness::HarnessId::OpenCode,
             Self::Claude => metldr_harness::HarnessId::ClaudeCode,
         }
+        .harness()
     }
 }
 fn detect() -> Value {
@@ -355,7 +358,7 @@ impl Runtime {
                 json!({"agent":agent,"revision":slot.revision,"state":state,"profile":profile,
                     "last_request":slot.last_change.as_ref().map(|r|&r.request),
                     "last_digest":slot.last_change.as_ref().map(|r|&r.digest),
-                    "found":detected["agents"][agent.harness().key()]})
+                    "found":detected["agents"][agent.harness().key]})
             })
             .collect();
         let mut view = json!({"busy":busy});
@@ -463,9 +466,7 @@ impl Owner {
                 self.agent_runtime.profiles.insert(key, profile);
             }
             None => {
-                if let Some(adapter) = crate::harness_model::ADAPTERS.iter().find(|adapter| adapter.kind == k) {
-                    self.agent_runtime.profiles.remove(adapter.key);
-                }
+                self.agent_runtime.profiles.remove(k.harness().key);
             }
         }
     }
