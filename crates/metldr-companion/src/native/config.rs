@@ -236,17 +236,42 @@ impl Config {
         })
     }
 
-    pub(super) fn profile(&self) -> Result<Option<crate::agent_model::Profile>> {
+    /// The Pi profile file's executable, workspace, session folder, provider and model.
+    pub(super) fn pi_profile(&self) -> Result<Option<crate::harness_model::Profile>> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct PiFile {
+            executable: PathBuf,
+            workspace: PathBuf,
+            session_dir: PathBuf,
+            provider: String,
+            model: String,
+            offline: bool,
+        }
         let Some(path) = &self.pi_profile else {
             return Ok(None);
         };
-        let mut profile: crate::agent_model::Profile =
-            serde_json::from_slice(&read_bounded(path)?)?;
+        let file: PiFile = serde_json::from_slice(&read_bounded(path)?)?;
+        let profile = crate::harness_model::Profile {
+            executable: file.executable,
+            workspace: file.workspace,
+            session_dir: Some(file.session_dir),
+            selection: Some(crate::harness_model::Selection {
+                model: file.model,
+                mode: None,
+                provider: Some(file.provider),
+            }),
+            offline: file.offline,
+        };
         profile.validate()?;
-        profile.executable = profile.executable.canonicalize()?;
-        profile.workspace = profile.workspace.canonicalize()?;
-        std::fs::create_dir_all(&profile.session_dir)?;
-        profile.session_dir = profile.session_dir.canonicalize()?;
+        let session_dir = profile.session_dir.as_ref().ok_or("Pi profile has no session folder")?;
+        std::fs::create_dir_all(session_dir)?;
+        let profile = crate::harness_model::Profile {
+            executable: profile.executable.canonicalize()?,
+            workspace: profile.workspace.canonicalize()?,
+            session_dir: Some(session_dir.canonicalize()?),
+            ..profile
+        };
         if !profile.executable.is_file() || !profile.workspace.is_dir() {
             return Err("Pi profile executable or workspace is unavailable".into());
         }

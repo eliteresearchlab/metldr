@@ -861,7 +861,7 @@ mod tests {
             }],
             "native_correction": null,
             "pi_profile": null,
-            "agent_sessions": []
+            "pi_sessions": []
         })
     }
 

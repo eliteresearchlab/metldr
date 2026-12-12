@@ -1,203 +1,109 @@
 use crate::{
     Result,
     agent_model::Launch,
+    harness_model::Binding,
     model::{Source, Store},
 };
 
-#[derive(Clone, serde::Serialize)]
-pub(crate) enum NativeWorkflow {
-    Pi(crate::agent_model::Workflow),
-    Harness(crate::harness_model::Workflow),
-}
+/// A saved agent workflow: one harness session and the runs it continued.
+pub(crate) type NativeWorkflow = crate::harness_model::Workflow;
 
 impl NativeWorkflow {
     pub(super) fn pending(&self) -> bool {
-        matches!(
-            self,
-            Self::Pi(crate::agent_model::Workflow {
-                binding: crate::agent_model::Binding::Pending,
-                ..
-            }) | Self::Harness(crate::harness_model::Workflow {
-                binding: crate::harness_model::Binding::Pending,
-                ..
-            })
-        )
+        matches!(self.binding, Binding::Pending)
     }
 
     pub(super) fn bound(&self) -> bool {
-        matches!(
-            self,
-            Self::Pi(crate::agent_model::Workflow {
-                binding: crate::agent_model::Binding::Bound { .. },
-                ..
-            }) | Self::Harness(crate::harness_model::Workflow {
-                binding: crate::harness_model::Binding::Bound { .. },
-                ..
-            })
-        )
+        matches!(self.binding, Binding::Bound { .. })
+    }
+
+    fn same_profile(&self, after: &Self) -> bool {
+        // Path equality normalizes separators and dots. Keep the exact saved launch paths.
+        let a = &self.profile;
+        let b = &after.profile;
+        self.harness == after.harness
+            && self.fingerprint == after.fingerprint
+            && a.executable.as_os_str() == b.executable.as_os_str()
+            && a.workspace.as_os_str() == b.workspace.as_os_str()
+            && a.session_dir.as_deref().map(std::path::Path::as_os_str)
+                == b.session_dir.as_deref().map(std::path::Path::as_os_str)
+            && a.selection == b.selection
+            && a.offline == b.offline
     }
 
     pub(super) fn validate_continuation(&self, after: &Self, run: &str) -> Result<()> {
         if !self.bound()
-            || after.last_run() != run
-            || self.revision().checked_add(1) != Some(after.revision())
+            || after.last_run != run
+            || self.revision.checked_add(1) != Some(after.revision)
         {
             return Err("native continuation is not ready or changed revision".into());
         }
-        let mut restored = after.clone();
-        macro_rules! restore {
-            ($value:expr) => {{
-                $value.last_run = self.last_run().into();
-                $value.revision = self.revision();
-                $value.source = self.source().clone();
-            }};
-        }
-        match &mut restored {
-            Self::Pi(value) => restore!(value),
-            Self::Harness(value) => restore!(value),
-        }
-        if serde_json::to_vec(self)? != serde_json::to_vec(&restored)? {
-            return Err("native continuation changed its profile source or binding".into());
+        if !self.same_profile(after) || self.binding != after.binding {
+            return Err("native continuation changed its profile or binding".into());
         }
         Ok(())
     }
 
     /// Moves the workflow to the chat's current page; admission checks that it is selected.
     pub(crate) fn set_source(&mut self, source: Source) {
-        match self {
-            Self::Pi(workflow) => workflow.source = source,
-            Self::Harness(workflow) => workflow.source = source,
-        }
+        self.source = source;
     }
 
     pub(crate) fn source(&self) -> &Source {
-        match self {
-            Self::Pi(workflow) => &workflow.source,
-            Self::Harness(workflow) => &workflow.source,
-        }
-    }
-
-    pub(super) fn revision(&self) -> u64 {
-        match self {
-            Self::Pi(workflow) => workflow.revision,
-            Self::Harness(workflow) => workflow.revision,
-        }
+        &self.source
     }
 
     pub(crate) fn last_run(&self) -> &str {
-        match self {
-            Self::Pi(workflow) => &workflow.last_run,
-            Self::Harness(workflow) => &workflow.last_run,
-        }
+        &self.last_run
     }
 
     pub(super) fn matches(&self, launch: &Launch) -> bool {
-        matches!(
-            (self, launch),
-            (Self::Pi(_), Launch::Pi { .. })
-                | (Self::Harness(_), Launch::Harness { .. })
-        )
+        matches!(launch, Launch::Harness { harness, .. } if *harness == self.harness)
     }
 
     pub(crate) fn install(&self, id: &str, state: &mut Store) {
-        match self {
-            Self::Pi(workflow) => {
-                state.workflows.insert(id.to_owned(), workflow.clone());
-            }
-            Self::Harness(workflow) => {
-                state
-                    .harness_workflows
-                    .insert(id.to_owned(), workflow.clone());
-            }
-        }
+        state.harness_workflows.insert(id.to_owned(), self.clone());
     }
 
-    pub(super) fn validate_update(&self, after: &Self) -> Result<()> {
-        let invalid = || "invalid native workflow update";
-        let (
-            profile_same,
-            fingerprint_same,
-            source_same,
-            last_run_same,
-            before_revision,
-            after_revision,
-        ) = match (self, after) {
-            (Self::Pi(before), Self::Pi(after)) => (
-                before.profile == after.profile,
-                before.fingerprint == after.fingerprint,
-                before.source.id == after.source.id && before.source.page == after.source.page,
-                before.last_run == after.last_run,
-                before.revision,
-                after.revision,
-            ),
-            (Self::Harness(before), Self::Harness(after)) if before.harness == after.harness => (
-                before.profile == after.profile,
-                before.fingerprint == after.fingerprint,
-                before.source.id == after.source.id && before.source.page == after.source.page,
-                before.last_run == after.last_run,
-                before.revision,
-                after.revision,
-            ),
-            _ => return Err(invalid().into()),
-        };
-        if !profile_same
-            || !fingerprint_same
-            || !source_same
-            || !last_run_same
-            || !(after_revision == before_revision
-                || before_revision.checked_add(1) == Some(after_revision))
+    /// Only the revision and binding may change within a run. Report whether to persist them.
+    pub(super) fn validate_update(&self, after: &Self) -> Result<bool> {
+        if !self.same_profile(after)
+            || self.source.id != after.source.id
+            || self.source.page != after.source.page
+            || self.last_run != after.last_run
+            || !(after.revision == self.revision
+                || self.revision.checked_add(1) == Some(after.revision))
+            || !self.binding.can_become(&after.binding)
         {
-            return Err(invalid().into());
+            return Err("invalid native workflow update".into());
         }
-
-        let binding_valid = match (self, after) {
-            (Self::Pi(before), Self::Pi(after)) => match (&before.binding, &after.binding) {
-                (crate::agent_model::Binding::Pending, crate::agent_model::Binding::Pending)
-                | (
-                    crate::agent_model::Binding::Pending,
-                    crate::agent_model::Binding::Bound { .. },
-                )
-                | (
-                    crate::agent_model::Binding::Pending,
-                    crate::agent_model::Binding::ReleaseUnknown { previous: None },
-                ) => true,
-                (
-                    crate::agent_model::Binding::Bound {
-                        id: before_id,
-                        path: before_path,
-                    },
-                    crate::agent_model::Binding::Bound {
-                        id: after_id,
-                        path: after_path,
-                    },
-                ) => before_id == after_id && before_path == after_path,
-                (
-                    crate::agent_model::Binding::Bound { id, path },
-                    crate::agent_model::Binding::ReleaseUnknown {
-                        previous: Some(previous),
-                    },
-                ) => id == &previous.id && path == &previous.path,
-                (
-                    crate::agent_model::Binding::ReleaseUnknown { previous: before },
-                    crate::agent_model::Binding::ReleaseUnknown { previous: after },
-                ) => match (before, after) {
-                    (None, None) => true,
-                    (Some(before), Some(after)) => {
-                        before.id == after.id && before.path == after.path
-                    }
-                    _ => false,
-                },
-                _ => false,
-            },
-            (Self::Harness(before), Self::Harness(after)) => {
-                before.binding.can_become(&after.binding)
-            }
-            _ => false,
-        };
-        if binding_valid {
-            Ok(())
-        } else {
-            Err(invalid().into())
-        }
+        Ok(self.revision != after.revision || self.binding != after.binding)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn continuing_pi_can_change_pages_but_not_the_profile_or_session_file() {
+    let mut original = crate::history::fixture::legacy()
+        .harness_workflows
+        .into_values()
+        .find(|w| w.harness == "pi")
+        .unwrap();
+    original.binding = Binding::Bound {
+        session: "pi-session-1".into(),
+        native: Some("/owned/sessions/pi-session-1.jsonl".into()),
+        selection: None,
+    };
+    let mut next = original.clone();
+    next.last_run = "next".into();
+    next.revision += 1;
+    next.source.id = "another-page".into();
+    assert!(original.validate_continuation(&next, "next").is_ok());
+    next.profile.workspace.push(".");
+    assert!(original.validate_continuation(&next, "next").is_err());
+    next.profile = original.profile.clone();
+    if let Binding::Bound { native, .. } = &mut next.binding {
+        *native = Some("/owned/sessions/other.jsonl".into());
+    }
+    assert!(original.validate_continuation(&next, "next").is_err());
 }

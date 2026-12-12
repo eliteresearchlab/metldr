@@ -71,12 +71,6 @@ pub(super) fn put_source(
     Ok(collision || header_collision)
 }
 
-pub(super) fn require(read: &redb::ReadTransaction) -> Result<()> {
-    read.open_table(RUN_HEADERS)?;
-    read.open_table(SOURCE_HEADERS)?;
-    Ok(())
-}
-
 pub(super) fn run(write: &WriteTransaction, id: &str) -> Result<Option<RunHeader>> {
     let table = write.open_table(RUN_HEADERS)?;
     let Some(fields) = table.get(id)? else {

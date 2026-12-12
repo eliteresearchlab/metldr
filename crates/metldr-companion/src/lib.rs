@@ -1,6 +1,7 @@
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const FRAME_MAX: usize = 65_536;
+#[cfg(test)]
 const STORE_MAX: usize = 49_152;
 const TEXT_MAX: usize = 8_192;
 const CONFIG_MAX: usize = 4_096;

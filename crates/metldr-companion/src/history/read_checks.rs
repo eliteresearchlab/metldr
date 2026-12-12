@@ -235,7 +235,7 @@ fn saved_reads_page_details_and_fail_closed() -> Result<()> {
         (6, "021", "https_responses", "complete"),
         (7, "022", "https_messages", "complete"),
         (8, "023", "text", "complete"),
-        (9, "033", "pi", "interrupted"),
+        (9, "033", "harness", "interrupted"),
         (10, "034", "harness", "complete"),
         (11, "035", "harness", "complete"),
         (80, "01", "fixture", "complete"),

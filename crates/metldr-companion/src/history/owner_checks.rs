@@ -70,7 +70,6 @@ fn owner(
             subscribers: BTreeMap::new(),
             operations: BTreeMap::new(),
             tx,
-            pi_profile: None,
             native_permissions: BTreeMap::new(),
             pi_ui: Default::default(),
             codex_input: Default::default(),
@@ -415,24 +414,20 @@ fn native_choices_survive_a_flat_result_without_loading_native_runs() -> Result<
         let disk = Disk::lock(directory.0.clone())?;
         let mut legacy = super::fixture::legacy();
         crate::recovery::interrupt(&mut legacy)?;
-        let (workflow, source, field) = match kind {
-            Kind::Pi => legacy
-                .workflows
-                .iter()
-                .next()
-                .map(|(id, w)| (id.clone(), w.source.clone(), "agent_sessions")),
-            Kind::Codex => legacy
-                .harness_workflows
-                .iter()
-                .next()
-                .map(|(id, w)| (id.clone(), w.source.clone(), "codex_sessions")),
-            Kind::Opencode => legacy
-                .harness_workflows
-                .iter()
-                .next()
-                .map(|(id, w)| (id.clone(), w.source.clone(), "opencode_sessions")),
-            Kind::Claude => continue,
+        if kind == Kind::Claude {
+            continue;
         }
+        let key = crate::harness_model::ADAPTERS
+            .iter()
+            .find(|adapter| adapter.kind == kind)
+            .ok_or("adapter absent")?
+            .key;
+        let field = format!("{key}_sessions");
+        let (workflow, source) = legacy
+            .harness_workflows
+            .iter()
+            .find(|(_, w)| w.harness == key)
+            .map(|(id, w)| (id.clone(), w.source.clone()))
         .ok_or("fixture workflow absent")?;
         legacy.view.source = Some(source.clone());
         let run = legacy.view.runs[0].id.clone();
@@ -444,27 +439,17 @@ fn native_choices_survive_a_flat_result_without_loading_native_runs() -> Result<
         let scope = history.selection()?;
         let state = history.edit(|edit| edit.project(&scope, Some(&run)))?;
         assert_eq!(state.view.runs.len(), 1);
-        assert!(
-            state.workflows.is_empty()
-                && state.harness_workflows.is_empty()
-                && state.harness_workflows.is_empty()
-        );
+        assert!(state.harness_workflows.is_empty());
         let (mut owner, _, wire) = owner(disk, state, history, "127.0.0.1:1".parse()?)?;
-        match kind {
-            Kind::Pi => owner.pi_profile = Some(legacy.workflows[&workflow].profile.clone()),
-            Kind::Codex => {
-                owner.agent_runtime.profiles.insert("codex", legacy.harness_workflows[&workflow].profile.clone());
-            }
-            Kind::Opencode => {
-                owner.agent_runtime.profiles.insert("opencode", legacy.harness_workflows[&workflow].profile.clone());
-            }
-            Kind::Claude => continue,
-        }
+        owner
+            .agent_runtime
+            .profiles
+            .insert(key, legacy.harness_workflows[&workflow].profile.clone());
         owner.reply_view(Some("native-choices"), "view", true)?;
         let view = frames(&wire)?.pop().ok_or("view reply absent")?["view"].clone();
-        assert_eq!(view[field].as_array().map(Vec::len), Some(1));
-        assert_eq!(view[field][0]["workflow"], workflow);
-        assert_eq!(view[field][0]["source"], source.id);
+        assert_eq!(view[&field].as_array().map(Vec::len), Some(1));
+        assert_eq!(view[&field][0]["workflow"], workflow);
+        assert_eq!(view[&field][0]["source"], source.id);
         assert_eq!(view["runs"].as_array().map(Vec::len), Some(1));
         assert_eq!(view["runs"][0]["id"], run);
         assert!(!serde_json::to_string(&view)?.contains("/synthetic/"));

@@ -1,96 +1,12 @@
 use crate::{
     Result,
-    model::{Source, Store},
+    model::Store,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
 
 pub(super) fn digest(value: &impl Serialize) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Profile {
-    pub executable: PathBuf,
-    pub workspace: PathBuf,
-    pub session_dir: PathBuf,
-    pub provider: String,
-    pub model: String,
-    pub offline: bool,
-}
-impl Profile {
-    pub fn validate(&self) -> Result<()> {
-        for path in [&self.executable, &self.workspace, &self.session_dir] {
-            if !path.is_absolute()
-                || path.to_string_lossy().len() > 2048
-                || path
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-            {
-                return Err("invalid Pi profile path".into());
-            }
-        }
-        for value in [&self.provider, &self.model] {
-            if value.trim().is_empty() || value.len() > 128 {
-                return Err("invalid Pi model selection".into());
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Binding {
-    Pending,
-    Bound { id: String, path: PathBuf },
-    ReleaseUnknown { previous: Option<NativeSession> },
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct NativeSession {
-    pub id: String,
-    pub path: PathBuf,
-}
-impl Binding {
-    pub fn block_recovery(&mut self) {
-        let previous = match self {
-            Self::Pending => None,
-            Self::Bound { id, path } => Some(NativeSession {
-                id: id.clone(),
-                path: path.clone(),
-            }),
-            Self::ReleaseUnknown { .. } => return,
-        };
-        *self = Self::ReleaseUnknown { previous };
-    }
-    pub fn resume_path(&self) -> Result<Option<PathBuf>> {
-        match self {
-            Self::Pending => Ok(None),
-            Self::ReleaseUnknown { .. } => {
-                Err("Pi native session ownership is unknown after native host restart".into())
-            }
-            Self::Bound { path, .. } => {
-                if !path.is_file() || path.canonicalize()? != *path {
-                    return Err("saved Pi session file is missing or changed".into());
-                }
-                Ok(Some(path.clone()))
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Workflow {
-    pub profile: Profile,
-    pub fingerprint: String,
-    pub source: Source,
-    pub revision: u64,
-    pub last_run: String,
-    pub binding: Binding,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -145,11 +61,6 @@ pub(super) enum Launch {
     Fixture {
         input_digest: String,
     },
-    Pi {
-        input_digest: String,
-        workflow: String,
-        activity: Vec<Activity>,
-    },
     Text {
         input_digest: String,
         protocol: crate::provider_settings::Protocol,
@@ -170,8 +81,7 @@ impl Launch {
     /// The native workflow a launched agent runs in; `None` for flat runs.
     pub fn native_workflow(&self) -> Option<&str> {
         match self {
-            Self::Pi { workflow, .. }
-            | Self::Harness { workflow, .. } => Some(workflow),
+            Self::Harness { workflow, .. } => Some(workflow),
             _ => None,
         }
     }
@@ -180,7 +90,6 @@ impl Launch {
     pub fn label(&self) -> &'static str {
         use metldr_harness::HarnessId;
         match self {
-            Self::Pi { .. } => HarnessId::Pi.label(),
             Self::Harness { harness, .. } => HarnessId::from_key(harness).map_or("Agent", |id| id.label()),
             Self::Messages { .. } | Self::ConfiguredMessages { .. } => "Messages",
             Self::ConfiguredResponses { .. } => "Responses",
@@ -193,16 +102,14 @@ impl Launch {
     /// Tool reports of a launched agent; `None` for flat runs.
     pub fn activity(&self) -> Option<&[Activity]> {
         match self {
-            Self::Pi { activity, .. }
-            | Self::Harness { activity, .. } => Some(activity),
+            Self::Harness { activity, .. } => Some(activity),
             _ => None,
         }
     }
 
     pub fn activity_mut(&mut self) -> Option<&mut Vec<Activity>> {
         match self {
-            Self::Pi { activity, .. }
-            | Self::Harness { activity, .. } => Some(activity),
+            Self::Harness { activity, .. } => Some(activity),
             _ => None,
         }
     }
@@ -216,7 +123,6 @@ impl Launch {
             | Self::ConfiguredChat { input_digest, .. }
             | Self::ConfiguredMessages { input_digest, .. }
             | Self::Fixture { input_digest }
-            | Self::Pi { input_digest, .. }
             | Self::Harness { input_digest, .. } => Some(input_digest),
             Self::Text { input_digest, .. } => Some(input_digest),
         }
@@ -226,15 +132,9 @@ impl Launch {
 pub(super) fn validate(state: &Store) -> Result<()> {
     if state.schema != crate::STORE_VERSION
         || state.launches.len() != state.view.runs.len()
-        || state.workflows.len() > 16
     {
         return Err("invalid versioned execution store".into());
     }
-    let valid_id = |id: &str| {
-        id.strip_prefix(&format!("{}:", state.view.store))
-            .and_then(|v| v.parse::<u64>().ok())
-            .is_some_and(|v| v > 0 && v < state.next)
-    };
     for run in &state.view.runs {
         let launch = state.launches.get(&run.id).ok_or("missing launch record")?;
         if launch
@@ -267,55 +167,9 @@ pub(super) fn validate(state: &Store) -> Result<()> {
         {
             binding.validate()?;
         }
-        if let Launch::Pi {
-            workflow, activity, ..
-        } = launch
-        {
-            let workflow = state.workflows.get(workflow).ok_or("missing workflow")?;
-            if run.kind != "agent"
-                || (run.id == workflow.last_run && run.source != workflow.source.id)
-                || activity.len() > 16
-                || activity.iter().any(|a| !a.valid())
-            {
-                return Err("invalid Pi task record".into());
-            }
-        } else if run.kind == "agent"
-            && !matches!(
-                launch,
-                Launch::Harness { .. }
-            )
-        {
+        if run.kind == "agent" && !matches!(launch, Launch::Harness { .. }) {
             return Err("agent task has no native launch".into());
         }
-    }
-    for (id, w) in &state.workflows {
-        w.profile.validate()?;
-        crate::model::check_page_fields(&w.source.page)?;
-        if !valid_id(id)
-            || !valid_id(&w.source.id)
-            || w.revision == 0
-            || digest(&w.profile)? != w.fingerprint
-            || state.view.runs.iter().any(|r| &r.id == id)
-            || !matches!(state.launches.get(&w.last_run),Some(Launch::Pi{workflow,..}) if workflow==id)
-        {
-            return Err("invalid Pi workflow identity".into());
-        }
-        let identity = match &w.binding {
-            Binding::Bound { id, path } => Some((id, path)),
-            Binding::ReleaseUnknown {
-                previous: Some(session),
-            } => Some((&session.id, &session.path)),
-            _ => None,
-        };
-        if let Some((id, path)) = identity
-            && (id.is_empty()
-                || id.len() > 128
-                || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                || path.parent() != Some(w.profile.session_dir.as_path())
-                || path.extension().is_none_or(|s| s != "jsonl"))
-            {
-                return Err("invalid native session binding".into());
-            }
     }
     Ok(())
 }

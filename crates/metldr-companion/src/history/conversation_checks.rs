@@ -66,8 +66,16 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let path = directory.0.join("history.redb");
     let mut legacy = fixture::legacy();
-    legacy.harness_workflows.values_mut().next().unwrap().binding =
-        crate::harness_model::Binding::Bound { session: "thread-fixture-1".into(), native: Some("session-fixture-1".into()), selection: None };
+    let codex = legacy
+        .harness_workflows
+        .values_mut()
+        .find(|workflow| workflow.harness == "codex")
+        .expect("fixture has a Codex session");
+    codex.binding = crate::harness_model::Binding::Bound {
+        session: "thread-fixture-1".into(),
+        native: Some("session-fixture-1".into()),
+        selection: None,
+    };
     legacy
         .starts
         .insert("old-run".into(), legacy.view.runs[0].id.clone());
@@ -299,11 +307,9 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
         tx.current_execution(&current, id)
             .and_then(|execution| tx.native_task(&execution, id))
     })?;
-    let super::NativeWorkflow::Harness(workflow) = task.workflow else {
-        panic!("wrong native family")
-    };
+    let workflow = task.workflow;
     assert_eq!(
-        workflow.binding.resume(&workflow.harness)?.unwrap().as_str(),
+        workflow.binding.resume(&workflow.harness)?.unwrap(),
         "thread-fixture-1"
     );
     let unknown = reopened.edit(|tx| {
@@ -311,9 +317,7 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
         tx.current_execution(&current, id)
             .and_then(|execution| tx.native_task(&execution, id))
     })?;
-    let super::NativeWorkflow::Harness(workflow) = unknown.workflow else {
-        panic!("wrong native family")
-    };
+    let workflow = unknown.workflow;
     assert!(workflow.binding.resume(&workflow.harness).is_err());
     let final_profile = profile(&reopened)?;
     assert_eq!(final_profile["providers"], settled["providers"]);

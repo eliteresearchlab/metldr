@@ -2361,6 +2361,15 @@ fn ask_for_fonts() {
     ASKED.set(asked);
 }
 
+fn read_fonts(buffers: &js_sys::Array, names: &[&str]) -> Result<Vec<Vec<u8>>, JsValue> {
+    let files: Vec<_> = buffers
+        .iter()
+        .map(|buffer| js_sys::Uint8Array::new(&buffer).to_vec())
+        .collect();
+    fonts::validate(&files, names).map_err(|error| crate::err(&error))?;
+    Ok(files)
+}
+
 #[wasm_bindgen]
 pub fn start_rune_chat(
     capture: Function,
@@ -2376,7 +2385,7 @@ pub fn start_rune_chat(
                 "Rune already owns this document. Reload to reopen it.",
             ));
         }
-        let fonts = fonts::read(&fonts, &fonts::NAMES).map_err(|e| crate::err(&e))?;
+        let fonts = read_fonts(&fonts, &fonts::NAMES)?;
         crate::flow::install_capture(capture);
         crate::flow::install_pick(pick);
         crate::flow::install_read_pdf(read_pdf);
@@ -2423,7 +2432,7 @@ pub fn start_rune_chat(
 #[wasm_bindgen]
 pub fn add_rune_chat_fonts(group: String, fonts: js_sys::Array) -> Result<(), JsValue> {
     let names = fonts::group(&group).ok_or_else(|| crate::err("Unknown font group."))?;
-    let read = fonts::read(&fonts, names).map_err(|e| crate::err(&e))?;
+    let read = read_fonts(&fonts, names)?;
     if let Some(fonts) = fonts::retain_group(&group, read) {
         ::rune::text::add_fonts(fonts);
         HOST.with(|host| {

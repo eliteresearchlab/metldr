@@ -198,7 +198,7 @@ pub(crate) fn resolve(view: &PageView, value: &str) -> Result<Destination, Strin
             })
         }
         // One chat keeps one session per agent: its newest ready session continues (B1.12.4).
-        "pi" if view.pi_profile.is_some() => Ok(newest(&view.agent_sessions, |s| ready(view, s))
+        "pi" if view.pi_profile.is_some() => Ok(newest(&view.pi_sessions, |s| ready(view, s))
             .map_or(Destination::Pi, |s| Destination::Continue { workflow: s.workflow.clone(), revision: s.revision })),
         "pi" => Err("Pi is unavailable. Choose another destination or configure Pi.".into()),
         "codex" if view.codex_profile.is_some() => Ok(newest(&view.codex_sessions, |s| codex_ready(view, s))
@@ -239,7 +239,7 @@ pub(crate) fn resolve(view: &PageView, value: &str) -> Result<Destination, Strin
                 });
             }
             let session = view
-                .agent_sessions
+                .pi_sessions
                 .iter()
                 .find(|session| session.workflow.as_str() == value && ready(view, session))
                 .ok_or_else(|| {

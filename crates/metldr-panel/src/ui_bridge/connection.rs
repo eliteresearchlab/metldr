@@ -266,7 +266,7 @@ mod checks {
                 "approval_mode":"ask","sequence":2,"store":store,
                 "selection":{"store":store,"conversation":format!("{store}:1"),"epoch":"2"},
                 "source":null,"runs":[],"native_correction":null,"pi_profile":null,
-                "agent_sessions":[],"browser_route":null
+                "pi_sessions":[],"browser_route":null
             }))
             .unwrap(),
         )

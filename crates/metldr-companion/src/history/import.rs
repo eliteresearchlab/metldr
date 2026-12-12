@@ -3,8 +3,7 @@ use crate::{
     Result,
     model::{Source, Store, View},
 };
-use redb::{Database, Durability, ReadableTable};
-use sha2::{Digest, Sha256};
+use redb::{Database, ReadableTable};
 use std::collections::BTreeMap;
 
 pub(super) struct Prepared {
@@ -40,7 +39,6 @@ impl Prepared {
             .view
             .source
             .iter()
-            .chain(state.workflows.values().map(|w| &w.source))
             .chain(state.harness_workflows.values().map(|w| &w.source));
         for source in sources {
             match known.get(&source.id) {
@@ -120,7 +118,6 @@ impl Prepared {
             next: _,
             starts,
             launches,
-            workflows,
             harness_workflows,
             browser_actions,
             providers,
@@ -139,7 +136,6 @@ impl Prepared {
             sequence,
             selected: self.conversation.clone(),
             epoch: 1,
-            legacy_sha256: format!("{:x}", Sha256::digest(original)),
             providers,
             agents: agent_settings,
         };
@@ -151,27 +147,9 @@ impl Prepared {
                 .unwrap_or_else(|| "New conversation".into()),
             source: source.map(|s| s.id),
         };
-        let mut write = db.begin_write()?;
-        write.set_durability(Durability::Immediate)?;
-        write.set_two_phase_commit(true);
-        write.open_table(RUNS)?;
-        write.open_table(SOURCES)?;
-        write.open_table(super::summary::RUN_HEADERS)?;
-        write.open_table(super::summary::SOURCE_HEADERS)?;
+        let write = initialize(db, &profile, &conversation)?;
         {
-            let mut meta = write.open_table(META)?;
-            meta.insert("profile", encode(&profile)?.as_slice())?;
-            meta.insert("legacy_snapshot", original)?;
-            write.open_table(ARTIFACTS)?;
-            write.open_table(CONVERSATIONS)?.insert(
-                self.conversation.as_str(),
-                encode(&conversation)?.as_slice(),
-            )?;
-            write.open_table(CONVERSATION_ORDER)?.insert(
-                conversation_number(&profile, &self.conversation)?,
-                self.conversation.as_str(),
-            )?;
-            write.open_table(SELECTIONS)?;
+            write.open_table(META)?.insert("legacy_snapshot", original)?;
             let prefix = format!("{store}:");
             let number = |id: &str| -> Result<u64> {
                 Ok(id
@@ -271,8 +249,12 @@ impl Prepared {
                 }
             }
             copy_map!(LAUNCHES, launches);
-            copy_map!(PI, workflows);
-            copy_map!(HARNESS, harness_workflows);
+            copy_map!(HARNESS, &harness_workflows);
+            super::edit::native_choices::backfill(
+                &write,
+                &profile,
+                harness_workflows.keys().map(String::as_str),
+            )?;
             {
                 let mut order = write.open_table(ACTION_ORDER)?;
                 let mut by_tool = write.open_table(ACTION_BY_TOOL)?;
@@ -351,7 +333,6 @@ impl Prepared {
                 };
                 receipts.insert(request.as_str(), encode(&receipt)?.as_slice())?;
             }
-            super::edit::native_choices::backfill(&write, &profile)?;
         }
         write.commit()?;
         Ok(())

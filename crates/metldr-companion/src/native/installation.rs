@@ -146,6 +146,7 @@ mod tests {
 
     #[test]
     fn profile_stores_stay_separate_and_reopen_under_one_writer() -> Result<()> {
+        use crate::history::History;
         let root = std::env::temp_dir().join(format!(
             "metldr-profile-{}-{}",
             std::process::id(),
@@ -162,15 +163,17 @@ mod tests {
         let path_a = a.state_path(&root, origin)?;
         let path_b = b.state_path(&root, origin)?;
         assert_ne!(path_a, path_b);
-        let (disk_a, state_a) = crate::store::Disk::open(path_a.clone())?;
-        disk_a.save(&state_a)?;
-        assert!(crate::store::Disk::open(path_a.clone()).is_err());
-        let (disk_b, state_b) = crate::store::Disk::open(path_b)?;
-        assert_ne!(state_a.view.store, state_b.view.store);
-        drop(disk_a);
-        let (reopened, restored) = crate::store::Disk::open(a.state_path(&root, origin)?)?;
-        assert_eq!(restored.view.store, state_a.view.store);
-        drop((reopened, disk_b));
+        {
+            let (_disk_b, history_b) = History::load(path_b)?;
+            let first = {
+                let (_disk_a, history_a) = History::load(path_a.clone())?;
+                assert!(History::load(path_a.clone()).is_err());
+                history_a.selection()?
+            };
+            assert_ne!(first.store, history_b.selection()?.store);
+            let (_disk, restored) = History::load(a.state_path(&root, origin)?)?;
+            assert_eq!(restored.selection()?, first);
+        }
         fs::remove_dir_all(&path_a)?;
         symlink(&root, &path_a)?;
         assert!(a.state_path(&root, origin).is_err());

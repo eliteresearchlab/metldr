@@ -524,7 +524,7 @@ impl FlowClient {
         drop(latest);
         self.start(
             scope,
-            json!({"op":"pi_prompt","source":source,"text":text.as_str()}),
+            json!({"op":"harness_prompt","harness":"pi","source":source,"text":text.as_str()}),
         )
         .await
     }
@@ -574,7 +574,7 @@ impl FlowClient {
             .as_ref()
             .is_some_and(|view| {
                 view.pi_profile.as_ref().is_some_and(|profile| {
-                    view.agent_sessions.iter().any(|session| {
+                    view.pi_sessions.iter().any(|session| {
                         session.workflow == workflow
                             && session.revision == revision
                             && session.ready
@@ -588,7 +588,7 @@ impl FlowClient {
                 "The selected Pi session is unavailable.".into(),
             ));
         }
-        self.start(scope, json!({"op":"pi_follow_up","workflow":workflow,"revision":revision,"source":source,"text":text.as_str()}))
+        self.start(scope, json!({"op":"harness_follow_up","harness":"pi","workflow":workflow,"revision":revision,"source":source,"text":text.as_str()}))
             .await
     }
 

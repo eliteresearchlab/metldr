@@ -25,7 +25,7 @@ impl Owner {
             _ => return Err("invalid harness command".into()),
         };
         let adapter = crate::harness_model::adapter(&harness)?;
-        if mode.is_some() && !adapter.turns {
+        if mode.is_some() && !adapter.modes {
             return Err("this agent takes no turn mode".into());
         }
         self.prepare_agent(adapter.kind)?;
@@ -39,7 +39,7 @@ impl Owner {
             request,
             scope,
             &command,
-            crate::agent_settings::NativeProfile::Harness(key, profile),
+            crate::agent_settings::NativeProfile(key, profile),
         )?
         else {
             return Ok(());
@@ -51,24 +51,22 @@ impl Owner {
             text,
             target,
         } = admission;
-        let crate::history::NativeWorkflow::Harness(w) = value else {
-            return Err("harness admission workflow mismatch".into());
-        };
         let job = crate::harness_model::Job {
             run: run.clone(),
             workflow,
-            profile: w.profile.clone(),
-            binding: w.binding.clone(),
-            source: w.source.clone(),
+            profile: value.profile,
+            binding: value.binding,
+            source: value.source,
             target,
             text,
             mode,
+            directory: self.disk.directory.clone(),
         };
         let (slot, events) = crate::browser_io::Slot::new(job.target.tab);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let tx = self.tx.clone();
-        let (correction, corrections) = if adapter.turns {
+        let (correction, corrections) = if adapter.steering {
             let (slot, receiver) = crate::native_correction::channel(&run, &tx);
             (Some(slot), Some(receiver))
         } else {
@@ -99,10 +97,7 @@ impl Owner {
         sticky: bool,
         ack: mpsc::SyncSender<std::result::Result<bool, String>>,
     ) -> Result<()> {
-        let result = self.native_change(run, move |_, launch, state| {
-            let crate::history::NativeWorkflow::Harness(w) = state else {
-                return Err("harness binding workflow mismatch".into());
-            };
+        let result = self.native_change(run, move |_, launch, w| {
             crate::harness_model::valid_session(&w.harness, &session)?;
             crate::harness_model::valid_native(native.as_deref())?;
             selection.as_ref().map(crate::harness_model::Selection::validate).transpose()?;

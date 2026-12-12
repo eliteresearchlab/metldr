@@ -116,7 +116,7 @@ async fn native(
     tx: &mpsc::SyncSender<Event>,
 ) -> Result<Outcome> {
     let session = match job.binding.resume("claude")? {
-        Some(id) => Session::Resume(SessionId::saved(&id)?),
+        Some(id) => Session::Resume(SessionId::saved(id)?),
         None => {
             let mut random = [0u8; 16];
             getrandom::fill(&mut random)?;

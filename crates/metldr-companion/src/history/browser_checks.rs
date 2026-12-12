@@ -69,6 +69,9 @@ fn with_owner_seed(
         let profile = Profile {
             executable: "/tool/codex".into(),
             workspace: "/work".into(),
+            session_dir: None,
+            selection: None,
+            offline: false,
         };
         let source = state.view.source.as_ref().unwrap().clone();
         state.harness_workflows.insert(
@@ -162,7 +165,6 @@ fn with_owner_seed(
             },
         )]),
         tx,
-        pi_profile: None,
         native_permissions: BTreeMap::new(),
         pi_ui: Default::default(),
         codex_input: Default::default(),
@@ -363,119 +365,72 @@ fn codex_browser_follow_up_uses_the_verified_destination() {
 
 #[test]
 fn native_browser_actions_keep_the_workflow_source_and_block_uncertain_recovery() {
-    for pi in [false, true] {
-        with_owner_seed(
-            true,
-            |state, proposal| {
-                if pi {
-                    use crate::agent_model::{Binding, Launch, Profile, Workflow, digest};
-                    let workflow = state.harness_workflows.keys().next().unwrap().clone();
-                    let old = state.harness_workflows.remove(&workflow).unwrap();
-                    let profile = Profile {
-                        executable: "/tool/pi".into(),
-                        workspace: "/work".into(),
-                        session_dir: "/sessions".into(),
-                        provider: "probe".into(),
-                        model: "probe".into(),
-                        offline: true,
-                    };
-                    state.workflows.insert(
-                        workflow.clone(),
-                        Workflow {
-                            fingerprint: digest(&profile).unwrap(),
-                            profile,
-                            source: old.source,
-                            revision: 1,
-                            last_run: proposal.run.clone(),
-                            binding: Binding::Pending,
-                        },
-                    );
-                    state.launches.insert(
-                        proposal.run.clone(),
-                        Launch::Pi {
-                            workflow,
-                            input_digest: "0".repeat(64),
-                            activity: vec![],
-                        },
-                    );
-                }
-                let new_source = state.id().unwrap();
-                let selected = state.view.source.as_mut().unwrap();
-                selected.id = new_source;
-                selected.page.tab = 8;
-                selected.page.document = "another-document".into();
-                selected.page.url = "http://127.0.0.1:1/other".into();
-            },
-            |owner, proposal| {
-                let mut retargeted = proposal.clone();
-                retargeted.tool_use_id = "another-tool".into();
-                retargeted.binding.tab = 8;
-                retargeted.binding.document = "another-document".into();
-                retargeted.url = "http://127.0.0.1:1/other".into();
-                let (ack, reply) = tokio::sync::oneshot::channel();
-                owner
-                    .browser_event(Event::Proposed {
-                        proposal: retargeted,
-                        ack,
-                        budget: None,
-                    })
-                    .unwrap();
-                assert!(reply.blocking_recv().unwrap().is_err());
-                let (action, reply) = propose(owner, proposal);
-                assert_eq!(action.proposal.binding.tab, 7);
-                assert_eq!(action.proposal.binding.document, "document-1");
-                owner
-                    .browser_decide(&action.id, action.revision, true)
-                    .unwrap();
-                let approved = reply.blocking_recv().unwrap().unwrap();
-                let dispatched = dispatch(owner, &approved).unwrap();
-                let (ack, reply) = tokio::sync::oneshot::channel();
-                owner
-                    .browser_event(Event::Observed {
-                        action: action.id,
-                        revision: dispatched.revision,
-                        outcome: Outcome::Uncertain {
-                            reason: "field observation was lost".into(),
-                        },
-                        ack,
-                    })
-                    .unwrap();
-                reply.blocking_recv().unwrap().unwrap();
-                owner
-                    .agent_settled(
-                        &action.proposal.run,
-                        crate::agent::Outcome::Failed("browser effect is uncertain".into()),
-                        false,
-                        true,
-                    )
-                    .unwrap();
-                let stored = saved(owner);
-                if pi {
-                    assert!(
-                        stored
-                            .workflows
-                            .values()
-                            .next()
-                            .unwrap()
-                            .binding
-                            .resume_path()
-                            .is_err()
-                    );
-                } else {
-                    assert!(
-                        stored
-                            .harness_workflows
-                            .values()
-                            .next()
-                            .unwrap()
-                            .binding
-                            .resume("codex")
-                            .is_err()
-                    );
-                }
-            },
-        );
-    }
+    with_owner_seed(
+        true,
+        |state, _proposal| {
+            let new_source = state.id().unwrap();
+            let selected = state.view.source.as_mut().unwrap();
+            selected.id = new_source;
+            selected.page.tab = 8;
+            selected.page.document = "another-document".into();
+            selected.page.url = "http://127.0.0.1:1/other".into();
+        },
+        |owner, proposal| {
+            let mut retargeted = proposal.clone();
+            retargeted.tool_use_id = "another-tool".into();
+            retargeted.binding.tab = 8;
+            retargeted.binding.document = "another-document".into();
+            retargeted.url = "http://127.0.0.1:1/other".into();
+            let (ack, reply) = tokio::sync::oneshot::channel();
+            owner
+                .browser_event(Event::Proposed {
+                    proposal: retargeted,
+                    ack,
+                    budget: None,
+                })
+                .unwrap();
+            assert!(reply.blocking_recv().unwrap().is_err());
+            let (action, reply) = propose(owner, proposal);
+            assert_eq!(action.proposal.binding.tab, 7);
+            assert_eq!(action.proposal.binding.document, "document-1");
+            owner
+                .browser_decide(&action.id, action.revision, true)
+                .unwrap();
+            let approved = reply.blocking_recv().unwrap().unwrap();
+            let dispatched = dispatch(owner, &approved).unwrap();
+            let (ack, reply) = tokio::sync::oneshot::channel();
+            owner
+                .browser_event(Event::Observed {
+                    action: action.id,
+                    revision: dispatched.revision,
+                    outcome: Outcome::Uncertain {
+                        reason: "field observation was lost".into(),
+                    },
+                    ack,
+                })
+                .unwrap();
+            reply.blocking_recv().unwrap().unwrap();
+            owner
+                .agent_settled(
+                    &action.proposal.run,
+                    crate::agent::Outcome::Failed("browser effect is uncertain".into()),
+                    false,
+                    true,
+                )
+                .unwrap();
+            let stored = saved(owner);
+                assert!(
+                    stored
+                        .harness_workflows
+                        .values()
+                        .next()
+                        .unwrap()
+                        .binding
+                        .resume("codex")
+                        .is_err()
+                );
+        },
+    );
 }
 
 #[test]
@@ -563,7 +518,6 @@ fn saved_fixture_start_replays_but_cannot_retarget_https() {
     fn public(owner: &Owner) -> serde_json::Value {
         crate::public_view::render(
             &owner.state,
-            None,
             &Default::default(),
             &owner.native_permissions,
             &owner.pi_ui,
@@ -987,7 +941,6 @@ fn browser_owner_saves_approval_dispatch_and_observation_before_acknowledging() 
         assert_eq!(state.browser_actions.len(), 1);
         let projected = crate::public_view::render(
             &state,
-            None,
             &Default::default(),
             &owner.native_permissions,
             &owner.pi_ui,

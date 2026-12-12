@@ -22,8 +22,6 @@ impl Owner {
             | Action::ResponsesTask { .. }
             | Action::GoogleTask { .. }
             | Action::ChatTask { .. }
-            | Action::PiPrompt { .. }
-            | Action::PiFollowUp { .. }
             | Action::HarnessPrompt { .. }
             | Action::HarnessFollowUp { .. } => (),
             Action::Capture { .. }
@@ -119,8 +117,7 @@ impl Owner {
             ) if fingerprint == &binding.fingerprint => {
                 json!({"source":source,"text":text,"origin":origin,"route":binding.public_chat_completions()})
             }
-            (Action::PiPrompt { .. } | Action::PiFollowUp { .. }, Launch::Pi { .. })
-            | (
+            (
                 Action::HarnessPrompt { .. } | Action::HarnessFollowUp { .. },
                 Launch::Harness { .. },
             ) => {

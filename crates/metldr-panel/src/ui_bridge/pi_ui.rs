@@ -57,7 +57,7 @@ impl State {
             .as_ref()
             .and_then(|ui| view.runs.iter().find(|r| r.id == ui.run));
         let workflow = run.and_then(|r| match &r.route {
-            RunRoute::Pi { workflow, .. } => Some(workflow.as_str().to_owned()),
+            RunRoute::Harness { harness, workflow, .. } if harness == "pi" => Some(workflow.as_str().to_owned()),
             _ => None,
         });
         Self {

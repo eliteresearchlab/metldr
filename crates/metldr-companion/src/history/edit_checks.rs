@@ -39,7 +39,7 @@ fn empty_snapshot() -> Result<Vec<u8>> {
     state.view.runs.clear();
     state.starts.clear();
     state.launches.clear();
-    state.workflows.clear();
+    state.harness_workflows.clear();
     state.harness_workflows.clear();
     state.harness_workflows.clear();
     state.browser_actions.clear();

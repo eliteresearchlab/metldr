@@ -174,7 +174,6 @@ mod tests {
                 },
             )]),
             tx,
-            pi_profile: None,
             native_permissions: BTreeMap::new(),
             pi_ui: Default::default(),
             codex_input: Default::default(),
@@ -316,7 +315,6 @@ mod tests {
             subscribers: BTreeMap::new(),
             operations: BTreeMap::new(),
             tx,
-            pi_profile: None,
             native_permissions: BTreeMap::new(),
             pi_ui: Default::default(),
             codex_input: Default::default(),
@@ -441,12 +439,11 @@ mod tests {
         let run = state.id().unwrap();
         let second_workflow = state.id().unwrap();
         let second_run = state.id().unwrap();
-        let profile = crate::agent_model::Profile {
+        let profile = crate::harness_model::Profile {
             executable: std::env::current_exe().unwrap(),
             workspace: output.clone(),
-            session_dir: output.clone(),
-            provider: "fixture".into(),
-            model: "fixture".into(),
+            session_dir: Some(output.clone()),
+            selection: Some(crate::harness_model::Selection { model: "fixture".into(), mode: None, provider: Some("fixture".into()) }),
             offline: true,
         };
         let source = Source {
@@ -471,22 +468,25 @@ mod tests {
             corrections: Vec::new(),
             ledger: None,
         });
-        state.workflows.insert(
+        state.harness_workflows.insert(
             workflow.clone(),
-            crate::agent_model::Workflow {
+            crate::harness_model::Workflow {
+                harness: "pi".into(),
                 fingerprint: crate::agent_model::digest(&profile).unwrap(),
                 profile: profile.clone(),
                 source,
                 revision: 1,
                 last_run: run.clone(),
-                binding: crate::agent_model::Binding::Pending,
+                binding: crate::harness_model::Binding::Pending,
             },
         );
         state.launches.insert(
             run.clone(),
-            crate::agent_model::Launch::Pi {
+            crate::agent_model::Launch::Harness {
                 input_digest: "0".repeat(64),
+                harness: "pi".into(),
                 workflow,
+                selection: None,
                 activity: vec![],
             },
         );
@@ -494,22 +494,25 @@ mod tests {
         second_record.id = second_run.clone();
         second_record.question = Some("Second active run".into());
         state.view.runs.push(second_record);
-        state.workflows.insert(
+        state.harness_workflows.insert(
             second_workflow.clone(),
-            crate::agent_model::Workflow {
+            crate::harness_model::Workflow {
+                harness: "pi".into(),
                 fingerprint: crate::agent_model::digest(&profile).unwrap(),
                 profile: profile.clone(),
                 source: state.view.source.as_ref().unwrap().clone(),
                 revision: 1,
                 last_run: second_run.clone(),
-                binding: crate::agent_model::Binding::Pending,
+                binding: crate::harness_model::Binding::Pending,
             },
         );
         state.launches.insert(
             second_run.clone(),
-            crate::agent_model::Launch::Pi {
+            crate::agent_model::Launch::Harness {
                 input_digest: "1".repeat(64),
+                harness: "pi".into(),
                 workflow: second_workflow,
+                selection: None,
                 activity: vec![],
             },
         );
@@ -541,7 +544,6 @@ mod tests {
                 },
             )]),
             tx,
-            pi_profile: None,
             native_permissions: BTreeMap::new(),
             pi_ui: Default::default(),
             codex_input: Default::default(),

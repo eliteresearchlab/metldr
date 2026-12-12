@@ -1,7 +1,11 @@
+//! The Pi adapter on the generic harness path: it runs Pi's RPC mode with MetLDR's browser
+//! tools, forwards steering corrections and Pi's UI forms, and binds the session with its file.
+
 use crate::{
     Result,
-    agent_model::{Activity, Binding, Profile},
+    agent_model::Activity,
     flow::Event,
+    harness_model::{Binding, Job, Selection},
     model::Source,
     native_correction::{Command, Phase, Receiver, Target},
     tool_report::{Call, Preview},
@@ -23,7 +27,7 @@ mod messages;
 mod stop;
 pub(crate) mod ui;
 
-pub(super) use browser::execute;
+pub(crate) use browser::execute;
 pub(crate) use stop::StopWait;
 
 pub(super) enum Outcome {
@@ -32,15 +36,15 @@ pub(super) enum Outcome {
     Failed(String),
 }
 
-pub(super) struct Job {
-    pub run: String,
-    pub workflow: String,
-    pub profile: Profile,
-    pub binding: Binding,
-    pub source: Source,
-    pub text: String,
-    pub target: crate::browser_action::Target,
-    pub registration_dir: std::path::PathBuf,
+/// Checks a saved Pi session id.
+pub(crate) fn valid_session(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err("invalid Pi session identity".into());
+    }
+    Ok(())
 }
 
 pub(super) fn message(text: &str, source: &Source) -> Result<String> {
@@ -65,13 +69,14 @@ fn native(
     if stop.load(Ordering::Acquire) {
         return Ok((Outcome::Cancelled, true));
     }
-    let resume = job.binding.resume_path()?;
+    let resume = job.binding.resume("pi")?.map(std::path::PathBuf::from);
+    let selection = job.profile.selection.as_ref().ok_or("Pi profile has no model")?;
     let mut pi = PiSession::spawn(PiProfile {
         executable: job.profile.executable.clone(),
         workspace: job.profile.workspace.clone(),
-        provider: job.profile.provider.clone(),
-        model: job.profile.model.clone(),
-        session_dir: job.profile.session_dir.clone(),
+        provider: selection.provider.clone().ok_or("Pi profile has no provider")?,
+        model: selection.model.clone(),
+        session_dir: job.profile.session_dir.clone().ok_or("Pi profile has no session folder")?,
         resume,
         offline: job.profile.offline,
         mcp: Some(mcp),
@@ -118,8 +123,9 @@ fn session(
             break v["data"].clone();
         }
     };
-    if state["model"]["provider"] != job.profile.provider
-        || state["model"]["id"] != job.profile.model
+    let selection = job.profile.selection.as_ref().ok_or("Pi profile has no model")?;
+    if state["model"]["provider"].as_str() != selection.provider.as_deref()
+        || state["model"]["id"] != selection.model
         || state["isStreaming"] != false
     {
         return Err("Pi native model or idle state differs from the declared profile".into());
@@ -128,23 +134,31 @@ fn session(
         .as_str()
         .ok_or("Pi omitted session identity")?
         .to_owned();
-    let path = std::path::PathBuf::from(
-        state["sessionFile"]
-            .as_str()
-            .ok_or("Pi omitted session path")?,
-    );
+    let path = state["sessionFile"]
+        .as_str()
+        .ok_or("Pi omitted session path")?
+        .to_owned();
     if let Binding::Bound {
-        id: old_id,
-        path: old_path,
+        session: old_id,
+        native: old_path,
+        ..
     } = &job.binding
-        && (&id != old_id || &path != old_path) {
-            return Err("Pi restored a different native session".into());
-        }
+        && (&id != old_id || Some(&path) != old_path.as_ref())
+    {
+        return Err("Pi restored a different native session".into());
+    }
     let (ack, committed) = mpsc::sync_channel(1);
-    tx.send(Event::PiBound {
+    tx.send(Event::HarnessBound {
         run: job.run.clone(),
         workflow: job.workflow.clone(),
-        binding: Binding::Bound { id, path },
+        session: id,
+        native: Some(path),
+        selection: Some(Selection {
+            model: selection.model.clone(),
+            mode: None,
+            provider: selection.provider.clone(),
+        }),
+        sticky: false,
         ack,
     })?;
     if !committed.recv_timeout(Duration::from_secs(5))?? {
@@ -218,7 +232,7 @@ fn stream(
     let mut held_correction: Option<Command> = None;
     let mut pending_correction: Option<PendingPiCorrection> = None;
     let mut terminal_drain = None;
-    let mut activities = 0usize;
+    let browser_prefix = std::cell::LazyCell::new(|| format!("mcp__{}__", browser::name(&job.run)));
     let mut messages = messages::Messages::default();
     let mut stop_wait = StopWait::default();
     loop {
@@ -393,24 +407,16 @@ fn stream(
                 let name = v["toolName"]
                     .as_str()
                     .filter(|s| !s.is_empty() && s.len() <= 128)
-                    .ok_or("invalid Pi tool name")?
-                    .to_owned();
-                let prefix = format!("mcp__{}__", browser::name(&job.run));
-                let display_name = name
-                    .strip_prefix(&prefix)
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(&name)
-                    .to_owned();
+                    .ok_or("invalid Pi tool name")?;
                 let id = v["toolCallId"]
                     .as_str()
                     .filter(|s| !s.is_empty() && s.len() <= 128)
-                    .ok_or("invalid Pi tool identity")?
-                    .to_owned();
+                    .ok_or("invalid Pi tool identity")?;
                 if v["type"] == "tool_execution_update" {
-                    let (active_name, call) = tools
-                        .get_mut(&id)
-                        .ok_or("Pi tool progress has no matching start")?;
-                    if *active_name != name {
+                    let Some((active_name, call)) = tools.get_mut(id) else {
+                        return Err("Pi tool progress has no matching start".into());
+                    };
+                    if active_name != name {
                         return Err("Pi tool progress name changed".into());
                     }
                     let output = Preview::pi_result(&v["partialResult"])?;
@@ -420,60 +426,43 @@ fn stream(
                     }
                     continue;
                 }
-                let phase = if v["type"] == "tool_execution_start" {
-                    if seen_tools.len() >= 8 || !seen_tools.insert(id.clone()) {
+                // Each distinct call emits one start and at most one finish.
+                let (phase, call) = if v["type"] == "tool_execution_start" {
+                    if seen_tools.len() >= 8 || !seen_tools.insert(id.to_owned()) {
                         return Err("reused or excessive Pi tool identity".into());
                     }
-                    let mut call = Call::new(&id)?;
-                    call.title = Some(Preview::text(&name, 256));
+                    let mut call = Call::new(id)?;
+                    call.title = Some(Preview::text(name, 256));
                     if let Some(args) = v.get("args").filter(|value| !value.is_null()) {
                         call.input = Some(Preview::input(args));
                     }
-                    let report_call = call.clone();
-                    tools.insert(id.clone(), (name.clone(), call));
-                    tx.send(Event::PiActivity {
-                        run: job.run.clone(),
-                        activity: Activity {
-                            outcome: None,
-                            tool: display_name.clone(),
-                            phase: "started".into(),
-                            call: Some(report_call),
-                        },
-                    })?;
-                    activities += 1;
-                    if activities > 16 {
-                        return Err("Pi activity exceeds prototype bound".into());
-                    }
-                    continue;
+                    tools.insert(id.to_owned(), (name.to_owned(), call.clone()));
+                    ("started", call)
                 } else {
-                    let (active_name, mut call) = tools
-                        .remove(&id)
+                    let (_, mut call) = tools
+                        .remove(id)
+                        .filter(|(active, _)| active == name)
                         .ok_or("Pi tool end has no matching start")?;
-                    if active_name != name {
-                        return Err("Pi tool end has no matching start".into());
-                    }
                     call.output = Some(Preview::pi_result(&v["result"])?);
-                    if v["isError"] == false {
-                        ("completed", call)
-                    } else if v["isError"] == true {
-                        ("failed", call)
-                    } else {
-                        return Err("invalid Pi tool completion".into());
-                    }
+                    let failed = v["isError"].as_bool().ok_or("invalid Pi tool completion")?;
+                    (if failed { "failed" } else { "completed" }, call)
                 };
-                activities += 1;
-                if activities > 16 {
-                    return Err("Pi activity exceeds prototype bound".into());
-                }
-                tx.send(Event::PiActivity {
+                let display_name = name
+                    .strip_prefix(browser_prefix.as_str())
+                    .filter(|suffix| !suffix.is_empty())
+                    .unwrap_or(name);
+                tx.send(Event::HarnessActivity {
                     run: job.run.clone(),
                     activity: Activity {
                         outcome: None,
-                        tool: display_name,
-                        phase: phase.0.into(),
-                        call: Some(phase.1),
+                        tool: display_name.into(),
+                        phase: phase.into(),
+                        call: Some(call),
                     },
                 })?;
+                if phase == "started" {
+                    continue;
+                }
             }
             Some("agent_settled") => (),
             Some("message_end") if v["message"]["role"] == "assistant" => {
@@ -522,6 +511,19 @@ fn settlement(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_keeps_browser_tool_names_intact_and_the_store_id_private() {
+        let store = "0123456789abcdef0123456789abcdef";
+        let server = browser::name(&format!("{store}:{}", u64::MAX));
+        assert_ne!(server, browser::name(&format!("{store}:1")));
+        assert!(!server.contains(store));
+        for tool in &metldr_browser_tools::tools::TOOLS {
+            let name = format!("mcp__{server}__{}", tool.name);
+            assert!(name.len() <= 64, "Pi would shorten {name}");
+        }
+    }
+
     #[test]
     fn native_commands_keep_their_name_and_arguments() {
         let source: Source = serde_json::from_value(json!({"id":"source","tab":1,"document":"owned-document","url":"https://example.com/","title":"Owned","text":"page data"})).unwrap();

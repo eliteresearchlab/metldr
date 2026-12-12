@@ -28,7 +28,6 @@ fn state() -> Store {
         next: 100,
         starts: BTreeMap::new(),
         launches: BTreeMap::new(),
-        workflows: BTreeMap::new(),
         harness_workflows: Default::default(),
         browser_actions: BTreeMap::new(),
         providers: Default::default(),

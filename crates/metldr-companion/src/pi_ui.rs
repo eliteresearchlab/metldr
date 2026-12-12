@@ -114,7 +114,7 @@ impl Owner {
             && next
                 .launches
                 .get(run)
-                .is_some_and(|launch| matches!(launch, crate::agent_model::Launch::Pi { .. }));
+                .is_some_and(|launch| matches!(launch, crate::agent_model::Launch::Harness { harness, .. } if harness == "pi"));
         if !active {
             return Ok(());
         }
@@ -261,7 +261,7 @@ impl Owner {
                 };
                 Ok(matches!(
                     edit.native_task(&execution, &run)?.launch,
-                    crate::agent_model::Launch::Pi { .. }
+                    crate::agent_model::Launch::Harness { harness, .. } if harness == "pi"
                 ))
             })?;
             if !pi {

@@ -93,35 +93,19 @@ fn native_group(
         let workflow_id = edit.id()?;
         let run_id = edit.id()?;
         let mut workflow = template.clone();
-        match &mut workflow {
-            NativeWorkflow::Pi(value) => {
-                value.source = source.clone();
-                value.last_run = run_id.clone();
-                value.revision = 2;
-                value.binding = crate::agent_model::Binding::Pending;
-            }
-            NativeWorkflow::Harness(value) => {
-                value.source = source.clone();
-                value.last_run = run_id.clone();
-                value.revision = 2;
-                value.binding = crate::harness_model::Binding::Pending;
-            }
-                    }
+        let value = &mut workflow;
+        value.source = source.clone();
+        value.last_run = run_id.clone();
+        value.revision = 2;
+        value.binding = crate::harness_model::Binding::Pending;
         let input_digest = format!("{:064x}", group * 3 + kind + 1);
-        let launch = match &workflow {
-            NativeWorkflow::Pi(_) => Launch::Pi {
-                input_digest,
-                workflow: workflow_id,
-                activity: Vec::new(),
-            },
-            NativeWorkflow::Harness(value) => Launch::Harness {
-                input_digest,
-                harness: value.harness.clone(),
-                workflow: workflow_id,
-                selection: None,
-                activity: Vec::new(),
-            },
-                    };
+        let launch = Launch::Harness {
+            input_digest,
+            harness: workflow.harness.clone(),
+            workflow: workflow_id,
+            selection: None,
+            activity: Vec::new(),
+        };
         edit.admit_native(
             scope,
             &format!("load-native-{group}-{kind}"),
@@ -141,38 +125,27 @@ fn native_group(
         )?;
         let execution = edit.current_execution(scope, &run_id)?;
         let mut task = edit.native_task(&execution, &run_id)?;
-        match &mut task.workflow {
-            NativeWorkflow::Pi(value) => {
-                let id = format!("load-pi-{group}");
-                value.binding = crate::agent_model::Binding::Bound {
-                    id: id.clone(),
-                    path: value
-                        .profile
-                        .session_dir
-                        .join(format!("{id}.jsonl"))
-                        .to_str()
-                        .ok_or("non UTF8 fixture path")?
-                        .into(),
-                };
-                value.revision += 1;
-            }
-            NativeWorkflow::Harness(value) => {
-                // Codex keeps its provider and model per turn; OpenCode binds its model and mode.
-                let selected = if value.harness == "codex" {
-                    value.binding = crate::harness_model::Binding::Bound { session: format!("thread-load-{group}"), native: Some(format!("session-load-{group}")), selection: None };
-                    crate::harness_model::Selection { model: "fixture-model".into(), mode: None, provider: Some("fixture-provider".into()) }
-                } else {
-                    let selected = crate::harness_model::Selection { model: "fixture-model".into(), mode: Some("build".into()), provider: None };
-                    value.binding = crate::harness_model::Binding::Bound { session: format!("session_load_{group}"), native: None, selection: Some(selected.clone()) };
-                    selected
-                };
-                value.revision += 1;
-                let Launch::Harness { selection, .. } = &mut task.launch else {
-                    return Err("native kind mismatch".into());
-                };
-                *selection = Some(selected);
-            }
-                    }
+        let value = &mut task.workflow;
+        // Codex keeps its provider and model per turn; OpenCode binds its model and mode.
+        let selected = if value.harness == "pi" {
+            let id = format!("load-pi-{group}");
+            let folder = value.profile.session_dir.as_ref().ok_or("Pi template has no session folder")?;
+            let file = folder.join(format!("{id}.jsonl")).to_str().ok_or("non UTF8 fixture path")?.to_owned();
+            value.binding = crate::harness_model::Binding::Bound { session: id, native: Some(file), selection: None };
+            crate::harness_model::Selection { model: "fixture-model".into(), mode: None, provider: Some("fixture-provider".into()) }
+        } else if value.harness == "codex" {
+            value.binding = crate::harness_model::Binding::Bound { session: format!("thread-load-{group}"), native: Some(format!("session-load-{group}")), selection: None };
+            crate::harness_model::Selection { model: "fixture-model".into(), mode: None, provider: Some("fixture-provider".into()) }
+        } else {
+            let selected = crate::harness_model::Selection { model: "fixture-model".into(), mode: Some("build".into()), provider: None };
+            value.binding = crate::harness_model::Binding::Bound { session: format!("session_load_{group}"), native: None, selection: Some(selected.clone()) };
+            selected
+        };
+        value.revision += 1;
+        let Launch::Harness { selection, .. } = &mut task.launch else {
+            return Err("native kind mismatch".into());
+        };
+        *selection = Some(selected);
         edit.put_native(&execution, task)?;
         let (action, created) = edit.propose_browser(
             &execution,
@@ -245,63 +218,23 @@ fn history_load_real_relationships() -> Result<()> {
     empty.view.store = "0123456789abcdef0123456789abcdef".into();
     empty.validate()?;
     let templates = fixture::legacy();
+    let template = |key: &str| {
+        templates
+            .harness_workflows
+            .values()
+            .find(|w| w.harness == key)
+            .cloned()
+            .ok_or("harness template absent")
+    };
     let native_templates = [
-        NativeWorkflow::Pi(
-            templates
-                .workflows
-                .values()
-                .next()
-                .ok_or("Pi template absent")?
-                .clone(),
-        ),
-        NativeWorkflow::Harness(
-            templates
-                .harness_workflows
-                .values()
-                .next()
-                .ok_or("Codex template absent")?
-                .clone(),
-        ),
-        NativeWorkflow::Harness(
-            templates
-                .harness_workflows
-                .values()
-                .next()
-                .ok_or("OpenCode template absent")?
-                .clone(),
-        ),
+        template("pi")?,
+        template("codex")?,
+        template("opencode")?,
     ];
     let native_profiles = BTreeMap::from([
-        (
-            crate::agent_settings::Kind::Pi,
-            templates
-                .workflows
-                .values()
-                .next()
-                .unwrap()
-                .fingerprint
-                .clone(),
-        ),
-        (
-            crate::agent_settings::Kind::Codex,
-            templates
-                .harness_workflows
-                .values()
-                .next()
-                .unwrap()
-                .fingerprint
-                .clone(),
-        ),
-        (
-            crate::agent_settings::Kind::Opencode,
-            templates
-                .harness_workflows
-                .values()
-                .next()
-                .unwrap()
-                .fingerprint
-                .clone(),
-        ),
+        (crate::agent_settings::Kind::Pi, template("pi")?.fingerprint),
+        (crate::agent_settings::Kind::Codex, template("codex")?.fingerprint),
+        (crate::agent_settings::Kind::Opencode, template("opencode")?.fingerprint),
     ]);
     let path = directory.0.join("history.redb");
     let mut history = History::import_new(&path, &serde_json::to_vec(&empty)?, disk.lease())?;
@@ -468,7 +401,6 @@ fn history_load_real_relationships() -> Result<()> {
             ("artifacts", ARTIFACTS),
             ("actions", ACTIONS),
             ("native_targets", NATIVE_TARGETS),
-            ("pi_workflows", PI),
             ("harness_workflows", HARNESS),
         ] {
             counts.insert(name, read.open_table(table)?.len()?);
@@ -499,9 +431,7 @@ fn history_load_real_relationships() -> Result<()> {
         ("actions", 3),
         ("native_targets", 3),
         ("native_choices", 3),
-        ("pi_workflows", 1),
-        ("codex_workflows", 1),
-        ("opencode_workflows", 1),
+        ("harness_workflows", 3),
         ("completed_context", 22),
         ("workflow_runs", 3),
     ] {
@@ -604,7 +534,7 @@ fn history_load_real_relationships() -> Result<()> {
             let choices = history.native_choices(&scope, Some(&source), &native_profiles)?;
             let mut view = json!({});
             choices.apply(&mut view)?;
-            let count = ["agent_sessions", "codex_sessions", "opencode_sessions"]
+            let count = ["pi_sessions", "codex_sessions", "opencode_sessions"]
                 .iter()
                 .map(|key| view[*key].as_array().map_or(0, Vec::len))
                 .sum::<usize>();

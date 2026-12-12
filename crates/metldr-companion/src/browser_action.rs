@@ -261,13 +261,6 @@ impl Store {
         }
         self.browser_run(&proposal.run)?;
         let source = match self.launches.get(&proposal.run) {
-            Some(crate::agent_model::Launch::Pi { workflow, .. }) => {
-                &self
-                    .workflows
-                    .get(workflow)
-                    .ok_or("missing Pi browser source")?
-                    .source
-            }
             Some(crate::agent_model::Launch::Harness { workflow, .. }) => {
                 &self
                     .harness_workflows

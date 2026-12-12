@@ -3,7 +3,7 @@ use redb::TableDefinition;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Write};
 
-pub(super) const FORMAT: u8 = 25;
+pub(super) const FORMAT: u8 = 26;
 const RECORD_MAX: usize = 2 * 1024 * 1024;
 pub(super) const META: TableDefinition<&str, &[u8]> = TableDefinition::new("metadata");
 pub(super) const CONVERSATIONS: TableDefinition<&str, &[u8]> =
@@ -26,12 +26,8 @@ pub(super) const NATIVE_TARGETS: TableDefinition<&str, &[u8]> =
     TableDefinition::new("native_targets");
 pub(super) const NAVIGATION_HEADS: TableDefinition<&str, &str> =
     TableDefinition::new("navigation_heads");
-pub(super) const PI: TableDefinition<&str, &[u8]> = TableDefinition::new("pi_workflows");
-/// Workflows of harnesses on the generic path. Created on first write, so a read of an
-/// older history treats it as empty.
+/// All agents share one table keyed by workflow name. Each record identifies its harness.
 pub(super) const HARNESS: TableDefinition<&str, &[u8]> = TableDefinition::new("harness_workflows");
-/// Every saved native workflow table; a workflow name lives in at most one.
-pub(super) const NATIVE_WORKFLOWS: [TableDefinition<&str, &[u8]>; 2] = [PI, HARNESS];
 pub(super) const ACTIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("actions");
 pub(super) const TASK_PLANS: TableDefinition<&str, &[u8]> = TableDefinition::new("task_plans");
 /// Each chat's approval mode as `ApprovalMode::byte`; a chat without an entry asks.
@@ -49,30 +45,70 @@ pub(super) const UNCERTAIN_RUNS: TableDefinition<&str, &str> =
 pub(super) const NATIVE_CHOICES: TableDefinition<(&str, u64), &str> =
     TableDefinition::new("native_choices");
 
+// A write creates these tables. A read must find them all without repairing a partial store.
+macro_rules! open_base_tables {
+    ($tx:expr) => {{
+        for table in [
+            META,
+            CONVERSATIONS,
+            SOURCES,
+            RUNS,
+            LAUNCHES,
+            STARTS,
+            NATIVE_TARGETS,
+            ACTIONS,
+            ARTIFACTS,
+            HARNESS,
+            SELECTIONS,
+        ] {
+            $tx.open_table(table)?;
+        }
+        for table in [
+            CONTEXT,
+            WORKFLOW_RUNS,
+            RUN_ORDER,
+            NAVIGATION_GRANTS,
+            NATIVE_CHOICES,
+        ] {
+            $tx.open_table(table)?;
+        }
+        for table in [NAVIGATION_HEADS, OPEN_ACTIONS, UNCERTAIN_RUNS] {
+            $tx.open_table(table)?;
+        }
+        $tx.open_table(CONVERSATION_ORDER)?;
+        $tx.open_table(ACTIVE_RUNS)?;
+        $tx.open_table(ACTION_ORDER)?;
+        $tx.open_table(ACTION_BY_TOOL)?;
+        $tx.open_table(super::summary::RUN_HEADERS)?;
+        $tx.open_table(super::summary::SOURCE_HEADERS)?;
+    }};
+}
+
 pub(super) fn require_base_tables(read: &redb::ReadTransaction) -> Result<()> {
-    for definition in [
-        META,
-        CONVERSATIONS,
-        SOURCES,
-        RUNS,
-        LAUNCHES,
-        STARTS,
-        NATIVE_TARGETS,
-        PI,
-        ACTIONS,
-    ] {
-        read.open_table(definition)?;
-    }
-    for definition in [CONTEXT, WORKFLOW_RUNS, RUN_ORDER, NAVIGATION_GRANTS] {
-        read.open_table(definition)?;
-    }
-    for definition in [NAVIGATION_HEADS, OPEN_ACTIONS, UNCERTAIN_RUNS] {
-        read.open_table(definition)?;
-    }
-    read.open_table(ACTIVE_RUNS)?;
-    read.open_table(ACTION_ORDER)?;
-    read.open_table(ACTION_BY_TOOL)?;
+    open_base_tables!(read);
     Ok(())
+}
+
+pub(super) fn initialize(
+    db: &redb::Database,
+    profile: &Profile,
+    conversation: &Conversation,
+) -> Result<redb::WriteTransaction> {
+    let mut write = db.begin_write()?;
+    write.set_durability(redb::Durability::Immediate)?;
+    write.set_two_phase_commit(true);
+    open_base_tables!(write);
+    write
+        .open_table(META)?
+        .insert("profile", encode(profile)?.as_slice())?;
+    write
+        .open_table(CONVERSATIONS)?
+        .insert(conversation.id.as_str(), encode(conversation)?.as_slice())?;
+    write.open_table(CONVERSATION_ORDER)?.insert(
+        conversation_number(profile, &conversation.id)?,
+        conversation.id.as_str(),
+    )?;
+    Ok(write)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -84,15 +120,20 @@ pub(super) struct Profile {
     pub sequence: u64,
     pub selected: String,
     pub epoch: u64,
-    pub legacy_sha256: String,
     pub providers: crate::provider_settings::Settings,
     pub agents: crate::agent_settings::Settings,
 }
 
 impl Profile {
     pub(super) fn validate(&self) -> Result<()> {
-        if self.format != FORMAT
-            || self.store.len() != 32
+        if self.format != FORMAT {
+            return Err(format!(
+                "unsupported history format {}, expected {FORMAT}",
+                self.format
+            )
+            .into());
+        }
+        if self.store.len() != 32
             || !self.store.bytes().all(|b| b.is_ascii_hexdigit())
             || self.next == 0
             || self.epoch == 0

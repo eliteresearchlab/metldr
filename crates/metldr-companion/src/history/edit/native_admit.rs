@@ -87,7 +87,7 @@ impl Edit<'_> {
         } else {
             self.new_record_id(name)?;
             if !workflow.pending()
-                || workflow.revision() != 2
+                || workflow.revision != 2
                 || self.selected_source(scope)?.as_ref().is_none_or(|s| {
                     s.id != workflow.source().id || s.page != workflow.source().page
                 })
@@ -97,7 +97,6 @@ impl Edit<'_> {
             (1, Target::from(&workflow.source().page))
         };
         match &launch {
-            Launch::Pi { activity, .. } if activity.is_empty() => (),
             Launch::Harness {
                 activity,
                 selection,
@@ -227,13 +226,6 @@ impl Edit<'_> {
 
     /// Whether `name` is a saved workflow of any native agent.
     pub(super) fn native_workflow_saved(&self, name: &str) -> Result<bool> {
-        storage(|| {
-            for table in NATIVE_WORKFLOWS {
-                if self.write.open_table(table)?.get(name)?.is_some() {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
+        storage(|| Ok(self.write.open_table(HARNESS)?.get(name)?.is_some()))
     }
 }

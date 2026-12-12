@@ -15,9 +15,10 @@ pub(crate) use edit::{
     Commit, ConversationBusy, ConversationChange, Cursor, Edit, Execution, NativeChoices,
     NativeWorkflow, Observed, Selection,
 };
+#[cfg(test)]
 mod import;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-mod migrate;
+mod startup;
 mod schema;
 mod summary;
 
@@ -68,14 +69,14 @@ impl History {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let disk = crate::store::Disk::lock(directory)?;
-            let history = migrate::load(&disk)?;
+            let history = startup::load(&disk)?;
             Ok((disk, history))
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = directory;
             Err(
-                "history migration directory durability has not been verified on this platform"
+                "history directory durability has not been verified on this platform"
                     .into(),
             )
         }
@@ -95,20 +96,10 @@ impl History {
         let meta = read.open_table(schema::META)?;
         let bytes = meta.get("profile")?.ok_or("history profile is absent")?;
         let profile: schema::Profile = schema::decode(bytes.value())?;
-        if profile.format != schema::FORMAT {
-            return Err(format!(
-                "history format {} is from an older companion; delete history.redb to start fresh",
-                profile.format
-            )
-            .into());
-        }
         profile.validate()?;
         schema::require_base_tables(&read)?;
-        summary::require(&read)?;
         artifacts::audit(&read, &profile)?;
         summary::audit_sources(&read, &profile)?;
-        read.open_table(schema::NATIVE_CHOICES)?;
-        read.open_table(schema::SELECTIONS)?;
         let order = read.open_table(schema::CONVERSATION_ORDER)?;
         let selected_number = schema::conversation_number(&profile, &profile.selected)?;
         if order

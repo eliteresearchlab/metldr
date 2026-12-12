@@ -131,7 +131,8 @@ pub(crate) fn validate(run: &Run) -> Result<()> {
 pub(crate) fn validate_route(run: &Run, launch: &Launch) -> Result<()> {
     for receipt in &run.corrections {
         let codex = matches!(launch, Launch::Harness { harness, .. } if harness == "codex");
-        if !(codex || matches!(launch, Launch::Pi { .. }))
+        let pi = matches!(launch, Launch::Harness { harness, .. } if harness == "pi");
+        if !(codex || pi)
             || matches!((&receipt.state, codex), (Phase::CodexAccepted { .. }, false) | (Phase::PiQueued | Phase::PiHandled, true))
         {
             return Err("correction receipt has a different native route".into());

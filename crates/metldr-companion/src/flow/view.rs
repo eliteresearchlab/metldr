@@ -10,7 +10,6 @@ use std::{collections::BTreeMap, sync::atomic::Ordering};
 pub(crate) struct View<'a> {
     pub(crate) state: &'a Store,
     pub(crate) browser_actions: &'a BTreeMap<String, crate::browser_action::Action>,
-    pi_profile: Option<&'a crate::agent_model::Profile>,
     permissions: &'a BTreeMap<String, PendingPermission>,
     pi_ui: &'a BTreeMap<String, crate::pi_ui::State>,
     codex_input: &'a BTreeMap<String, crate::codex_input::State>,
@@ -31,7 +30,6 @@ impl Owner {
             View {
                 state: &self.state,
                 browser_actions: &self.browser_view,
-                pi_profile: self.pi_profile.as_ref(),
                 permissions: &self.native_permissions,
                 pi_ui: &self.pi_ui,
                 codex_input: &self.codex_input,
@@ -52,42 +50,13 @@ impl View<'_> {
     pub(crate) fn native_fingerprints(
         &self,
     ) -> Result<BTreeMap<crate::agent_settings::Kind, String>> {
-        use crate::agent_settings::Kind;
-        Ok([
-            (
-                Kind::Pi,
-                self.pi_profile
-                    .map(crate::agent_model::digest)
-                    .transpose()?,
-            ),
-            (
-                Kind::Codex,
-                self.agent_runtime
-                    .profiles
-                    .get("codex")
-                    .map(crate::agent_model::digest)
-                    .transpose()?,
-            ),
-            (
-                Kind::Opencode,
-                self.agent_runtime
-                    .profiles
-                    .get("opencode")
-                    .map(crate::agent_model::digest)
-                    .transpose()?,
-            ),
-            (
-                Kind::Claude,
-                self.agent_runtime
-                    .profiles
-                    .get("claude")
-                    .map(crate::agent_model::digest)
-                    .transpose()?,
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(kind, fingerprint)| fingerprint.map(|value| (kind, value)))
-        .collect())
+        crate::harness_model::ADAPTERS
+            .iter()
+            .filter_map(|adapter| {
+                let profile = self.agent_runtime.profiles.get(adapter.key)?;
+                Some(crate::agent_model::digest(profile).map(|value| (adapter.kind, value)))
+            })
+            .collect()
     }
 
     pub(crate) fn reply(
@@ -104,7 +73,6 @@ impl View<'_> {
     ) -> Result<Value> {
         let mut view = crate::public_view::render(
             state,
-            self.pi_profile,
             &self.agent_runtime.profiles,
             self.permissions,
             self.pi_ui,
