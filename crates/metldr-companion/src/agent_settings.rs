@@ -333,15 +333,12 @@ fn detect() -> Value {
 impl Runtime {
     pub fn public(&self, s: &Settings, busy: bool) -> Value {
         let now = std::time::Instant::now();
-        let detected = {
-            let mut cache = self.detected.borrow_mut();
-            if cache
-                .as_ref()
-                .is_none_or(|(at, _)| now.duration_since(*at) > std::time::Duration::from_secs(10))
-            {
-                *cache = Some((now, detect()));
+        let mut cache = self.detected.borrow_mut();
+        let detected: &Value = match &mut *cache {
+            Some((at, value)) if now.duration_since(*at) <= std::time::Duration::from_secs(10) => {
+                value
             }
-            cache.as_ref().map(|(_, value)| value.clone()).unwrap_or_default()
+            slot => &slot.insert((now, detect())).1,
         };
         let agents: Vec<_> = Kind::ALL
             .into_iter()
@@ -361,7 +358,10 @@ impl Runtime {
                     "found":detected["agents"][agent.harness().key()]})
             })
             .collect();
-        json!({"busy":busy,"agents":agents,"apps":detected["apps"]})
+        let mut view = json!({"busy":busy});
+        view["agents"] = Value::Array(agents);
+        view["apps"] = detected["apps"].clone();
+        view
     }
 }
 impl Owner {
