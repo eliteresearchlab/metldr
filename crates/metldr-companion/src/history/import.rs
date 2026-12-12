@@ -269,7 +269,12 @@ impl Prepared {
                 }
             }
             copy_map!(LAUNCHES, launches);
-            copy_map!(HARNESS, harness_workflows);
+            copy_map!(HARNESS, &harness_workflows);
+            super::edit::native_choices::backfill(
+                &write,
+                &profile,
+                harness_workflows.keys().map(String::as_str),
+            )?;
             {
                 let mut order = write.open_table(ACTION_ORDER)?;
                 let mut by_tool = write.open_table(ACTION_BY_TOOL)?;
@@ -348,7 +353,6 @@ impl Prepared {
                 };
                 receipts.insert(request.as_str(), encode(&receipt)?.as_slice())?;
             }
-            super::edit::native_choices::backfill(&write, &profile)?;
         }
         write.commit()?;
         Ok(())

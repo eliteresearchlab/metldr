@@ -12,7 +12,7 @@ use redb::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, ops::Bound};
+use std::collections::BTreeMap;
 
 const LIMIT: usize = 16;
 
@@ -46,17 +46,6 @@ impl NativeChoices {
     }
 }
 
-fn table(_: Kind) -> TableDefinition<'static, &'static str, &'static [u8]> {
-    HARNESS
-}
-
-fn fingerprint(workflow: &NativeWorkflow) -> (Kind, &str) {
-    (
-        crate::harness_model::adapter(&workflow.harness).map_or(Kind::Claude, |adapter| adapter.kind),
-        &workflow.fingerprint,
-    )
-}
-
 /// One chat keeps its agent sessions on every page it visits (B1.12.4b), so the page is not
 /// part of the key.
 fn bucket(conversation: &str, kind: Kind, fingerprint: &str) -> Result<String> {
@@ -83,31 +72,22 @@ struct Entry {
 }
 
 impl Reader<'_> {
-    fn bytes(&self, definition: TableDefinition<&str, &[u8]>, id: &str) -> Result<Option<Vec<u8>>> {
-        Ok(match self {
-            Self::Staged(tx) => tx
-                .open_table(definition)?
-                .get(id)?
-                .map(|v| v.value().to_vec()),
-            // A table first written by a newer harness may not exist in an older history yet.
-            Self::Committed(tx) => match tx.open_table(definition) {
-                Ok(table) => table.get(id)?.map(|v| v.value().to_vec()),
-                Err(redb::TableError::TableDoesNotExist(_)) => None,
-                Err(error) => return Err(error.into()),
-            },
-        })
-    }
-
     fn value<T: DeserializeOwned>(
         &self,
         definition: TableDefinition<&str, &[u8]>,
         id: &str,
     ) -> Result<T> {
-        decode(
-            &self
-                .bytes(definition, id)?
-                .ok_or("native choice record is absent")?,
-        )
+        fn read<T: DeserializeOwned>(
+            table: &impl ReadableTable<&'static str, &'static [u8]>,
+            id: &str,
+        ) -> Result<T> {
+            let row = table.get(id)?.ok_or("native choice record is absent")?;
+            decode(row.value())
+        }
+        match self {
+            Self::Staged(tx) => read(&tx.open_table(definition)?, id),
+            Self::Committed(tx) => read(&tx.open_table(definition)?, id),
+        }
     }
 
     fn record<T: DeserializeOwned>(
@@ -122,14 +102,11 @@ impl Reader<'_> {
         Ok(record)
     }
 
-    fn workflow(&self, kind: Kind, id: &str) -> Result<Record<NativeWorkflow>> {
-        self.record(table(kind), id)
-    }
-
-    fn entry(&self, profile: &Profile, kind: Kind, id: &str) -> Result<Entry> {
+    fn entry(&self, profile: &Profile, id: &str) -> Result<Entry> {
         number(profile, id)?;
-        let saved = self.workflow(kind, id)?;
+        let saved: Record<NativeWorkflow> = self.record(HARNESS, id)?;
         let workflow = saved.value;
+        let kind = crate::harness_model::adapter(&workflow.harness)?.kind;
         let source = workflow.source();
         let conversation: Conversation = self.value(CONVERSATIONS, &saved.conversation)?;
         conversation_number(profile, &saved.conversation)?;
@@ -172,7 +149,6 @@ impl Reader<'_> {
             .binding
             .resume(&workflow.harness)
             .is_ok_and(|value| value.is_some());
-        let (_, fingerprint) = fingerprint(&workflow);
         Ok(Entry {
             conversation: saved.conversation,
             head,
@@ -180,7 +156,7 @@ impl Reader<'_> {
             choice: Choice {
                 workflow: id.into(),
                 source: source.id.clone(),
-                profile: fingerprint.into(),
+                profile: workflow.fingerprint,
                 revision: workflow.revision,
                 ready: terminal && resumable,
             },
@@ -241,7 +217,7 @@ impl Reader<'_> {
             let key = bucket(&scope.conversation, kind, fingerprint)?;
             let mut selected = Vec::new();
             for (head, id) in self.rows(&key)? {
-                let entry = self.entry(profile, kind, &id)?;
+                let entry = self.entry(profile, &id)?;
                 if entry.conversation != scope.conversation
                     || entry.kind != kind
                     || entry.head != head
@@ -294,20 +270,15 @@ pub(super) fn update_index(
     id: &str,
     workflow: &NativeWorkflow,
 ) -> Result<()> {
-    let (kind, fingerprint) = fingerprint(workflow);
-    let new_bucket = bucket(conversation, kind, fingerprint)?;
+    let kind = crate::harness_model::adapter(&workflow.harness)?.kind;
+    let new_bucket = bucket(conversation, kind, &workflow.fingerprint)?;
     let new_head = number(profile, workflow.last_run())?;
-    let reader = Reader::Staged(write);
-    let old = reader
-        .bytes(table(kind), id)?
-        .map(|_| reader.workflow(kind, id))
-        .transpose()?;
+    let old = super::record::<NativeWorkflow>(write, HARNESS, id)?;
     let mut order = write.open_table(NATIVE_CHOICES)?;
     if let Some(old) = old {
-        let (old_kind, old_fingerprint) = self::fingerprint(&old.value);
         if old.conversation != conversation
-            || old_kind != kind
-            || old_fingerprint != fingerprint
+            || old.value.harness != workflow.harness
+            || old.value.fingerprint != workflow.fingerprint
         {
             return Err("native choice update changed ownership".into());
         }
@@ -331,57 +302,22 @@ pub(super) fn update_index(
     Ok(())
 }
 
-pub(in crate::history) fn backfill(write: &WriteTransaction, profile: &Profile) -> Result<()> {
-    if write.open_table(NATIVE_CHOICES)?.len()? != 0 {
-        return Err("native choices upgrade index is not empty".into());
-    }
-    visit_index(write, profile, |key, head, id| {
-        if write
-            .open_table(NATIVE_CHOICES)?
-            .insert((key, head), id)?
-            .is_some()
-        {
-            return Err("native choices upgrade index collision".into());
-        }
-        Ok(())
-    })?;
-    Ok(())
-}
-
-fn visit_index(
+pub(in crate::history) fn backfill<'a>(
     write: &WriteTransaction,
     profile: &Profile,
-    mut visit: impl FnMut(&str, u64, &str) -> Result<()>,
-) -> Result<u64> {
+    ids: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    let mut order = write.open_table(NATIVE_CHOICES)?;
+    if order.len()? != 0 {
+        return Err("native choices upgrade index is not empty".into());
+    }
     let reader = Reader::Staged(write);
-    let mut count = 0u64;
-    for kind in Kind::ALL {
-        let mut after: Option<String> = None;
-        loop {
-            let ids = {
-                let table = write.open_table(table(kind))?;
-                table
-                    .range::<&str>((
-                        after.as_deref().map_or(Bound::Unbounded, Bound::Excluded),
-                        Bound::Unbounded,
-                    ))?
-                    .take(LIMIT)
-                    .map(|row| row.map(|(key, _)| key.value().to_owned()))
-                    .collect::<std::result::Result<Vec<_>, _>>()?
-            };
-            if ids.is_empty() {
-                break;
-            }
-            for id in &ids {
-                let entry = reader.entry(profile, kind, id)?;
-                let key = bucket(&entry.conversation, kind, &entry.choice.profile)?;
-                visit(key.as_str(), entry.head, id.as_str())?;
-                count = count
-                    .checked_add(1)
-                    .ok_or("native choices index count exhausted")?;
-            }
-            after = ids.last().cloned();
+    for id in ids {
+        let entry = reader.entry(profile, id)?;
+        let key = bucket(&entry.conversation, entry.kind, &entry.choice.profile)?;
+        if order.insert((key.as_str(), entry.head), id)?.is_some() {
+            return Err("native choices upgrade index collision".into());
         }
     }
-    Ok(count)
+    Ok(())
 }

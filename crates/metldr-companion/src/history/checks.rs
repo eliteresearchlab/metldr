@@ -77,6 +77,14 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
     assert_eq!(meta.get("legacy_snapshot")?.unwrap().value(), original);
     let profile: Profile = decode(meta.get("profile")?.unwrap().value())?;
     assert_eq!(profile.format, FORMAT);
+    let choices = read.open_table(NATIVE_CHOICES)?;
+    assert_eq!(choices.len()?, legacy.harness_workflows.len() as u64);
+    for (id, workflow) in &legacy.harness_workflows {
+        let kind = crate::harness_model::adapter(&workflow.harness)?.kind;
+        let key = crate::agent_model::digest(&(&selected, kind, &workflow.fingerprint))?;
+        let head = workflow.last_run.rsplit(':').next().unwrap().parse::<u64>()?;
+        assert_eq!(choices.get((key.as_str(), head))?.unwrap().value(), id);
+    }
     assert_eq!(profile.store, legacy.view.store);
     assert_eq!(profile.sequence, 42);
     assert_eq!(profile.next, 61);
