@@ -79,17 +79,6 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-/// Copies the page's font buffers into the module and checks them against `names`.
-#[cfg(target_arch = "wasm32")]
-pub fn read(fonts: &js_sys::Array, names: &[&str]) -> Result<Vec<Vec<u8>>, String> {
-    let fonts: Vec<Vec<u8>> = fonts
-        .iter()
-        .map(|font| js_sys::Uint8Array::new(&font).to_vec())
-        .collect();
-    validate(&fonts, names)?;
-    Ok(fonts)
-}
-
 /// Refuses a font set before the renderer sees it: the count, each size and the signature.
 pub fn validate(fonts: &[Vec<u8>], names: &[&str]) -> Result<(), String> {
     if fonts.len() != names.len() {
