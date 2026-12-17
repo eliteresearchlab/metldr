@@ -44,7 +44,7 @@ metldr-retrieval = { path = "../metldr-retrieval" }
 metldr-core = { path = "../metldr-core", default-features = false }
 serde = { version = "=1.0.229", features = ["derive"] }
 js-sys = "=0.3.105"
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 wasm-bindgen = "=0.2.128"
 wasm-bindgen-futures = "=0.4.78"
 web-sys = { version = "=0.3.105", features = [

@@ -247,6 +247,7 @@ $RECYCLE.BIN/
 *.lnk
 
 AGENTS.md
+.tmp/
 dictionary-data/
 public/models/
 
