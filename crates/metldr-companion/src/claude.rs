@@ -338,7 +338,6 @@ async fn stream(
                     report(job, tx, &mut activities, &name, phase, call)?;
                 }
             }
-            NativeEvent::Retry { .. } | NativeEvent::Ready { .. } => (),
             NativeEvent::Finished { is_error, .. } => {
                 if !pending.is_empty() {
                     return Err("Claude Code settled with unanswered permissions".into());
