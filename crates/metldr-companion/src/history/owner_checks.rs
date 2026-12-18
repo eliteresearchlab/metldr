@@ -417,11 +417,7 @@ fn native_choices_survive_a_flat_result_without_loading_native_runs() -> Result<
         if kind == Kind::Claude {
             continue;
         }
-        let key = crate::harness_model::ADAPTERS
-            .iter()
-            .find(|adapter| adapter.kind == kind)
-            .ok_or("adapter absent")?
-            .key;
+        let key = kind.harness().key;
         let field = format!("{key}_sessions");
         let (workflow, source) = legacy
             .harness_workflows

@@ -140,9 +140,9 @@ impl Profile {
             },
         })
     }
-    pub(super) fn native(&self) -> Result<NativeProfile> {
-        let p = self.resolve()?;
-        Ok(match p {
+    fn native(&self) -> Result<NativeProfile> {
+        let key = self.kind().harness().key;
+        let profile = match self.resolve()? {
             Self::Pi {
                 executable,
                 workspace,
@@ -150,60 +150,37 @@ impl Profile {
                 provider,
                 model,
                 offline,
-            } => NativeProfile(
-                "pi",
-                crate::harness_model::Profile {
-                    executable,
-                    workspace,
-                    session_dir: Some(session_dir),
-                    selection: Some(crate::harness_model::Selection {
-                        model,
-                        mode: None,
-                        provider: Some(provider),
-                    }),
-                    offline,
-                },
-            ),
+            } => crate::harness_model::Profile {
+                executable,
+                workspace,
+                session_dir: Some(session_dir),
+                selection: Some(crate::harness_model::Selection {
+                    model,
+                    mode: None,
+                    provider: Some(provider),
+                }),
+                offline,
+            },
             Self::Codex {
                 executable,
                 workspace,
-            } => NativeProfile(
-                "codex",
-                crate::harness_model::Profile {
-                    executable,
-                    workspace,
-                    session_dir: None,
-                    selection: None,
-                    offline: false,
-                },
-            ),
-            Self::Opencode {
+            }
+            | Self::Opencode {
                 executable,
                 workspace,
-            } => NativeProfile(
-                "opencode",
-                crate::harness_model::Profile {
-                    executable,
-                    workspace,
-                    session_dir: None,
-                    selection: None,
-                    offline: false,
-                },
-            ),
-            Self::Claude {
+            }
+            | Self::Claude {
                 executable,
                 workspace,
-            } => NativeProfile(
-                "claude",
-                crate::harness_model::Profile {
-                    executable,
-                    workspace,
-                    session_dir: None,
-                    selection: None,
-                    offline: false,
-                },
-            ),
-        })
+            } => crate::harness_model::Profile {
+                executable,
+                workspace,
+                session_dir: None,
+                selection: None,
+                offline: false,
+            },
+        };
+        Ok(NativeProfile(key, profile))
     }
 }
 /// A resolved agent profile and the registry key of the harness it runs.
@@ -305,14 +282,17 @@ pub(crate) struct Runtime {
     pub profiles: BTreeMap<&'static str, crate::harness_model::Profile>,
 }
 impl Kind {
-    pub(super) const ALL: [Kind; 4] = [Kind::Pi, Kind::Codex, Kind::Opencode, Kind::Claude];
-    fn harness(self) -> metldr_harness::HarnessId {
+    pub(super) const ALL: [Kind; metldr_harness::HARNESSES.len()] =
+        [Kind::Pi, Kind::Codex, Kind::Opencode, Kind::Claude];
+
+    pub(super) fn harness(self) -> &'static metldr_harness::Harness {
         match self {
             Self::Pi => metldr_harness::HarnessId::Pi,
             Self::Codex => metldr_harness::HarnessId::Codex,
             Self::Opencode => metldr_harness::HarnessId::OpenCode,
             Self::Claude => metldr_harness::HarnessId::ClaudeCode,
         }
+        .harness()
     }
 }
 fn detect() -> Value {
@@ -333,15 +313,12 @@ fn detect() -> Value {
 impl Runtime {
     pub fn public(&self, s: &Settings, busy: bool) -> Value {
         let now = std::time::Instant::now();
-        let detected = {
-            let mut cache = self.detected.borrow_mut();
-            if cache
-                .as_ref()
-                .is_none_or(|(at, _)| now.duration_since(*at) > std::time::Duration::from_secs(10))
-            {
-                *cache = Some((now, detect()));
+        let mut cache = self.detected.borrow_mut();
+        let detected: &Value = match &mut *cache {
+            Some((at, value)) if now.duration_since(*at) <= std::time::Duration::from_secs(10) => {
+                value
             }
-            cache.as_ref().map(|(_, value)| value.clone()).unwrap_or_default()
+            slot => &slot.insert((now, detect())).1,
         };
         let agents: Vec<_> = Kind::ALL
             .into_iter()
@@ -358,10 +335,13 @@ impl Runtime {
                 json!({"agent":agent,"revision":slot.revision,"state":state,"profile":profile,
                     "last_request":slot.last_change.as_ref().map(|r|&r.request),
                     "last_digest":slot.last_change.as_ref().map(|r|&r.digest),
-                    "found":detected["agents"][agent.harness().key()]})
+                    "found":detected["agents"][agent.harness().key]})
             })
             .collect();
-        json!({"busy":busy,"agents":agents,"apps":detected["apps"]})
+        let mut view = json!({"busy":busy});
+        view["agents"] = Value::Array(agents);
+        view["apps"] = detected["apps"].clone();
+        view
     }
 }
 impl Owner {
@@ -448,12 +428,14 @@ impl Owner {
             return Err("agent settings are busy".into());
         }
         self.persist_settings(self.state.clone())?;
-        self.agent_runtime.states.clear();
-        for k in Kind::ALL {
-            self.refresh_agent_runtime(k)
-        }
+        self.refresh_agent_profiles();
         self.publish()?;
         self.reply_view(Some(id), "view", true)
+    }
+    pub(crate) fn refresh_agent_profiles(&mut self) {
+        for k in Kind::ALL {
+            self.refresh_agent_runtime(k);
+        }
     }
     fn set_agent_profile(&mut self, k: Kind, p: Option<NativeProfile>) {
         match p {
@@ -461,13 +443,11 @@ impl Owner {
                 self.agent_runtime.profiles.insert(key, profile);
             }
             None => {
-                if let Some(adapter) = crate::harness_model::ADAPTERS.iter().find(|adapter| adapter.kind == k) {
-                    self.agent_runtime.profiles.remove(adapter.key);
-                }
+                self.agent_runtime.profiles.remove(k.harness().key);
             }
         }
     }
-    pub(crate) fn refresh_agent_runtime(&mut self, k: Kind) {
+    fn refresh_agent_runtime(&mut self, k: Kind) {
         match &self.state.agent_settings.slot(k).selection {
             Selection::Configured { profile } => match profile.native() {
                 Ok(p) => {
@@ -631,8 +611,21 @@ mod checks {
         let mut owner = make_owner(&state_dir);
         assert_eq!(owner.state.agent_settings.slot(Kind::Codex).revision, 1);
         owner.agent_remove("remove:1", Kind::Codex, 1).unwrap();
+        let claude = Profile::Claude {
+            executable: "/bin/sh".into(),
+            workspace: root.clone(),
+        };
+        owner.agent_save("save:2", 0, claude).unwrap();
         drop(owner);
-        let owner = make_owner(&state_dir);
+        let mut owner = make_owner(&state_dir);
+        owner.refresh_agent_profiles();
+        assert_eq!(owner.agent_runtime.states.get(&Kind::Claude), Some(&"ready"));
+        owner.agent_runtime = Runtime::default();
+        owner.state.agent_settings = Settings::default();
+        owner.refresh_saved_settings().unwrap();
+        assert_eq!(owner.agent_runtime.states.get(&Kind::Claude), Some(&"ready"));
+        assert!(owner.agent_runtime.profiles.contains_key("claude"));
+        assert!(!owner.agent_runtime.profiles.contains_key("codex"));
         assert_eq!(
             owner.state.agent_settings.slot(Kind::Codex).selection,
             Selection::Removed

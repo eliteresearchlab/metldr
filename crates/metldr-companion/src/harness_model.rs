@@ -4,24 +4,22 @@
 use crate::{
     Result,
     agent_model::{Launch, digest},
+    agent_settings::Kind,
     model::{Source, Store},
 };
+use metldr_harness::HarnessId;
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool, mpsc},
 };
 
-/// One harness on the generic path. Adding a harness is one adapter module and one entry
-/// in [`ADAPTERS`].
+/// Companion bindings for a registered harness.
 pub(crate) struct Adapter {
-    pub key: &'static str,
-    pub kind: crate::agent_settings::Kind,
+    pub kind: Kind,
     pub valid_session: fn(&str) -> Result<()>,
     /// This harness also needs its on-disk session file to resume.
     pub session_file: bool,
-    /// Whether a running turn takes steering corrections (Pi and Codex).
-    pub steering: bool,
     /// Whether a turn takes a mode (Codex: configured or plan).
     pub modes: bool,
     pub execute: Execute,
@@ -37,55 +35,42 @@ pub(crate) type Execute = fn(
     Option<crate::native_correction::Receiver>,
 );
 
-pub(crate) const ADAPTERS: &[Adapter] = &[
-    Adapter {
-        key: "pi",
-        kind: crate::agent_settings::Kind::Pi,
-        valid_session: crate::agent::valid_session,
-        session_file: true,
-        steering: true,
-        modes: false,
-        execute: crate::agent::execute,
-    },
-    Adapter {
-        key: "claude",
-        kind: crate::agent_settings::Kind::Claude,
-        valid_session: crate::claude::valid_session,
-        session_file: false,
-        steering: false,
-        modes: false,
-        execute: crate::claude::execute,
-    },
-    Adapter {
-        key: "opencode",
-        kind: crate::agent_settings::Kind::Opencode,
-        valid_session: crate::opencode::valid_session,
-        session_file: false,
-        steering: false,
-        modes: false,
-        execute: crate::opencode::execute,
-    },
-    Adapter {
-        key: "codex",
-        kind: crate::agent_settings::Kind::Codex,
-        valid_session: crate::codex::valid_session,
-        session_file: false,
-        steering: true,
-        modes: true,
-        execute: crate::codex::execute,
-    },
-];
-
 pub(crate) fn adapter(key: &str) -> Result<&'static Adapter> {
-    ADAPTERS
-        .iter()
-        .find(|adapter| adapter.key == key)
-        .ok_or_else(|| "unknown harness".into())
+    Ok(match HarnessId::from_key(key).ok_or("unknown harness")? {
+        HarnessId::Pi => &Adapter {
+            kind: Kind::Pi,
+            valid_session: crate::agent::valid_session,
+            session_file: true,
+            modes: false,
+            execute: crate::agent::execute,
+        },
+        HarnessId::Codex => &Adapter {
+            kind: Kind::Codex,
+            valid_session: crate::codex::valid_session,
+            session_file: false,
+            modes: true,
+            execute: crate::codex::execute,
+        },
+        HarnessId::OpenCode => &Adapter {
+            kind: Kind::Opencode,
+            valid_session: crate::opencode::valid_session,
+            session_file: false,
+            modes: false,
+            execute: crate::opencode::execute,
+        },
+        HarnessId::ClaudeCode => &Adapter {
+            kind: Kind::Claude,
+            valid_session: crate::claude::valid_session,
+            session_file: false,
+            modes: false,
+            execute: crate::claude::execute,
+        },
+    })
 }
 
 /// Whether `key` names a harness of settings kind `kind`.
-pub(crate) fn is_kind(key: &str, kind: crate::agent_settings::Kind) -> bool {
-    adapter(key).is_ok_and(|adapter| adapter.kind == kind)
+pub(crate) fn is_kind(key: &str, kind: Kind) -> bool {
+    kind.harness().key == key
 }
 
 /// One run handed to a harness adapter.

@@ -50,11 +50,11 @@ impl View<'_> {
     pub(crate) fn native_fingerprints(
         &self,
     ) -> Result<BTreeMap<crate::agent_settings::Kind, String>> {
-        crate::harness_model::ADAPTERS
-            .iter()
-            .filter_map(|adapter| {
-                let profile = self.agent_runtime.profiles.get(adapter.key)?;
-                Some(crate::agent_model::digest(profile).map(|value| (adapter.kind, value)))
+        crate::agent_settings::Kind::ALL
+            .into_iter()
+            .filter_map(|kind| {
+                let profile = self.agent_runtime.profiles.get(kind.harness().key)?;
+                Some(crate::agent_model::digest(profile).map(|value| (kind, value)))
             })
             .collect()
     }

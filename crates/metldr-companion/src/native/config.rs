@@ -237,7 +237,7 @@ impl Config {
     }
 
     /// The Pi profile file's executable, workspace, session folder, provider and model.
-    pub(super) fn pi_profile(&self) -> Result<Option<crate::harness_model::Profile>> {
+    fn pi_profile(&self) -> Result<Option<crate::harness_model::Profile>> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct PiFile {
@@ -278,8 +278,18 @@ impl Config {
         Ok(Some(profile))
     }
 
-    pub(super) fn codex_profile(&self) -> Result<Option<crate::harness_model::Profile>> {
-        let Some(path) = &self.codex_profile else {
+    pub(super) fn agent_profile(
+        &self,
+        kind: crate::agent_settings::Kind,
+    ) -> Result<Option<crate::harness_model::Profile>> {
+        use crate::agent_settings::Kind;
+        let path = match kind {
+            Kind::Pi => return self.pi_profile(),
+            Kind::Codex => &self.codex_profile,
+            Kind::Opencode => &self.opencode_profile,
+            Kind::Claude => return Ok(None),
+        };
+        let Some(path) = path else {
             return Ok(None);
         };
         let mut profile: crate::harness_model::Profile =
@@ -288,22 +298,8 @@ impl Config {
         profile.executable = profile.executable.canonicalize()?;
         profile.workspace = profile.workspace.canonicalize()?;
         if !profile.executable.is_file() || !profile.workspace.is_dir() {
-            return Err("Codex profile executable or workspace is unavailable".into());
-        }
-        Ok(Some(profile))
-    }
-
-    pub(super) fn opencode_profile(&self) -> Result<Option<crate::harness_model::Profile>> {
-        let Some(path) = &self.opencode_profile else {
-            return Ok(None);
-        };
-        let mut profile: crate::harness_model::Profile =
-            serde_json::from_slice(&read_bounded(path)?)?;
-        profile.validate()?;
-        profile.executable = profile.executable.canonicalize()?;
-        profile.workspace = profile.workspace.canonicalize()?;
-        if !profile.executable.is_file() || !profile.workspace.is_dir() {
-            return Err("OpenCode profile executable or workspace is unavailable".into());
+            let label = kind.harness().label;
+            return Err(format!("{label} profile executable or workspace is unavailable").into());
         }
         Ok(Some(profile))
     }

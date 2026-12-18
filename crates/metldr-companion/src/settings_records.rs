@@ -37,13 +37,7 @@ impl Owner {
             ))
         })?;
         if previous_agents != serde_json::to_vec(&agents)? {
-            for kind in [
-                crate::agent_settings::Kind::Pi,
-                crate::agent_settings::Kind::Codex,
-                crate::agent_settings::Kind::Opencode,
-            ] {
-                self.refresh_agent_runtime(kind);
-            }
+            self.refresh_agent_profiles();
         }
         if previous_providers != serde_json::to_vec(&(&providers.scope, &providers.slots))? {
             for protocol in crate::provider_settings::Protocol::KEYED {
