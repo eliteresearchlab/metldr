@@ -667,22 +667,25 @@ impl State {
         }
     }
 
-    fn send(&mut self, _: &mut Tx) {
-        if let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) {
-            if self.can_send() {
-                let text = self.draft.text.trim().to_owned();
-                self.clear_draft();
-                self.sound(crate::interaction_audio::Cue::Pulse);
-                spawn_local(async move {
-                    let asked = gateway.ask(text, Rc::clone(&updates)).await;
-                    updates.finish(asked);
-                });
-            }
+    fn send(&mut self, tx: &mut Tx) {
+        // `/usage` opens the token totals instead of asking the model.
+        if self.draft.text.trim() == "/usage" {
+            self.clear_draft();
+            return self.open_stats(tx);
+        }
+        if !self.can_send() {
             return;
         }
-        if self.can_send() {
-            self.start_run(self.draft.text.clone(), false);
-        }
+        let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else {
+            return self.start_run(self.draft.text.clone(), false);
+        };
+        let text = self.draft.text.trim().to_owned();
+        self.clear_draft();
+        self.sound(crate::interaction_audio::Cue::Pulse);
+        spawn_local(async move {
+            let asked = gateway.ask(text, Rc::clone(&updates)).await;
+            updates.finish(asked);
+        });
     }
 
     /// Summarizes the saved page through the selected route, leaving the draft as it is.
