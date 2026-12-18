@@ -66,7 +66,6 @@ pub struct ThreadInfo {
     pub session_id: String,
     pub model: String,
     pub provider: String,
-    pub cwd: String,
 }
 
 pub struct ToolSpec {
@@ -152,10 +151,9 @@ impl CodexSession {
             session_id: field(&response["thread"], "sessionId")?,
             model: field(&response, "model")?,
             provider: field(&response, "modelProvider")?,
-            cwd: field(&response, "cwd")?,
         };
         if expected_id.as_ref().is_some_and(|id| id != &info.id)
-            || Path::new(&info.cwd) != workspace
+            || Path::new(&field(&response, "cwd")?) != workspace
         {
             return Err(invalid("Codex returned a different thread or workspace"));
         }
