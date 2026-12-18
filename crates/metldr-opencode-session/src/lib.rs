@@ -50,7 +50,6 @@ pub enum Event {
 pub struct OpenCodeSession {
     rpc: Rpc,
     session: SessionId,
-    agent: Value,
     options: Vec<Value>,
     active: Option<u64>,
     origin: Arc<()>,
@@ -116,14 +115,13 @@ impl OpenCodeSession {
                 .as_array()
                 .cloned()
                 .ok_or_else(|| invalid("OpenCode session configuration missing"))?;
-            Ok((id, init["agentInfo"].clone(), options))
+            Ok((id, options))
         }
         .await;
         match result {
-            Ok((session, agent, options)) => Ok(Self {
+            Ok((session, options)) => Ok(Self {
                 rpc,
                 session,
-                agent,
                 options,
                 active: None,
                 origin: Arc::new(()),
@@ -138,9 +136,6 @@ impl OpenCodeSession {
 
     pub fn id(&self) -> &SessionId {
         &self.session
-    }
-    pub fn agent_info(&self) -> &Value {
-        &self.agent
     }
     pub fn config_options(&self) -> &[Value] {
         &self.options
