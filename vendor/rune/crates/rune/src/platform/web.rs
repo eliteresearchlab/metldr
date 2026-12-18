@@ -477,7 +477,7 @@ impl<S: 'static> ApplicationHandler<Wake> for Browser<S> {
                     on_frame_drawn(&r.rt);
                 }
                 if r.rt.shell_request.take().is_some() { self.end(event_loop); return; }
-                if animating || r.rt.has_pending_input() || r.rt.live_pending() || r.compositor.as_ref().is_some_and(|c| c.animating()) {
+                if animating || r.rt.has_pending_input() || r.rt.live_pending() || r.compositor.as_ref().is_some_and(|c| c.animating()) || r.mirror_unsettled() {
                     window.request_redraw();
                 }
             }

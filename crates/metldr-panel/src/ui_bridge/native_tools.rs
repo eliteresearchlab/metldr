@@ -85,6 +85,14 @@ impl UiNativeTools {
                 .ok_or_else(|| js_error(FlowError::HistoryStale))?;
             tools::resolve(run, &self.reference).map_err(|_| js_error(FlowError::HistoryStale))?;
         }
+        self.last_page(offset)
+    }
+}
+
+impl UiNativeTools {
+    /// The page as last read, while the activity's update loads.
+    pub(super) fn last_page(&self, offset: u32) -> Result<UiNativeToolPage, JsValue> {
+        self.core.ensure_current().map_err(js_error)?;
         display::page(&self.rows, offset).map_err(|message| crate::err(&message))
     }
 }

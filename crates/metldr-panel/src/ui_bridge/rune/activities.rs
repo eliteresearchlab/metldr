@@ -51,6 +51,17 @@ enum Value {
     Details(UiRunDetails),
 }
 
+/// Marks the chat changed when dropped, after a read has stored its value.
+struct Wake(Weak<Updates>);
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        if let Some(updates) = self.0.upgrade() {
+            updates.changed();
+        }
+    }
+}
+
 impl Drop for Entry {
     fn drop(&mut self) {
         self.pump_allowed.set(false);
@@ -62,7 +73,7 @@ impl Drop for Entry {
 
 impl Activities {
     /// Call from poll after accepting conversation changes; one read runs at a time.
-    pub(super) fn sync(&self, core: &Rc<Core>, messages: &[AgUiMessage]) {
+    pub(super) fn sync(&self, core: &Rc<Core>, updates: &Rc<Updates>, messages: &[AgUiMessage]) {
         let mut cache = self.inner.borrow_mut();
         if cache.core.as_ptr() != Rc::as_ptr(core) {
             cache.entries.clear();
@@ -93,6 +104,17 @@ impl Activities {
                         }
                         continue;
                     }
+                    // A table, chart, tool list or run summary keeps showing while its update
+                    // loads, so a running turn does not flash "Loading activity" and move the
+                    // thread under the reader.
+                    if !matches!(activity, Activity::Generated(_))
+                        && std::mem::discriminant(&entry.activity) == std::mem::discriminant(activity)
+                        && matches!(entry.value, Value::Table(_) | Value::Chart(_) | Value::Tools(_) | Value::Details(_))
+                    {
+                        entry.activity = activity.clone();
+                        entry.refresh_needed = true;
+                        continue;
+                    }
                 }
                 cache.next_token = cache.next_token.wrapping_add(1);
                 let token = cache.next_token;
@@ -121,8 +143,7 @@ impl Activities {
         }
         let Some((id, entry)) = cache.entries.iter_mut().find(|(_, entry)| {
             matches!(entry.value, Value::Pending)
-                || (entry.refresh_needed
-                    && matches!(entry.value, Value::Generated(_) | Value::Waiting(_)))
+                || (entry.refresh_needed && !matches!(entry.value, Value::Loading | Value::Failed))
         }) else {
             return;
         };
@@ -131,7 +152,7 @@ impl Activities {
             Value::Generated(frame) | Value::Waiting(frame) => Some(Rc::clone(frame)),
             _ => None,
         };
-        if frame.is_none() {
+        if matches!(entry.value, Value::Pending) {
             entry.value = Value::Loading;
         }
         entry.refresh_needed = false;
@@ -139,9 +160,11 @@ impl Activities {
         cache.reading = true;
         let generation = cache.generation;
         drop(cache);
-        let (cache, core) = (Rc::downgrade(&self.inner), Rc::clone(core));
+        let (cache, core, updates) = (Rc::downgrade(&self.inner), Rc::clone(core), Rc::downgrade(updates));
         spawn_local(async move {
             let result = read(core, &activity, frame.clone()).await;
+            // The next waiting activity loads on the poll this starts.
+            let _wake = Wake(updates);
             if let Some(cache) = cache.upgrade() {
                 let mut cache = cache.borrow_mut();
                 cache.reading = false;
@@ -150,7 +173,8 @@ impl Activities {
                     && entry.token == token
                     && entry.refreshing
                     && match (&frame, &entry.value) {
-                        (None, Value::Loading) => true,
+                        (None, Value::Generated(_) | Value::Waiting(_)) => false,
+                        (None, _) => true,
                         (Some(old), Value::Generated(current) | Value::Waiting(current)) => {
                             Rc::ptr_eq(old, current)
                         }
@@ -161,12 +185,16 @@ impl Activities {
                     if entry.activity != activity {
                         entry.refresh_needed = true;
                         if frame.is_none() {
-                            entry.value = match result {
+                            match result {
                                 Ok(Value::Generated(frame) | Value::Waiting(frame)) => {
-                                    Value::Waiting(frame)
+                                    entry.value = Value::Waiting(frame);
                                 }
-                                _ => Value::Pending,
-                            };
+                                Ok(value) => entry.value = value,
+                                Err(_) if matches!(entry.value, Value::Loading) => {
+                                    entry.value = Value::Pending;
+                                }
+                                Err(_) => {}
+                            }
                         }
                     } else {
                         let first_display =
@@ -391,7 +419,7 @@ impl Activities {
                 }
                 answer
             }
-            Value::Tools(tools) => match tools.page(entry.offset) {
+            Value::Tools(tools) => match tools.page(entry.offset).or_else(|error| if entry.refresh_needed || entry.refreshing { tools.last_page(entry.offset) } else { Err(error) }) {
                 Ok(page) => {
                     let open = !entry.open.contains("tools-closed");
                     let mut out = col().gap(8.0).child(self.disclosure(
@@ -478,7 +506,7 @@ impl Activities {
                 }
                 Err(_) => typography.text("Tool activity is no longer available."),
             },
-            Value::Details(details) => match details.page(entry.offset) {
+            Value::Details(details) => match details.page(entry.offset).or_else(|error| if entry.refresh_needed || entry.refreshing { details.last_page(entry.offset) } else { Err(error) }) {
                 Ok(page) => {
                     let mut out = col().gap(8.0).child(typography.text(format!(
                         "{} · {}",
