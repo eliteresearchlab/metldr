@@ -193,6 +193,7 @@ async fn opencode_stops_restarts_and_resumes() {
     assert_eq!(settle(&mut session).await.0, "end_turn");
     session.close().await.unwrap();
 
+    fs::remove_dir_all(script.parent().unwrap()).unwrap();
     let last = bodies.lock().unwrap().last().unwrap()["messages"].to_string();
     assert!(
         last.contains("remember north") && last.contains("go on"),
