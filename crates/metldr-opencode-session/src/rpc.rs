@@ -121,6 +121,8 @@ impl Rpc {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
+            // The models.dev refresh holds `session/new` for about 0.6 s; OpenCode keeps its cached list.
+            .env("OPENCODE_DISABLE_MODELS_FETCH", "1")
             .kill_on_drop(true)
             .spawn()?;
         let stdin = child.stdin.take();
