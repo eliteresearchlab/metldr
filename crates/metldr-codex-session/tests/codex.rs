@@ -183,6 +183,7 @@ async fn codex_stops_restarts_and_resumes() {
     assert_eq!(settle(&mut session).await, TurnStatus::Completed);
     session.close().await.unwrap();
 
+    fs::remove_dir_all(script.parent().unwrap()).unwrap();
     let last = bodies.lock().unwrap().last().unwrap()["input"].to_string();
     assert!(
         last.contains("remember north") && last.contains("go on"),
