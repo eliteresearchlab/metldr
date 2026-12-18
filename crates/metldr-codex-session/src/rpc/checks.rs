@@ -39,7 +39,6 @@ fn session(script: &str) -> CodexSession {
             session_id: "session-1".into(),
             model: "model".into(),
             provider: "provider".into(),
-            cwd: "/workspace".into(),
         },
         turn: Some(TurnId("turn-1".into())),
         connection: 1,
