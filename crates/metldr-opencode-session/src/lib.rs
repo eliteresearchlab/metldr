@@ -64,11 +64,11 @@ impl OpenCodeSession {
         session: Session,
         servers: &[McpServer],
     ) -> Result<Self> {
-        let servers = mcp::declarations(servers)?;
+        let config = mcp::config(servers)?;
         let cwd = workspace
             .to_str()
             .ok_or_else(|| invalid("OpenCode workspace must be UTF8"))?;
-        let mut rpc = Rpc::spawn(executable, workspace)?;
+        let mut rpc = Rpc::spawn(executable, workspace, &config)?;
         let result = async {
             let init = rpc
                 .call(
@@ -82,7 +82,7 @@ impl OpenCodeSession {
             }
             let attached = match &session {
                 Session::New => {
-                    rpc.call("session/new", json!({"cwd":cwd,"mcpServers":servers}))
+                    rpc.call("session/new", json!({"cwd":cwd,"mcpServers":[]}))
                         .await?
                 }
                 Session::Resume(id) => {
@@ -91,7 +91,7 @@ impl OpenCodeSession {
                     }
                     rpc.call(
                         "session/resume",
-                        json!({"cwd":cwd,"sessionId":id.as_str(),"mcpServers":servers}),
+                        json!({"cwd":cwd,"sessionId":id.as_str(),"mcpServers":[]}),
                     )
                     .await?
                 }
