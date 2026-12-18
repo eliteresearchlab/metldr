@@ -12,6 +12,10 @@ pub(crate) struct A11yMirror {
     commits: u64,
     viewport: (u32, u32),
     scroll_digest: u64,
+    /// The drawn boxes at the last sync, and as the last frame left them: a glide or entrance
+    /// moves boxes without a commit, so the mirror follows once they stop.
+    drawn_digest: u64,
+    drawn_seen: u64,
     json: String,
     /// Each item the bridge last received, in order: its key's hash and its JSON. An item that
     /// comes out the same is sent as its index there, and the bridge keeps the element it has.
@@ -19,6 +23,11 @@ pub(crate) struct A11yMirror {
 }
 
 impl A11yMirror {
+    /// Drawn boxes moved since the last sync: one more frame tells whether they stopped.
+    pub(crate) fn unsettled(&self) -> bool {
+        self.drawn_seen != self.drawn_digest
+    }
+
     /// Forgets what the bridge holds, so the next sync sends every item in full.
     pub(crate) fn resync(&mut self) {
         *self = Self::default();
@@ -497,6 +506,14 @@ fn text_runs(path: &str, spec: &crate::el::TextSpec) -> Vec<A11yRun> {
 type Named<'a> = rustc_hash::FxHashMap<&'a str, Option<usize>>;
 
 impl RuntimeCore {
+    fn drawn_digest(&self) -> u64 {
+        let mut h = rustc_hash::FxHasher::default();
+        for d in &self.drawn {
+            d.map(f32::to_bits).hash(&mut h);
+        }
+        h.finish()
+    }
+
     fn scroll_digest(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let mut entries: Vec<_> = self
@@ -900,9 +917,13 @@ impl RuntimeCore {
     pub(crate) fn web_a11y<'a>(&self, mirror: &'a mut A11yMirror) -> Option<&'a str> {
         let vp = (self.viewport.0.to_bits(), self.viewport.1.to_bits());
         let sd = self.scroll_digest();
+        let dd = self.drawn_digest();
+        let settled = dd != mirror.drawn_digest && dd == mirror.drawn_seen;
+        mirror.drawn_seen = dd;
         if mirror.commits == self.commits
             && mirror.viewport == vp
             && mirror.scroll_digest == sd
+            && !settled
             && !mirror.json.is_empty()
         {
             return None;
@@ -910,6 +931,7 @@ impl RuntimeCore {
         mirror.commits = self.commits;
         mirror.viewport = vp;
         mirror.scroll_digest = sd;
+        mirror.drawn_digest = dd;
         let items = self.web_a11y_items();
         let mut prev = std::mem::take(&mut mirror.sent);
         // Where each previous key sat, built only once the order no longer lines up.
@@ -1027,6 +1049,26 @@ impl RuntimeCore {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    /// An entrance or glide moves drawn boxes with no commit. The mirror waits for them to stop,
+    /// then sends where they came to rest, so its buttons sit over the drawn ones.
+    #[test]
+    fn the_mirror_follows_boxes_that_move_without_a_commit() {
+        fn view(_: &(), _: &mut Cx<()>) -> El {
+            crate::col().child(crate::text("Approve").key("approve").role("button").label("Approve").on_press(|_: &mut ()| {}))
+        }
+        let mut rt = Runtime::new((), view, (360.0, 640.0), Env::default());
+        rt.frame(0.0);
+        let mut mirror = A11yMirror::default();
+        let first = rt.web_a11y(&mut mirror).expect("initial tree").to_owned();
+        for d in &mut rt.core.drawn { d[1] += 37.0; }
+        assert!(rt.web_a11y(&mut mirror).is_none(), "a box still moving is not sent");
+        assert!(mirror.unsettled(), "a moving box asks for one more frame");
+        let rested = rt.web_a11y(&mut mirror).expect("a box at rest is sent").to_owned();
+        assert!(!mirror.unsettled());
+        assert_ne!(first, rested);
+        assert!(rt.web_a11y(&mut mirror).is_none(), "a box at rest is sent once");
+    }
 
     /// Every container the mirror draws reaches the bridge marked as one, so the bridge
     /// needs no list that a new role could miss (a listbox and then a toolbar each reached the

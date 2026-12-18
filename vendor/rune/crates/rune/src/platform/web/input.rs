@@ -419,6 +419,11 @@ impl<S: 'static> Running<S> {
         if kind != "pointerdown" && kind != "click" { return; }
         let candidate = if kind == "click" { self.input.candidate.take() } else { None };
         if candidate.is_some() { window.request_redraw(); }
+        // A click whose pointerdown armed nothing keeps the reason that pointerdown gave.
+        if kind == "click" && candidate.is_none() {
+            if canvas.get_attribute("data-rune-native-drop").is_none() { dropped(&kind, "candidate"); }
+            return;
+        }
         let Some(dom_window) = web_sys::window() else { dropped(&kind, "window"); return };
         if !g.in_document(canvas.as_ref())
             || !g.valid(event, &kind, dom_window.as_ref(), canvas.as_ref()) { dropped(&kind, "event"); return; }
@@ -437,17 +442,18 @@ impl<S: 'static> Running<S> {
                 dropped(&kind, "binding");
             }
         } else {
-            let Some((down_id, path, key)) = candidate else {
-                // Keep the original pointerdown failure when it could not arm a click.
-                if canvas.get_attribute("data-rune-native-drop").is_none() { dropped(&kind, "candidate"); }
-                return;
-            };
+            let Some((down_id, path, key)) = candidate else { return };
             if down_id != id || target.as_ref() != Some(&(path.clone(), key.clone())) { dropped(&kind, "target"); return; }
             if !self.input.native.iter().any(|r| r.binding.path == path && r.binding.key == key && self.native_registered(&r.binding)) { dropped(&kind, "binding"); return; }
             if !self.rt.native_press(&path, &key) { dropped(&kind, "press"); return; }
             let _ = canvas.remove_attribute("data-rune-native-drop");
             window.request_redraw();
         }
+    }
+
+    /// The mirror waits for drawn boxes to stop moving, which needs a frame after they stop.
+    pub(super) fn mirror_unsettled(&self) -> bool {
+        self.input.a11y.unsettled()
     }
 
     pub(super) fn sync_input(&mut self, focus: bool) {
