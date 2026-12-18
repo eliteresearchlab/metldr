@@ -23,6 +23,7 @@ struct Summary {
     emails: f64,
     tokens_input: f64,
     tokens_output: f64,
+    cost_usd: f64,
     avg_response_ms: Option<f64>,
     fastest_response_ms: Option<f64>,
     current_streak: u32,
@@ -136,6 +137,7 @@ impl Stats {
                 "Tokens in, out",
                 format!("{}, {}", count(s.tokens_input), count(s.tokens_output)),
             ),
+            ("API cost", crate::run_display::usd(s.cost_usd)),
             (
                 "Average answer",
                 s.avg_response_ms.map_or("None yet".into(), duration),

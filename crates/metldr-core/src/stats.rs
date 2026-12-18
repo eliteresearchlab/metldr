@@ -22,6 +22,8 @@ pub struct Day {
     pub words_looked_up: f64,
     pub tokens_input: f64,
     pub tokens_output: f64,
+    /// API cost in USD of the priced answers, at the time each was answered.
+    pub cost_usd: f64,
     pub emails_processed: f64,
     pub pages_processed: f64,
     pub pdfs_processed: f64,
@@ -62,6 +64,7 @@ pub struct Summary {
     pub emails: f64,
     pub tokens_input: f64,
     pub tokens_output: f64,
+    pub cost_usd: f64,
     pub avg_response_ms: Option<f64>,
     pub fastest_response_ms: Option<f64>,
     pub current_streak: u32,
@@ -113,6 +116,7 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
         out.emails += day.emails_processed;
         out.tokens_input += day.tokens_input;
         out.tokens_output += day.tokens_output;
+        out.cost_usd += day.cost_usd;
         if day.response_time_samples > 0.0 {
             weighted += day.avg_response_time_ms * day.response_time_samples;
             samples += day.response_time_samples;
@@ -192,9 +196,11 @@ pub fn day_number(date: &str) -> Option<i64> {
 
 /// One thing metldr did, as the day's record counts it.
 pub enum Event<'a> {
-    /// An answered chat: its tokens when the route reported them, its time and model.
+    /// An answered chat: its tokens when the route reported them, its time and model, and its API
+    /// cost when the route is a priced remote one.
     Chat {
         tokens: Option<(u64, u64)>,
+        cost: Option<f64>,
         ms: f64,
         model: &'a str,
     },
@@ -273,12 +279,15 @@ pub fn record(day: serde_json::Value, date: &str, event: &Event) -> serde_json::
         }
     }
     match *event {
-        Event::Chat { tokens, ms, model } => {
+        Event::Chat { tokens, cost, ms, model } => {
             add(&mut map, "chatMessagesSent", 1.0);
             add(&mut map, "chatMessagesReceived", 1.0);
             if let Some((input, output)) = tokens {
                 add(&mut map, "tokensInput", input as f64);
                 add(&mut map, "tokensOutput", output as f64);
+            }
+            if let Some(cost) = cost {
+                add(&mut map, "costUsd", cost);
             }
             timed(&mut map, ms);
             put(&mut map, "usedChat", json!(true));
@@ -366,6 +375,7 @@ mod checks {
     fn events_add_to_the_day_and_keep_its_other_fields() {
         let chat = Event::Chat {
             tokens: Some((100, 20)),
+            cost: Some(0.25),
             ms: 800.0,
             model: "m",
         };
@@ -374,9 +384,10 @@ mod checks {
         assert_eq!(
             (
                 new["chatMessagesSent"].as_f64(),
-                new["tokensInput"].as_f64()
+                new["tokensInput"].as_f64(),
+                new["costUsd"].as_f64()
             ),
-            (Some(1.0), Some(100.0))
+            (Some(1.0), Some(100.0), Some(0.25))
         );
         let mut old = new.clone();
         old["timeInGmail"] = json!(12);
