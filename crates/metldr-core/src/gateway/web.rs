@@ -791,8 +791,8 @@ async fn reply(
         }
     };
     drop(on_event);
-    let usage = usage.map(|usage| json!({"input": usage.input, "output": usage.output}));
-    Ok((text, usage.unwrap_or(Value::Null)))
+    // Every count, cached and written prompt tokens too, so the stats can price the answer.
+    Ok((text, usage.map_or(Value::Null, |usage| json!(usage))))
 }
 
 /// Chrome's built-in model, streamed in this worker; stop destroys the session.
@@ -1022,10 +1022,12 @@ async fn stream(
     };
     let started = js_sys::Date::now();
     let mut used = String::new();
+    let mut remote = false;
     let result = async {
         super::check_conversation(&system, &messages).map_err(str::to_owned)?;
         let target = target(route.as_deref(), model).await?;
         used.clone_from(&target.model);
+        remote = target.route.kind != Kind::Local && target.base.starts_with("https://");
         reply(target, &system, &messages, None, &stop, &mut |delta| {
             let first = pending.borrow().is_empty();
             pending.borrow_mut().push_str(delta);
@@ -1042,7 +1044,7 @@ async fn stream(
     if let Ok((_, usage)) = &result {
         // Counted off the answer's path: the done message never waits on the store.
         let (usage, ms) = (usage.clone(), js_sys::Date::now() - started);
-        spawn_local(async move { stats::record_chat(&usage, ms, &used).await });
+        spawn_local(async move { stats::record_chat(&usage, ms, &used, remote).await });
     }
     let end = match result {
         Ok((text, usage)) => json!({"id": id, "type": "done", "text": text, "usage": usage}),

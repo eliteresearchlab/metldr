@@ -38,10 +38,11 @@ pub(super) async fn stats_summary(days: u32) -> JsValue {
     to_js(&json!(stats::summarize(&all, &today(), days)))
 }
 
-/// Adds one answered chat to today's record.
-pub(super) async fn record_chat(usage: &Value, ms: f64, model: &str) {
-    let tokens = usage["input"].as_u64().zip(usage["output"].as_u64());
-    record(&stats::Event::Chat { tokens, ms, model }).await;
+/// Adds one answered chat to today's record, priced when it went to a `remote` provider.
+pub(super) async fn record_chat(usage: &Value, ms: f64, model: &str, remote: bool) {
+    let usage: metldr_conversation::Usage = serde_json::from_value(usage.clone()).unwrap_or_default();
+    let cost = metldr_conversation::price(model).filter(|_| remote).and_then(|price| usage.cost(price));
+    record(&stats::Event::Chat { tokens: usage.input.zip(usage.output), cost, ms, model }).await;
 }
 
 /// `event` added to today's record in one read and one write; a failure only loses the count.
@@ -85,7 +86,7 @@ pub(super) async fn stats_record(event: JsValue) {
         }
         "run" => {
             let tokens = event["input"].as_u64().zip(event["output"].as_u64());
-            record(&stats::Event::Chat { tokens, ms: number("ms"), model: text("model") }).await;
+            record(&stats::Event::Chat { tokens, cost: None, ms: number("ms"), model: text("model") }).await;
         }
         "lookup" => record(&stats::Event::Lookup).await,
         "replies" => record(&stats::Event::Replies(number("count"))).await,
