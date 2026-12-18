@@ -152,55 +152,42 @@ impl Rpc {
         }
     }
 
-    pub(crate) async fn begin(&mut self, method: &str, params: Value) -> Result<u64> {
+    /// Runs one exchange. A deadline, a cancelled future or a failure kills OpenCode and poisons
+    /// the connection; a request OpenCode rejects keeps it when `rejectable`.
+    async fn guarded<T>(
+        &mut self,
+        rejectable: bool,
+        exchange: impl AsyncFnOnce(&mut Wire) -> Result<T>,
+    ) -> Result<T> {
         self.require_healthy()?;
         self.healthy = false;
         let mut guard = KillOnCancel {
             child: &mut self.child,
             armed: true,
         };
-        let result = timeout(RPC_TIMEOUT, self.wire.begin(method, params))
-            .await
-            .map_err(|_| invalid("OpenCode RPC write deadline expired"))
-            .and_then(|r| r);
-        self.healthy = result.is_ok();
-        guard.armed = !self.healthy;
-        result
-    }
-
-    pub(crate) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.require_healthy()?;
-        self.healthy = false;
-        let mut guard = KillOnCancel {
-            child: &mut self.child,
-            armed: true,
-        };
-        let result = timeout(RPC_TIMEOUT, self.wire.call(method, params))
+        let result = timeout(RPC_TIMEOUT, exchange(&mut self.wire))
             .await
             .map_err(|_| invalid("OpenCode RPC deadline expired"))
             .and_then(|r| r);
-        self.healthy = match &result {
-            Ok(_) => true,
-            Err(error) => error.is::<Rejected>(),
-        };
+        self.healthy = result
+            .as_ref()
+            .map_or_else(|e| rejectable && e.is::<Rejected>(), |_| true);
         guard.armed = !self.healthy;
         result
     }
 
-    pub(crate) async fn send(&mut self, value: Value) -> Result<()> {
-        self.require_healthy()?;
-        self.healthy = false;
-        let mut guard = KillOnCancel {
-            child: &mut self.child,
-            armed: true,
-        };
-        let result = timeout(RPC_TIMEOUT, self.wire.write(value))
+    pub(crate) async fn begin(&mut self, method: &str, params: Value) -> Result<u64> {
+        self.guarded(false, async |w| w.begin(method, params).await)
             .await
-            .map_err(|_| invalid("OpenCode write deadline expired"))
-            .and_then(|r| r);
-        self.healthy = result.is_ok();
-        guard.armed = !self.healthy;
-        result
+    }
+
+    pub(crate) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.guarded(true, async |w| w.call(method, params).await)
+            .await
+    }
+
+    pub(crate) async fn send(&mut self, value: Value) -> Result<()> {
+        self.guarded(false, async |w| w.write(value).await).await
     }
 
     pub(crate) async fn next(&mut self) -> Result<Value> {
