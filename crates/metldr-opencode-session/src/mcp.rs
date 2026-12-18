@@ -16,12 +16,15 @@ pub enum McpServer {
     },
 }
 
-pub(crate) fn declarations(servers: &[McpServer]) -> Result<Value> {
+/// The servers as OpenCode configuration (`{"mcp": {...}}`), each with Code Mode off so its
+/// tools are direct tool calls. ACP's `mcpServers` cannot turn Code Mode off, and under it
+/// OpenCode lists only part of a server's tools, each callable only from model-written script.
+pub(crate) fn config(servers: &[McpServer]) -> Result<Value> {
     if servers.len() > 16 {
         return Err(invalid("too many OpenCode MCP servers"));
     }
     let mut names = BTreeSet::new();
-    let mut result = Vec::with_capacity(servers.len());
+    let mut result = serde_json::Map::with_capacity(servers.len());
     for server in servers {
         let name = match server {
             McpServer::Http { name, .. } | McpServer::Stdio { name, .. } => name,
@@ -35,7 +38,7 @@ pub(crate) fn declarations(servers: &[McpServer]) -> Result<Value> {
         {
             return Err(invalid("invalid or duplicate OpenCode MCP server name"));
         }
-        result.push(match server {
+        result.insert(name.clone(), match server {
             McpServer::Http { url, headers, .. } => {
                 if !(url.starts_with("http://") || url.starts_with("https://"))
                     || url.len() > 2048
@@ -62,7 +65,7 @@ pub(crate) fn declarations(servers: &[McpServer]) -> Result<Value> {
                         return Err(invalid("invalid OpenCode HTTP MCP headers"));
                     }
                 }
-                json!({"type":"http", "name": name, "url": url, "headers": headers.iter().map(|(name, value)| json!({"name": name, "value": value})).collect::<Vec<_>>()})
+                json!({"type":"remote","url":url,"headers":headers.iter().map(|(key, value)| (key.clone(), Value::from(value.as_str()))).collect::<serde_json::Map<_, _>>(),"oauth":false,"codemode":false})
             }
             McpServer::Stdio { command, args, env, .. } => {
                 let command = command
@@ -89,15 +92,17 @@ pub(crate) fn declarations(servers: &[McpServer]) -> Result<Value> {
                         return Err(invalid("invalid OpenCode stdio MCP environment"));
                     }
                 }
-                json!({"name": name, "command": command, "args": args, "env": env.iter().map(|(name, value)| json!({"name": name, "value": value})).collect::<Vec<_>>()})
+                let mut line = vec![command.to_owned()];
+                line.extend(args.iter().cloned());
+                json!({"type":"local","command":line,"environment":env.iter().map(|(key, value)| (key.clone(), Value::from(value.as_str()))).collect::<serde_json::Map<_, _>>(),"codemode":false})
             }
         });
     }
-    let declarations = Value::Array(result);
-    if serde_json::to_vec(&declarations)?.len() > 128 * 1024 {
+    let config = json!({"mcp": result});
+    if serde_json::to_vec(&config)?.len() > 128 * 1024 {
         return Err(invalid("OpenCode MCP declarations exceed size limit"));
     }
-    Ok(declarations)
+    Ok(config)
 }
 
 #[cfg(test)]
@@ -105,7 +110,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn declarations_validate_and_encode_native_server_configs() {
+    fn servers_validate_and_encode_as_direct_opencode_config() {
         let executable = std::env::current_exe().unwrap();
         let servers = [
             McpServer::Http {
@@ -121,14 +126,14 @@ mod tests {
             },
         ];
         assert_eq!(
-            declarations(&servers).unwrap(),
-            json!([
-                {"type":"http","name":"web_search","url":"https://example.test/mcp","headers":[{"name":"Authorization","value":"secret"}]},
-                {"name":"local","command":executable,"args":["--serve"],"env":[{"name":"TOKEN","value":"secret"}]}
-            ])
+            config(&servers).unwrap(),
+            json!({"mcp":{
+                "web_search":{"type":"remote","url":"https://example.test/mcp","headers":{"Authorization":"secret"},"oauth":false,"codemode":false},
+                "local":{"type":"local","command":[executable,"--serve"],"environment":{"TOKEN":"secret"},"codemode":false}
+            }})
         );
         assert!(
-            declarations(&[McpServer::Stdio {
+            config(&[McpServer::Stdio {
                 name: "local".into(),
                 command: "relative".into(),
                 args: vec![],
@@ -137,7 +142,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            declarations(&[McpServer::Http {
+            config(&[McpServer::Http {
                 name: "web".into(),
                 url: "https://example.test".into(),
                 headers: vec![
@@ -148,7 +153,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            declarations(&[
+            config(&[
                 McpServer::Stdio {
                     name: "same".into(),
                     command: executable.clone(),
@@ -165,7 +170,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            declarations(&[McpServer::Http {
+            config(&[McpServer::Http {
                 name: "web".into(),
                 url: "https://example.test".into(),
                 headers: vec![("X-Test".into(), "ok\r\ninjected: yes".into())],

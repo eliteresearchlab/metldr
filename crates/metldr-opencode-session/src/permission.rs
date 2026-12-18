@@ -10,39 +10,6 @@ pub struct Permission {
     details: Value,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_choices_remain_answerable_after_an_invalid_selection() {
-        let value = json!({"id":7,"params":{"sessionId":"ses_owned","toolCall":{},
-            "options":[{"optionId":"once","kind":"allow_once","name":"Allow once"}]}});
-        let permission = Permission::parse(&value, "ses_owned", Arc::new(())).unwrap();
-        assert!(permission.is_pending(&permission.origin, Some(&permission.identity)));
-        assert!(!permission.is_pending(&Arc::new(()), Some(&permission.identity)));
-        assert!(!permission.is_pending(&permission.origin, None));
-        let reused = Permission::parse(&value, "ses_owned", permission.origin.clone()).unwrap();
-        assert!(!permission.is_pending(&permission.origin, Some(&reused.identity)));
-        assert!(permission.response(Some("unoffered")).is_err());
-        assert_eq!(
-            permission.response(Some("once")).unwrap(),
-            json!({"outcome":{"outcome":"selected","optionId":"once"}})
-        );
-        assert_eq!(
-            permission.response(None).unwrap(),
-            json!({"outcome":{"outcome":"cancelled"}})
-        );
-        assert!(Permission::parse(&value, "another_session", Arc::new(())).is_err());
-        let mut duplicate = value;
-        duplicate["params"]["options"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"optionId":"once","kind":"reject_once","name":"Reject"}));
-        assert!(Permission::parse(&duplicate, "ses_owned", Arc::new(())).is_err());
-    }
-}
-
 pub(crate) fn request_key(id: &Value) -> Result<String> {
     if id.as_u64().is_none() && id.as_str().is_none_or(|s| s.is_empty() || s.len() > 128) {
         return Err(invalid("invalid OpenCode server request identity"));
@@ -105,5 +72,38 @@ impl Permission {
             None => json!({"outcome":"cancelled"}),
         };
         Ok(json!({"outcome":outcome}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_choices_remain_answerable_after_an_invalid_selection() {
+        let value = json!({"id":7,"params":{"sessionId":"ses_owned","toolCall":{},
+            "options":[{"optionId":"once","kind":"allow_once","name":"Allow once"}]}});
+        let permission = Permission::parse(&value, "ses_owned", Arc::new(())).unwrap();
+        assert!(permission.is_pending(&permission.origin, Some(&permission.identity)));
+        assert!(!permission.is_pending(&Arc::new(()), Some(&permission.identity)));
+        assert!(!permission.is_pending(&permission.origin, None));
+        let reused = Permission::parse(&value, "ses_owned", permission.origin.clone()).unwrap();
+        assert!(!permission.is_pending(&permission.origin, Some(&reused.identity)));
+        assert!(permission.response(Some("unoffered")).is_err());
+        assert_eq!(
+            permission.response(Some("once")).unwrap(),
+            json!({"outcome":{"outcome":"selected","optionId":"once"}})
+        );
+        assert_eq!(
+            permission.response(None).unwrap(),
+            json!({"outcome":{"outcome":"cancelled"}})
+        );
+        assert!(Permission::parse(&value, "another_session", Arc::new(())).is_err());
+        let mut duplicate = value;
+        duplicate["params"]["options"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"optionId":"once","kind":"reject_once","name":"Reject"}));
+        assert!(Permission::parse(&duplicate, "ses_owned", Arc::new(())).is_err());
     }
 }

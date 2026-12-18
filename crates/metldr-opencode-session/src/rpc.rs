@@ -109,14 +109,28 @@ impl std::fmt::Display for Rejected {
 impl std::error::Error for Rejected {}
 
 impl Rpc {
-    pub(crate) fn spawn(executable: &Path, workspace: &Path) -> Result<Self> {
+    /// OpenCode in `workspace`, with `config` (its MCP servers) laid over any inline configuration
+    /// the environment already gives it.
+    pub(crate) fn spawn(executable: &Path, workspace: &Path, config: &Value) -> Result<Self> {
         if !executable.is_absolute() || !workspace.is_absolute() {
             return Err(invalid(
                 "OpenCode executable and workspace must be absolute",
             ));
         }
+        let mut inline = std::env::var("OPENCODE_CONFIG_CONTENT")
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        if !inline["mcp"].is_object() {
+            inline["mcp"] = json!({});
+        }
+        for (name, server) in config["mcp"].as_object().into_iter().flatten() {
+            inline["mcp"][name] = server.clone();
+        }
         let mut child = Command::new(executable)
             .arg("acp")
+            .env("OPENCODE_CONFIG_CONTENT", inline.to_string())
             .current_dir(workspace)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
