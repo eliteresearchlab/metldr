@@ -40,13 +40,9 @@ pub(super) async fn stats_summary(days: u32) -> JsValue {
 
 /// Adds one answered chat to today's record, priced when it went to a `remote` provider.
 pub(super) async fn record_chat(usage: &Value, ms: f64, model: &str, remote: bool) {
-    let tokens = usage["input"].as_u64().zip(usage["output"].as_u64());
-    let cost = serde_json::from_value::<metldr_conversation::Usage>(usage.clone())
-        .ok()
-        .filter(|_| remote)
-        .zip(metldr_conversation::price(model))
-        .and_then(|(usage, price)| usage.cost(price));
-    record(&stats::Event::Chat { tokens, cost, ms, model }).await;
+    let usage: metldr_conversation::Usage = serde_json::from_value(usage.clone()).unwrap_or_default();
+    let cost = metldr_conversation::price(model).filter(|_| remote).and_then(|price| usage.cost(price));
+    record(&stats::Event::Chat { tokens: usage.input.zip(usage.output), cost, ms, model }).await;
 }
 
 /// `event` added to today's record in one read and one write; a failure only loses the count.
