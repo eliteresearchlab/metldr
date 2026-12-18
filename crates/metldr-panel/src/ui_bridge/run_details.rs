@@ -107,7 +107,7 @@ impl UiRunDetails {
             run_details::resolve(run, &self.reference)
                 .map_err(|_| js_error(FlowError::HistoryStale))?;
         }
-        display::page(&self.reports, offset).map_err(|message| crate::err(&message))
+        self.last_page(offset)
     }
 }
 

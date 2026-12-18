@@ -85,7 +85,7 @@ impl UiNativeTools {
                 .ok_or_else(|| js_error(FlowError::HistoryStale))?;
             tools::resolve(run, &self.reference).map_err(|_| js_error(FlowError::HistoryStale))?;
         }
-        display::page(&self.rows, offset).map_err(|message| crate::err(&message))
+        self.last_page(offset)
     }
 }
 
