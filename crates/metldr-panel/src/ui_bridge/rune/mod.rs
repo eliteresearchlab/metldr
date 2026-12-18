@@ -667,7 +667,12 @@ impl State {
         }
     }
 
-    fn send(&mut self, _: &mut Tx) {
+    fn send(&mut self, tx: &mut Tx) {
+        // `/usage` opens the token totals instead of asking the model.
+        if self.draft.text.trim() == "/usage" {
+            self.clear_draft();
+            return self.open_stats(tx);
+        }
         if let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) {
             if self.can_send() {
                 let text = self.draft.text.trim().to_owned();
