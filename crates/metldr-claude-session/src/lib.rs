@@ -80,25 +80,14 @@ pub struct Launch<'a> {
 }
 
 pub enum Event {
-    /// The session started: model, tool names and MCP server states.
-    Ready {
-        model: String,
-        tools: Vec<String>,
-        mcp_servers: Value,
-    },
     /// One streamed piece of assistant text, read without building a JSON tree.
     Text(String),
     Partial(Value),
     Assistant(Value),
     ToolResult(Value),
     Permission(Permission),
-    Retry {
-        attempt: u64,
-    },
     Finished {
         is_error: bool,
-        stop_reason: Option<String>,
-        text: Option<String>,
     },
 }
 
@@ -339,24 +328,11 @@ pub fn parse_line(line: &[u8], session: &str) -> Result<Option<Event>> {
         return Err(invalid("Claude Code answered for another session"));
     }
     let event = match (value["type"].as_str(), value["subtype"].as_str()) {
-        (Some("system"), Some("init")) => Event::Ready {
-            model: value["model"].as_str().unwrap_or_default().into(),
-            tools: value["tools"]
-                .as_array()
-                .map(|tools| tools.iter().filter_map(|t| t.as_str().map(Into::into)).collect())
-                .unwrap_or_default(),
-            mcp_servers: value["mcp_servers"].clone(),
-        },
-        (Some("system"), Some("api_retry")) => Event::Retry {
-            attempt: value["attempt"].as_u64().unwrap_or_default(),
-        },
         (Some("stream_event"), _) => Event::Partial(value["event"].clone()),
         (Some("assistant"), _) => Event::Assistant(value["message"].clone()),
         (Some("user"), _) => Event::ToolResult(value["message"].clone()),
         (Some("result"), _) => Event::Finished {
             is_error: value["is_error"].as_bool().unwrap_or(true),
-            stop_reason: value["stop_reason"].as_str().map(Into::into),
-            text: value["result"].as_str().map(Into::into),
         },
         (Some("control_request"), _) if value["request"]["subtype"] == "can_use_tool" => {
             let request = &value["request"];
