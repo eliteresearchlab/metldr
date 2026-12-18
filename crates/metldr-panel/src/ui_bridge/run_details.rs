@@ -110,3 +110,11 @@ impl UiRunDetails {
         display::page(&self.reports, offset).map_err(|message| crate::err(&message))
     }
 }
+
+impl UiRunDetails {
+    /// The page as last read, while the activity's update loads.
+    pub(super) fn last_page(&self, offset: u32) -> Result<UiRunReportPage, JsValue> {
+        self.core.ensure_current().map_err(js_error)?;
+        display::page(&self.reports, offset).map_err(|message| crate::err(&message))
+    }
+}

@@ -1101,7 +1101,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         let presentation = updates.presentation.borrow();
         state
             .activities
-            .sync(&core, &presentation.messages.messages);
+            .sync(&core, &updates, &presentation.messages.messages);
         if !presentation.messages.messages.is_empty() {
             // A later empty chat replays the home reveal.
             state.welcome_revealed = false;
