@@ -1,5 +1,5 @@
 use super::theme::ThemeCaret;
-use super::{Core, FlowError, State, Tx};
+use super::{Core, FlowError, State, Tx, cards};
 use crate::model::{PiUiDialog, RunId};
 use crate::ui_bridge::pi_ui::{Answer, pi_reply_key, pi_suggestion_key};
 use ::rune::{El, TextEdit, col};
@@ -53,33 +53,22 @@ pub(super) fn sync(state: &mut State) {
 }
 
 fn button(
+    p: &super::preferences::Palette,
     typography: super::preferences::Typography,
     label: String,
     key: String,
     enabled: bool,
+    primary: bool,
     handler: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let control = typography
-        .text(label.clone())
-        .key(key)
-        .min_h(28.0)
-        .role("button")
-        .focusable(enabled)
-        .disabled(!enabled)
-        .wrap()
-        .label(label);
-    if enabled {
-        control
-            .native_activation()
-            .press(typography.press)
-            .press_scale(super::theme::PRESS_SCALE)
-            .on_press_tx(move |state: &mut State, tx| {
-                state.sound(crate::interaction_audio::Cue::Press);
-                handler(state, tx)
-            })
-    } else {
-        control
-    }
+    sounding(cards::pill(p, typography, label, key, enabled, primary), typography, enabled, handler)
+}
+
+fn sounding(el: El, typography: super::preferences::Typography, enabled: bool, handler: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    cards::press(el, typography, enabled, move |state: &mut State, tx| {
+        state.sound(crate::interaction_audio::Cue::Press);
+        handler(state, tx)
+    })
 }
 
 fn reply(state: &State, run: RunId, request: RunId, answer: Answer, tx: &mut Tx) {
@@ -98,17 +87,19 @@ fn reply(state: &State, run: RunId, request: RunId, answer: Answer, tx: &mut Tx)
 }
 
 fn action(
+    p: &super::preferences::Palette,
     typography: super::preferences::Typography,
     run: &RunId,
     request: &RunId,
     answer: Answer,
-    label: String,
+    label: &str,
     enabled: bool,
 ) -> El {
     let key = pi_reply_key(run, request, &answer);
+    let primary = !matches!(answer, Answer::Cancel | Answer::Confirm(false));
     let run = run.clone();
     let request = request.clone();
-    button(typography, label, key, enabled, move |state, tx| {
+    button(p, typography, label.into(), key, enabled, primary, move |state, tx| {
         let answer = match &answer {
             Answer::Select(value) => Answer::Select(value.clone()),
             Answer::Confirm(value) => Answer::Confirm(*value),
@@ -178,10 +169,11 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
         } else {
             title
         };
-        let mut panel = col().w_full().gap(8.0);
+        let mut panel = super::theme::card(palette).child(cards::note(palette, typography, "Pi asks"));
+        let cancel = action(palette, typography, &ui.run, request, Answer::Cancel, "Cancel", enabled).label(format!("Cancel {title}"));
         match &pending.dialog {
             PiUiDialog::Select { options, .. } => {
-                panel = panel.child(typography.text(title.clone()).wrap());
+                panel = panel.child(cards::title(typography, title.clone()));
                 let entry = edit_key(&ui.run, request);
                 let selected = state.pi_replies.selected.get(&entry);
                 let mut seen = HashSet::new();
@@ -190,10 +182,12 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                         continue;
                     }
                     let label = crate::display::plain(option);
-                    let choice = if label.trim().is_empty() {
-                        format!("Option {}", index + 1)
+                    let (text, choice) = if label.trim().is_empty() {
+                        let nameless = format!("Option {}", index + 1);
+                        (nameless.clone(), nameless)
                     } else {
-                        format!("Option {}: {label}", index + 1)
+                        let choice = format!("Option {}: {label}", index + 1);
+                        (label, choice)
                     };
                     let label = format!(
                         "{} {choice}",
@@ -213,64 +207,34 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                     let entry = entry.clone();
                     let value = option.clone();
                     panel = panel.child(
-                        button(typography, label.clone(), key, enabled, move |state, _| {
-                            state
-                                .pi_replies
-                                .selected
-                                .insert(entry.clone(), value.clone());
-                        })
+                        sounding(
+                            cards::option(palette, typography, &text, "", key, selected == Some(option), enabled),
+                            typography,
+                            enabled,
+                            move |state, _| {
+                                state.pi_replies.selected.insert(entry.clone(), value.clone());
+                            },
+                        )
                         .label(format!("{label} for {title}")),
                     );
                 }
-                if let Some(value) = selected {
-                    panel = panel.child(
-                        action(
-                            typography,
-                            &ui.run,
-                            request,
-                            Answer::Select(value.clone()),
-                            "Send".into(),
-                            enabled,
-                        )
-                        .label(format!("Send selection for {title}")),
-                    );
-                } else {
-                    let key =
-                        serde_json::to_string(&("pi-no-choice", ui.run.as_str(), request.as_str()))
-                            .expect("string key");
-                    panel = panel.child(
-                        button(typography, "Send".into(), key, false, |_, _| {})
-                            .label(format!("Send selection for {title}")),
-                    );
-                }
+                let send = match selected {
+                    Some(value) => action(palette, typography, &ui.run, request, Answer::Select(value.clone()), "Send", enabled),
+                    None => {
+                        let key = serde_json::to_string(&("pi-no-choice", ui.run.as_str(), request.as_str())).expect("string key");
+                        cards::pill(palette, typography, "Send", key, false, true)
+                    }
+                };
+                panel = panel.child(cards::choices([send.label(format!("Send selection for {title}")), cancel]));
             }
             PiUiDialog::Confirm { message, .. } => {
+                let answer = |yes: bool, label: &str| {
+                    action(palette, typography, &ui.run, request, Answer::Confirm(yes), label, enabled).label(format!("{label} for {title}"))
+                };
                 panel = panel
-                    .child(typography.text(title.clone()).wrap())
-                    .child(typography.text(crate::display::plain(message)).wrap());
-                panel = panel
-                    .child(
-                        action(
-                            typography,
-                            &ui.run,
-                            request,
-                            Answer::Confirm(true),
-                            "Yes".into(),
-                            enabled,
-                        )
-                        .label(format!("Yes for {title}")),
-                    )
-                    .child(
-                        action(
-                            typography,
-                            &ui.run,
-                            request,
-                            Answer::Confirm(false),
-                            "No".into(),
-                            enabled,
-                        )
-                        .label(format!("No for {title}")),
-                    );
+                    .child(cards::title(typography, title.clone()))
+                    .child(typography.text(crate::display::plain(message)).wrap())
+                    .child(cards::choices([answer(true, "Yes"), answer(false, "No"), cancel]));
             }
             PiUiDialog::Input { placeholder, .. }
             | PiUiDialog::Editor {
@@ -278,7 +242,7 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                 ..
             } => {
                 let label = title.clone();
-                panel = panel.child(typography.text(label.clone()).wrap());
+                panel = panel.child(cards::title(typography, label.clone()));
                 let key = edit_key(&ui.run, request);
                 if let Some(edit) = state.pi_replies.edits.get(&key) {
                     let entry = key.clone();
@@ -291,7 +255,7 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                     .w_full()
                     .min_h(36.0)
                     .padding(8.0)
-                    .radius(5.0)
+                    .radius(8.0)
                     .border(1.0, palette.line)
                     .fill(palette.field)
                     .color(ink)
@@ -319,12 +283,14 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                 let action_key = pi_reply_key(&ui.run, request, &Answer::Text(String::new()));
                 let run = ui.run.clone();
                 let request = request.clone();
-                panel = panel.child(
+                panel = panel.child(cards::choices([
                     button(
+                        palette,
                         typography,
                         "Submit".into(),
                         action_key,
                         enabled,
+                        true,
                         move |state, tx| {
                             let key = edit_key(&run, &request);
                             let Some(edit) = state.pi_replies.edits.get(&key) else {
@@ -341,20 +307,10 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                         },
                     )
                     .label(format!("Submit for {title}")),
-                );
+                    cancel,
+                ]));
             }
         }
-        panel = panel.child(
-            action(
-                typography,
-                &ui.run,
-                request,
-                Answer::Cancel,
-                "Cancel".into(),
-                enabled,
-            )
-            .label(format!("Cancel {title}")),
-        );
         result.push(panel);
     }
     for widget in ui
@@ -376,10 +332,12 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
         {
             result.push(
                 button(
+                    palette,
                     typography,
                     "Suggested text".into(),
                     "pi-suggestion-disclosure".into(),
                     true,
+                    false,
                     |state, _| {
                         state.pi_replies.suggestion_open = !state.pi_replies.suggestion_open;
                     },
@@ -397,6 +355,7 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
             let run = ui.run.clone();
             let revision = editor.revision;
             result.push(button(
+                palette,
                 typography,
                 if state.draft.text.is_empty() {
                     "Use suggestion"
@@ -406,6 +365,7 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                 .into(),
                 key,
                 suggestion_enabled,
+                true,
                 move |state, tx| {
                     if state.selection != destination {
                         return;

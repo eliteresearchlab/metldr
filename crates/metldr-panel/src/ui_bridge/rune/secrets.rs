@@ -4,7 +4,7 @@
 //! sends it for this entry only and wipes the field; any change of the pending entry wipes it too.
 
 use super::theme::ThemeCaret;
-use super::{State, Tx, browser_actions, preferences};
+use super::{State, Tx, browser_actions, cards, preferences};
 use crate::browser_action_display::origin;
 use crate::model::{BrowserActionId, BrowserActionIntent, BrowserActionPhase};
 use ::rune::{El, TextEdit, col};
@@ -128,7 +128,8 @@ pub(super) fn card(
         .label(format!("{} for {site}", secret.label()))
         .w_full()
         .min_h(36.0)
-        .padding(6.0)
+        .padding(8.0)
+        .radius(8.0)
         .single_line()
         .secure()
         .fill(palette.field)
@@ -138,69 +139,24 @@ pub(super) fn card(
         .theme_caret(palette)
         .disabled(!row.approve)
         .on_edit(|state: &mut State| &mut state.secret.edit);
-    let mut card = col()
+    let kind = secret.label().to_lowercase();
+    let name = if element.name.is_empty() { &element.role } else { &element.name };
+    let card = super::theme::card(palette)
         .key(format!("browser-action:{}", action.id.as_str()))
         .role("group")
         .label("Secret entry")
-        .w_full()
-        .gap(8.0)
-        .child(typography.text(row.display.title).wrap())
-        .child(
-            typography
-                .text(format!(
-                    "{proposer} asks for a {} on {site}",
-                    secret.label().to_lowercase()
-                ))
-                .wrap(),
-        )
-        .child(
-            typography
-                .text(format!(
-                    "Field: {}",
-                    if element.name.is_empty() {
-                        &element.role
-                    } else {
-                        &element.name
-                    }
-                ))
-                .wrap(),
-        )
-        .child(typography.text(&expiry).role("status"))
+        .child(cards::note(palette, typography, format!("{proposer} asks for a {kind}")))
+        .child(cards::title(typography, row.display.title))
+        .child(cards::facts(palette, [cards::fact(palette, typography, "Site", site.clone()), cards::fact(palette, typography, "Field", name)]))
         .child(field)
-        .child(
-            typography
-                .text("Only this site gets it. The agent never sees it.")
-                .wrap(),
-        );
-    for (approve, enabled, label) in [
-        (true, row.approve && typed && remaining_s > 0, "Enter"),
-        (false, row.decline, "Decline"),
-    ] {
-        let decision = browser_actions::DecisionKey {
-            id: action.id.clone(),
-            revision: action.revision,
-            approve,
-        };
-        card = card.child(
-            typography
-                .text(label)
-                .key(decision.element_key())
-                .role("button")
-                .focusable(true)
-                .disabled(!enabled)
-                .label(format!(
-                    "{label} {} for {site}",
-                    secret.label().to_lowercase()
-                ))
-                .native_activation()
-                .on_press_tx(move |state: &mut State, tx| {
-                    if approve {
-                        enter(state, decision.clone(), tx)
-                    } else {
-                        decline(state, decision.clone(), tx)
-                    }
-                }),
-        );
-    }
-    card
+        .child(cards::note(palette, typography, "Only this site gets it. The agent never sees it."))
+        .child(cards::state(palette, typography, if remaining_s == 0 { palette.red } else { palette.orange }, expiry).role("status"));
+    let ready = row.approve && typed && remaining_s > 0;
+    card.child(cards::choices([(true, ready, "Enter"), (false, row.decline, "Decline")].map(|(approve, enabled, label)| {
+        let decision = browser_actions::DecisionKey { id: action.id.clone(), revision: action.revision, approve };
+        let pill = cards::pill(palette, typography, label, decision.element_key(), enabled, approve).label(format!("{label} {kind} for {site}"));
+        cards::press(pill, typography, enabled, move |state: &mut State, tx| {
+            if approve { enter(state, decision.clone(), tx) } else { decline(state, decision.clone(), tx) }
+        })
+    })))
 }

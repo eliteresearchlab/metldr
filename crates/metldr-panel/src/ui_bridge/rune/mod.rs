@@ -7,6 +7,7 @@ use wasm_bindgen_futures::spawn_local;
 
 mod activities;
 mod answers;
+mod cards;
 mod chart;
 mod composer;
 mod conversations;
@@ -1166,26 +1167,22 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
 }
 
 fn followup_controls<S: 'static>(
+    p: &preferences::Palette,
     typography: preferences::Typography,
     add: fn(&mut S, &mut Tx),
     dismiss: fn(&mut S, &mut Tx),
 ) -> El {
-    let mut actions = row().gap(8.0);
-    for (label, action) in [("Add to draft", add), ("Dismiss", dismiss)] {
-        actions = actions.child(
-            typography
-                .text(label)
-                .key(label)
-                .role("button")
-                .focusable(true)
-                .native_activation()
-                .press(typography.press)
-                .press_scale(theme::PRESS_SCALE)
-                .on_press_tx(action)
-                .on_key(move |state: &mut S, key, tx| composer::enter(state, key, tx, action)),
-        );
-    }
-    actions
+    cards::choices([("Add to draft", add), ("Dismiss", dismiss)].map(|(label, action)| {
+        let pill = cards::pill(p, typography, label, label.into(), true, label == "Add to draft");
+        cards::press(pill, typography, true, action).on_key(move |state: &mut S, key, tx| composer::enter(state, key, tx, action))
+    }))
+}
+
+/// A way back after the companion was lost or the chat fell behind.
+fn recovery(p: &preferences::Palette, typography: preferences::Typography, label: &'static str, enabled: bool, action: fn(&mut State, &mut Tx)) -> El {
+    let pill = cards::pill(p, typography, label, label.into(), enabled, true);
+    let pill = if enabled { pill.press(typography.press).press_scale(theme::PRESS_SCALE).on_press_tx(action) } else { pill };
+    pill.on_key(move |state: &mut State, key, tx| composer::enter(state, key, tx, action))
 }
 
 #[cfg(test)]
@@ -1209,9 +1206,10 @@ mod followup_tests {
     #[test]
     fn declined_plan_has_no_buttons_and_untrusted_input_is_ignored() {
         fn view(_: &State, _: &mut Cx<State>) -> El {
-            plan_view(
+            cards::plan(
                 &sample_plan(crate::model::PlanState::Declined),
                 true,
+                &preferences::Palette::for_theme("light"),
                 preferences::Typography::new(1.0, &preferences::Palette::for_theme("light")),
                 State::decide_plan,
             )
@@ -1236,9 +1234,10 @@ mod followup_tests {
     }
 
     fn plan_card(plan: &crate::model::TaskPlanView) -> El {
-        plan_view(
+        cards::plan(
             plan,
             true,
+            &preferences::Palette::for_theme("light"),
             preferences::Typography::new(1.0, &preferences::Palette::for_theme("light")),
             State::decide_plan,
         )
@@ -1285,9 +1284,10 @@ mod followup_tests {
     fn test_plan_view(state: &PlanTest, _: &mut Cx<PlanTest>) -> El {
         let plan = sample_plan(crate::model::PlanState::Proposed);
         let enabled = state.pending.borrow().as_ref() != Some(&(plan.run.clone(), plan.revision));
-        plan_view(
+        cards::plan(
             &plan,
             enabled,
+            &preferences::Palette::for_theme("light"),
             preferences::Typography::new(1.0, &preferences::Palette::for_theme("light")),
             |state: &mut PlanTest, plan, approve, _| {
                 *state.pending.borrow_mut() = Some((plan.run.clone(), plan.revision));
@@ -1444,6 +1444,7 @@ mod followup_tests {
     fn enter_activates_each_followup_once_and_ignores_repeat() {
         fn view(_: &[u32; 2], _: &mut Cx<[u32; 2]>) -> El {
             followup_controls(
+                &preferences::Palette::for_theme("light"),
                 preferences::Typography::new(1.0, &preferences::Palette::for_theme("light")),
                 |counts: &mut [u32; 2], _| counts[0] += 1,
                 |counts: &mut [u32; 2], _| counts[1] += 1,
@@ -1522,123 +1523,6 @@ fn finish_plan(pending: &RefCell<Option<(RunId, u32)>>, run: &RunId, revision: u
     {
         *pending = None;
     }
-}
-
-fn plan_view<S: 'static>(
-    plan: &crate::model::TaskPlanView,
-    enabled: bool,
-    typography: preferences::Typography,
-    decide: fn(&mut S, crate::model::TaskPlanView, bool, &mut Tx),
-) -> El {
-    use crate::model::PlanState;
-    let mut card = col()
-        .key(format!("task-plan:{}", plan.run.as_str()))
-        .role("group")
-        .label("Task plan")
-        .w_full()
-        .gap(8.0)
-        .child(typography.text("Task plan").wrap())
-        .child(
-            typography
-                .text(format!("Proposed by {}", plan.proposer))
-                .wrap(),
-        )
-        .child(typography.text(format!("Goal: {}", plan.goal)).wrap());
-    for effect in &plan.intended_effects {
-        card = card.child(typography.text(format!("Effect: {effect}")).wrap());
-    }
-    card = card.child(typography.text(format!("Scope: {}", plan.scope)).wrap());
-    match plan.state {
-        PlanState::Approved => card.child(typography.text("Approved")),
-        PlanState::Declined => card.child(typography.text("Declined")),
-        PlanState::Proposed => {
-            for (approve, label) in [(true, "Approve"), (false, "Decline")] {
-                let press_plan = plan.clone();
-                let key_plan = plan.clone();
-                card = card.child(
-                    typography
-                        .text(label)
-                        .key(plan_key(plan, approve))
-                        .role("button")
-                        .label(label)
-                        .focusable(enabled)
-                        .disabled(!enabled)
-                        .native_activation()
-                        .press(typography.press)
-                        .press_scale(theme::PRESS_SCALE)
-                        .on_press_tx(move |state: &mut S, tx| {
-                            decide(state, press_plan.clone(), approve, tx)
-                        })
-                        .on_key(move |state: &mut S, key, tx| {
-                            if key.key != ::rune::Key::Enter {
-                                return false;
-                            }
-                            if !tx.key_repeat() {
-                                decide(state, key_plan.clone(), approve, tx);
-                            }
-                            true
-                        }),
-                );
-            }
-            card
-        }
-    }
-}
-
-fn browser_action_view(
-    row: &browser_actions::UiBrowserAction,
-    typography: preferences::Typography,
-) -> El {
-    let action = &row.action;
-    let display = &row.display;
-    let mut card = col()
-        .key(format!("browser-action:{}", action.id.as_str()))
-        .w_full()
-        .gap(8.0)
-        .child(typography.text(display.title).wrap())
-        .child(typography.text(&display.status).wrap());
-    if !display.details.iter().any(|detail| {
-        matches!(detail.part, "source" | "destination")
-            || matches!(detail.label, "Source" | "Destination")
-    }) {
-        card = card.child(typography.text(&action.url).wrap());
-    }
-    for detail in &display.details {
-        card = card.child(
-            typography
-                .text(format!("{}: {}", detail.label, detail.value))
-                .wrap(),
-        );
-    }
-    if action.phase == crate::model::BrowserActionPhase::Pending {
-        if row.decline && !row.approve {
-            card = card.child(typography.text("Approval needs access to the original page. You can still decline this action.").wrap());
-        }
-        for (approve, enabled, label) in [
-            (false, row.decline, "Decline"),
-            (true, row.approve, "Approve"),
-        ] {
-            let decision = browser_actions::DecisionKey {
-                id: action.id.clone(),
-                revision: action.revision,
-                approve,
-            };
-            card = card.child(
-                typography
-                    .text(label)
-                    .key(decision.element_key())
-                    .role("button")
-                    .focusable(true)
-                    .disabled(!enabled)
-                    .label(format!("{label} browser action at {}", action.url))
-                    .native_activation()
-                    .on_press_tx(move |state: &mut State, tx| {
-                        state.decide_browser_action(decision.clone(), tx)
-                    }),
-            );
-        }
-    }
-    card
 }
 
 /// The settings screen: appearance and the page tools always, providers and agents with the
@@ -2050,9 +1934,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             && core.flow().is_connected()
             && core.page.view.borrow().active_run() == Some(&plan.run)
             && core.plan_operation.borrow().as_ref() != Some(&(plan.run.clone(), plan.revision));
-        thread = thread.child(plan_view(
+        thread = thread.child(cards::plan(
             plan,
             enabled,
+            palette,
             typography,
             State::decide_plan,
         ));
@@ -2065,10 +1950,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .is_none_or(|updates| updates.presentation.borrow().messages.messages.is_empty());
     if let Some(followup) = &state.proposed_followup {
         thread = thread.child(
-            col()
-                .gap(8.0)
+            theme::card(palette)
                 .child(typography.text(&followup.text).wrap())
                 .child(followup_controls(
+                    palette,
                     typography,
                     State::add_followup,
                     State::dismiss_followup,
@@ -2098,7 +1983,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         thread = thread.child(if secrets::pending(action) {
             secrets::card(action, state, typography)
         } else {
-            browser_action_view(action, typography)
+            cards::action(action, palette, typography)
         });
     }
     let receipts: Vec<_> = actions
@@ -2107,10 +1992,19 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .collect();
     if !receipts.is_empty() {
         let toggle_label = format!("Browser action results ({})", receipts.len());
-        let toggle = typography
-            .legend(toggle_label.as_str())
+        let chevron = ::rune::el::icon(&composer::CHEVRON, 11.0)
+            .color(palette.ink_2)
+            .icon_rotation(if state.browser_receipts_open { std::f32::consts::PI } else { 0.0 });
+        let toggle = row()
+            .key("browser-receipts-toggle")
+            .w_full()
+            .min_h(44.0)
+            .items_center()
+            .child(typography.legend(toggle_label.as_str()).font(typography.font(13.0, 500.0)).grow(1.0))
+            .child(chevron)
             .label(toggle_label)
-            .key("browser-receipts-toggle");
+            .hover(palette.hover)
+            .press(palette.press);
         thread = thread.child(collapsible::trigger(
             toggle,
             Some("browser-receipts"),
@@ -2121,7 +2015,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         let list = col()
             .w_full()
             .gap(16.0)
-            .children(receipts.into_iter().map(|action| browser_action_view(action, typography)));
+            .children(receipts.into_iter().map(|action| cards::action(action, palette, typography)));
         if let Some(panel) = collapsible::panel(
             list,
             "browser-receipts",
@@ -2133,30 +2027,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
     }
     if !connection.connected() {
-        thread = thread.child(
-            typography
-                .text("Reconnect")
-                .role("button")
-                .focusable(true)
-                .disabled(!connection.can_reconnect())
-                .on_press_tx(|state: &mut State, tx| state.reconnect(tx))
-                .on_key(|state: &mut State, key, tx| {
-                    composer::enter(state, key, tx, State::reconnect)
-                }),
-        );
+        thread = thread.child(cards::choices([recovery(palette, typography, "Reconnect", connection.can_reconnect(), State::reconnect)]));
     }
     if connection.uncertain() || connection.stale() {
-        thread = thread.child(
-            typography
-                .text("Review saved work")
-                .role("button")
-                .focusable(true)
-                .disabled(connection.reconnecting())
-                .on_press_tx(|state: &mut State, tx| state.review(tx))
-                .on_key(|state: &mut State, key, tx| {
-                    composer::enter(state, key, tx, State::review)
-                }),
-        );
+        thread = thread.child(cards::choices([recovery(palette, typography, "Review saved work", !connection.reconnecting(), State::review)]));
     }
     let mut composer = col().w_full().max_w(COLUMN).child(composer::view(state, cx));
     if let Some(menu) = composer::menu(state) {
@@ -2303,10 +2177,11 @@ fn settings_section(state: &State, section: &'static Section, body: Option<El>) 
     let mut card = col()
         .w_full()
         .radius(10.0)
+        .clip_rounded(10.0)
         .fill(palette.surface)
         .border(1.0, palette.line)
         .child(header);
-    let body = col().w_full().px(14.0).pb(14.0).children(body);
+    let body = col().w_full().px(14.0).pt(6.0).pb(14.0).children(body);
     if let Some(panel) = collapsible::panel(
         body,
         panel,

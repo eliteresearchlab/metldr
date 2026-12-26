@@ -249,6 +249,8 @@ impl Preferences {
             .text(message)
             .role(if failed(phase) { "alert" } else { "status" })
             .wrap();
+        // Only a failure is worth reading; the rest is for screen readers and takes no room.
+        let notice = if failed(phase) { notice } else { notice.h(1.0).color(self.palette().surface.alpha(0.0)) };
         if parked {
             // Removing this scope restores focus only while focus still belongs to it.
             notice
@@ -302,7 +304,7 @@ impl Preferences {
             ..Default::default()
         };
         let themes = [
-            ("catppuccin", "Catppuccin", "preferences-theme-catppuccin"),
+            ("catppuccin", "Dark", "preferences-theme-catppuccin"),
             ("gruvbox", "Gruvbox", "preferences-theme-gruvbox"),
             ("cyberpunk", "Cyberpunk", "preferences-theme-cyberpunk"),
             ("light", "Light", "preferences-theme-light"),
