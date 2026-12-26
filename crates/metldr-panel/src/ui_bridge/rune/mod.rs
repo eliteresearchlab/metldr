@@ -1669,6 +1669,9 @@ fn stats_view(state: &State) -> El {
     screen(state, "Stats", "stats", body, State::close_stats)
 }
 
+/// The widest a chat, its prompt box and the screens over it grow, for a comfortable line.
+const COLUMN: f32 = 720.0;
+
 /// A full panel screen over the chat: its title, a Close back to the chat, and `body` scrolling
 /// in a card. `key` names the card and the Close (`{key}-card`, `{key}-back`).
 fn screen(state: &State, title: &str, key: &str, body: El, close: fn(&mut State, &mut Tx)) -> El {
@@ -1676,11 +1679,13 @@ fn screen(state: &State, title: &str, key: &str, body: El, close: fn(&mut State,
     let typography = state.preferences.typography();
     let title = row()
         .w_full()
+        .max_w(COLUMN)
         .items_center()
         .justify_between()
         .child(typography.text(title).font(typography.font(16.0, 600.0)).role("heading"))
         .child(conversations::button(palette, typography, "Close", format!("{key}-back"), true, close).label("Back to chat"));
-    let body = body.grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false });
+    // The scroll area is as wide as the card, so the wheel works beside the column too.
+    let body = col().w_full().items_center().child(body.max_w(COLUMN)).grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false });
     col()
         .w_full()
         .h_full()
@@ -1695,6 +1700,7 @@ fn screen(state: &State, title: &str, key: &str, body: El, close: fn(&mut State,
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
+                .items_center()
                 .gap(12.0)
                 .padding(16.0)
                 .fill(palette.page)
@@ -1787,9 +1793,9 @@ fn bar(state: &State, status: &str, lamp: ::rune::Color, problem: Option<&str>, 
 
 /// The chat under its card's header: `bar`, then `head` and the thread scrolling in one centred
 /// 720 px column, then `composer`.
-fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: El, thread: El) -> El {
+fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<El>, thread: El) -> El {
     // A scroll area does not count its own bottom padding, so the space below the last message is here.
-    let body = col().w_full().max_w(720.0).pb(16.0).gap(32.0).child(head).child(thread);
+    let body = col().w_full().max_w(COLUMN).pb(16.0).gap(32.0).children(head).child(thread);
     // An empty chat starts from the top, not the centre: a row that arrives late lands under the
     // others and moves none of them.
     let scroll = col()
@@ -1807,7 +1813,7 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: El, thr
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .children(bar.map(|bar| col().w_full().px(16.0).py(6.0).items_center().child(bar.max_w(720.0))))
+        .children(bar.map(|bar| col().w_full().px(16.0).py(6.0).items_center().child(bar.max_w(COLUMN))))
         .child(scroll)
         .children(composer.map(|composer| col().w_full().px(16.0).pb(24.0).center_y().child(composer)))
 }
@@ -1866,7 +1872,7 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
         (_, _, true) => "Searching all",
         _ => "Ready",
     };
-    let mut composer = col().w_full().max_w(720.0).child(composer::view(state, cx));
+    let mut composer = col().w_full().max_w(COLUMN).child(composer::view(state, cx));
     if let Some(menu) = composer::menu(state) {
         composer = composer.child(menu);
     }
@@ -1874,12 +1880,12 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     let everywhere = gateway.everywhere();
     let summarize = |state: &mut State, _: &mut Tx| state.summarize_page(true);
     let mut tools = Vec::with_capacity(5);
-    let mut head = col().w_full().gap(24.0);
+    let mut head = None;
     if empty {
-        head = head.child(welcome(state, cx.is_reduced_motion(), false)).child(starters(p, [
+        head = Some(col().w_full().gap(24.0).child(welcome(state, cx.is_reduced_motion(), false)).child(starters(p, [
             conversations::entry(p, typography, "Summarize page", "gateway-summarize".into(), &conversations::SUMMARY, !p.crafted(), idle, summarize),
             conversations::entry_toggle(p, typography, "Search everything", "gateway-everywhere", &conversations::SEARCH, !p.crafted(), idle, everywhere, State::search_everywhere),
-        ]));
+        ])));
     } else {
         tools.push(conversations::tool(state, "New chat", "gateway-new-chat", &conversations::COMPOSE, idle, |state: &mut State, _| {
             if let (Some(gateway), Some(updates)) = (state.gateway(), state.updates.as_ref()) {
@@ -1925,7 +1931,7 @@ fn setup_view(state: &State) -> El {
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
     if matches!(state.session, Session::Notice) {
-        return card(state, Vec::new(), page_body(state, None, None, data_use::view(state), col()));
+        return card(state, Vec::new(), page_body(state, None, None, None, data_use::view(state)));
     }
     if state.settings_open {
         return settings_view(state, cx, state.core());
@@ -2036,7 +2042,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 );
             }
         }
-        return card(state, Vec::new(), page_body(state, None, None, col(), thread));
+        return card(state, Vec::new(), page_body(state, None, None, None, thread));
     };
     let connection = connection::UiConnectionSnapshot::read(core);
     if let Some(plan) = core.page.view.borrow().task_plan.as_ref() {
@@ -2152,7 +2158,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 }),
         );
     }
-    let mut composer = col().w_full().max_w(720.0).child(composer::view(state, cx));
+    let mut composer = col().w_full().max_w(COLUMN).child(composer::view(state, cx));
     if let Some(menu) = composer::menu(state) {
         composer = composer.child(menu);
     }
@@ -2208,7 +2214,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     head = head.children(state.conversations.paging(state));
     head = head.child(state.sources.view(typography, p));
     let body = metldr_ui::tabs::panel(
-        page_body(state, Some(bar), Some(composer), head, thread),
+        page_body(state, Some(bar), Some(composer), Some(head), thread),
         state.tabs.title(&core.scope.conversation).unwrap_or("New chat"),
     );
     card(state, vec![state.conversations.tabs(state, core), col().w_full().h(1.0).fill(p.line)], body)
