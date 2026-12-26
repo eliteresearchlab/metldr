@@ -136,9 +136,23 @@ impl Client {
 
     fn text_request(&self, system: &str, turns: &[sse::Turn<'_>]) -> Value {
         let mut messages = vec![json!({"role":"system","content":system})];
-        for turn in turns {
+        // Claude models behind this protocol save a prompt only where it is marked: at the end of
+        // the page and of the whole conversation. Others save by themselves.
+        let marks = self.model.starts_with("anthropic/") && turns.iter().any(|t| t.shared > 0);
+        let marked = |text: &str| {
+            json!({"type":"text","text":text,"cache_control":{"type":"ephemeral"}})
+        };
+        for (at, turn) in turns.iter().enumerate() {
             let role = if turn.assistant { "assistant" } else { "user" };
-            messages.push(json!({"role": role, "content": turn.text}));
+            let (shared, rest) = turn.parts();
+            let last = at + 1 == turns.len();
+            let content = if marks && (last || shared.is_some()) {
+                let rest = if last { marked(rest) } else { json!({"type":"text","text":rest}) };
+                shared.map(marked).into_iter().chain([rest]).collect()
+            } else {
+                json!(turn.text)
+            };
+            messages.push(json!({"role":role,"content":content}));
         }
         json!({"model":self.model,"messages":messages,
             "stream":true,"stream_options":{"include_usage":true},"max_tokens":self.bounds.tokens})

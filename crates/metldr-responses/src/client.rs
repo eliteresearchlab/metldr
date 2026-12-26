@@ -172,14 +172,21 @@ impl Client {
         Ok(turn.usage)
     }
 
-    fn text_request(&self, system: &str, turns: &[sse::Turn<'_>]) -> Value {
+    pub(super) fn text_request(&self, system: &str, turns: &[sse::Turn<'_>]) -> Value {
         let mut input = Vec::with_capacity(turns.len());
         for turn in turns {
             let (role, kind) = match turn.assistant {
                 true => ("assistant", "output_text"),
                 false => ("user", "input_text"),
             };
-            input.push(json!({"role": role, "content": [{"type": kind, "text": turn.text}]}));
+            let (shared, rest) = turn.parts();
+            let content = match shared.filter(|_| saves_on_request(&self.model)) {
+                Some(shared) => json!([
+                    {"type":kind,"text":shared,"prompt_cache_breakpoint":{"mode":"explicit"}},
+                    {"type":kind,"text":rest}]),
+                None => json!([{"type":kind,"text":turn.text}]),
+            };
+            input.push(json!({"role":role,"content":content}));
         }
         json!({"model":self.model,"instructions":system,"input":input,
             "stream":true,"store":false,"truncation":"disabled","max_output_tokens":self.bounds.tokens})
@@ -479,6 +486,16 @@ fn generated_tool() -> Value {
             "jsExpressions":{"type":"array","maxItems":1024,"items":{"type":"string","maxLength":262144}}},
             "required":["surfaceId","initialHeight","css","html","jsFunctions","jsExpressions"],
             "additionalProperties":false}})
+}
+
+/// Whether `model` saves a prompt only at message ends and marked places: GPT-5.6 and later.
+/// Older models save every long prompt by its start and take no marks.
+fn saves_on_request(model: &str) -> bool {
+    let Some(version) = model.strip_prefix("gpt-") else { return false };
+    let version = version.split('-').next().unwrap_or_default();
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    let number = |text: &str| text.parse::<u32>().ok();
+    number(major).zip(number(minor)).is_some_and(|version| version >= (5, 6))
 }
 
 fn cancelled(stop: &AtomicBool) -> Result<()> {

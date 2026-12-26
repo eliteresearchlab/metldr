@@ -7,11 +7,22 @@ type Result<T> = std::result::Result<T, String>;
 pub struct Turn<'a> {
     pub assistant: bool,
     pub text: &'a str,
+    /// Bytes at the start of `text` that a later request repeats, such as the page under a
+    /// question; a provider that saves prompts on request saves up to here. 0 for none.
+    pub shared: usize,
 }
 
 impl<'a> Turn<'a> {
     pub fn user(text: &'a str) -> Self {
-        Self { assistant: false, text }
+        Self { assistant: false, text, shared: 0 }
+    }
+
+    /// The part a later request repeats, when there is one, and the rest.
+    pub fn parts(&self) -> (Option<&'a str>, &'a str) {
+        match self.text.split_at_checked(self.shared) {
+            Some((shared, rest)) if !shared.is_empty() && !rest.is_empty() => (Some(shared), rest),
+            _ => (None, self.text),
+        }
     }
 }
 

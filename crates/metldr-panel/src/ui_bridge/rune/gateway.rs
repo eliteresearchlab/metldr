@@ -352,7 +352,7 @@ impl Gateway {
         sections.write_numbered(&picked, &mut content);
         drop(sections);
         if !content.is_empty() {
-            content.push_str("\n\nRequest: ");
+            content.push_str(metldr_core::page::REQUEST);
         }
         content.push_str(&text);
         let id = self.next.get();

@@ -237,7 +237,7 @@ fn constructs_native_request_and_enforces_conversation_order() {
     assert_eq!(q["stream"], true);
     assert_eq!(q["max_tokens"], 2048);
     assert_eq!(q["system"], BROWSER_POLICY);
-    assert_eq!(q.as_object().unwrap().len(), 6);
+    assert_eq!(q.as_object().unwrap().len(), 8);
     assert_eq!(
         q["tools"].as_array().unwrap().len(),
         metldr_browser_tools::definitions().len()
@@ -300,4 +300,16 @@ fn a_reply_that_reaches_its_token_limit_is_kept_but_a_browser_step_is_not() {
     let turn = run(sse::Bounds::REPLY).unwrap();
     assert!(turn.cut && turn.text.len() == 20_000);
     assert!(run(sse::Bounds::STEP).is_err());
+}
+
+#[test]
+fn a_repeated_page_is_saved_and_a_single_text_is_not() {
+    let page = sse::Turn { shared: 4, ..sse::Turn::user("page question") };
+    let request = client().text_request("Be brief.", &[page]);
+    let content = &request["messages"][0]["content"];
+    assert_eq!(content[0]["text"], "page");
+    assert_eq!(content[0]["cache_control"], request["cache_control"]);
+    assert_eq!(content[1], json!({"type":"text","text":" question"}));
+    let single = client().text_request("Be brief.", &[sse::Turn::user("word")]);
+    assert!(!single.to_string().contains("cache_control"));
 }
