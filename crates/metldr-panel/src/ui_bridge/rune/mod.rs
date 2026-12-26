@@ -7,6 +7,7 @@ use wasm_bindgen_futures::spawn_local;
 
 mod activities;
 mod answers;
+mod chart;
 mod composer;
 mod conversations;
 mod corrections;

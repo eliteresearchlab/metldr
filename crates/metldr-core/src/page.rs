@@ -11,7 +11,8 @@ pub const ANSWER: &str = "Answer the user's request about the page in the source
     answers only when relevant. Say when the source does not answer. When the source is in \
     numbered sections, cite the ones you use, like [2]. Do not claim to control a browser, \
     change files or perform external actions. Answer in the user's language, briefly, in plain \
-    paragraphs or lists.";
+    paragraphs or lists. When the user asks for a chart, write it as a code \
+    block like this, with bar, line or pie:\n```chart bar\nfirst name | 12\nsecond name | 7\n```";
 
 /// What a page's summary asks, after the page.
 const SUMMARIZE: &str = "Summarize the source as three to five bullet points, each line starting \

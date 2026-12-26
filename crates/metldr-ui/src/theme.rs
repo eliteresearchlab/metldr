@@ -311,11 +311,12 @@ impl Palette {
         }
     }
 
-    /// Distinct series colours for charts, spaced by hue at the accent's lightness and chroma.
+    /// Distinct series colours for charts: neighbours differ in hue and in lightness, so they stay
+    /// apart for colour-blind readers, and all stand 3 to 1 off the page.
     pub fn series(&self, index: usize) -> Color {
         const HUES: [f32; 8] = [254.9, 150.9, 49.9, 300.0, 23.0, 195.0, 85.0, 330.0];
-        let l = if self.light { 0.62 } else { 0.72 };
-        oklch(l, 0.15, HUES[index % HUES.len()])
+        let (deep, pale) = if self.light { (0.46, 0.62) } else { (0.54, 0.69) };
+        oklch(if index % 2 == 0 { deep } else { pale }, 0.15, HUES[index % HUES.len()])
     }
 }
 

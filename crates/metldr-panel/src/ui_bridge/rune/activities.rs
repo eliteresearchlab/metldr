@@ -28,7 +28,6 @@ struct Entry {
     value: Value,
     offset: u32,
     open: HashSet<String>,
-    hovered: Option<usize>,
     rect: ::rune::Live<[f32; 4]>,
     height: f32,
     token: u64,
@@ -125,7 +124,6 @@ impl Activities {
                         value: Value::Pending,
                         offset: 0,
                         open: HashSet::new(),
-                        hovered: None,
                         rect: ::rune::Live::new([0.0; 4]),
                         height: 200.0,
                         token,
@@ -343,15 +341,8 @@ impl Activities {
                 content = content.child(self.button(id, "Retry", None, updates, typography));
                 content
             }
-            Value::Table(table) => table_view(table, typography),
-            Value::Chart(chart) => chart_view(
-                chart,
-                typography,
-                palette,
-                entry.hovered,
-                self.pie_hover(id, chart, updates),
-            )
-            .child(self.chart_data(id, entry, chart, updates, typography))
+            Value::Table(table) => table_view(table, typography, palette),
+            Value::Chart(chart) => chart_view(chart, typography, palette)
             .child(self.chart_export(id, updates, typography, false, false))
             .child(self.chart_export(id, updates, typography, true, entry.copied != 0)),
             Value::Generated(frame) => {
@@ -595,76 +586,6 @@ impl Activities {
                     updates.changed();
                 }
             })
-    }
-
-    fn pie_hover(
-        &self,
-        id: &str,
-        chart: &Chart,
-        updates: &Rc<Updates>,
-    ) -> Rc<dyn Fn(Option<(f32, f32)>)> {
-        let values: Vec<f64> = chart
-            .data()
-            .iter()
-            .map(|p| p.value.as_f64().unwrap_or(0.0))
-            .collect();
-        let cache = Rc::downgrade(&self.inner);
-        let updates = Rc::downgrade(updates);
-        let id = id.to_owned();
-        Rc::new(move |point| {
-            let hovered = point.and_then(|(x, y)| pie_point(&values, x, y));
-            if let Some(cache) = cache.upgrade()
-                && let Some(entry) = cache.borrow_mut().entries.get_mut(&id)
-                && entry.hovered != hovered
-            {
-                entry.hovered = hovered;
-                if let Some(updates) = updates.upgrade() {
-                    updates.changed();
-                }
-            }
-        })
-    }
-
-    fn chart_data(
-        &self,
-        id: &str,
-        entry: &Entry,
-        chart: &Chart,
-        updates: &Rc<Updates>,
-        typography: super::preferences::Typography,
-    ) -> El {
-        let mut out = col().gap(6.0);
-        if chart.data().is_empty() {
-            return out;
-        }
-        let open = entry.open.contains("chart-data");
-        out = out.child(self.disclosure(
-            id,
-            "chart-data",
-            "View chart data".into(),
-            open,
-            updates,
-            typography,
-        ));
-        if open {
-            let mut table = col().role("table").label("Chart data");
-            table = table.child(
-                ::rune::row()
-                    .role("row")
-                    .child(typography.text("Label").role("columnheader"))
-                    .child(typography.text("Value").role("columnheader")),
-            );
-            for point in chart.data() {
-                table = table.child(
-                    ::rune::row()
-                        .role("row")
-                        .child(typography.text(&point.label).role("rowheader"))
-                        .child(typography.text(point.value.to_string()).role("cell")),
-                );
-            }
-            out = out.child(table);
-        }
-        out
     }
 
     fn paging(
@@ -1032,217 +953,35 @@ async fn read(
     }
 }
 
-fn table_view(table: &Table, typography: super::preferences::Typography) -> El {
-    const COLUMN_WIDTH: f32 = 160.0;
-    let mut grid = col()
-        .role("table")
-        .label(table.title())
-        .w(COLUMN_WIDTH * table.columns().len() as f32);
-    let mut header = ::rune::row().role("row").w_full();
-    for column in table.columns() {
-        header = header.child(
-            typography
-                .text(column)
-                .role("columnheader")
-                .w(COLUMN_WIDTH)
-                .padding(6.0)
-                .font(typography.font(14.0, 600.0))
-                .wrap(),
-        );
-    }
-    grid = grid.child(header);
-    for values in table.rows() {
-        let mut row = ::rune::row().role("row").w_full();
-        for (column, value) in table.columns().iter().zip(values) {
-            row = row.child(
-                typography
-                    .text(value)
-                    .role("cell")
-                    .label(format!("{column}: {value}"))
-                    .w(COLUMN_WIDTH)
-                    .padding(6.0)
-                    .wrap()
-                    .selectable(true),
-            );
-        }
-        grid = grid.child(row);
-    }
-    let mut out = col()
+fn table_view(table: &Table, typography: super::preferences::Typography, palette: &super::preferences::Palette) -> El {
+    let empty = table.rows().is_empty().then(|| typography.text("No rows to display."));
+    col()
         .gap(6.0)
         .child(typography.text(table.title()).role("heading").wrap())
-        .child(::rune::row().w_full().scroll_x().child(grid));
-    if table.rows().is_empty() {
-        out = out.child(typography.text("No rows to display."));
-    }
-    out.child(typography.text(table.source()).wrap())
+        .child(super::markdown::table(table.title(), table.columns(), table.rows(), typography, palette))
+        .children(empty)
+        .child(typography.text(table.source()).color(palette.ink_2).wrap())
 }
 
-fn chart_view(
-    chart: &Chart,
-    typography: super::preferences::Typography,
-    palette: &super::preferences::Palette,
-    hovered: Option<usize>,
-    hover: Rc<dyn Fn(Option<(f32, f32)>)>,
-) -> El {
-    let mut out = col()
-        .gap(6.0)
+fn chart_view(chart: &Chart, typography: super::preferences::Typography, palette: &super::preferences::Palette) -> El {
+    let points: Vec<chart::Point> = chart
+        .data()
+        .iter()
+        .filter_map(|p| Some(chart::Point { label: p.label.clone(), value: p.value.as_f64()?, shown: p.value.to_string() }))
+        .collect();
+    let drawn = match chart.kind() {
+        _ if points.is_empty() => typography.text("No data to display."),
+        ChartKind::Pie if points.iter().any(|p| p.value > 0.0) => chart::pie(&points, typography, palette),
+        ChartKind::Pie => typography.text("All values are zero."),
+        ChartKind::Bar => chart::bars(&points, typography, palette),
+    };
+    col()
+        .w_full()
+        .gap(12.0)
         .child(typography.text(chart.title()).role("heading").wrap())
-        .child(typography.text(chart.description()).wrap());
-    match chart.kind() {
-        ChartKind::Bar => {
-            let (min, max) = chart
-                .data()
-                .iter()
-                .filter_map(|p| p.value.as_f64())
-                .fold((0.0_f64, 0.0_f64), |(min, max), value| {
-                    (min.min(value), max.max(value))
-                });
-            let span = max - min;
-            let x = |value: f64| {
-                if span > 0.0 {
-                    ((value - min) / span * 200.0) as f32
-                } else {
-                    100.0
-                }
-            };
-            let zero = x(0.0);
-            out = out.child(
-                typography
-                    .text(format!(
-                        "Scale: {} to {}; zero marked",
-                        chart_scale(min),
-                        chart_scale(max)
-                    ))
-                    .wrap(),
-            );
-            for point in chart.data() {
-                out = out.child(
-                    typography
-                        .text(format!("{}: {}", point.label, point.value))
-                        .wrap()
-                        .selectable(true),
-                );
-                if let Some(value) = point.value.as_f64() {
-                    let end = x(value);
-                    let mut shape = ::rune::Shape::new();
-                    if end != zero {
-                        shape = shape.fill(
-                            vec![
-                                [zero.min(end), 3.0],
-                                [zero.max(end), 3.0],
-                                [zero.max(end), 13.0],
-                                [zero.min(end), 13.0],
-                            ],
-                            palette.accent,
-                        );
-                    }
-                    shape = shape.stroke(vec![[zero, 0.0], [zero, 16.0]], 1.0, typography.ink);
-                    out = out.child(
-                        ::rune::canvas(shape.view_box(200.0, 16.0))
-                            .w_full()
-                            .h(16.0)
-                            .label(format!("{}: {}", point.label, point.value))
-                            .help(format!("{}: {}", point.label, point.value)),
-                    );
-                }
-            }
-        }
-        ChartKind::Pie => {
-            let total: f64 = chart.data().iter().filter_map(|p| p.value.as_f64()).sum();
-            if total > 0.0 {
-                let mut shape = ::rune::Shape::new();
-                let mut angle = -std::f64::consts::FRAC_PI_2;
-                for (index, point) in chart.data().iter().enumerate() {
-                    let Some(value) = point.value.as_f64() else {
-                        continue;
-                    };
-                    let end = angle + std::f64::consts::TAU * (value / total);
-                    if end > angle {
-                        let steps =
-                            (((end - angle) / std::f64::consts::TAU * 64.0).ceil() as usize).max(1);
-                        let color = palette.series(index);
-                        for i in 0..steps {
-                            let a = angle + (end - angle) * i as f64 / steps as f64;
-                            let b = angle + (end - angle) * (i + 1) as f64 / steps as f64;
-                            shape = shape.fill(
-                                vec![
-                                    [80.0, 80.0],
-                                    [80.0 + 72.0 * a.cos() as f32, 80.0 + 72.0 * a.sin() as f32],
-                                    [80.0 + 72.0 * b.cos() as f32, 80.0 + 72.0 * b.sin() as f32],
-                                ],
-                                color,
-                            );
-                        }
-                    }
-                    angle = end;
-                }
-                let leave = Rc::clone(&hover);
-                out = out.child(
-                    ::rune::canvas(shape)
-                        .size(160.0, 160.0)
-                        .label("Pie chart")
-                        .on_pointer_move_any(move |point, _| hover(Some((point.x, point.y))))
-                        .on_hover_change_any(move |inside, _| {
-                            if !inside {
-                                leave(None);
-                            }
-                        }),
-                );
-                if let Some(point) = hovered.and_then(|index| chart.data().get(index)) {
-                    out = out.child(
-                        typography
-                            .text(format!("{}: {}", point.label, point.value))
-                            .role("tooltip"),
-                    );
-                }
-            } else if !chart.data().is_empty() {
-                out = out.child(typography.text("All values are zero."));
-            }
-            for (index, point) in chart.data().iter().enumerate() {
-                out = out.child(
-                    ::rune::row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(::rune::row().size(10.0, 10.0).fill(palette.series(index)))
-                        .child(
-                            typography
-                                .text(format!("{}: {}", point.label, point.value))
-                                .wrap()
-                                .selectable(true),
-                        ),
-                );
-            }
-        }
-    }
-    if chart.data().is_empty() {
-        out = out.child(typography.text("No data to display."));
-    }
-    out.child(typography.text(chart.source()))
-}
-
-fn pie_point(values: &[f64], x: f32, y: f32) -> Option<usize> {
-    let (x, y) = (f64::from(x) - 80.0, f64::from(y) - 80.0);
-    if x * x + y * y > 72.0 * 72.0 {
-        return None;
-    }
-    let total: f64 = values.iter().sum();
-    if total <= 0.0 {
-        return None;
-    }
-    let angle = (y.atan2(x) + std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::TAU);
-    let mut end = 0.0;
-    values.iter().position(|value| {
-        end += std::f64::consts::TAU * value / total;
-        angle < end
-    })
-}
-
-fn chart_scale(value: f64) -> String {
-    if value != 0.0 && !(0.001..1_000_000.0).contains(&value.abs()) {
-        format!("{value:e}")
-    } else {
-        format!("{value}")
-    }
+        .child(typography.text(chart.description()).color(palette.ink_2).wrap())
+        .child(drawn)
+        .child(typography.text(chart.source()).color(palette.ink_2).wrap())
 }
 
 fn download(filename: &str, html: &str) -> Result<(), JsValue> {

@@ -1,11 +1,11 @@
 //! An answer's Markdown as elements: CommonMark with tables and strikethrough, in one pass over
 //! Rune's Markdown events. A half-streamed answer is fine: an open fence is a code block that
-//! grows. Links open through Rune's checked `open_url`; HTML shows as the text it is and images
+//! grows, and one fenced as a chart draws each finished line. Links open through Rune's checked `open_url`; HTML shows as the text it is and images
 //! as their description, so an answer never loads anything.
 use super::State;
 use super::preferences::{Palette, Typography};
 use ::rune::{El, Link, LinkPaint, Span, Tx, col, row};
-use rune_markdown::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use rune_markdown::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 const BODY: f32 = 13.0;
 /// Lists and quotes nested deeper than this show as the text they are, so a hostile answer
@@ -52,7 +52,8 @@ struct Builder<'a> {
     typography: Typography,
     blocks: Vec<Block>,
     inline: Inline,
-    code: bool,
+    /// The open code block's info line.
+    code: Option<String>,
     align: Vec<Alignment>,
     rows: Vec<Vec<Inline>>,
 }
@@ -63,7 +64,7 @@ pub(super) fn view(source: &str, typography: Typography, palette: &Palette) -> E
         typography,
         blocks: vec![Block::default()],
         inline: Inline::default(),
-        code: false,
+        code: None,
         align: Vec::new(),
         rows: Vec::new(),
     };
@@ -105,9 +106,12 @@ impl Builder<'_> {
                 self.paragraph();
                 self.blocks.push(Block::default());
             }
-            Tag::CodeBlock(_) => {
+            Tag::CodeBlock(kind) => {
                 self.paragraph();
-                self.code = true;
+                self.code = Some(match kind {
+                    CodeBlockKind::Fenced(info) => info.into_owned(),
+                    CodeBlockKind::Indented => String::new(),
+                });
             }
             Tag::Table(align) => {
                 self.paragraph();
@@ -134,10 +138,7 @@ impl Builder<'_> {
             }
             TagEnd::Paragraph | TagEnd::HtmlBlock => self.paragraph(),
             TagEnd::Heading(level) => self.heading(level),
-            TagEnd::CodeBlock => {
-                self.code = false;
-                self.fence();
-            }
+            TagEnd::CodeBlock => self.fence(),
             TagEnd::Item => {
                 self.paragraph();
                 let (item, rtl) = self.close(6.0);
@@ -188,26 +189,12 @@ impl Builder<'_> {
         (col().w_full().gap(gap).children(block.children), block.rtl)
     }
 
-    /// The collected inline text as one selectable element.
-    fn text(&self, mut inline: Inline, font: ::rune::TextStyle) -> El {
-        let accent = self.palette.accent;
-        inline.spans.extend(inline.links.iter().map(|(start, end, _)| Span::new(*start, *end).color(accent).underline(accent)));
-        let mut el = self.typography.text(inline.text).font(font).selectable(true).selection_color(self.palette.selection);
-        el = el.spans(inline.spans).strikes(inline.strikes.into_iter().map(|(start, end)| (start, end, None)));
-        if inline.links.is_empty() {
-            return el;
-        }
-        for (start, end, url) in inline.links {
-            el = el.link(Link::new(start..end, url).hover(LinkPaint::new().bg(self.palette.hover)));
-        }
-        // Rune opens web and mail addresses only; any other link does nothing.
-        el.on_link(|_: &mut State, url, tx: &mut Tx| {
-            let _ = tx.open_url(url);
-        })
+    fn text(&self, inline: Inline, font: ::rune::TextStyle) -> El {
+        text(inline, font, self.typography, self.palette)
     }
 
     fn paragraph(&mut self) {
-        if self.code {
+        if self.code.is_some() {
             return self.fence();
         }
         let inline = std::mem::take(&mut self.inline);
@@ -235,6 +222,10 @@ impl Builder<'_> {
 
     fn fence(&mut self) {
         let mut inline = std::mem::take(&mut self.inline);
+        let info = self.code.take().unwrap_or_default();
+        if let Some(chart) = super::chart::written(&info, &inline.text, self.typography, self.palette) {
+            return self.push(chart);
+        }
         inline.text.truncate(inline.text.trim_end().len());
         if inline.text.is_empty() {
             return;
@@ -244,45 +235,89 @@ impl Builder<'_> {
         self.push(col().w_full().px(12.0).py(10.0).radius(8.0).fill(self.palette.field).border(1.0, self.palette.line).child(code));
     }
 
-    /// Rows of equal height cells. A column is at least as wide as its longest word, or its longest
-    /// cell when it aligns right, so numbers stay whole; the rest is shared by how much each holds.
     fn table(&mut self) {
-        let rows = std::mem::take(&mut self.rows);
-        let font = |at| {
-            let weight = if at == 0 { 600.0 } else { 400.0 };
-            self.typography.font(12.0, weight).features("'tnum' 1").lh(18.0 * self.typography.scale)
-        };
-        let measure = |at, cell: &Inline, width| ::rune::text::measure(&cell.text, &cell.spans, font(at), width).0;
-        let mut columns: Vec<(f32, f32)> = self.align.iter().enumerate().map(|(n, align)| {
-            let word = if *align == Alignment::Right { None } else { Some(0.0) };
-            let cells = rows.iter().enumerate().filter_map(|(at, row)| Some((at, row.get(n)?)));
-            cells.fold((0.0, 1.0), |(least, whole): (f32, f32), (at, cell)| {
-                (least.max(measure(at, cell, word)), whole.max(measure(at, cell, None)))
-            })
-        }).map(|(least, whole)| (least.min(140.0) + 17.0, whole.min(220.0))).collect();
-        // Many long words scale down to fit the narrowest panel.
-        let fit = (300.0 / columns.iter().map(|(width, _)| width).sum::<f32>()).min(1.0);
-        columns.iter_mut().for_each(|(width, _)| *width *= fit);
-        let mut table = col().w_full().radius(8.0).clip_rounded(8.0).border(1.0, self.palette.line);
-        for (at, cells) in rows.into_iter().enumerate() {
-            let mut line = row().w_full().items_stretch();
-            if at == 0 {
-                line = line.fill(self.palette.field);
-            } else {
-                table = table.child(col().w_full().h(1.0).fill(self.palette.line));
-            }
-            for (n, cell) in cells.into_iter().enumerate() {
-                let (width, weight) = columns.get(n).copied().unwrap_or((0.0, 1.0));
-                let whole = measure(at, &cell, None) + 17.0 <= width;
-                let text = self.text(cell, font(at));
-                let text = if whole { text } else { text.wrap_anywhere() };
-                let cell = col().w(0.0).grow(weight).min_w(width).px(8.0).py(6.0).child(text);
-                line = line.child(if self.align.get(n) == Some(&Alignment::Right) { cell.items_end() } else { cell });
-            }
-            table = table.child(line);
-        }
-        self.push(table);
+        let grid = grid("Table", std::mem::take(&mut self.rows), &self.align, self.typography, self.palette);
+        self.push(grid);
     }
+}
+
+/// `inline` as one selectable element.
+fn text(mut inline: Inline, font: ::rune::TextStyle, typography: Typography, palette: &Palette) -> El {
+    let accent = palette.accent;
+    inline.spans.extend(inline.links.iter().map(|(start, end, _)| Span::new(*start, *end).color(accent).underline(accent)));
+    let mut el = typography.text(inline.text).font(font).selectable(true).selection_color(palette.selection);
+    el = el.spans(inline.spans).strikes(inline.strikes.into_iter().map(|(start, end)| (start, end, None)));
+    if inline.links.is_empty() {
+        return el;
+    }
+    for (start, end, url) in inline.links {
+        el = el.link(Link::new(start..end, url).hover(LinkPaint::new().bg(palette.hover)));
+    }
+    // Rune opens web and mail addresses only; any other link does nothing.
+    el.on_link(|_: &mut State, url, tx: &mut Tx| {
+        let _ = tx.open_url(url);
+    })
+}
+
+/// A table of plain text, drawn as an answer's own.
+pub(super) fn table(name: &str, columns: &[String], rows: &[Vec<String>], typography: Typography, palette: &Palette) -> El {
+    let line = |cells: &[String]| cells.iter().map(|text| Inline { text: text.clone(), ..Inline::default() }).collect();
+    let rows = std::iter::once(line(columns)).chain(rows.iter().map(|row| line(row))).collect();
+    grid(name, rows, &vec![Alignment::None; columns.len()], typography, palette)
+}
+
+/// Whether a cell holds a number, with a sign, a currency or a short unit.
+fn numeric(cell: &Inline) -> bool {
+    let bare = cell.text.trim_start_matches(|c: char| !c.is_alphanumeric());
+    bare.starts_with(|c: char| c.is_ascii_digit()) && bare.chars().filter(|c| c.is_alphabetic()).count() < 3
+}
+
+/// Rows of equal height cells, the first of them headings. A column is at least as wide as its
+/// longest word, or its longest cell when it aligns right, so numbers stay whole; the rest is
+/// shared by how much each holds. A column of numbers aligns right unless the answer says how.
+/// Columns that cannot fit the narrowest panel scroll sideways.
+fn grid(name: &str, rows: Vec<Vec<Inline>>, align: &[Alignment], typography: Typography, palette: &Palette) -> El {
+    let right: Vec<bool> = align.iter().enumerate().map(|(n, align)| match align {
+        Alignment::None => rows.len() > 1 && rows[1..].iter().all(|row| row.get(n).is_some_and(numeric)),
+        align => *align == Alignment::Right,
+    }).collect();
+    let font = |at| {
+        let weight = if at == 0 { 600.0 } else { 400.0 };
+        typography.font(12.0, weight).features("'tnum' 1").lh(18.0 * typography.scale)
+    };
+    let measure = |at, cell: &Inline, width| ::rune::text::measure(&cell.text, &cell.spans, font(at), width).0;
+    let mut columns: Vec<(f32, f32)> = right.iter().enumerate().map(|(n, right)| {
+        let word = if *right { None } else { Some(0.0) };
+        let cells = rows.iter().enumerate().filter_map(|(at, row)| Some((at, row.get(n)?)));
+        cells.fold((0.0, 1.0), |(least, whole): (f32, f32), (at, cell)| {
+            (least.max(measure(at, cell, word)), whole.max(measure(at, cell, None)))
+        })
+    }).map(|(least, whole)| (least.min(140.0) + 17.0, whole.min(220.0))).collect();
+    // A few long words scale down to fit the narrowest panel; more than that scrolls.
+    let least: f32 = columns.iter().map(|(width, _)| width).sum();
+    let scrolls = least > 420.0;
+    let fit = if scrolls { 1.0 } else { (300.0 / least).min(1.0) };
+    columns.iter_mut().for_each(|(width, _)| *width *= fit);
+    let mut table = col().w_full().radius(8.0).clip_rounded(8.0).border(1.0, palette.line).role("table").label(name);
+    for (at, cells) in rows.into_iter().enumerate() {
+        let mut line = row().w_full().items_stretch().role("row");
+        if at == 0 {
+            line = line.fill(palette.field);
+        } else {
+            table = table.child(col().w_full().h(1.0).fill(palette.line));
+        }
+        for (n, cell) in cells.into_iter().enumerate() {
+            let (width, weight) = columns.get(n).copied().unwrap_or((0.0, 1.0));
+            let whole = measure(at, &cell, None) + 17.0 <= width;
+            let text = text(cell, font(at), typography, palette);
+            let text = if whole { text } else { text.wrap_anywhere() };
+            let role = if at == 0 { "columnheader" } else { "cell" };
+            let cell = col().w(0.0).grow(weight).min_w(width).px(8.0).py(6.0).role(role).child(text);
+            line = line.child(if right.get(n) == Some(&true) { cell.items_end() } else { cell });
+        }
+        table = table.child(line);
+    }
+    if scrolls { row().w_full().scroll_x().child(table.min_w(least)) } else { table }
 }
 
 #[cfg(test)]
@@ -309,6 +344,14 @@ mod tests {
         for theme in ["light", "cyberpunk"] {
             let table = drawn(theme, "| Region | Units | Change | Notes |\n| - | -: | -: | - |\n| North | 17 | +4% | Strong retail demand through the season |");
             assert!(["Region", "Units", "17", "Change", "+4%", "Notes"].iter().all(|name| table.contains(&format!(",18.0],\"name\":\"{name}\""))), "{theme}: {table}");
+        }
+        // A chart draws each finished line; a fence that is no chart stays code.
+        let chart = drawn("light", "```chart bar Units\nNorth | 17\nSouth | 2");
+        assert!(chart.contains("Chart: Units") && chart.contains("North") && !chart.contains("South"), "{chart}");
+        assert!(drawn("light", "```chart\nno\nnumbers\nhere\n```").contains("numbers"));
+        for (kind, body) in [("line Sales", "Q1 | 720\nQ2 | 640\nQ3 | 1,100\n"), ("pie Fuel", "Electric | 46%\nDiesel | 38%\n"), ("bar", "Up | 5\nDown | -3\n")] {
+            let chart = drawn("dark", &format!("```chart {kind}\n{body}```\n\nDone."));
+            assert!(chart.contains("Done.") && chart.contains(body.split(' ').next().unwrap()), "{chart}");
         }
         let list = drawn("light", "- مرحبا\n- hello");
         let left = |name: &str| list.split_once(&format!("],\"name\":\"{name}\"")).and_then(|(before, _)| before.rsplit('[').next()?.split(',').next()?.parse::<f32>().ok()).expect(name);
