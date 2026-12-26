@@ -1,3 +1,6 @@
+// The compiled PDFium, kept so only the first PDF waits for it. It holds no file data.
+let reader
+
 // The chat and PDF tools transfer each file to its own worker. Ending the worker frees
 // PDFium's memory. The file never crosses to the extension's service worker.
 export async function readPdf(bytes) {
@@ -7,10 +10,11 @@ export async function readPdf(bytes) {
       const failed = () => reject(new Error('This PDF could not be read.'))
       worker.onerror = worker.onmessageerror = failed
       worker.onmessage = ({ data }) => {
-        if (typeof data === 'string') resolve(data)
+        if (data instanceof WebAssembly.Module) reader = data
+        else if (typeof data === 'string') resolve(data)
         else reject(new Error(data.error))
       }
-      worker.postMessage(bytes, [bytes.buffer])
+      worker.postMessage({ bytes, reader }, [bytes.buffer])
     })
   } finally {
     worker.terminate()
