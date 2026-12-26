@@ -78,6 +78,25 @@ const copyInboxSDKPlugin = () => ({
   }
 })
 
+// InboxSDK reports its errors and its usage, with a hash of the reader's address, to its makers.
+// metldr sends neither: the build takes the senders out, and stops if a new version moves them.
+const quietInboxSDK = (): Plugin => ({
+  name: 'quiet-inboxsdk',
+  transform(code, id) {
+    if (!normalizePath(id).endsWith('@inboxsdk/core/inboxsdk.js')) return
+    const cuts = [
+      ['    sendError(report);\n', ''],
+      ['function _trackEvent(appId, type, eventName, properties) {\n', 'function _trackEvent() {\n  return;\n'],
+      ['if (_extensionIsLoggerMaster && typeof document', 'if (false && typeof document'],
+    ]
+    for (const [from, to] of cuts) {
+      if (code.split(from).length !== 2) this.error(`InboxSDK changed; look for its reporting again: ${from.trim()}`)
+      code = code.replace(from, to)
+    }
+    return { code, map: null }
+  },
+})
+
 // Browse's page scripts ship as files: the companion sends each one's hash, the extension the
 // script. helpers.js is filled exactly as browse-page's scripts::helpers() fills it.
 const copyBrowseScripts = (): Plugin => ({
@@ -104,7 +123,7 @@ export default defineConfig({
     watch: { ignored: privateFiles },
     fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', ...privateFiles] },
   },
-  plugins: isContentBuild ? [] : [rustWelcome(), chatDevelopment(), copyInboxSDKPlugin(), copyBrowseScripts()],
+  plugins: isContentBuild ? [quietInboxSDK()] : [rustWelcome(), chatDevelopment(), copyInboxSDKPlugin(), copyBrowseScripts()],
   resolve: {
     alias: {
       '@': resolve(__dirname, './src')

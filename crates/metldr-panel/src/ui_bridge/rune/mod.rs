@@ -10,6 +10,7 @@ mod answers;
 mod composer;
 mod conversations;
 mod corrections;
+mod data_use;
 use metldr_ui::fonts;
 mod gateway;
 mod gmail_replies;
@@ -49,6 +50,8 @@ enum Mode {
 }
 
 enum Session {
+    /// The reader has not accepted how metldr uses their data; nothing is read or sent yet.
+    Notice,
     Connecting,
     Ready(Rc<Core>),
     /// No companion: page questions go through the extension's model gateway.
@@ -63,6 +66,8 @@ struct Presentation {
     accepted_draft: Option<String>,
     error: Option<String>,
     followup: Option<answers::Followup>,
+    /// The data notice has to be accepted before the chat starts (`true`), or was (`false`).
+    notice: Option<bool>,
 }
 
 struct Updates {
@@ -89,6 +94,7 @@ impl Updates {
                 accepted_draft: None,
                 error: None,
                 followup: None,
+                notice: None,
             }),
             dirty: Cell::new(false),
             closed: Cell::new(false),
@@ -902,18 +908,30 @@ fn setup(state: &mut State, wake: ::rune::Waker) {
     let updates = Updates::new(wake, state.conversations.archive_epoch());
     state.updates = Some(Rc::clone(&updates));
     spawn_local(async move {
-        let connected = async {
-            let flow = FlowClient::connect().await?;
-            let view = flow.current_page().await?;
-            let core = UiBridge::from_view(flow, view)?.core;
-            prepare_core(core, &updates).await
-        }
-        .await;
-        if !updates.closed.get() {
-            updates.presentation.borrow_mut().connected = Some(connected);
+        if data_use::accepted().await {
+            connect(&updates).await;
+        } else {
+            updates.presentation.borrow_mut().notice = Some(true);
             updates.changed();
         }
     });
+}
+
+/// Starts the chat: the companion's conversation, or what `poll` opens when it is not there.
+async fn connect(updates: &Rc<Updates>) {
+    updates.presentation.borrow_mut().notice = Some(false);
+    updates.changed();
+    let connected = async {
+        let flow = FlowClient::connect().await?;
+        let view = flow.current_page().await?;
+        let core = UiBridge::from_view(flow, view)?.core;
+        prepare_core(core, updates).await
+    }
+    .await;
+    if !updates.closed.get() {
+        updates.presentation.borrow_mut().connected = Some(connected);
+        updates.changed();
+    }
 }
 
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
@@ -927,6 +945,10 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     };
     if !updates.dirty.replace(false) {
         return appearance_changed;
+    }
+    let notice = updates.presentation.borrow_mut().notice.take();
+    if let Some(notice) = notice {
+        state.session = if notice { Session::Notice } else { Session::Connecting };
     }
     let connected = updates.presentation.borrow_mut().connected.take();
     if let Some(connected) = connected {
@@ -1901,6 +1923,9 @@ fn setup_view(state: &State) -> El {
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
+    if matches!(state.session, Session::Notice) {
+        return card(state, Vec::new(), page_body(state, None, None, data_use::view(state), col()));
+    }
     if state.settings_open {
         return settings_view(state, cx, state.core());
     }

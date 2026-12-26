@@ -1,6 +1,12 @@
 # Privacy
 
-Updated 12 December 2026.
+Updated 27 December 2026.
+
+metldr has no server of its own, no account and no analytics service. It reads a page, a PDF or a Gmail thread to answer you about it, to summarize it, to look up a word or to do a browser task you approved, and it sends that content only to the destinations below. Before it does any of this, metldr shows how it uses your data and waits until you accept. It asks again when that changes.
+
+## Limited use
+
+The use of information received by metldr adheres to the [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq), including the Limited Use requirements. metldr uses your data only for the features you see. It does not sell it, use it for advertising or credit decisions, use it to train models, or let people read it. It passes data on only to the model or service you chose, to do what you asked.
 
 ## Where content goes
 
@@ -16,19 +22,27 @@ Each route sends content only to the destination listed for it.
 | Installed agents (Codex, Claude Code, OpenCode, Pi) | The agent on your computer, which sends what it needs to the account and model you configured for it |
 | Reading a page | When the page you ask about links to its own markdown copy on the same site over https, the extension fetches that copy from the site, without cookies, instead of reading the page's layout. No address on your computer or local network is fetched. |
 | Reading a PDF | On a tab that shows a PDF, the PDF tools and the chat fetch that PDF from its address, with your cookies for that site as the browser's viewer does, and read it inside the extension. A PDF on your computer is read only from a file you choose. |
-| Dictionary lookups | The selected word goes to api.dictionaryapi.dev. Dictionary data files come from media.githubusercontent.com. |
+| Dictionary lookups | The word you double click is looked up in the dictionaries you downloaded, then at api.dictionaryapi.dev, then by your preferred model with the sentence around it. Dictionary data files come from media.githubusercontent.com. |
 | Search and language models | Once, on first use, the extension downloads its search model (8 MB, WhiteHades/blink-8M-int8) and its language detector (5 MB, WhiteHades/py3langid-compact) from huggingface.co, each at a fixed revision checked by its SHA-256. Nothing about you or your pages is sent; searches and detection run on your device. |
-| Gmail features | The InboxSDK library runs on mail.google.com. It sends its own error reports and usage events to inboxsdk.com. |
+| Gmail features | On mail.google.com, an open thread goes to your preferred model for its summary, and for replies when you ask for them. The bundled InboxSDK library places metldr's cards in Gmail. metldr turns off its usage events and error reports, so it sends nothing to its makers. |
 
 Installed agents' tools and metldr's browser tools can provide additional access, subject to the agent's permissions and metldr's browser approvals. Your provider's and agent's policies apply to their processing. Downloads you start contact the services that supply the requested files.
 
 ## What stays saved
 
-The extension saves settings, cached summaries and page context in your browser. The companion saves conversations, results and recovery records on your computer. Installed agents can keep their own sessions and files.
+The extension keeps these in your browser:
 
-When the companion first opens history format 26, it starts with an empty chat and default provider and agent settings. It leaves earlier history files and any keys in the credential store on your computer. It does not import those chats or settings. Set up your connections again to use them with the new history.
+| What | How long |
+| --- | --- |
+| Settings, saved chats and downloaded dictionaries | Until you remove them or the extension. Page chats keep the 50 most recent. |
+| Page summaries | 7 days |
+| Email summaries and suggested replies | 30 days |
+| The text of pages you summarized, with its search index | 60 days |
+| Daily totals: summaries, questions, words read, tokens, models used, the names of the sites and how many actions fell in each hour | Until you remove the extension |
 
-The extension also saves usage records in your browser, including page addresses, domains, session activity, model use and feature events. Automatic deletion after a set period is not currently enabled. Remove the extension's browser data to delete those records.
+The totals hold site names, never page addresses or what you read or asked.
+
+The companion saves conversations, results and recovery records on your computer. Installed agents can keep their own sessions and files.
 
 API keys you add in the extension are encrypted with a key that cannot leave this browser profile, and only the encrypted form is saved, locally and never synced. Keys you add in the companion stay in its credential store, outside page scripts. Installed agents keep their own authentication.
 
