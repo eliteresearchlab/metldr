@@ -292,6 +292,9 @@ pub struct RouteState {
 pub enum Request {
     Detect {
         id: u64,
+        /// Reply once a route is ready, without waiting on a slow built-in model.
+        #[serde(default)]
+        quick: bool,
     },
     Connect {
         id: u64,
@@ -347,7 +350,7 @@ pub const MAX_MODELS: usize = 200;
 impl Request {
     pub fn id(&self) -> u64 {
         match self {
-            Self::Detect { id }
+            Self::Detect { id, .. }
             | Self::Connect { id, .. }
             | Self::Forget { id, .. }
             | Self::Test { id, .. }

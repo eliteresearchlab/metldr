@@ -24,6 +24,8 @@ const PROBE_MS: u32 = 600;
 /// Chrome's on-device model check can stay unresolved (headless Chrome, a model component that
 /// is still registering); past this it counts as absent so `detect` always answers.
 const CHROME_PROBE_MS: i32 = 3_000;
+/// How long a ready route waits for Chrome's answer.
+const CHROME_GRACE_MS: i32 = 150;
 const CONNECT_MS: u32 = 10_000;
 const LOCAL_TIMEOUT_SECS: u16 = 300;
 const MODELS_BOUND: usize = 4 << 20;
@@ -427,6 +429,14 @@ fn language_model() -> Option<JsValue> {
     Some(get(&js_sys::global(), "LanguageModel")).filter(|value| value.is_function())
 }
 
+fn timer(ms: i32) -> js_sys::Promise {
+    js_sys::Promise::new(&mut |resolve, _| {
+        if let Ok(set_timeout) = get(&js_sys::global(), "setTimeout").dyn_into::<js_sys::Function>() {
+            let _ = set_timeout.call2(&JsValue::UNDEFINED, &resolve, &ms.into());
+        }
+    })
+}
+
 async fn chrome_ai_state() -> &'static str {
     let Some(model) = language_model() else {
         return "absent";
@@ -436,13 +446,7 @@ async fn chrome_ai_state() -> &'static str {
     else {
         return "absent";
     };
-    let timer = js_sys::Promise::new(&mut |resolve, _| {
-        if let Ok(set_timeout) = get(&js_sys::global(), "setTimeout").dyn_into::<js_sys::Function>()
-        {
-            let _ = set_timeout.call2(&JsValue::UNDEFINED, &resolve, &CHROME_PROBE_MS.into());
-        }
-    });
-    let check = js_sys::Promise::race(&js_sys::Array::of2(&check, &timer));
+    let check = js_sys::Promise::race(&js_sys::Array::of2(&check, &timer(CHROME_PROBE_MS)));
     match JsFuture::from(check)
         .await
         .ok()
@@ -513,21 +517,31 @@ async fn state(route: &'static Route, settings: &Value) -> RouteState {
     state
 }
 
-async fn detect() -> Value {
+/// Every route's state. Chrome's built-in AI can take seconds to answer, or never answer, so a
+/// `quick` caller waits for it only when it is the preferred route or nothing else is ready.
+async fn detect(quick: bool) -> Value {
     let settings = Rc::new(settings().await);
-    let probes = ROUTES.iter().filter(|route| route.protocol.answers()).map(|route| {
+    let probe = |route: &'static Route| {
         let settings = settings.clone();
         wasm_bindgen_futures::future_to_promise(async move {
-            Ok(to_js(
-                &serde_json::to_value(state(route, &settings).await).unwrap_or(Value::Null),
-            ))
+            Ok(to_js(&serde_json::to_value(state(route, &settings).await).unwrap_or(Value::Null)))
         })
-    });
-    let all = js_sys::Promise::all(&probes.collect::<js_sys::Array>());
-    let routes = JsFuture::from(all)
-        .await
-        .map(|found| from_js(&found))
-        .unwrap_or(Value::Null);
+    };
+    let (builtin, others): (Vec<_>, Vec<_>) =
+        ROUTES.iter().filter(|route| route.protocol.answers()).partition(|route| route.kind == Kind::Builtin);
+    let builtin = js_sys::Promise::all(&builtin.into_iter().map(probe).collect::<js_sys::Array>());
+    let others = js_sys::Promise::all(&others.into_iter().map(probe).collect::<js_sys::Array>());
+    let found = |all: Result<JsValue, JsValue>| all.ok().and_then(|all| from_js(&all).as_array().cloned()).unwrap_or_default();
+    let others = found(JsFuture::from(others).await);
+    let wait = !quick
+        || settings["preferred"]["route"] == "chrome-ai"
+        || !others.iter().any(|route| route["state"] == "ready");
+    let builtin = match wait {
+        true => builtin,
+        false => js_sys::Promise::race(&js_sys::Array::of2(&builtin, &timer(CHROME_GRACE_MS))),
+    };
+    let mut routes = found(JsFuture::from(builtin).await);
+    routes.extend(others);
     json!({"routes": routes, "preferred": settings["preferred"]})
 }
 
@@ -937,7 +951,7 @@ fn handle(connection: u32, message: Value) {
     }
     spawn_local(async move {
         let answer = match request {
-            Request::Detect { .. } => Ok(detect().await),
+            Request::Detect { quick, .. } => Ok(detect(quick).await),
             Request::Connect {
                 route,
                 key,

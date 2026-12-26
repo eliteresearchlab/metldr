@@ -71,8 +71,9 @@ struct Updates {
     wake: ::rune::Waker,
     archive_epoch: Rc<Cell<u64>>,
     titles_dirty: Cell<bool>,
-    /// A gateway opened after the companion could not connect, for the next poll to adopt.
-    gateway: RefCell<Option<Rc<gateway::Gateway>>>,
+    /// A gateway opened after the companion could not connect, for the next poll to adopt;
+    /// `Some(None)` when no route is ready.
+    gateway: RefCell<Option<Option<Rc<gateway::Gateway>>>>,
     /// The active page's title and key sentences, for the setup screen when nothing answers.
     key_sentences: RefCell<Option<(String, Vec<String>)>>,
 }
@@ -1008,15 +1009,15 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
                 }
             }
             Err(error) => {
-                state.session = Session::Failed;
+                // Without the companion, the extension's own model gateway can still answer. The
+                // panel stays connecting until its routes are known, so nobody with a model is
+                // first told to set one up.
                 state.fail(error);
-                // Without the companion, the extension's own model gateway can still answer.
+                state.session = Session::Connecting;
                 let opening = Rc::clone(&updates);
                 spawn_local(async move {
-                    if let Some(gateway) = gateway::Gateway::open(&opening).await {
-                        *opening.gateway.borrow_mut() = Some(gateway);
-                        opening.changed();
-                    }
+                    *opening.gateway.borrow_mut() = Some(gateway::Gateway::open(&opening).await);
+                    opening.changed();
                 });
                 // While the routes are probed, the page's own key sentences, which need no model,
                 // so a reader without one sees something of the page at once.
@@ -1037,11 +1038,15 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         let updates = Rc::clone(&updates);
         spawn_local(async move { gateway.follow(&url, &updates).await });
     }
-    if let Some(gateway) = updates.gateway.borrow_mut().take() {
-        state.session = Session::Gateway(Rc::clone(&gateway));
-        updates.presentation.borrow_mut().error = None;
-        // The page's summary, where the summary settings call for one.
-        state.summarize_page(false);
+    match updates.gateway.borrow_mut().take() {
+        Some(Some(gateway)) => {
+            state.session = Session::Gateway(Rc::clone(&gateway));
+            updates.presentation.borrow_mut().error = None;
+            // The page's summary, where the summary settings call for one.
+            state.summarize_page(false);
+        }
+        Some(None) => state.session = Session::Failed,
+        None => (),
     }
     if let Some(core) = state.core().cloned() {
         let running = state.running();
@@ -1677,6 +1682,187 @@ fn screen(state: &State, title: &str, key: &str, body: El, close: fn(&mut State,
         )
 }
 
+/// The heading of an empty panel: 26 px, tight leading and negative tracking, as the reference's.
+fn hero(typography: preferences::Typography, line: &str) -> El {
+    typography
+        .text(line)
+        .font(typography.font(26.0, 400.0).lh(26.0 * 1.35 * typography.scale).tracking(-0.02 * 26.0 * typography.scale))
+        .wrap()
+}
+
+/// The two lines an empty chat opens with. While history loads (`hold`) they keep their space
+/// unseen, so the controls under them never move when the reveal starts.
+fn welcome(state: &State, reduced_motion: bool, hold: bool) -> El {
+    let (p, typography) = (state.preferences.palette(), state.preferences.typography());
+    let greeting = hero(typography, "Welcome to metldr").color(p.ink_3).role("heading").level(1);
+    let question = hero(typography, "What do you want to do?").color(p.ink);
+    if hold {
+        return col().child(greeting).child(question).opacity(0.0).a11y_hidden();
+    }
+    let shown = reduced_motion || state.welcome_revealed;
+    let lines = col()
+        .child(theme::reveal(greeting, shown, theme::REVEAL_GREETING))
+        .child(theme::reveal(question, shown, theme::REVEAL_QUESTION));
+    if shown {
+        return lines;
+    }
+    lines.on_drawn_layout_tx(|state: &mut State, _, _| {
+        state.welcome_revealed = true;
+    })
+}
+
+/// One fixed status line with its lamp: a longer status never rewraps the controls or moves the
+/// thread below it. A molded theme prints it on its gray LCD.
+fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
+    let (p, typography) = (state.preferences.palette(), state.preferences.typography());
+    let line = typography
+        .text(status)
+        .font(typography.font(12.0, 400.0).features("'tnum' 1").lh(16.0 * typography.scale))
+        .color(if p.molded() { p.print } else if p.neon() || p.retro() { p.accent } else { p.ink_2 })
+        .single_line()
+        .truncate()
+        .h(16.0 * typography.scale)
+        .grow(1.0)
+        .key("conversation-status")
+        .role("status");
+    let readout = row().w_full().gap(6.0).items_center().child(theme::led(lamp, p)).child(line);
+    if p.molded() {
+        theme::lcd(readout.px(10.0).py(5.0), p)
+    } else if p.neon() {
+        // A neon status reads as a HUD strip: the line in the accent over a dark glass edged in it.
+        readout.px(10.0).py(5.0).radius(2.0).fill(p.page).border(1.0, p.accent.alpha(0.35))
+    } else if p.retro() {
+        // A retro status is a terminal line: the accent on the darkest ground, stamped in.
+        readout.px(10.0).py(5.0).radius(4.0).fill(p.lip).border(1.5, p.line_strong)
+    } else {
+        readout
+    }
+}
+
+/// The chat under its card's header: `head` and the thread scroll in one centred 720 px column.
+/// `pinned` stays above them and `composer` below.
+fn page_body(state: &State, empty: bool, pinned: Option<El>, composer: Option<El>, head: El, thread: El) -> El {
+    let body = col().w_full().max_w(720.0).gap(32.0).child(head).child(thread);
+    // Auto margins centre an empty chat and, unlike centring the viewport, keep an overflowing
+    // welcome reachable at the top of a short panel or at 200% zoom.
+    let body = if empty { body.my_auto() } else { body };
+    let scroll = col()
+        .w_full()
+        .px(16.0)
+        .pt(32.0)
+        .pb(if empty { 40.0 } else { 24.0 })
+        .items_center()
+        .child(body)
+        .drawn_rect_into(&state.thread_rect)
+        .grow(1.0)
+        .min_h(0.0);
+    let scroll = metldr_ui::scroll_area::viewport(scroll, "Messages", true);
+    col()
+        .key("chat-panel")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .children(pinned.map(|toolbar| col().w_full().px(16.0).py(8.0).items_center().child(toolbar.max_w(720.0))))
+        .child(scroll)
+        .children(composer.map(|composer| col().w_full().px(16.0).pb(24.0).center_y().child(composer)))
+}
+
+/// The panel's one card on the canvas: its header rows, then the chat.
+fn card(state: &State, header: Vec<El>, body: El) -> El {
+    let p = state.preferences.palette();
+    let card = theme::module(col(), p)
+        .key("chat-card")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .radius(14.0)
+        .clip_rounded(14.0)
+        .children(header)
+        .child(body);
+    col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(p.canvas)
+        .color(p.ink)
+        .padding(10.0)
+        .material(p)
+        .child(card)
+}
+
+/// The chat without the companion: the same shell, answered by the extension's own routes.
+fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut Cx<State>) -> El {
+    let (p, typography) = (state.preferences.palette(), state.preferences.typography());
+    let (empty, error) = state.updates.as_ref().map_or((true, None), |updates| {
+        let presentation = updates.presentation.borrow();
+        (presentation.messages.messages.is_empty(), presentation.error.clone())
+    });
+    let lamp = if error.is_some() { p.red } else if gateway.streaming() { p.orange } else { p.green };
+    let line = error.unwrap_or_else(|| match gateway.everywhere() {
+        true => "Searching everything you have read and saved".to_owned(),
+        false => format!("Answering with {}", gateway.route()),
+    });
+    let mut composer = col().w_full().max_w(720.0).child(composer::view(state, cx));
+    if let Some(menu) = composer::menu(state) {
+        composer = composer.child(menu);
+    }
+    let rows = empty && !p.crafted();
+    let idle = !gateway.streaming();
+    let toolbar = if rows { col().w_full() } else { row().w_full().flex_wrap().gap(8.0).items_center() };
+    let toolbar = toolbar
+        .children((!empty).then(|| {
+            conversations::entry(p, typography, "New chat", "gateway-new-chat".into(), &composer::PLUS, rows, idle, |state: &mut State, _| {
+                if let (Some(gateway), Some(updates)) = (state.gateway(), state.updates.as_ref()) {
+                    gateway.clear(updates);
+                }
+            })
+        }))
+        .child(conversations::entry(p, typography, "Summarize page", "gateway-summarize".into(), &conversations::SUMMARY, rows, idle, |state: &mut State, _| {
+            state.summarize_page(true)
+        }))
+        .child(conversations::entry_toggle(p, typography, "Search everything", "gateway-everywhere", &conversations::SEARCH, rows, idle, gateway.everywhere(), State::search_everywhere))
+        .child(conversations::entry(p, typography, "Settings", "settings-open".into(), &conversations::TUNE, rows, true, |state: &mut State, tx| {
+            state.open_settings(tx)
+        }))
+        .child(conversations::entry(p, typography, "Stats", "stats-open".into(), &conversations::STATS, rows, true, |state: &mut State, tx| {
+            state.open_stats(tx)
+        }));
+    let axis = if rows { ::rune::FocusAxis::Vertical } else { ::rune::FocusAxis::Horizontal };
+    let toolbar = metldr_ui::toolbar::toolbar(toolbar, "Chat actions", metldr_ui::toolbar::Props { axis, wrap: true });
+    let toolbar = col().w_full().gap(6.0).child(toolbar).child(readout(state, &line, lamp));
+    let mut head = col().w_full().gap(24.0);
+    // The composer is at the bottom from the start: the page's summary begins by itself, and a
+    // field that moved then would lose the reader's click.
+    let pinned = if empty {
+        head = head.child(welcome(state, cx.is_reduced_motion(), false)).child(toolbar);
+        None
+    } else {
+        Some(toolbar)
+    };
+    card(state, Vec::new(), page_body(state, empty, pinned, Some(composer), head, thread))
+}
+
+/// What the panel shows when neither the companion nor a model on this device or with a key
+/// answered: the reader needs one before metldr can chat.
+fn setup_view(state: &State) -> El {
+    let (p, typography) = (state.preferences.palette(), state.preferences.typography());
+    let error = state
+        .updates
+        .as_ref()
+        .and_then(|updates| updates.presentation.borrow().error.clone())
+        .filter(|error| error != "host disconnected");
+    let set_up = conversations::button(p, typography, "Set up", "panel-setup-open".into(), true, |state: &mut State, _| state.open_setup());
+    let retry = conversations::button(p, typography, "Try again", "panel-setup-retry".into(), true, |state: &mut State, tx| state.review(tx));
+    col()
+        .key("panel-setup")
+        .w_full()
+        .gap(16.0)
+        .child(hero(typography, "metldr needs a model to answer").color(p.ink).role("heading").level(1))
+        .child(typography.text("Use a model on this device, an AI provider key, or the metldr companion.").wrap().color(p.ink_2))
+        .children(error.map(|error| typography.text(error).role("status").wrap()))
+        .child(row().gap(8.0).child(set_up).child(retry))
+}
+
 fn view(state: &State, cx: &mut Cx<State>) -> El {
     if state.settings_open {
         return settings_view(state, cx, state.core());
@@ -1685,7 +1871,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         return stats_view(state);
     }
     let palette = state.preferences.palette();
-    let (ink, page) = (palette.ink, palette.page);
+    let ink = palette.ink;
     let typography = state.preferences.typography();
     let mut thread = col().key("messages").w_full().gap(16.0);
     if let Some(updates) = &state.updates {
@@ -1770,119 +1956,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     let Some(core) = state.core() else {
         if let Some(gateway) = state.gateway() {
-            // No companion: the chat, a line naming the route that answers, and the composer.
-            let presentation = state.updates.as_ref().map(|updates| updates.presentation.borrow());
-            let error = presentation.as_ref().and_then(|presentation| presentation.error.clone());
-            drop(presentation);
-            let line = error.unwrap_or_else(|| match gateway.everywhere() {
-                true => "Searching everything you have read and saved".to_owned(),
-                false => format!("Answering with {}, without the companion", gateway.route()),
-            });
-            let mut composer = col().w_full().max_w(720.0).child(composer::view(state, cx));
-            if let Some(menu) = composer::menu(state) {
-                composer = composer.child(menu);
-            }
-            return col()
-                .w_full()
-                .h_full()
-                .fill(page)
-                .color(ink)
-                .child(thread.padding(16.0).grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }))
-                .child(typography.text(line).role("status").wrap().px(16.0).color(palette.ink_2))
-                .child(
-                    row()
-                        .w_full()
-                        .px(16.0)
-                        .pt(6.0)
-                        .gap(12.0)
-                        .flex_wrap()
-                        .items_center()
-                        .child(
-                            typography
-                                .text("Settings")
-                                .key("settings-open")
-                                .role("button")
-                                .focusable(true)
-                                .native_activation()
-                                .on_press_tx(|state: &mut State, tx| state.open_settings(tx)),
-                        )
-                        .child(
-                            typography
-                                .text("Stats")
-                                .key("stats-open")
-                                .role("button")
-                                .focusable(true)
-                                .native_activation()
-                                .on_press_tx(|state: &mut State, tx| state.open_stats(tx)),
-                        )
-                        .child(metldr_ui::toggle::toggle(
-                            typography.text("Search everything").key("gateway-everywhere"),
-                            metldr_ui::toggle::Props { disabled: gateway.streaming() },
-                            gateway.everywhere(),
-                            |state: &mut State, on, _| state.search_everywhere(on),
-                        ))
-                        .child(
-                            typography
-                                .text("Summarize page")
-                                .key("gateway-summarize")
-                                .role("button")
-                                .focusable(true)
-                                .disabled(gateway.streaming())
-                                .native_activation()
-                                .on_press_tx(|state: &mut State, _| state.summarize_page(true)),
-                        )
-                        .child(
-                            typography
-                                .text("New chat")
-                                .key("gateway-new-chat")
-                                .role("button")
-                                .focusable(true)
-                                .disabled(gateway.streaming())
-                                .native_activation()
-                                .on_press_tx(|state: &mut State, _| {
-                                    let updates = state.updates.clone();
-                                    if let (Some(gateway), Some(updates)) = (state.gateway(), updates) {
-                                        gateway.clear(&updates);
-                                    }
-                                }),
-                        ),
-                )
-                .child(col().w_full().items_center().padding(12.0).child(composer));
+            return gateway_view(state, gateway, thread, cx);
         }
         if matches!(state.session, Session::Failed) {
-            // Neither the companion nor a model on this device or with a key answered: the
-            // reader needs one before metldr can chat, so the panel offers to set one up.
-            let error = state
-                .updates
-                .as_ref()
-                .and_then(|updates| updates.presentation.borrow().error.clone())
-                .filter(|error| error != "host disconnected");
-            let mut setup = col()
-                .key("panel-setup")
-                .w_full()
-                .gap(10.0)
-                .child(typography.text("metldr needs a model to answer").role("heading"))
-                .child(
-                    typography
-                        .text("Use a model on this device, an AI provider key, or the metldr companion.")
-                        .wrap()
-                        .color(palette.ink_2),
-                );
-            if let Some(error) = error {
-                setup = setup.child(typography.text(error).role("status").wrap());
-            }
-            let action = |label: &'static str, key: &'static str| {
-                preferences::outlined(typography, label, key).border(1.0, typography.line).press(typography.press)
-            };
-            let set_up = metldr_ui::button::button(action("Set up", "panel-setup-open"), Default::default(), |state: &mut State, _| {
-                state.sound(crate::interaction_audio::Cue::Press);
-                state.open_setup();
-            });
-            let retry = metldr_ui::button::button(action("Try again", "panel-setup-retry"), Default::default(), |state: &mut State, tx| {
-                state.sound(crate::interaction_audio::Cue::Press);
-                state.review(tx);
-            });
-            thread = thread.child(setup.child(row().gap(8.0).child(set_up).child(retry)));
+            thread = thread.child(setup_view(state));
             let picked = state.updates.as_ref().and_then(|updates| updates.key_sentences.borrow().clone());
             if let Some((title, sentences)) = picked {
                 let point = |text: String| {
@@ -1904,12 +1981,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 );
             }
         }
-        return col()
-            .w_full()
-            .h_full()
-            .fill(page)
-            .color(ink)
-            .child(thread.padding(16.0));
+        return card(state, Vec::new(), page_body(state, true, None, None, col(), thread));
     };
     let connection = connection::UiConnectionSnapshot::read(core);
     if let Some(plan) = core.page.view.borrow().task_plan.as_ref() {
@@ -2032,7 +2104,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     // The status reads the error in place: the presentation stays borrowed only while this
     // block builds the line, and no message is copied for it.
     let p = palette;
-    let (line, lamp) = {
+    let line = {
         let presentation = state.updates.as_ref().map(|updates| updates.presentation.borrow());
         let error = presentation.as_ref().and_then(|presentation| presentation.error.as_deref());
         let status = if connection.stale() {
@@ -2060,24 +2132,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     } else {
                         "Ready"
                     };
-        // One fixed line under the controls: a longer status never rewraps the row or moves the
-        // thread below it.
-        // The lamp beside the status: lost or failing is red, working amber, ready green. A molded
-        // theme prints the line on its gray LCD.
+        // The lamp beside the status: lost or failing is red, working amber, ready green.
         let fault = connection.stale() || !connection.connected() || connection.uncertain() || error.is_some()
             || state.conversations.error.is_some();
         let lamp = if fault { p.red } else if status == "Ready" { p.green } else { p.orange };
-        let line = typography
-            .text(status)
-            .font(typography.font(12.0, 400.0).features("'tnum' 1").lh(16.0 * typography.scale))
-            .color(if p.molded() { p.print } else if p.neon() || p.retro() { p.accent } else { p.ink_2 })
-            .single_line()
-            .truncate()
-            .h(16.0 * typography.scale)
-            .grow(1.0)
-            .key("conversation-status")
-            .role("status");
-        (line, lamp)
+        readout(state, status, lamp)
     };
     // An empty chat under a flat theme lists its entries as the reference lists suggestions;
     // otherwise they are chips in one wrapping row.
@@ -2133,53 +2192,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             wrap: true,
         },
     );
-    let readout = row().w_full().gap(6.0).items_center().child(theme::led(lamp, p)).child(line);
-    let readout = if p.molded() {
-        theme::lcd(readout.px(10.0).py(5.0), p)
-    } else if p.neon() {
-        // A neon status reads as a HUD strip: the line in the accent over a dark glass edged in it.
-        readout.px(10.0).py(5.0).radius(2.0).fill(p.page).border(1.0, p.accent.alpha(0.35))
-    } else if p.retro() {
-        // A retro status is a terminal line: the accent on the darkest ground, stamped in.
-        readout.px(10.0).py(5.0).radius(4.0).fill(p.lip).border(1.5, p.line_strong)
-    } else {
-        readout
-    };
-    let toolbar = col().w_full().gap(6.0).child(toolbar).child(readout);
-    let shown = cx.is_reduced_motion() || state.welcome_revealed;
+    let toolbar = col().w_full().gap(6.0).child(toolbar).child(line);
     let mut head = col().w_full().gap(if empty { 24.0 } else { 16.0 });
     if empty {
-        // Two lines with tight leading and negative tracking, as the reference's 26 px heading.
-        let hero = |line: &str| {
-            typography
-                .text(line)
-                .font(
-                    typography
-                        .font(26.0, 400.0)
-                        .lh(26.0 * 1.35 * typography.scale)
-                        .tracking(-0.02 * 26.0 * typography.scale),
-                )
-                .wrap()
-        };
-        let greeting = hero("Welcome to metldr").color(p.ink_3).role("heading").level(1);
-        let question = hero("What do you want to do?").color(p.ink);
-        // While history loads the lines hold their space unseen, so the toolbar and composer under
-        // them never move when the reveal starts.
-        let lines = if core.history_loading.get() {
-            col().child(greeting).child(question).opacity(0.0).a11y_hidden()
-        } else {
-            let lines = col()
-                .child(theme::reveal(greeting, shown, theme::REVEAL_GREETING))
-                .child(theme::reveal(question, shown, theme::REVEAL_QUESTION));
-            if shown {
-                lines
-            } else {
-                lines.on_drawn_layout_tx(|state: &mut State, _, _| {
-                    state.welcome_revealed = true;
-                })
-            }
-        };
-        head = head.child(lines);
+        head = head.child(welcome(state, cx.is_reduced_motion(), core.history_loading.get()));
     }
     // An empty chat follows the reference: the composer 28 points under the welcome, then the
     // entries 24 points under it, the status and the saved page. A chat with messages pins the
@@ -2189,55 +2205,14 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         head = head.child(composer.pt(4.0)).child(toolbar);
         (None, None)
     } else {
-        (
-            Some(col().w_full().px(16.0).py(8.0).items_center().child(toolbar.max_w(720.0))),
-            Some(col().w_full().px(16.0).pb(24.0).center_y().child(composer)),
-        )
+        (Some(toolbar), Some(composer))
     };
     head = head.child(state.sources.view(typography, p));
-    let body = col()
-        .w_full()
-        .max_w(720.0)
-        .gap(32.0)
-        .child(head)
-        .child(thread);
-    // Auto margins centre an empty chat and, unlike centring the viewport, keep an overflowing
-    // welcome reachable at the top of a short panel or at 200% zoom.
-    let body = if empty { body.my_auto() } else { body };
-    let scroll = col()
-        .w_full()
-        .px(16.0)
-        .pt(32.0)
-        .pb(if empty { 40.0 } else { 24.0 })
-        .items_center()
-        .child(body)
-        .drawn_rect_into(&state.thread_rect)
-        .grow(1.0)
-        .min_h(0.0);
-    let scroll = metldr_ui::scroll_area::viewport(scroll, "Messages", true);
-    col()
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .fill(p.canvas)
-        .color(ink)
-        .padding(10.0)
-        .material(p)
-        .child(
-            theme::module(col(), p)
-                .key("chat-card")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .radius(14.0)
-                .clip_rounded(14.0)
-                .child(state.conversations.tabs(state, core))
-                .child(col().w_full().h(1.0).fill(p.line))
-                .child(metldr_ui::tabs::panel(
-                    col().key("chat-panel").w_full().grow(1.0).min_h(0.0).children(pinned).child(scroll).children(composer),
-                    state.tabs.title(&core.scope.conversation).unwrap_or("New chat"),
-                )),
-        )
+    let body = metldr_ui::tabs::panel(
+        page_body(state, empty, pinned, composer, head, thread),
+        state.tabs.title(&core.scope.conversation).unwrap_or("New chat"),
+    );
+    card(state, vec![state.conversations.tabs(state, core), col().w_full().h(1.0).fill(p.line)], body)
         .children(state.conversations.is_open().then(|| {
             let saved = metldr_ui::dialog::dialog(
                 state.conversations.view(state),

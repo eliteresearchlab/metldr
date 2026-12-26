@@ -761,7 +761,13 @@ pub(super) fn entry(
     if !rows {
         return button(p, typography, label, key, enabled, action);
     }
-    let el = row()
+    // A toolbar entry stays on the arrows' path while unavailable (Older messages at the start).
+    page_button(entry_row(p, typography, label, key, icon), enabled, true, action)
+}
+
+/// The row an entry wears on an empty chat under a flat theme.
+fn entry_row(p: &super::preferences::Palette, typography: super::preferences::Typography, label: &str, key: String, icon: &'static Icon) -> El {
+    row()
         .key(key)
         .w_full()
         .mx(-8.0)
@@ -774,9 +780,32 @@ pub(super) fn entry(
         .child(typography.legend(label).font(typography.font(14.0, 400.0).lh(21.0 * typography.scale)).color(p.ink).truncate())
         .hover(p.hover)
         .press(p.press)
-        .label(label);
-    // A toolbar entry stays on the arrows' path while unavailable (Older messages at the start).
-    page_button(el, enabled, true, action)
+        .label(label)
+}
+
+/// An `entry` that switches something on and off; on, it keeps the pressed fill.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn entry_toggle(
+    p: &super::preferences::Palette,
+    typography: super::preferences::Typography,
+    label: &str,
+    key: &str,
+    icon: &'static Icon,
+    rows: bool,
+    enabled: bool,
+    on: bool,
+    action: fn(&mut State, bool),
+) -> El {
+    let el = if rows {
+        entry_row(p, typography, label, key.into(), icon)
+    } else {
+        let legend = typography.legend(label).font(typography.font(12.0, 400.0)).color(if on { p.ink } else { p.ink_2 });
+        let chip = row().key(key.to_owned()).min_h(32.0).px(8.0).items_center().child(legend);
+        super::theme::keycap(chip, p).label(label).hover(p.hover).press(p.hover_2)
+    };
+    let el = if on { el.fill(p.hover_2) } else { el };
+    let el = metldr_ui::toggle::toggle(el, metldr_ui::toggle::Props { disabled: !enabled }, on, move |state: &mut State, on, _| action(state, on));
+    if enabled { el } else { el.opacity(0.5) }
 }
 
 /// A button that turns a page of these screens: the page sound, then `action`; unavailable at
@@ -813,6 +842,12 @@ pub(super) const SUMMARY: Icon = Icon {
     name: "metldr-summary",
     view: 24.0,
     body: "<path d=\"M21 6H3M15 12H3M17 18H3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+};
+/// Search everything: a magnifier.
+pub(super) const SEARCH: Icon = Icon {
+    name: "metldr-search",
+    view: 24.0,
+    body: "<circle cx=\"11\" cy=\"11\" r=\"7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\"/><path d=\"M20 20l-4-4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\"/>",
 };
 const OLDER: Icon = Icon {
     name: "metldr-older",
