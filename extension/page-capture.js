@@ -26,8 +26,14 @@ export function capturePage(find, about) {
   }
   const BLOCK_LIMIT = 4000;
   const TEXT_LIMIT = 65536;
-  const SKIP = "script,style,noscript,template,svg,canvas,iframe,object,embed,video,audio,form,fieldset,label:has(input,textarea,select),input,textarea,select,button,nav,aside,dialog,[hidden],[inert],[aria-hidden='true'],[role='navigation'],[role='banner'],[role='contentinfo'],[role='complementary'],[role='search'],[role='dialog'],[role='textbox']";
-  const CLUTTER = /(?:^|[\s_-])(share|sharing|social|comments?|related|promo|advert|advertisement|ads|sponsor(?:ed)?|cookie|consent|newsletter|subscribe|sidebar|breadcrumbs?|popup|modal|pagination|skip-link)(?:$|[\s_-])/i;
+  const SKIP = "script,style,noscript,template,svg,canvas,iframe,object,embed,video,audio,form,fieldset,label:has(input,textarea,select),input,textarea,select,button,nav,dialog,[hidden],[inert],[aria-hidden='true'],[role='navigation'],[role='banner'],[role='contentinfo'],[role='complementary'],[role='search'],[role='dialog'],[role='textbox']";
+  // The same without what a page may put on its real content by mistake.
+  const NEVER = "script,style,noscript,template,svg,canvas,iframe,object,embed,video,audio,input,textarea,select,button,nav,[hidden],[role='navigation'],[role='search'],[role='textbox']";
+  const CLUTTER = /(?:^|[\s_-])(share|sharing|social|comments?|related|promo|advert|advertisement|ads|sponsor(?:ed)?|cookie|consent|newsletter|subscribe|sidebar|breadcrumbs?|recommended|recommendations?|subscription|toc|popup|modal|pagination|skip-link)(?:$|[\s_-])/i;
+  // Headings over lists of other pages; what follows is left out up to the next heading or prose.
+  const ELSEWHERE = /^(?:(?:table of )?contents|on this page|in this article|related(?: (?:posts?|articles?|content|stories|reads?|reading))?|recommended(?: for you)?|you (?:might|may) also (?:like|enjoy)|read next|more (?:from .*|articles?|posts?|stories|like this)|latest (?:news|posts?|articles?|stories)|trending(?: now)?|most (?:read|popular)|subscribe.*|sign up.*|follow us|share this.*)$/i;
+  const MATH = "math,mjx-container,.katex,.mwe-math-element,[data-math],script[type^='math/tex']";
+  const GUTTER = ".lnt,.ln,.lineno,.linenos,.line-number,.line-numbers,.gutter,.rouge-gutter,.react-syntax-highlighter-line-number,.hljs-ln-numbers";
   const HEADING = { H1: "h1", H2: "h2", H3: "h3", H4: "h4", H5: "h5", H6: "h6" };
   const PARAGRAPH = new Set(["P", "DT", "DD", "FIGCAPTION", "SUMMARY", "CAPTION", "ADDRESS"]);
   const LISTS = new Set(["UL", "OL", "MENU"]);
@@ -37,21 +43,50 @@ export function capturePage(find, about) {
   let size = 0;
   let truncated = false;
   let pending = "";
+  let muted = 0;
+  let total = 0;
+  let lenient = false;
 
+  // The letters an element holds, scripts and styles left out.
+  const letters = (element) => {
+    let count = element.textContent.length;
+    for (const code of element.querySelectorAll("script,style,template,noscript")) count -= code.textContent.length;
+    return count;
+  };
+  // A short aside of prose inside the article is a note to it, not a list of links.
+  const beside = (aside) => {
+    const size = aside.textContent.length;
+    let linked = 0;
+    for (const link of aside.getElementsByTagName("a")) linked += link.textContent.length;
+    return size < 1200 && linked * 3 < size && aside.closest("article,main") !== null;
+  };
   const skipped = (element) => {
-    if (element.matches(SKIP) || element.isContentEditable) return true;
+    if (element.matches(lenient ? NEVER : SKIP) || element.isContentEditable) return true;
     // A site header or footer is chrome; a header that holds the page's h1 is its title.
     if (element.tagName === "FOOTER" && !element.closest("article")) return true;
     const header = element.tagName === "HEADER";
     if (header && !element.closest("article") && !element.querySelector("h1")) return true;
-    const label = `${element.id} ${typeof element.className === "string" ? element.className : ""}`;
-    if (label.length > 1 && CLUTTER.test(label)) return true;
-    return !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    if (element.tagName === "ASIDE" && !lenient && !beside(element)) return true;
+    const label = PARAGRAPH.has(element.tagName) || HEADING[element.tagName] || lenient ? "" : `${element.id} ${typeof element.className === "string" ? element.className : ""}`;
+    // A wrapper named like clutter that holds most of the page is the page.
+    if (label.length > 1 && CLUTTER.test(label) && letters(element) * 2 < (total ||= letters(document.body))) return true;
+    if (element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    // An element without a box of its own (display: contents) shows its children, and a folded
+    // section is there for the reader to open; neither may be hidden in another way too.
+    const { display, visibility, opacity } = getComputedStyle(element);
+    if (visibility !== "visible" || (display !== "contents" && !element.closest("details:not([open])"))) return true;
+    return display === "none" || (display !== "contents" && opacity === "0");
   };
   const clean = (text) => text.replace(/\s+/gu, " ").trim();
+  // What an element shows: a component's own tree, and what the page put in its slots.
+  const inside = (element) => element.shadowRoot?.childNodes
+    ?? (element.tagName === "SLOT" ? element.assignedNodes({ flatten: true }) : element.childNodes);
   // A block past the limit keeps the part that fits, so one long block never empties the page.
   const push = (kind, depth, text) => {
     if (!text || truncated) return;
+    if (HEADING[kind.toUpperCase()]) muted = ELSEWHERE.test(text) ? +kind[1] : +kind[1] <= muted ? 0 : muted;
+    else if (kind === "p" && text.length > 160) muted = 0;
+    if (muted) return;
     if (blocks.length >= BLOCK_LIMIT) { truncated = true; return; }
     if (size + text.length > TEXT_LIMIT) {
       truncated = true;
@@ -62,29 +97,102 @@ export function capturePage(find, about) {
     blocks.push([kind, depth, text]);
   };
   const flush = () => { push("p", 0, clean(pending)); pending = ""; };
+  // A formula as its source; without one, as its symbols on one line.
+  const formula = (node) => {
+    const math = node.localName === "math" ? node : node.querySelector("math");
+    const source = node.tagName === "SCRIPT" ? node.textContent
+      : node.dataset?.math ?? math?.querySelector("annotation[encoding='application/x-tex']")?.textContent ?? math?.getAttribute("alttext");
+    if (source) return ` $${clean(source).replace(/^\{\\displaystyle (.*)\}$/u, "$1")}$ `;
+    const line = (part) => {
+      const parts = [...part.children].map(line);
+      const [a, b, c] = parts.map((text) => text.length > 1 ? `(${text})` : text);
+      switch (part.localName) {
+        case "mfrac": return `${a}/${b}`;
+        case "msup": case "mover": return `${a}^${b}`;
+        case "msub": case "munder": return `${a}_${b}`;
+        case "msubsup": case "munderover": return `${a}_${b}^${c}`;
+        case "msqrt": return `√(${parts.join("")})`;
+        default: return parts.length ? parts.join("") : part.textContent.trim();
+      }
+    };
+    return ` ${math ? line(math) : node.textContent} `;
+  };
+  // A formula drawn as an image, by its description or its address.
+  const pictured = (image) => {
+    const query = /(?:latex|tex)[^?]*\?(.+)/u.exec(image.src)?.[1];
+    if (/\\[a-z]/u.test(image.alt)) return ` $${clean(image.alt)}$ `;
+    try { return query ? ` $${clean(decodeURIComponent(query))}$ ` : ""; } catch { return ""; }
+  };
   // The visible text inside an element, without nested lists (they become their own blocks).
   const inline = (element) => {
     let text = "";
-    for (const node of element.childNodes) {
+    for (const node of inside(element)) {
       if (node.nodeType === Node.TEXT_NODE) text += node.data;
-      else if (node.nodeType === Node.ELEMENT_NODE && !skipped(node) && !LISTS.has(node.tagName)) {
-        text += node.tagName === "BR" ? " " : ` ${inline(node)} `;
-      }
+      else if (node.nodeType === Node.ELEMENT_NODE && !LISTS.has(node.tagName)) text += phrase(node);
     }
     return text;
+  };
+  const phrase = (node) => {
+    const tag = node.tagName;
+    if (tag === "BR") return " ";
+    if (tag === "IMG") return pictured(node);
+    if (node.matches(MATH)) return formula(node);
+    if (skipped(node)) return "";
+    const text = inline(node);
+    if (tag === "SUP") {
+      // A note's mark reads [^1], apart from the [1] that cites a section; a power reads ^2.
+      const mark = clean(text).replace(/^\[|\]$/gu, "");
+      if (mark && mark.length < 5 && node.querySelector("a[href*='#']")) return `[^${mark}]`;
+      return /^[-−+]?\d+$/u.test(mark) ? `^${mark}` : text;
+    }
+    if (tag === "A" && /^[\s↩↑^\uFE0E]*$/u.test(text)) return "";
+    // Two links side by side are two words; other inline tags may split one.
+    return !INLINE.has(tag) || (tag === "A" && node.previousSibling?.nodeName === "A") ? ` ${text} ` : text;
+  };
+  // Code without its line numbers, each displayed line on its own.
+  const code = (element) => {
+    let text = "";
+    for (const node of inside(element)) {
+      if (node.nodeType === Node.TEXT_NODE) { text += node.data; continue; }
+      if (node.nodeType !== Node.ELEMENT_NODE || node.matches(GUTTER) || node.matches("button,style,script")) continue;
+      if (node.tagName === "BR") { text += "\n"; continue; }
+      const style = node.childElementCount || node.tagName === "DIV" || /^\s*\d+\s*$/u.test(node.textContent) ? getComputedStyle(node) : null;
+      if (style?.userSelect === "none" || style?.display === "none") continue;
+      const part = code(node);
+      const line = style && !style.display.startsWith("inline");
+      if (line && text && !text.endsWith("\n")) text += "\n";
+      text += line && !part.endsWith("\n") ? `${part}\n` : part;
+    }
+    return text;
+  };
+  const language = (pre) => {
+    for (const node of [pre.querySelector("code"), pre, pre.parentElement, pre.parentElement?.parentElement]) {
+      const named = node?.dataset.lang ?? node?.dataset.language
+        ?? /(?:^|\s)(?:language|lang|highlight-source|highlight|brush:)[-\s]([\w+#]+)/u.exec(node?.className)?.[1];
+      if (named) return /^(?!plain|text|none)[\w+#-]{1,20}$/u.test(named) ? ` ${named.toLowerCase()}` : "";
+    }
+    return "";
+  };
+  // A list of links to places on this same page is its table of contents.
+  const contents = (list) => {
+    const links = [...list.getElementsByTagName("a")];
+    if (links.length < 3 || !links.every((link) => link.hash && link.pathname === location.pathname)) return false;
+    return links.reduce((sum, link) => sum + clean(link.textContent).length, 0) > clean(list.textContent).length * 0.8;
   };
   // Two line breaks in a row end a paragraph (pages laid out with <br> instead of <p>).
   let breaks = 0;
   const walk = (element, depth) => {
-    for (const node of element.childNodes) {
+    for (const node of inside(element)) {
       if (truncated) return;
       if (node.nodeType === Node.TEXT_NODE) {
         pending += node.data;
         if (node.data.trim()) breaks = 0;
         continue;
       }
-      if (node.nodeType !== Node.ELEMENT_NODE || skipped(node)) continue;
+      if (node.nodeType !== Node.ELEMENT_NODE) continue;
+      if (node.matches(MATH)) { pending += formula(node); continue; }
       const tag = node.tagName;
+      if (skipped(node) || (LISTS.has(tag) && contents(node))) continue;
       if (tag === "BR") {
         pending += " ";
         if (++breaks === 2) flush();
@@ -97,20 +205,26 @@ export function capturePage(find, about) {
         push("li", depth + 1, clean(inline(node)));
         for (const list of node.children) if (LISTS.has(list.tagName) && !skipped(list)) walk(list, depth + 1);
       }
-      else if (tag === "PRE") { flush(); push("pre", 0, node.innerText.trimEnd()); }
+      else if (tag === "PRE") {
+        flush();
+        const text = code(node).replace(/^\n+|\s+$/gu, "");
+        // A column of line numbers alone is not code.
+        if (!/^[\d\s]*$/u.test(text)) push(`pre${language(node)}`, 0, text);
+      }
       else if (tag === "BLOCKQUOTE") { flush(); push("quote", 0, clean(inline(node))); }
-      // A row holding a table, or with one cell, is page layout, not data: read inside it.
-      else if (tag === "TR" && (node.cells.length < 2 || node.querySelector("table"))) { flush(); walk(node, depth); flush(); }
+      // A row holding a table or code, or with one cell, is page layout, not data: read inside it.
+      else if (tag === "TR" && (node.cells.length < 2 || node.querySelector("table,pre"))) { flush(); walk(node, depth); flush(); }
       else if (tag === "TR") {
         flush();
         const cells = [...node.cells].map((cell) => clean(inline(cell))).filter(Boolean);
         push("row", 0, cells.join(" | "));
       }
-      else if (tag === "IMG" || tag === "PICTURE") continue;
+      else if (tag === "IMG") pending += pictured(node);
+      else if (tag === "PICTURE") continue;
       // Inline text that holds line breaks or blocks is read for its paragraphs.
       else if (INLINE.has(tag) || getComputedStyle(node).display.startsWith("inline")) {
         if (node.querySelector("br,p,div,ul,ol,table,pre,blockquote,h1,h2,h3,h4,h5,h6")) walk(node, depth);
-        else pending += ` ${inline(node)} `;
+        else pending += phrase(node);
       }
       else { flush(); walk(node, depth); flush(); }
     }
@@ -124,6 +238,18 @@ export function capturePage(find, about) {
   if (!root) throw new Error("Page content is unavailable.");
   walk(root, 0);
   flush();
+  // Little of the page read: its content sits in what looked like clutter, such as a discussion.
+  if (!truncated && size * 5 < (total ||= letters(document.body))) {
+    const first = blocks.splice(0);
+    const read = size;
+    [lenient, size, muted] = [true, 0, 0];
+    walk(document.body, 0);
+    flush();
+    if (size < 400 || size < read * 3) { blocks.splice(0, blocks.length, ...first); size = read; truncated = false; }
+  }
+  // Notes a page keeps beside its article.
+  const notes = document.querySelector("[class*='footnotes' i],[role='doc-endnotes']");
+  if (notes && !root.contains(notes) && !notes.contains(root) && !skipped(notes)) { walk(notes, 0); flush(); }
   if (!blocks.length) throw new Error("Page content is unavailable.");
   // A page may offer its own markdown; the extension checks and fetches it.
   const offered = document.querySelector("link[rel~='alternate'][type='text/markdown']")?.href ?? "";
