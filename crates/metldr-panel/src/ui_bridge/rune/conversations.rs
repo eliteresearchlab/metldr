@@ -81,12 +81,14 @@ impl Tabs {
 // Results are handed to the shared State only while their original Core is current.
 enum ResultPage {
     Chats(Result<super::super::conversations::Page, FlowError>),
-    Archive(u64, Result<super::super::history::Page, FlowError>),
+    /// The archive it was asked for, whether an older page was, and the page.
+    Archive(u64, bool, Result<super::super::history::Page, FlowError>),
     Navigation(Result<UiBridge, FlowError>),
 }
 
 pub(super) enum Completion {
-    Archive(super::super::history::Page),
+    /// A page of the chat's messages, and whether it is older than the latest.
+    Archive(super::super::history::Page, bool),
     Navigation(Rc<Core>),
     /// The search text changed while a list was loading: load it again for the new text.
     Search,
@@ -102,6 +104,8 @@ pub(super) struct Conversations {
     /// The search text changed while a list was loading.
     search_stale: bool,
     older_cursor: Option<String>,
+    /// The thread shows an older page than the latest.
+    older: bool,
     pub(super) error: Option<String>,
     archive_generation: Rc<Cell<u64>>,
     pending: Rc<RefCell<Option<(Rc<Core>, ResultPage)>>>,
@@ -129,8 +133,9 @@ impl Conversations {
         self.open
     }
 
-    pub(super) fn set_older_cursor(&mut self, cursor: Option<String>) {
+    pub(super) fn set_older_cursor(&mut self, cursor: Option<String>, older: bool) {
         self.older_cursor = cursor;
+        self.older = older;
     }
 
     pub(super) fn update_titles(&self, tabs: &mut Tabs) {
@@ -287,7 +292,7 @@ impl Conversations {
         let work = Rc::clone(core);
         let generation = self.archive_generation.get();
         self.complete(owner, updates, async move {
-            ResultPage::Archive(generation, work.history(cursor.as_deref()).await)
+            ResultPage::Archive(generation, cursor.is_some(), work.history(cursor.as_deref()).await)
         });
     }
 
@@ -327,15 +332,15 @@ impl Conversations {
         }
         match result {
             ResultPage::Chats(Ok(page)) => self.page = Some(page),
-            ResultPage::Archive(generation, Ok(page))
+            ResultPage::Archive(generation, older, Ok(page))
                 if !running && generation == self.archive_generation.get() =>
             {
-                return Some(Completion::Archive(page));
+                return Some(Completion::Archive(page, older));
             }
-            ResultPage::Archive(_, Ok(_)) => self.error = Some(FlowError::HistoryStale.to_string()),
+            ResultPage::Archive(_, _, Ok(_)) => self.error = Some(FlowError::HistoryStale.to_string()),
             ResultPage::Navigation(Ok(bridge)) => return Some(Completion::Navigation(bridge.core)),
             ResultPage::Chats(Err(error))
-            | ResultPage::Archive(_, Err(error))
+            | ResultPage::Archive(_, _, Err(error))
             | ResultPage::Navigation(Err(error)) => self.error = Some(error.to_string()),
         }
         None
@@ -485,36 +490,17 @@ impl Conversations {
             .child(footer)
     }
 
-    /// Older and Latest messages, and a paging error, for the chat toolbar row.
-    /// `toolbar` with the paging controls added, as chips or (`rows`) as rows. They go straight
-    /// into it, without a list of their own each frame.
-    pub(super) fn toolbar(&self, state: &State, toolbar: El, rows: bool) -> El {
-        let typography = state.preferences.typography();
-        let p = state.preferences.palette();
+    /// Older and Latest messages above the thread, each only when it leads somewhere.
+    pub(super) fn paging(&self, state: &State) -> Option<El> {
+        let (p, typography) = (state.preferences.palette(), state.preferences.typography());
         let available = !self.busy && !state.running();
-        let mut toolbar = toolbar.child(entry(
-            p,
-            typography,
-            "Older messages",
-            "archive-older".into(),
-            &OLDER,
-            rows,
-            available && self.older_cursor.is_some(),
-            |state, _| action(state, Action::OlderArchive),
-        ));
-        if let Some(error) = &self.error {
-            toolbar = toolbar.child(typography.text(error).wrap().role("alert"));
-        }
-        toolbar.child(entry(
-            p,
-            typography,
-            "Latest messages",
-            "archive-latest".into(),
-            &LATEST,
-            rows,
-            available,
-            |state, _| action(state, Action::LatestArchive),
-        ))
+        let older = self.older_cursor.is_some().then(|| {
+            button(p, typography, "Older messages", "archive-older".into(), available, |state, _| action(state, Action::OlderArchive))
+        });
+        let latest = self.older.then(|| {
+            button(p, typography, "Latest messages", "archive-latest".into(), available, |state, _| action(state, Action::LatestArchive))
+        });
+        (older.is_some() || latest.is_some()).then(|| row().w_full().justify_center().gap(8.0).children(older).children(latest))
     }
 }
 
@@ -524,13 +510,13 @@ pub(super) const CLOSE: Icon = Icon {
     body: "<path d=\"M18 6 6 18M6 6l12 12\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.4\" stroke-linecap=\"round\"/>",
 };
 
-/// A square icon control: `size` points wide, icon `glyph` points, muted ink.
+/// A square icon control: `size` points wide, icon `glyph` points.
 fn icon_button(icon: &'static Icon, glyph: f32, size: f32, radius: f32, p: &super::preferences::Palette) -> El {
     row()
         .size(size, size)
         .radius(radius)
         .center()
-        .child(::rune::el::icon(icon, glyph).color(p.ink_3))
+        .child(::rune::el::icon(icon, glyph).color(p.ink_2))
         .role("button")
         .focusable(true)
         .hover(p.hover)
@@ -641,16 +627,16 @@ fn close_tab(state: &mut State, id: &str, tx: &mut Tx) {
 mod tests {
     use super::*;
 
-    /// An unavailable entry stays on the arrows' path in a toolbar, in both layouts: the chips
-    /// once dropped it while the rows kept it, as a listbox once dropped a disabled option.
+    /// An unavailable control stays on the arrows' path, as a starter row and as a tool on the bar.
     #[test]
     fn an_unavailable_toolbar_entry_stays_on_the_arrows_path_in_both_layouts() {
         fn view<const ROWS: bool>(state: &State, _: &mut Cx<State>) -> El {
-            let p = state.preferences.palette();
-            let typography = state.preferences.typography();
-            let entries = [("Saved chats", true), ("Older messages", false), ("Latest messages", true)]
-                .map(|(label, enabled)| entry(p, typography, label, label.to_lowercase().replace(' ', "-"), &HISTORY, ROWS, enabled, |_, _| {}));
-            let bar = if ROWS { ::rune::col().w_full() } else { ::rune::row().w_full().gap(8.0) };
+            let (p, typography) = (state.preferences.palette(), state.preferences.typography());
+            let entries = [("Saved chats", "saved-chats", true), ("Summarize page", "summarize", false), ("Stats", "stats", true)].map(|(label, key, enabled)| match ROWS {
+                true => entry(p, typography, label, key.into(), &HISTORY, true, enabled, |_, _| {}),
+                false => tool(state, label, key, &HISTORY, enabled, |_, _| {}),
+            });
+            let bar = if ROWS { ::rune::col().w_full() } else { ::rune::row() };
             let axis = if ROWS { ::rune::FocusAxis::Vertical } else { ::rune::FocusAxis::Horizontal };
             metldr_ui::toolbar::toolbar(bar.children(entries), "Chat actions", metldr_ui::toolbar::Props { axis, wrap: true })
         }
@@ -664,8 +650,21 @@ mod tests {
             rt.frame(0.0);
             rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
         }
-        assert_eq!(reaches(view::<true>, ::rune::Key::Down).as_deref(), Some("older-messages"), "rows");
-        assert_eq!(reaches(view::<false>, ::rune::Key::Right).as_deref(), Some("older-messages"), "chips");
+        assert_eq!(reaches(view::<true>, ::rune::Key::Down).as_deref(), Some("summarize"), "rows");
+        assert_eq!(reaches(view::<false>, ::rune::Key::Right).as_deref(), Some("summarize"), "tools");
+    }
+
+    #[test]
+    fn a_long_question_wraps_inside_a_narrow_panel() {
+        fn view(_: &(), _: &mut Cx<()>) -> El {
+            let state = State::default();
+            let text = "How many units does the North report give, and how does that compare with the other regions?";
+            asked(state.preferences.typography().text(text).wrap_anywhere().key("asked"), state.preferences.palette(), false)
+        }
+        let mut rt = ::rune::Runtime::new((), view, (337.0, 300.0), ::rune::Env::default());
+        rt.frame(0.0);
+        let [x, _, w, h] = rt.elements().into_iter().find(|el| el.key.as_deref() == Some("asked")).unwrap().rect;
+        assert!(x >= 40.0 && x + w <= 337.0 && h > 30.0, "{x} {w} {h}");
     }
 
     #[test]
@@ -761,7 +760,7 @@ pub(super) fn entry(
     if !rows {
         return button(p, typography, label, key, enabled, action);
     }
-    // A toolbar entry stays on the arrows' path while unavailable (Older messages at the start).
+    // An entry stays on the arrows' path while unavailable.
     page_button(entry_row(p, typography, label, key, icon), enabled, true, action)
 }
 
@@ -808,6 +807,47 @@ pub(super) fn entry_toggle(
     if enabled { el } else { el.opacity(0.5) }
 }
 
+/// A tool on the chat's bar: an icon named by its tooltip. On a theme with its own keys it is one.
+/// While unavailable it stays on the arrows' path.
+pub(super) fn tool(
+    state: &State,
+    label: &'static str,
+    key: &'static str,
+    icon: &'static Icon,
+    enabled: bool,
+    action: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    page_button(tool_icon(state, label, key, icon, false), enabled, true, action)
+}
+
+/// A `tool` that switches something on and off; on, it keeps the pressed fill and full ink.
+pub(super) fn tool_toggle(
+    state: &State,
+    label: &'static str,
+    key: &'static str,
+    icon: &'static Icon,
+    enabled: bool,
+    on: bool,
+    action: fn(&mut State, bool),
+) -> El {
+    let el = tool_icon(state, label, key, icon, on);
+    let el = metldr_ui::toggle::toggle(el, metldr_ui::toggle::Props { disabled: !enabled }, on, move |state: &mut State, on, _| action(state, on));
+    if enabled { el } else { el.opacity(0.5) }
+}
+
+fn tool_icon(state: &State, label: &'static str, key: &'static str, icon: &'static Icon, on: bool) -> El {
+    let p = state.preferences.palette();
+    let el = row()
+        .size(32.0, 32.0)
+        .radius(8.0)
+        .center()
+        .child(::rune::el::icon(icon, 16.0).color(if on { p.ink } else { p.ink_2 }))
+        .key(key);
+    let el = if p.crafted() { super::theme::keycap(el, p) } else { el.press_scale(super::theme::PRESS_SCALE) };
+    let el = el.hover(p.hover).press(p.hover_2);
+    super::theme::tip(if on { el.fill(p.hover_2) } else { el }, key, label, state)
+}
+
 /// A button that turns a page of these screens: the page sound, then `action`; unavailable at
 /// half opacity, still focusable when `focusable_when_disabled`.
 fn page_button(el: El, enabled: bool, focusable_when_disabled: bool, action: impl Fn(&mut State, &mut Tx) + 'static) -> El {
@@ -819,6 +859,12 @@ fn page_button(el: El, enabled: bool, focusable_when_disabled: bool, action: imp
     if enabled { el } else { el.opacity(0.5) }
 }
 
+/// New chat: a pen on a page (Lucide square-pen).
+pub(super) const COMPOSE: Icon = Icon {
+    name: "metldr-compose",
+    view: 24.0,
+    body: "<path d=\"M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+};
 /// Saved chats: a clock face.
 pub(super) const HISTORY: Icon = Icon {
     name: "metldr-history",
@@ -849,17 +895,6 @@ pub(super) const SEARCH: Icon = Icon {
     view: 24.0,
     body: "<circle cx=\"11\" cy=\"11\" r=\"7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\"/><path d=\"M20 20l-4-4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\"/>",
 };
-const OLDER: Icon = Icon {
-    name: "metldr-older",
-    view: 24.0,
-    body: "<path d=\"M12 19V5M6 11l6-6 6 6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
-};
-const LATEST: Icon = Icon {
-    name: "metldr-latest",
-    view: 24.0,
-    body: "<path d=\"M12 5v14M6 13l6 6 6-6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
-};
-
 /// A Close or paging control on the Saved chats sheet.
 fn sheet_button(
     p: &super::preferences::Palette,

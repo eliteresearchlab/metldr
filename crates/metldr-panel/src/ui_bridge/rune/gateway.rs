@@ -761,7 +761,14 @@ pub(super) async fn show_words(page: &str, words: &str) -> Result<(), FlowError>
     let details = crate::flow::json_value(&json!({"target":{"tabId":id},"args":[words]}))?;
     js_sys::Reflect::set(&details, &"func".into(), script.as_ref()).map_err(|_| failure())?;
     let scripting = crate::chrome_api("scripting").map_err(|_| failure())?;
-    crate::await_call(&scripting, "executeScript", &[details]).await.map(|_| ()).map_err(|_| failure())
+    let shown = crate::await_call(&scripting, "executeScript", &[details]).await.map_err(|_| failure())?;
+    let shown = js_sys::Reflect::get_u32(&shown, 0)
+        .and_then(|frame| js_sys::Reflect::get(&frame, &"result".into()))
+        .and_then(|result| js_sys::Reflect::get(&result, &"found".into()));
+    match shown {
+        Ok(found) if found.is_truthy() => Ok(()),
+        _ => Err(FlowError::Host("Those words are no longer on the page.".into())),
+    }
 }
 
 /// About how many words the key sentences on the setup screen hold.

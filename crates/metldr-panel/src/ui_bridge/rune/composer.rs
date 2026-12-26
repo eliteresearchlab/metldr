@@ -430,7 +430,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>) -> El {
         .radius(8.0)
         .child(
             typography
-                .legend(model_label)
+                .legend(model_label.clone())
                 .font(typography.font(12.0, 500.0))
                 .color(p.ink_2)
                 .truncate(),
@@ -439,7 +439,8 @@ pub(super) fn view(state: &State, cx: &Cx<State>) -> El {
         .hover(p.hover)
         .press(p.line_strong)
         .press_scale(super::theme::PRESS_SCALE)
-        .label("Choose model");
+        .label("Choose model")
+        .description(model_label);
     let model = metldr_ui::menu::trigger(
         model,
         "rune-model-menu",
