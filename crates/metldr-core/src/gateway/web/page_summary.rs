@@ -125,9 +125,10 @@ pub(super) async fn gateway_page_summary(page: JsValue, force: bool) -> Result<J
         Err(error) => return Err(js_error(error)),
     };
     let llm = (js_sys::Date::now() - asked).round();
-    let mut bullets = page::bullets(&text);
+    // An empty reply is an error to try again, not a summary to keep for a week.
+    let bullets = page::bullets(&text);
     if bullets.is_empty() {
-        bullets.push("could not generate summary".into());
+        return Err(js_error("The model wrote no summary."));
     }
     let words_out = bullets
         .iter()
