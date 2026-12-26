@@ -80,7 +80,7 @@ impl Http {
             .map_err(|why| format!("{provider} {why}"))?
             .map_err(|_| format!("{provider} transport failed"))?;
         if response.status() != 200 {
-            return Err(format!("{provider} endpoint returned an error"));
+            return Err(refusal(provider, response.status()));
         }
         if response
             .content_type()
@@ -105,7 +105,7 @@ impl Http {
             .map_err(|why| format!("{provider} {why}"))?
             .map_err(|_| format!("{provider} transport failed"))?;
         if response.status() != 200 {
-            return Err(format!("{provider} endpoint returned an error"));
+            return Err(refusal(provider, response.status()));
         }
         let quiet_ms = self.quiet_ms;
         let mut events = Events { provider, quiet_ms, response };
@@ -164,6 +164,20 @@ impl Events {
         stopped(provider, stop)?;
         Ok(sse.finish()?)
     }
+}
+
+/// Why the endpoint answered with `status` instead of a reply.
+fn refusal(provider: &str, status: u16) -> String {
+    let why = match status {
+        401 | 403 => "The service refused the API key. Check it in settings.",
+        402 => "The account at the service has no credit left.",
+        404 => "The service does not have this model or address.",
+        413 => "The service says this request is too long.",
+        429 => "The service's limit is reached. Wait a moment, or check the account's plan.",
+        500..=599 => "The service is busy or down. Try again in a moment.",
+        _ => return format!("{provider} endpoint returned an error ({status})"),
+    };
+    why.into()
 }
 
 fn stopped(provider: &str, stop: &AtomicBool) -> Result<()> {
