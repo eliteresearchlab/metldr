@@ -111,17 +111,21 @@ impl Transport {
         Ok(())
     }
 
-    pub(crate) fn poll(&mut self, tx: &SyncSender<Event>) -> Result<()> {
+    /// Accepts a waiting socket client and says when to look for the next one. Stdio has no
+    /// clients to accept: its reader wakes the owner.
+    pub(crate) fn poll(&mut self, tx: &SyncSender<Event>) -> Result<Option<std::time::Instant>> {
         if !self.started {
             return Err("transport not started".into());
         }
         reap(&mut self.readers);
         #[cfg(unix)]
-        if let Mode::Socket(socket) = &mut self.mode
-            && let Some(reader) = socket.poll(tx, self.readers.is_empty())? {
+        if let Mode::Socket(socket) = &mut self.mode {
+            if let Some(reader) = socket.poll(tx, self.readers.is_empty())? {
                 self.readers.push(reader);
             }
-        Ok(())
+            return Ok(Some(std::time::Instant::now() + std::time::Duration::from_millis(20)));
+        }
+        Ok(None)
     }
 
     pub(crate) fn input(&mut self, input: Input) -> Result<Action> {

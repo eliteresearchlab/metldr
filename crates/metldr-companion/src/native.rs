@@ -21,7 +21,7 @@ use std::{
         atomic::Ordering,
         mpsc::{self, RecvTimeoutError},
     },
-    time::Duration,
+    time::Instant,
 };
 
 pub(super) fn run() -> Result<()> {
@@ -144,9 +144,16 @@ pub(super) fn run() -> Result<()> {
     // It is handled next, so events keep their order.
     let mut carried: Option<Event> = None;
     loop {
-        owner.expire_history();
-        owner.expire_secret_entry()?;
-        owner.settings.check_deadline()?;
+        // Each check returns when it is next due. Everything else wakes the owner through `tx`.
+        let deadline = [
+            owner.history_pins.expire_idle(Instant::now()),
+            owner.expire_secret_entry(),
+            owner.settings.check_deadline()?,
+            if closed { None } else { owner.transport.poll(&owner.tx)? },
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         if closed
             && carried.is_none()
             && owner.operations.is_empty()
@@ -154,16 +161,17 @@ pub(super) fn run() -> Result<()> {
         {
             break;
         }
-        if !closed {
-            owner.transport.poll(&owner.tx)?;
-        }
-        let event = match carried.take() {
-            Some(event) => event,
-            None => match rx.recv_timeout(Duration::from_millis(20)) {
+        let event = if let Some(event) = carried.take() {
+            event
+        } else if let Some(at) = deadline {
+            let wait = at.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
                 Ok(event) => event,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(error) => return Err(error.into()),
-            },
+            }
+        } else {
+            rx.recv()?
         };
         match event {
             Event::CorrectionReady { run, target } => owner.correction_ready(&run, target)?,
