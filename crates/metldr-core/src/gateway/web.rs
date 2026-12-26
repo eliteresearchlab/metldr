@@ -629,14 +629,13 @@ async fn prefer(id: &str, model: String) -> Result<(), Error> {
     write(SETTINGS, settings).await
 }
 
-/// With nothing chosen yet, whatever already works: Chrome's built-in AI, then a local server.
-async fn first_ready(settings: &Value) -> Option<&'static Route> {
-    for route in ROUTES.iter().filter(|route| route.kind != Kind::Key) {
-        if state(route, settings).await.state == "ready" {
-            return Some(route);
-        }
-    }
-    None
+/// The first route that is ready without a key, and its model, for a reader who chose none.
+async fn first_ready() -> Option<(&'static Route, Option<String>)> {
+    let found = detect(true).await;
+    found["routes"].as_array()?.iter().filter(|state| state["state"] == "ready").find_map(|state| {
+        let route = super::route(state["route"].as_str()?).filter(|route| route.kind != Kind::Key)?;
+        Some((route, state["model"].as_str().map(str::to_owned)))
+    })
 }
 
 /// The error when no route is chosen and none is ready: nothing can write an answer.
@@ -644,13 +643,12 @@ pub(super) const NO_ROUTE: &str = "Set up where metldr's AI runs first.";
 
 async fn target(id: Option<&str>, model: Option<String>) -> Result<Target, Error> {
     let settings = settings().await;
-    let route = match id.or_else(|| settings["preferred"]["route"].as_str()) {
-        Some(id) => super::route(id).ok_or("Unknown route.")?,
-        None => first_ready(&settings)
-            .await
-            .ok_or(NO_ROUTE)?,
+    let (route, listed) = match id.or_else(|| settings["preferred"]["route"].as_str()) {
+        Some(id) => (super::route(id).ok_or("Unknown route.")?, None),
+        None => first_ready().await.ok_or(NO_ROUTE)?,
     };
     let model = model
+        .or(listed)
         .or_else(|| saved(&settings, route.id, "model").map(str::to_owned))
         .or_else(|| {
             (settings["preferred"]["route"] == route.id)
