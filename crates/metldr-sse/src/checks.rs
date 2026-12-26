@@ -86,3 +86,49 @@ fn every_chunk_size_yields_the_same_events() {
         assert_eq!(events, expected, "chunk size {size}");
     }
 }
+
+#[test]
+fn a_slow_reply_finishes_and_a_silent_one_ends() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for pieces in [4, 1] {
+            let mut stream = listener.accept().unwrap().0;
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n");
+            for _ in 0..pieces {
+                let _ = stream.write_all(b"data: piece\n\n");
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+            // The first reply ends here; the second stays open and says nothing more.
+            if pieces == 1 {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        }
+    });
+    let options = super::http::Options {
+        provider: "Test",
+        url: &url,
+        timeout_secs: 1,
+        localhost_port: None,
+        trust_ca_pem: None,
+        headers: &[],
+        secret: None,
+    };
+    let http = super::http::Http::new(options).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let ask = async || {
+        let mut pieces = 0;
+        let each = |_: &str, _: &str| -> Result<(), String> {
+            pieces += 1;
+            Ok(())
+        };
+        let events = http.events(Vec::new(), &stop).await?;
+        events.frames(&stop, Sse::new("Test"), 4096, each).await?;
+        Ok::<_, String>(pieces)
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    assert_eq!(runtime.block_on(ask()), Ok(4));
+    assert_eq!(runtime.block_on(ask()), Err("Test endpoint stopped answering".into()));
+}

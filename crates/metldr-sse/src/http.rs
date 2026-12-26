@@ -1,8 +1,7 @@
 //! The HTTP requests the provider clients make: a bounded JSON POST that answers with an event
-//! stream, or with one bounded JSON body; both cancelled by the caller's stop flag and by a
-//! whole-request timeout. Native
-//! builds use reqwest with rustls and no proxy or redirects; the extension's wasm uses `fetch`
-//! with an AbortController, so neither needs a runtime timer of its own.
+//! stream, or with one bounded JSON body; both end at the caller's stop flag or when the endpoint
+//! sends nothing for too long. Native builds use reqwest with rustls and no proxy or redirects;
+//! the extension's wasm uses `fetch` with an AbortController.
 
 use std::{
     future::Future,
@@ -20,6 +19,7 @@ const TRUST_BOUND: usize = 16_384;
 pub struct Http {
     provider: &'static str,
     url: String,
+    quiet_ms: u32,
     inner: platform::Client,
 }
 
@@ -28,6 +28,8 @@ pub struct Options<'a> {
     pub provider: &'static str,
     /// An endpoint the caller already validated.
     pub url: &'a str,
+    /// The longest silence before the endpoint counts as gone; a reply that keeps arriving has
+    /// no time limit.
     pub timeout_secs: u16,
     /// Port of a plain `http://localhost` endpoint, pinned to 127.0.0.1 so the name cannot
     /// resolve off the machine.
@@ -58,8 +60,14 @@ impl Http {
         Ok(Self {
             provider,
             url: options.url.into(),
+            quiet_ms: u32::from(options.timeout_secs) * 1000,
             inner: platform::Client::new(&options)?,
         })
+    }
+
+    /// Changes `Options::timeout_secs`.
+    pub fn set_timeout(&mut self, secs: u16) {
+        self.quiet_ms = u32::from(secs) * 1000;
     }
 
     /// Posts `body` and returns the response stream once the endpoint answered 200 with
@@ -67,12 +75,12 @@ impl Http {
     pub async fn events(&self, body: Vec<u8>, stop: &AtomicBool) -> Result<Events> {
         let provider = self.provider;
         let sending = self.inner.post(&self.url, body, "text/event-stream");
-        let response = race(stop, sending)
+        let response = race(stop, self.quiet_ms, sending)
             .await
-            .ok_or_else(|| format!("{provider} request cancelled"))?
+            .map_err(|why| format!("{provider} {why}"))?
             .map_err(|_| format!("{provider} transport failed"))?;
         if response.status() != 200 {
-            return Err(format!("{provider} endpoint returned an error"));
+            return Err(refusal(provider, response.status()));
         }
         if response
             .content_type()
@@ -84,21 +92,23 @@ impl Http {
                 "{provider} endpoint did not return an event stream"
             ));
         }
-        Ok(Events { provider, response })
+        let quiet_ms = self.quiet_ms;
+        Ok(Events { provider, quiet_ms, response })
     }
 
     /// Posts `body` and returns the JSON body of a 200 answer, at most `bound` bytes.
     pub async fn json(&self, body: Vec<u8>, stop: &AtomicBool, bound: usize) -> Result<Vec<u8>> {
         let provider = self.provider;
         let sending = self.inner.post(&self.url, body, "application/json");
-        let response = race(stop, sending)
+        let response = race(stop, self.quiet_ms, sending)
             .await
-            .ok_or_else(|| format!("{provider} request cancelled"))?
+            .map_err(|why| format!("{provider} {why}"))?
             .map_err(|_| format!("{provider} transport failed"))?;
         if response.status() != 200 {
-            return Err(format!("{provider} endpoint returned an error"));
+            return Err(refusal(provider, response.status()));
         }
-        let mut events = Events { provider, response };
+        let quiet_ms = self.quiet_ms;
+        let mut events = Events { provider, quiet_ms, response };
         let mut out = Vec::new();
         while let Some(chunk) = events.chunk(stop).await? {
             let chunk = chunk.as_ref();
@@ -113,6 +123,7 @@ impl Http {
 
 pub struct Events {
     provider: &'static str,
+    quiet_ms: u32,
     response: platform::Response,
 }
 
@@ -120,9 +131,9 @@ impl Events {
     /// The next body bytes, or `None` at the end of the stream.
     pub async fn chunk(&mut self, stop: &AtomicBool) -> Result<Option<impl AsRef<[u8]> + use<>>> {
         let provider = self.provider;
-        race(stop, self.response.chunk())
+        race(stop, self.quiet_ms, self.response.chunk())
             .await
-            .ok_or_else(|| format!("{provider} request cancelled"))?
+            .map_err(|why| format!("{provider} {why}"))?
             .map_err(|_| format!("{provider} stream transport failed"))
     }
 }
@@ -155,6 +166,20 @@ impl Events {
     }
 }
 
+/// Why the endpoint answered with `status` instead of a reply.
+fn refusal(provider: &str, status: u16) -> String {
+    let why = match status {
+        401 | 403 => "The service refused the API key. Check it in settings.",
+        402 => "The account at the service has no credit left.",
+        404 => "The service does not have this model or address.",
+        413 => "The service says this request is too long.",
+        429 => "The service's limit is reached. Wait a moment, or check the account's plan.",
+        500..=599 => "The service is busy or down. Try again in a moment.",
+        _ => return format!("{provider} endpoint returned an error ({status})"),
+    };
+    why.into()
+}
+
 fn stopped(provider: &str, stop: &AtomicBool) -> Result<()> {
     match stop.load(Ordering::Acquire) {
         true => Err(format!("{provider} request cancelled")),
@@ -162,19 +187,31 @@ fn stopped(provider: &str, stop: &AtomicBool) -> Result<()> {
     }
 }
 
-/// Runs `work` until it finishes or `stop` is set, checking the flag first and then every 20 ms.
-async fn race<T>(stop: &AtomicBool, work: impl Future<Output = T>) -> Option<T> {
+/// Runs `work` until it finishes, `stop` is set or `quiet_ms` have passed, checking the last two
+/// first and then every 20 ms. The error says which of them ended it.
+async fn race<T>(
+    stop: &AtomicBool,
+    quiet_ms: u32,
+    work: impl Future<Output = T>,
+) -> std::result::Result<T, &'static str> {
     let mut work = pin!(work);
-    let mut stopped = pin!(async {
-        while !stop.load(Ordering::Acquire) {
+    let mut ended = pin!(async {
+        let started = platform::now_ms();
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return "request cancelled";
+            }
+            if platform::now_ms() - started >= f64::from(quiet_ms) {
+                return "endpoint stopped answering";
+            }
             platform::sleep_ms(20).await;
         }
     });
     std::future::poll_fn(|cx| {
-        if stopped.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(None);
+        if let Poll::Ready(why) = ended.as_mut().poll(cx) {
+            return Poll::Ready(Err(why));
         }
-        work.as_mut().poll(cx).map(Some)
+        work.as_mut().poll(cx).map(Ok)
     })
     .await
 }
@@ -215,8 +252,7 @@ mod platform {
                 .tls_backend_rustls()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .timeout(std::time::Duration::from_secs(options.timeout_secs.into()));
+                .retry(reqwest::retry::never());
             if let Some(port) = options.localhost_port {
                 client = client.resolve(
                     "localhost",
@@ -265,6 +301,11 @@ mod platform {
         }
     }
 
+    pub fn now_ms() -> f64 {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        now.unwrap_or_default().as_secs_f64() * 1000.0
+    }
+
     pub async fn sleep_ms(ms: u64) {
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
     }
@@ -287,14 +328,21 @@ mod platform {
     #[derive(Clone)]
     pub struct Client {
         headers: Vec<(&'static str, String)>,
-        timeout_ms: u32,
     }
 
-    /// Aborts its request when dropped, so a stopped or finished stream frees the connection.
     pub struct Response {
         response: web_sys::Response,
         reader: Option<web_sys::ReadableStreamDefaultReader>,
-        abort: web_sys::AbortController,
+        _abort: Abort,
+    }
+
+    /// Aborts its request when dropped, so a request that ends early frees the connection.
+    struct Abort(web_sys::AbortController);
+
+    impl Drop for Abort {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
     }
 
     impl Client {
@@ -310,10 +358,7 @@ mod platform {
                 .map(|&(name, value)| (name, value.to_owned()))
                 .collect();
             headers.push(("content-type", "application/json".into()));
-            Ok(Self {
-                headers,
-                timeout_ms: u32::from(options.timeout_secs) * 1000,
-            })
+            Ok(Self { headers })
         }
 
         pub async fn post(
@@ -322,11 +367,7 @@ mod platform {
             body: Vec<u8>,
             accept: &'static str,
         ) -> std::result::Result<Response, JsValue> {
-            let abort = web_sys::AbortController::new()?;
-            let signals = js_sys::Array::of2(
-                &abort.signal(),
-                &web_sys::AbortSignal::timeout_with_u32(self.timeout_ms),
-            );
+            let abort = Abort(web_sys::AbortController::new()?);
             let headers = web_sys::Headers::new()?;
             for (name, value) in &self.headers {
                 headers.set(name, value)?;
@@ -336,7 +377,7 @@ mod platform {
             init.set_method("POST");
             init.set_headers(&headers);
             init.set_body(&js_sys::Uint8Array::from(body.as_slice()));
-            init.set_signal(Some(&web_sys::AbortSignal::any(&signals)));
+            init.set_signal(Some(&abort.0.signal()));
             init.set_redirect(web_sys::RequestRedirect::Manual);
             init.set_credentials(web_sys::RequestCredentials::Omit);
             init.set_cache(web_sys::RequestCache::NoStore);
@@ -345,7 +386,7 @@ mod platform {
             Ok(Response {
                 response,
                 reader: None,
-                abort,
+                _abort: abort,
             })
         }
     }
@@ -377,10 +418,8 @@ mod platform {
         }
     }
 
-    impl Drop for Response {
-        fn drop(&mut self) {
-            self.abort.abort();
-        }
+    pub fn now_ms() -> f64 {
+        js_sys::Date::now()
     }
 
     pub async fn sleep_ms(ms: i32) {

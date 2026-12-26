@@ -287,3 +287,22 @@ async fn encodes_native_request_and_enforces_conversation_order() {
     stop.store(false, std::sync::atomic::Ordering::Release);
     assert!(conversation.next(&stop, |_| Ok(())).await.is_err());
 }
+
+#[test]
+fn a_reply_that_reaches_its_token_limit_is_kept_but_a_browser_step_is_not() {
+    let mut events = events(false);
+    // The last step never stops: the limit arrived first.
+    events.remove(8);
+    events.last_mut().unwrap()["interaction"]["status"] = json!("incomplete");
+    let run = |bounds| {
+        let mut state = stream::State::default();
+        state.bounds = bounds;
+        for event in &events {
+            state.frame("", &event.to_string())?;
+        }
+        state.finish()
+    };
+    let turn = run(sse::Bounds::REPLY).unwrap();
+    assert!(turn.cut && turn.text == "North 🌍 ready");
+    assert!(run(sse::Bounds::STEP).is_err());
+}

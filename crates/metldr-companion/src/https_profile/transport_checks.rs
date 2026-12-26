@@ -456,7 +456,7 @@ fn verifies_public_messages_tls_and_does_not_follow_redirects() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        for (trusted,status,expected) in [(true,"200 OK",None),(false,"200 OK",Some("Messages transport failed")),(true,"302 Found",Some("Messages endpoint returned an error"))] {
+        for (trusted,status,expected) in [(true,"200 OK",None),(false,"200 OK",Some("Messages transport failed")),(true,"302 Found",Some("Messages endpoint returned an error (302)"))] {
             let events=[
                 json!({"type":"message_start","message":{"type":"message","id":"msg_tls","model":FIXTURE_MODEL,"role":"assistant","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":0}}}),
                 json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"TLS result"}}),

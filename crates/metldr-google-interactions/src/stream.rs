@@ -9,6 +9,8 @@ pub(super) struct Turn {
     pub call: Option<Invocation>,
     pub text: String,
     pub usage: Usage,
+    /// Whether the reply stopped at its token limit.
+    pub cut: bool,
 }
 
 struct Step {
@@ -21,8 +23,7 @@ struct Step {
 
 #[derive(Default)]
 pub(super) struct State {
-    /// Longest reply text; `None` keeps the browser step bound.
-    pub(super) text_max: Option<usize>,
+    pub(super) bounds: metldr_sse::Bounds,
     identity: Option<(String, Option<String>)>,
     steps: BTreeMap<u64, Step>,
     terminal: Option<String>,
@@ -65,7 +66,7 @@ fn parts_text(value: &Value) -> Result<String> {
 impl State {
     pub fn frame(&mut self, event: &str, data: &str) -> Result<Vec<TextEvent>> {
         self.events += 1;
-        if self.events > 4096 {
+        if self.events > self.bounds.events {
             return Err("Google event count exceeds bound".into());
         }
         if data == "[DONE]" {
@@ -108,10 +109,12 @@ impl State {
             "interaction.status_update" => {
                 self.check_identity(&value, "interaction_id")?;
                 let status = string(&value, "status")?;
-                if !matches!(
+                let known = matches!(
                     status,
                     "in_progress" | "queued" | "requires_action" | "completed"
-                ) || self
+                );
+                if !(known || self.bounds.cut && status == "incomplete")
+                    || self
                     .announced_terminal
                     .as_ref()
                     .is_some_and(|previous| previous != status)
@@ -120,7 +123,7 @@ impl State {
                         "Google interaction status changed after terminal announcement".into(),
                     );
                 }
-                if matches!(status, "completed" | "requires_action") {
+                if matches!(status, "completed" | "requires_action" | "incomplete") {
                     self.announced_terminal = Some(status.into());
                 }
             }
@@ -132,7 +135,7 @@ impl State {
                 let step = value["step"].clone();
                 if step
                     .get("signature")
-                    .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 16_384))
+                    .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > self.bounds.block))
                 {
                     return Err("invalid Google signature".into());
                 }
@@ -144,7 +147,7 @@ impl State {
                             text = parts_text(content)?;
                         }
                         self.text_bytes = self.text_bytes.saturating_add(text.len());
-                        if self.text_bytes > self.text_max.unwrap_or(crate::TEXT_MAX) {
+                        if self.text_bytes > self.bounds.text {
                             return Err("Google text exceeds bound".into());
                         }
                     }
@@ -201,7 +204,7 @@ impl State {
                     ("model_output", "text") => {
                         let text = string(delta, "text")?;
                         self.text_bytes = self.text_bytes.saturating_add(text.len());
-                        if self.text_bytes > self.text_max.unwrap_or(crate::TEXT_MAX) {
+                        if self.text_bytes > self.bounds.text {
                             return Err("Google text exceeds bound".into());
                         }
                         step.text.push_str(text);
@@ -212,9 +215,10 @@ impl State {
                             .as_array_mut()
                             .ok_or("invalid Google content")?;
                         if let Some(last) = content.last_mut() {
-                            let mut rendered = string(last, "text")?.to_owned();
-                            rendered.push_str(text);
-                            last["text"] = json!(rendered);
+                            let Some(Value::String(last)) = last.get_mut("text") else {
+                                return Err("invalid Google Interactions string".into());
+                            };
+                            last.push_str(text);
                         } else {
                             content.push(json!({"type":"text","text":text}));
                         }
@@ -223,7 +227,7 @@ impl State {
                         if let Some(signature) = delta.get("signature") {
                             let signature = signature
                                 .as_str()
-                                .filter(|s| s.len() <= 16_384)
+                                .filter(|s| s.len() <= self.bounds.block)
                                 .ok_or("invalid Google signature delta")?;
                             step.value["signature"] = json!(signature);
                         }
@@ -290,6 +294,10 @@ impl State {
                         return Err("Google completed model changed".into());
                     }
                 }
+                let cut = self.bounds.cut && interaction["status"] == "incomplete";
+                if cut {
+                    self.steps.values_mut().for_each(|step| step.closed = true);
+                }
                 if self.steps.values().any(|step| !step.closed) {
                     return Err("unfinished Google step at completion".into());
                 }
@@ -334,7 +342,7 @@ impl State {
                 {
                     return Err("Google terminal status contradicts announcement".into());
                 }
-                if !matches!(status, "completed" | "requires_action") {
+                if !cut && !matches!(status, "completed" | "requires_action") {
                     return Err("Google interaction did not complete successfully".into());
                 }
                 self.terminal = Some(status.into());
@@ -397,6 +405,10 @@ impl State {
             }
             steps.push(step.value);
         }
+        let cut = status == "incomplete";
+        if cut && text.is_empty() {
+            return Err(metldr_conversation::ALL_REASONING.into());
+        }
         if (status == "requires_action") != call.is_some() || (call.is_none() && text.is_empty()) {
             return Err("Google terminal status and output disagree".into());
         }
@@ -405,6 +417,7 @@ impl State {
             call,
             text,
             usage: self.usage,
+            cut,
         })
     }
 }

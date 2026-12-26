@@ -7,6 +7,8 @@ pub(super) struct Turn {
     pub call: Option<Invocation>,
     pub text: String,
     pub usage: Usage,
+    /// Whether the reply stopped at its token limit.
+    pub cut: bool,
 }
 
 struct Block {
@@ -17,8 +19,7 @@ struct Block {
 }
 
 pub(super) struct State {
-    /// Longest reply text; `None` keeps the browser step bound.
-    pub(super) text_max: Option<usize>,
+    pub(super) bounds: metldr_sse::Bounds,
     model: String,
     started: bool,
     blocks: Vec<Block>,
@@ -46,18 +47,18 @@ fn identity(v: &Value, key: &str) -> Result<String> {
     Ok(s.into())
 }
 
-fn append(v: &mut Value, key: &str, extra: &str) -> Result<()> {
-    let mut text = v
-        .get(key)
-        .map(|_| string(v, key))
-        .transpose()?
-        .unwrap_or("")
-        .to_owned();
-    if text.len().saturating_add(extra.len()) > 16_384 {
+/// Adds `extra` to the string at `key`, in place.
+fn append(v: &mut Value, key: &str, extra: &str, bound: usize) -> Result<()> {
+    if v.get(key).is_none() {
+        v[key] = json!("");
+    }
+    let Value::String(text) = &mut v[key] else {
+        return Err("invalid Messages string".into());
+    };
+    if text.len().saturating_add(extra.len()) > bound {
         return Err("Messages block exceeds bound".into());
     }
     text.push_str(extra);
-    v[key] = json!(text);
     Ok(())
 }
 
@@ -75,13 +76,13 @@ impl State {
             events: 0,
             text_bytes: 0,
             cursor: 0,
-            text_max: None,
+            bounds: metldr_sse::Bounds::STEP,
         }
     }
 
     pub fn frame(&mut self, event: &str, data: &str) -> Result<Option<TextEvent>> {
         self.events += 1;
-        if self.events > 4096 {
+        if self.events > self.bounds.events {
             return Err("Messages event count exceeds bound".into());
         }
         let value: Value = serde_json::from_str(data).map_err(|_| "invalid Messages event JSON")?;
@@ -145,21 +146,21 @@ impl State {
                     "text" => {
                         let text = string(&block, "text")?;
                         self.text_bytes = self.text_bytes.saturating_add(text.len());
-                        if self.text_bytes > self.text_max.unwrap_or(crate::TEXT_MAX) {
+                        if self.text_bytes > self.bounds.text {
                             return Err("Messages text exceeds bound".into());
                         }
                     }
                     "thinking" => {
-                        if string(&block, "thinking")?.len() > 16_384
+                        if string(&block, "thinking")?.len() > self.bounds.block
                             || block
                                 .get("signature")
-                                .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 16_384))
+                                .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > self.bounds.block))
                         {
                             return Err("invalid Messages thinking block".into());
                         }
                     }
                     "redacted_thinking" => {
-                        if string(&block, "data")?.len() > 16_384 {
+                        if string(&block, "data")?.len() > self.bounds.block {
                             return Err("Messages redacted data exceeds bound".into());
                         }
                     }
@@ -204,16 +205,16 @@ impl State {
                     ("text", "text_delta") => {
                         let text = string(delta, "text")?;
                         self.text_bytes = self.text_bytes.saturating_add(text.len());
-                        if self.text_bytes > self.text_max.unwrap_or(crate::TEXT_MAX) {
+                        if self.text_bytes > self.bounds.text {
                             return Err("Messages text exceeds bound".into());
                         }
-                        append(&mut block.value, "text", text)?;
+                        append(&mut block.value, "text", text, self.bounds.text)?;
                     }
                     ("thinking", "thinking_delta") => {
-                        append(&mut block.value, "thinking", string(delta, "thinking")?)?
+                        append(&mut block.value, "thinking", string(delta, "thinking")?, self.bounds.block)?
                     }
                     ("thinking", "signature_delta") => {
-                        append(&mut block.value, "signature", string(delta, "signature")?)?
+                        append(&mut block.value, "signature", string(delta, "signature")?, self.bounds.block)?
                     }
                     ("tool_use", "input_json_delta") => {
                         if !block.value["input"]
@@ -267,7 +268,8 @@ impl State {
                 }
                 if let Some(reason) = value["delta"].get("stop_reason").filter(|v| !v.is_null()) {
                     let reason = reason.as_str().ok_or("invalid Messages stop reason")?;
-                    if !matches!(reason, "end_turn" | "stop_sequence" | "tool_use")
+                    let cut = reason == "max_tokens" && self.bounds.cut;
+                    if !(cut || matches!(reason, "end_turn" | "stop_sequence" | "tool_use"))
                         || self.reason.as_ref().is_some_and(|old| old != reason)
                     {
                         return Err("Messages did not complete successfully".into());
@@ -361,6 +363,10 @@ impl State {
             }
             content.push(block.value);
         }
+        let cut = self.reason.as_deref() == Some("max_tokens");
+        if cut && text.is_empty() {
+            return Err(metldr_conversation::ALL_REASONING.into());
+        }
         if (self.reason.as_deref() == Some("tool_use")) != call.is_some()
             || (call.is_none() && text.is_empty())
         {
@@ -377,6 +383,7 @@ impl State {
             content,
             call,
             text,
+            cut,
             usage: Usage {
                 input,
                 cached: read,

@@ -27,7 +27,6 @@ const CHROME_PROBE_MS: i32 = 3_000;
 /// How long a ready route waits for Chrome's answer.
 const CHROME_GRACE_MS: i32 = 150;
 const CONNECT_MS: u32 = 10_000;
-const LOCAL_TIMEOUT_SECS: u16 = 300;
 const MODELS_BOUND: usize = 4 << 20;
 
 #[wasm_bindgen]
@@ -712,11 +711,7 @@ async fn reply(
             None
         }
         Protocol::ChatCompletions => {
-            let timeout = if route.kind == Kind::Local {
-                LOCAL_TIMEOUT_SECS
-            } else {
-                metldr_chat_completions::DEFAULT_TIMEOUT_SECS
-            };
+            let timeout = metldr_sse::Bounds::REPLY.secs;
             let client =
                 metldr_chat_completions::Client::new(&url, &model, key.as_deref(), None, timeout)
                     .map_err(|e| e.to_string())?;

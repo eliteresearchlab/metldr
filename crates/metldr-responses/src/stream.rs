@@ -1,6 +1,6 @@
 use crate::Result;
 use metldr_conversation::{TextEvent, Usage};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(crate) struct Turn {
@@ -9,6 +9,8 @@ pub(crate) struct Turn {
     pub text: String,
     pub deferred: Vec<TextEvent>,
     pub usage: Usage,
+    /// Whether the reply stopped at its token limit.
+    pub cut: bool,
 }
 
 pub(crate) struct FunctionCall {
@@ -36,8 +38,6 @@ struct Item {
 
 #[derive(Default)]
 pub(super) struct State {
-    /// Longest reply text; `None` keeps the browser step bound.
-    pub(super) text_max: Option<usize>,
     identity: Option<(String, String)>,
     sequence: Option<u64>,
     items: BTreeMap<u64, Item>,
@@ -46,34 +46,17 @@ pub(super) struct State {
     text_bytes: usize,
     emit_item: u64,
     emit_part: u64,
-    limits: Limits,
+    bounds: metldr_sse::Bounds,
+    pause_at_call: bool,
+    cut: bool,
     usage: Usage,
 }
 
-struct Limits {
-    arguments: usize,
-    events: usize,
-    pause_at_call: bool,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            arguments: 16_384,
-            events: 4_096,
-            pause_at_call: false,
-        }
-    }
-}
-
 impl State {
-    pub fn with_limits(arguments: usize, events: usize, pause_at_call: bool) -> Self {
+    pub fn new(bounds: metldr_sse::Bounds, pause_at_call: bool) -> Self {
         Self {
-            limits: Limits {
-                arguments,
-                events,
-                pause_at_call,
-            },
+            bounds,
+            pause_at_call,
             ..Self::default()
         }
     }
@@ -121,7 +104,7 @@ impl State {
             return Err("Responses event after completion".into());
         }
         self.events += 1;
-        if self.events > self.limits.events {
+        if self.events > self.bounds.events {
             return Err("Responses event count exceeds bound".into());
         }
         let value: Value =
@@ -172,13 +155,13 @@ impl State {
                 } else {
                     String::new()
                 };
-                if arguments.len() > self.limits.arguments {
+                if arguments.len() > self.bounds.block {
                     return Err("Responses arguments exceed bound".into());
                 }
-                let generated = (self.limits.pause_at_call
+                let generated = (self.pause_at_call
                     && initial["type"] == "function_call"
                     && initial["name"] == "generateSandboxedUi")
-                    .then(|| crate::generated::GeneratedArguments::new(self.limits.arguments));
+                    .then(|| crate::generated::GeneratedArguments::new(self.bounds.block));
                 self.items.insert(
                     at,
                     Item {
@@ -192,7 +175,7 @@ impl State {
                 );
             }
             "response.function_call_arguments.delta" => {
-                let argument_limit = self.limits.arguments;
+                let argument_limit = self.bounds.block;
                 let item = self.item(&value, "function_call")?;
                 let delta = string(&value, "delta")?;
                 if item.arguments_done
@@ -214,7 +197,7 @@ impl State {
                 if kind.ends_with(".delta") {
                     let delta = string(&value, "delta")?;
                     self.text_bytes = self.text_bytes.saturating_add(delta.len());
-                    if self.text_bytes > self.text_max.unwrap_or(crate::TEXT_MAX) {
+                    if self.text_bytes > self.bounds.text {
                         return Err("Responses text exceeds bound".into());
                     }
                     let text = self.item(&value, "message")?.text.entry(at).or_default();
@@ -257,7 +240,8 @@ impl State {
                         }
                     }
                     Some("message") => {
-                        if done["status"] != "completed" || done["role"] != "assistant" {
+                        let cut = self.bounds.cut && done["status"] == "incomplete";
+                        if !(cut || done["status"] == "completed") || done["role"] != "assistant" {
                             return Err("invalid Responses assistant message".into());
                         }
                         let content = done["content"]
@@ -311,6 +295,13 @@ impl State {
                 self.usage = usage(&response["usage"])?;
                 self.terminal = Some(output.clone());
             }
+            "response.incomplete"
+                if self.bounds.cut
+                    && value["response"]["incomplete_details"]["reason"] == "max_output_tokens" =>
+            {
+                self.cut_short();
+                self.usage = usage(&value["response"]["usage"])?;
+            }
             "response.failed" | "response.incomplete" | "error" => {
                 return Err("Responses did not complete successfully".into());
             }
@@ -330,10 +321,26 @@ impl State {
         Ok(self.emit_ready())
     }
 
+    /// Closes a reply that stopped at its token limit; the text that arrived is the reply.
+    fn cut_short(&mut self) {
+        self.cut = true;
+        let mut output = Vec::new();
+        for item in self.items.values_mut() {
+            item.text.values_mut().for_each(|text| text.done = true);
+            if item.initial["type"] == "message" {
+                let part = |text: &Text| json!({"type":"output_text","text":text.value});
+                let content: Vec<_> = item.text.values().map(part).collect();
+                output.push(json!({"type":"message","content":content}));
+            }
+            item.done.get_or_insert(Value::Null);
+        }
+        self.terminal = Some(output);
+    }
+
     fn emit_ready(&mut self) -> Vec<TextEvent> {
         let mut output = Vec::new();
         while let Some(item) = self.items.get_mut(&self.emit_item) {
-            if self.limits.pause_at_call && item.initial["type"] == "function_call" {
+            if self.pause_at_call && item.initial["type"] == "function_call" {
                 break;
             }
             if item.initial["type"] != "message" {
@@ -427,10 +434,13 @@ impl State {
                 });
             }
         }
+        if self.cut && text.is_empty() {
+            return Err(metldr_conversation::ALL_REASONING.into());
+        }
         if call.is_none() && text.is_empty() {
             return Err("Responses completed without a result".into());
         }
-        self.limits.pause_at_call = false;
+        self.pause_at_call = false;
         let deferred = self.emit_ready();
         Ok(Turn {
             output,
@@ -438,6 +448,7 @@ impl State {
             text,
             deferred,
             usage: self.usage,
+            cut: self.cut,
         })
     }
 }
