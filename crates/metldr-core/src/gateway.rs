@@ -417,8 +417,7 @@ pub fn custom_base(endpoint: &str) -> Result<String, &'static str> {
         .trim_end_matches('/');
     let (scheme, rest) = base.split_once("://").ok_or(INVALID)?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
-    let loopback = matches!(name, "localhost" | "127.0.0.1" | "[::1]");
+    let loopback = LOOPBACK.contains(&host_name(rest));
     let allowed = scheme == "https" || (scheme == "http" && loopback);
     if !allowed
         || host.is_empty()
@@ -431,13 +430,23 @@ pub fn custom_base(endpoint: &str) -> Result<String, &'static str> {
     Ok(base.to_owned())
 }
 
+const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+
+/// The host at the start of an address without its scheme; an IPv6 one keeps its brackets.
+fn host_name(rest: &str) -> &str {
+    let end = match rest.starts_with('[') {
+        true => rest.find(']').map(|at| at + 1),
+        false => rest.find([':', '/', '?', '#']),
+    };
+    &rest[..end.unwrap_or(rest.len())]
+}
+
 /// The host a route sends text to, as shown beside its key.
 pub fn destination(route: &Route, base: &str) -> String {
     let rest = base.split_once("://").map_or(base, |(_, rest)| rest);
-    let host = rest.split(['/', ':']).next().unwrap_or(rest);
-    match host {
+    match host_name(rest) {
         _ if route.kind != Kind::Key => "on this device".into(),
-        "localhost" | "127.0.0.1" | "[" => "on this device".into(),
+        host if LOOPBACK.contains(&host) => "on this device".into(),
         "" => "the endpoint you set".into(),
         host => host.to_owned(),
     }
@@ -503,5 +512,9 @@ mod tests {
             "on this device"
         );
         assert_eq!(destination(chat, ""), "the endpoint you set");
+        assert_eq!(custom_base("http://[::1]/v1").unwrap(), "http://[::1]/v1");
+        assert!(custom_base("http://localhost.example.com/v1").is_err());
+        assert_eq!(destination(chat, "http://[::1]:9000/v1"), "on this device");
+        assert_eq!(destination(chat, "https://[2001:db8::1]/v1"), "[2001:db8::1]");
     }
 }
