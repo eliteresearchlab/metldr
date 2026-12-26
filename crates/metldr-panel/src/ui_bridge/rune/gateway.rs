@@ -139,7 +139,7 @@ impl Gateway {
         // They live as long as the panel.
         let listeners = [on_message.into_js_value(), on_close.into_js_value()];
         let port = connect(&listeners).ok()?;
-        let detect = crate::flow::json_value(&json!({"id":DETECT,"op":"detect","quick":true})).ok()?;
+        let detect = crate::flow::json_value(&json!({"id":DETECT,"op":"detect","chrome":true})).ok()?;
         crate::call(&port, "postMessage", &[detect]).ok()?;
         let reply = json_of(&wasm_bindgen_futures::JsFuture::from(promise).await.ok()?)?;
         let (routes, chosen) = ready_routes(&reply)?;

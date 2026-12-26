@@ -487,9 +487,9 @@ async fn state(route: &'static Route, settings: &Value) -> RouteState {
     state
 }
 
-/// Every route's state. Chrome's built-in AI can take seconds to answer, or never answer, so a
-/// `quick` caller waits for it only when it is the preferred route or nothing else is ready.
-async fn detect(quick: bool) -> Value {
+/// Every route's state. Chrome's built-in AI, listed when `chrome` asks for it, can take seconds
+/// to answer, or never answer: the wait is short unless it is preferred or nothing else is ready.
+async fn detect(chrome: bool) -> Value {
     let settings = Rc::new(settings().await);
     let probe = |route: &'static Route| {
         let settings = settings.clone();
@@ -499,18 +499,19 @@ async fn detect(quick: bool) -> Value {
     };
     let (builtin, others): (Vec<_>, Vec<_>) =
         ROUTES.iter().filter(|route| route.protocol.answers()).partition(|route| route.kind == Kind::Builtin);
-    let builtin = js_sys::Promise::all(&builtin.into_iter().map(probe).collect::<js_sys::Array>());
+    let builtin = chrome.then(|| js_sys::Promise::all(&builtin.into_iter().map(probe).collect::<js_sys::Array>()));
     let others = js_sys::Promise::all(&others.into_iter().map(probe).collect::<js_sys::Array>());
     let found = |all: Result<JsValue, JsValue>| all.ok().and_then(|all| from_js(&all).as_array().cloned()).unwrap_or_default();
     let others = found(JsFuture::from(others).await);
-    let wait = !quick
-        || settings["preferred"]["route"] == "chrome-ai"
-        || !others.iter().any(|route| route["state"] == "ready");
-    let builtin = match wait {
-        true => builtin,
-        false => js_sys::Promise::race(&js_sys::Array::of2(&builtin, &timer(CHROME_GRACE_MS))),
-    };
-    let mut routes = found(JsFuture::from(builtin).await);
+    let mut routes = Vec::new();
+    if let Some(builtin) = builtin {
+        let wait = settings["preferred"]["route"] == "chrome-ai" || !others.iter().any(|route| route["state"] == "ready");
+        let builtin = match wait {
+            true => builtin,
+            false => js_sys::Promise::race(&js_sys::Array::of2(&builtin, &timer(CHROME_GRACE_MS))),
+        };
+        routes = found(JsFuture::from(builtin).await);
+    }
     routes.extend(others);
     json!({"routes": routes, "preferred": settings["preferred"]})
 }
@@ -920,7 +921,7 @@ fn handle(connection: u32, message: Value) {
     }
     spawn_local(async move {
         let answer = match request {
-            Request::Detect { quick, .. } => Ok(detect(quick).await),
+            Request::Detect { chrome, .. } => Ok(detect(chrome).await),
             Request::Connect {
                 route,
                 key,

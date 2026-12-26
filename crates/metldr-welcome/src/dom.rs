@@ -105,7 +105,6 @@ pub fn render(document: &Document, setup: &Setup, downloading: bool) -> Result<(
         ("download-button", setup.status == Status::Downloadable),
         ("cancel-button", downloading),
         ("download-progress", setup.status == Status::Downloading),
-        ("preview-panel", setup.preview),
     ] {
         flag(document, id, "hidden", !visible)?;
     }

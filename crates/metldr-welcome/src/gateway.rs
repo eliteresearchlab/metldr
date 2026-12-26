@@ -100,7 +100,7 @@ impl Gateway {
         }
     }
 
-    /// Every route's state, and the route metldr uses now (`{routes, preferred}`).
+    /// The state of every route but Chrome's own, which this page asks itself, and the route metldr uses now (`{routes, preferred}`).
     pub async fn detect(&self) -> Result<JsValue, String> {
         self.request("detect", &[]).await
     }

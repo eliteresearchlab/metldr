@@ -187,6 +187,32 @@ impl Setup {
         }
     }
 
+    /// Takes in Chrome's answer, or its silence so far, and marks the easiest choice. An `open`
+    /// setup, which the user has not touched, also moves to it on a first visit.
+    pub fn settle(&mut self, chrome: Option<&str>, first_visit: bool, open: bool) {
+        let pick = Self::recommend(chrome, &self.servers);
+        let known = chrome.is_some() || pick != Choice::Provider;
+        self.recommended = known.then_some(pick);
+        if !open {
+            return;
+        }
+        if first_visit && known {
+            self.choose(pick);
+            if pick == Choice::Provider {
+                self.detail = "Chrome's built-in AI and local model servers were not found here. Paste a key from a service you use.".into();
+            }
+        }
+        if self.choice == Choice::Chrome {
+            match chrome {
+                Some(state) => self.availability(state),
+                None => {
+                    self.begin(Status::Checking);
+                    self.detail = "Waiting for Chrome to say whether its AI works here. Any other choice is ready now.".into();
+                }
+            }
+        }
+    }
+
     pub fn begin(&mut self, status: Status) -> u64 {
         self.generation += 1;
         self.status = status;
@@ -348,5 +374,21 @@ mod tests {
         );
         assert_eq!(Setup::recommend(None, &found[..1]), Choice::Provider);
         assert_eq!(Setup::recommend(Some("missing-api"), &[]), Choice::Provider);
+    }
+
+    #[test]
+    fn setup_opens_before_a_slow_chrome_answers_and_keeps_a_choice_made_meanwhile() {
+        let mut setup = Setup::default();
+        setup.settle(None, true, true);
+        assert_eq!((setup.choice, setup.status, setup.recommended), (Choice::Chrome, Status::Checking, None));
+        setup.settle(Some("unknown"), true, true);
+        assert_eq!((setup.choice, setup.recommended), (Choice::Provider, Some(Choice::Provider)));
+
+        let ollama = Choice::Local(at("ollama"));
+        let mut setup = Setup { servers: vec![(at("ollama"), vec!["qwen".into()])], ..Setup::default() };
+        setup.settle(None, true, true);
+        assert_eq!((setup.choice, setup.status), (ollama, Status::Ready));
+        setup.settle(Some("available"), true, false);
+        assert_eq!((setup.choice, setup.recommended), (ollama, Some(Choice::Chrome)));
     }
 }
