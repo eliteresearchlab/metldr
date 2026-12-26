@@ -179,16 +179,10 @@ async fn try_backend(canvas: &web_sys::HtmlCanvasElement, backends: wgpu::Backen
         power_preference: wgpu::PowerPreference::LowPower, compatible_surface,
         force_fallback_adapter: false, apply_limit_buckets: false,
     };
-    // A canvas gives out one kind of context, so WebGPU claims it only once it has an adapter:
-    // a browser without one leaves the canvas free for WebGL2. WebGL2 needs its surface first.
-    let (surface, adapter) = if webgl {
-        let surface = surface(&instance)?;
-        let adapter = instance.request_adapter(&options(Some(&surface))).await.map_err(|e| e.to_string())?;
-        (surface, adapter)
-    } else {
-        let adapter = instance.request_adapter(&options(None)).await.map_err(|e| e.to_string())?;
-        (surface(&instance)?, adapter)
-    };
+    // A canvas gives out one kind of context, so WebGPU claims it only once it has a device:
+    // a failed adapter or device leaves the canvas free for WebGL2. WebGL2 needs its surface first.
+    let early = if webgl { Some(surface(&instance)?) } else { None };
+    let adapter = instance.request_adapter(&options(early.as_ref())).await.map_err(|e| e.to_string())?;
     let required_limits = if webgl {
         wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
     } else {
@@ -199,6 +193,7 @@ async fn try_backend(canvas: &web_sys::HtmlCanvasElement, backends: wgpu::Backen
         required_limits, experimental_features: Default::default(),
         memory_hints: Default::default(), trace: Default::default(),
     }).await.map_err(|e| format!("GPU device: {e}"))?;
+    let surface = match early { Some(surface) => surface, None => surface(&instance)? };
     Ok((Gpu { instance, adapter, device, queue }, surface))
 }
 
@@ -378,16 +373,12 @@ impl<S: 'static> ApplicationHandler<Wake> for Browser<S> {
             }
             config.usage |= caps.usages & wgpu::TextureUsages::COPY_SRC;
             let wanted = if srgb_blend { config.format.remove_srgb_suffix() } else { config.format.add_srgb_suffix() };
-            let is_gl = gpu.adapter.get_info().backend == wgpu::Backend::Gl;
-            let format = if wanted != config.format && !is_gl {
-                config.view_formats.push(wanted);
-                wanted
-            } else {
-                config.format
-            };
+            // WebGL2 has no view formats, but its canvas takes either encoding directly. Any other
+            // choice there would encode the blended colours twice and wash them out.
+            if caps.formats.contains(&wanted) { config.format = wanted; } else { config.view_formats.push(wanted); }
             surface.configure(&gpu.device, &config);
-            let mut renderer = Renderer::new(&gpu.device, format);
-            renderer.set_srgb_blend(!format.is_srgb());
+            let mut renderer = Renderer::new(&gpu.device, wanted);
+            renderer.set_srgb_blend(srgb_blend);
             let cursor = crate::cursor::os::OsCursor::new(event_loop);
             let input = input::Bridge::new(&window.canvas().unwrap(), Rc::downgrade(&self.running), window.clone(), self.embedded, fit_height);
             *self.running.borrow_mut() = Some(Running { gpu, surface, config, renderer, rt, shared, input, clipboard,
