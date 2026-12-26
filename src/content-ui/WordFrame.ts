@@ -85,8 +85,12 @@ export class WordFrame {
   }
 
   private cancelPending(): void {
-    if (this.pending) clearTimeout(this.pending)
+    if (!this.pending) return
+    clearTimeout(this.pending)
     this.pending = null
+    // Its frame has nothing to show; a hidden one would hold its memory until the page closes.
+    this.frame?.remove()
+    this.frame = null
   }
 
   private handleTextSelection(event: MouseEvent): void {
@@ -120,12 +124,14 @@ export class WordFrame {
       pageLang: this.pageLanguage()
     }
     const anchor = range.cloneRange()
-    // The frame starts while the double-click settles; it gets the job only once it has.
-    this.ensureFrame()
-    this.pending = setTimeout(() => {
+    const enabled = chrome.storage.local.get('wordPopupEnabled').then(settings => settings.wordPopupEnabled !== false)
+    const pending = this.pending = setTimeout(async () => {
       this.pending = null
-      this.show({ word, context }, anchor)
+      if (await enabled) this.show({ word, context }, anchor)
     }, SETTLE_MS)
+    // With lookups on, the frame starts while the double-click settles; it gets the job only
+    // once it has.
+    void enabled.then(on => { if (on && this.pending === pending) this.ensureFrame() })
   }
 
   private ensureFrame(): HTMLIFrameElement {
@@ -143,9 +149,7 @@ export class WordFrame {
     return frame
   }
 
-  private async show(job: Job, anchor: Range): Promise<void> {
-    const settings = await chrome.storage.local.get('wordPopupEnabled') as { wordPopupEnabled?: boolean }
-    if (settings.wordPopupEnabled === false) return
+  private show(job: Job, anchor: Range): void {
     this.job = job
     this.anchor = anchor
     const frame = this.ensureFrame()
