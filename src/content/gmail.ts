@@ -2,6 +2,7 @@ import * as InboxSDK from '@inboxsdk/core'
 import { INBOXSDK_APP_ID } from '../config/secrets'
 import { emailExtractor } from '../content-ui/EmailExtractor'
 import { emailFromDom } from '../content-ui/gmailDom'
+import { onceAccepted } from '../content-ui/accepted'
 
 // Gmail's content script: InboxSDK, and the frames for thread summaries and reply suggestions.
 // Only Gmail loads it, so no other page carries InboxSDK.
@@ -19,6 +20,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
   return false
 })
 
-InboxSDK.load(2, INBOXSDK_APP_ID)
-  .then(sdk => emailExtractor.init(sdk))
-  .catch(err => console.error('metldr: gmail setup failed:', err))
+// InboxSDK's own reporting stays off; the build takes its senders out as well (vite.config.ts).
+void onceAccepted(() => {
+  InboxSDK.load(2, INBOXSDK_APP_ID, { globalErrorLogging: false, eventTracking: false })
+    .then(sdk => emailExtractor.init(sdk))
+    .catch(err => console.error('metldr: gmail setup failed:', err))
+})
