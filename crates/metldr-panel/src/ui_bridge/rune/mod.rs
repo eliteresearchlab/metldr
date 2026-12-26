@@ -1744,14 +1744,13 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
 /// `pinned` stays above them and `composer` below.
 fn page_body(state: &State, empty: bool, pinned: Option<El>, composer: Option<El>, head: El, thread: El) -> El {
     let body = col().w_full().max_w(720.0).gap(32.0).child(head).child(thread);
-    // Auto margins centre an empty chat and, unlike centring the viewport, keep an overflowing
-    // welcome reachable at the top of a short panel or at 200% zoom.
-    let body = if empty { body.my_auto() } else { body };
+    // An empty chat starts from the top, not the centre: a row that arrives late lands under the
+    // others and moves none of them.
     let scroll = col()
         .w_full()
         .px(16.0)
-        .pt(32.0)
-        .pb(if empty { 40.0 } else { 24.0 })
+        .pt(if empty { 48.0 } else { 32.0 })
+        .pb(24.0)
         .items_center()
         .child(body)
         .drawn_rect_into(&state.thread_rect)
@@ -2203,19 +2202,18 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     if empty {
         head = head.child(welcome(state, cx.is_reduced_motion(), core.history_loading.get()));
     }
-    // An empty chat follows the reference: the composer 28 points under the welcome, then the
-    // entries 24 points under it, the status and the saved page. A chat with messages pins the
-    // toolbar under the tabs, so Settings and paging stay reachable while the thread scrolls,
-    // and docks the composer under the thread.
-    let (pinned, composer) = if empty {
-        head = head.child(composer.pt(4.0)).child(toolbar);
-        (None, None)
+    // The composer is docked from the start, so neither late history nor the first message moves
+    // it under the pointer. An empty chat lists its entries under the welcome; a chat with
+    // messages pins them under the tabs, reachable while the thread scrolls.
+    let pinned = if empty {
+        head = head.child(toolbar);
+        None
     } else {
-        (Some(toolbar), Some(composer))
+        Some(toolbar)
     };
     head = head.child(state.sources.view(typography, p));
     let body = metldr_ui::tabs::panel(
-        page_body(state, empty, pinned, composer, head, thread),
+        page_body(state, empty, pinned, Some(composer), head, thread),
         state.tabs.title(&core.scope.conversation).unwrap_or("New chat"),
     );
     card(state, vec![state.conversations.tabs(state, core), col().w_full().h(1.0).fill(p.line)], body)
