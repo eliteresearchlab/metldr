@@ -1,6 +1,9 @@
 //! The search store: pages, emails and PDFs cut into chunks for search, kept in the cache under
 //! the extension's schema (`rag:` entries, the saved vectors, one hash per source), and the
 //! searches over them. Nothing here creates the cache.
+//!
+//! Storing a source touches only its own records. The index over every stored chunk is built in
+//! memory for the first search a worker answers, and follows what is stored from then on.
 
 use super::*;
 use std::{
@@ -15,8 +18,8 @@ const HASHES: &str = "rag_metadata";
 const VECTORS: &str = "system:vectors";
 /// How long a chunk is meant to last, as the cache records it: 60 days.
 const CHUNK_KEEP_MS: f64 = 60.0 * 24.0 * 3_600_000.0;
-/// Chunks stored and indexed per cache write.
-const BATCH: usize = 8;
+/// Chunks added to a loaded index before the worker takes other work.
+const BATCH: usize = 32;
 const MODEL_RETRY_MS: f64 = 30_000.0;
 const SAVE_DELAY_MS: i32 = 300;
 /// Recent searches' slow half (expansion, dense neighbours): at most this many, this long.
@@ -57,6 +60,11 @@ impl SearchIndex {
         self.dense.restore(blob);
     }
 
+    /// Whether the saved vectors no longer match the added chunks (see `Dense::settle`).
+    pub fn settle(&mut self) -> bool {
+        self.dense.settle()
+    }
+
     /// Every chunk's vector, to save.
     pub fn vectors(&self) -> Vec<u8> {
         self.dense.blob()
@@ -89,10 +97,6 @@ impl SearchIndex {
     pub fn remove(&mut self, id: &str) {
         self.keywords.remove(id);
         self.dense.remove(id);
-    }
-
-    pub fn has_source(&self, source: &str) -> bool {
-        self.keywords.has_source(source)
     }
 
     /// The ids of the `limit` chunks nearest `query` by meaning, nearest first.
@@ -135,9 +139,6 @@ struct Found {
 #[derive(Default)]
 struct Store {
     index: RefCell<SearchIndex>,
-    /// Each source's content fingerprint and how many chunks it was cut into.
-    hashes: RefCell<HashMap<String, (String, usize)>>,
-    indexing: RefCell<HashSet<String>>,
     queries: RefCell<VecDeque<(String, f64, Found)>>,
     model_tried: Cell<f64>,
     saving: Cell<bool>,
@@ -145,6 +146,14 @@ struct Store {
 
 thread_local! {
     static STORE: RefCell<Option<Rc<Store>>> = const { RefCell::new(None) };
+    static LOADING: Cell<bool> = const { Cell::new(false) };
+    static PRUNED: Cell<bool> = const { Cell::new(false) };
+    /// Whether the search model is being read or downloaded now.
+    static FETCHING: Cell<bool> = const { Cell::new(false) };
+    /// When storing a source next checks that the search model is kept.
+    static MODEL_DUE: Cell<f64> = const { Cell::new(0.0) };
+    /// The sources being stored now.
+    static INDEXING: RefCell<HashSet<String>> = RefCell::default();
 }
 
 fn now() -> f64 {
@@ -184,24 +193,35 @@ fn remember(index: &mut SearchIndex, entry: &Value) {
     );
 }
 
+/// The keys from `from` up to, not including, `to`.
+fn keys_between(from: &str, to: &str) -> Option<JsValue> {
+    IdbKeyRange::bound_with_lower_open_and_upper_open(&from.into(), &to.into(), false, true)
+        .ok()
+        .map(JsValue::from)
+}
+
+/// The source a chunk key names: `rag:<type>:<source>:chunk:<n>`, or `rag:<type>:<source>` for a
+/// summary, whose source ends in `:summary`.
+fn source_of_key(key: &str) -> Option<&str> {
+    let (_, rest) = key.strip_prefix("rag:")?.split_once(':')?;
+    Some(rest.rsplit_once(":chunk:").map_or(rest, |(source, _)| source))
+}
+
+fn expired(record: &Value, keep: Option<f64>) -> bool {
+    matches!((record["timestamp"].as_f64(), keep), (Some(at), Some(keep)) if now() - at > keep)
+}
+
 /// Every stored chunk entry.
 async fn stored() -> Vec<Value> {
     let Some(db) = page_summary::cache().await else {
         return Vec::new();
     };
     let read = async {
-        let range = IdbKeyRange::bound_with_lower_open_and_upper_open(
-            &"rag:".into(),
-            &"rag;".into(),
-            false,
-            true,
-        )
-        .ok()?;
         let store = db
             .transaction_with_str(PAGES)
             .and_then(|tx| tx.object_store(PAGES))
             .ok()?;
-        let all = keys::done(&store.get_all_with_key(&range).ok()?)
+        let all = keys::done(&store.get_all_with_key(&keys_between("rag:", "rag;")?).ok()?)
             .await
             .ok()?;
         from_js(&all).as_array().cloned()
@@ -211,112 +231,155 @@ async fn stored() -> Vec<Value> {
     found
 }
 
-/// Deletes every cache record past its own lifetime (`timestamp` plus `ttl`): page summaries
-/// after a week, search chunks after 60 days. A source that lost chunks loses its hash too, so
-/// reading it again indexes it again. Answers the search chunks that remain.
-async fn prune() -> Vec<Value> {
+/// Deletes every cache record past its own lifetime, once per worker: page summaries after a
+/// week, search chunks after 60 days with their vectors. A source that lost chunks loses its hash
+/// too, so reading it again indexes it again. A chunk is written no later than its source's hash,
+/// so the hash dates it; only a chunk without a dated hash is read for its own lifetime.
+async fn prune() {
+    if PRUNED.replace(true) {
+        return;
+    }
     let Some(db) = page_summary::cache().await else {
-        return Vec::new();
+        return;
     };
     let run = async {
         let names = js_sys::Array::of2(&PAGES.into(), &HASHES.into());
         let tx = db.transaction_with_str_sequence_and_mode(&names, IdbTransactionMode::Readwrite).ok()?;
         let pages = tx.object_store(PAGES).ok()?;
-        // Every record but the saved vectors (`system:` keys), which hold no lifetime.
-        let below = IdbKeyRange::upper_bound_with_open(&"system:".into(), true).ok()?;
-        let above = IdbKeyRange::lower_bound_with_open(&"system;".into(), true).ok()?;
-        let mut records = Vec::new();
-        for range in [below, above] {
+        for range in [keys_between("", "rag:")?, keys_between("rag;", "system:")?, IdbKeyRange::lower_bound(&"system;".into()).ok()?.into()] {
             let found = keys::done(&pages.get_all_with_key(&range).ok()?).await.ok()?;
-            records.extend(from_js(&found).as_array().cloned().unwrap_or_default());
-        }
-        let (mut kept, mut emptied) = (Vec::new(), HashSet::new());
-        for record in records {
-            let (at, ttl) = (record["timestamp"].as_f64(), record["ttl"].as_f64());
-            let expired = matches!((at, ttl), (Some(at), Some(ttl)) if now() - at > ttl);
-            let key = record["url"].as_str().unwrap_or_default();
-            if expired {
-                let _ = pages.delete(&key.into());
-                if let Some(source) = record["metadata"]["sourceId"].as_str().filter(|_| key.starts_with("rag:")) {
-                    emptied.insert(source.to_owned());
+            for record in from_js(&found).as_array().into_iter().flatten() {
+                if expired(record, record["ttl"].as_f64()) {
+                    let _ = pages.delete(&record["url"].as_str().unwrap_or_default().into());
                 }
-            } else if key.starts_with("rag:") {
-                kept.push(record);
             }
         }
         let hashes = tx.object_store(HASHES).ok()?;
+        let dated = from_js(&keys::done(&hashes.get_all().ok()?).await.ok()?);
+        let dated: HashMap<&str, (bool, f64)> = dated
+            .as_array()?
+            .iter()
+            .filter(|hash| hash["chunkCount"].as_f64() > Some(0.0) && hash["timestamp"].is_number())
+            .filter_map(|hash| {
+                let chunks = hash["chunkCount"].as_f64()?;
+                Some((hash["sourceId"].as_str()?, (expired(hash, Some(CHUNK_KEEP_MS)), chunks)))
+            })
+            .collect();
+        let range = keys_between("rag:", "rag;")?;
+        let count = keys::done(&pages.count_with_key(&range).ok()?).await.ok()?;
+        // Every chunk belongs to a source still in its time, so there is nothing to look for.
+        if !dated.values().any(|(gone, _)| *gone) && count.as_f64() == Some(dated.values().map(|(_, chunks)| chunks).sum()) {
+            return dictionary::finished(&tx).await.ok();
+        }
+        let chunks = keys::done(&pages.get_all_keys_with_key(&range).ok()?).await.ok()?;
+        let (mut kept, mut emptied) = (HashSet::new(), HashSet::new());
+        for key in js_sys::Array::from(&chunks).iter().filter_map(|key| key.as_string()) {
+            let source = source_of_key(&key).unwrap_or_default();
+            let gone = match dated.get(source) {
+                Some((gone, _)) => *gone,
+                None => {
+                    let record = from_js(&keys::done(&pages.get(&key.as_str().into()).ok()?).await.ok()?);
+                    expired(&record, record["ttl"].as_f64())
+                }
+            };
+            if gone {
+                let _ = pages.delete(&key.as_str().into());
+                emptied.insert(source.to_owned());
+            } else {
+                kept.insert(key);
+            }
+        }
         for source in &emptied {
             let _ = hashes.delete(&source.as_str().into());
         }
-        dictionary::finished(&tx).await.ok()?;
-        Some(kept)
+        if !emptied.is_empty() {
+            let record = keys::done(&pages.get(&VECTORS.into()).ok()?).await.ok()?;
+            if let Ok(value) = js_sys::Reflect::get(&record, &"value".into())
+                && let Ok(blob) = value.dyn_into::<js_sys::Uint8Array>()
+                && let Some(blob) = crate::dense::retain(&blob.to_vec(), |id| kept.contains(&format!("rag:{id}")))
+            {
+                let _ = js_sys::Reflect::set(&record, &"value".into(), &js_sys::Uint8Array::from(blob.as_slice()));
+                let _ = pages.put(&record);
+            }
+        }
+        dictionary::finished(&tx).await.ok()
     };
-    let kept = run.await.unwrap_or_default();
+    let _ = run.await;
     db.close();
-    kept
+}
+
+/// Reads the search model into memory, after a download that is already running.
+async fn fetch_model() -> bool {
+    while FETCHING.get() {
+        sleep(20).await;
+    }
+    FETCHING.set(true);
+    let ready = model::search_model_fetch().await;
+    FETCHING.set(false);
+    ready
+}
+
+/// Downloads the search model in the background once something is stored to search, so the first
+/// search does not wait for it. Neither the model nor the index is loaded.
+fn keep_model() {
+    if FETCHING.get() || now() < MODEL_DUE.get() {
+        return;
+    }
+    FETCHING.set(true);
+    spawn_local(async {
+        let kept = model::ensure(&model::SEARCH).await;
+        MODEL_DUE.set(if kept { f64::INFINITY } else { now() + MODEL_RETRY_MS });
+        FETCHING.set(false);
+    });
 }
 
 async fn load() -> Rc<Store> {
-    let chunks = prune().await;
-    let store = Store::default();
+    prune().await;
+    let store = Rc::new(Store::default());
     store.model_tried.set(now());
-    if model::search_model_fetch().await {
+    if fetch_model().await {
         store.index.borrow_mut().use_search_model();
     }
     if let Some(db) = page_summary::cache().await {
         let read = async {
-            let tx = db
-                .transaction_with_str_sequence(&js_sys::Array::of2(&PAGES.into(), &HASHES.into()))
-                .ok()?;
-            let vectors = keys::done(&tx.object_store(PAGES).ok()?.get(&VECTORS.into()).ok()?)
-                .await
-                .ok()?;
-            let hashes = keys::done(&tx.object_store(HASHES).ok()?.get_all().ok()?)
-                .await
-                .ok()?;
-            Some((vectors, hashes))
+            let pages = db.transaction_with_str(PAGES).and_then(|tx| tx.object_store(PAGES)).ok()?;
+            keys::done(&pages.get(&VECTORS.into()).ok()?).await.ok()
         };
-        if let Some((vectors, hashes)) = read.await {
-            if let Ok(value) = js_sys::Reflect::get(&vectors, &"value".into())
-                && let Ok(blob) = value.dyn_into::<js_sys::Uint8Array>()
-            {
-                store.index.borrow_mut().restore_vectors(&blob.to_vec());
-            }
-            for entry in from_js(&hashes).as_array().into_iter().flatten() {
-                if let (Some(id), Some(hash)) =
-                    (entry["sourceId"].as_str(), entry["contentHash"].as_str())
-                {
-                    let chunks = entry["chunkCount"].as_u64().unwrap_or(0) as usize;
-                    store
-                        .hashes
-                        .borrow_mut()
-                        .insert(id.to_owned(), (hash.to_owned(), chunks));
-                }
-            }
+        if let Some(vectors) = read.await
+            && let Ok(value) = js_sys::Reflect::get(&vectors, &"value".into())
+            && let Ok(blob) = value.dyn_into::<js_sys::Uint8Array>()
+        {
+            store.index.borrow_mut().restore_vectors(&blob.to_vec());
         }
         db.close();
     }
-    for entry in &chunks {
+    for entry in &stored().await {
         remember(&mut store.index.borrow_mut(), entry);
     }
-    Rc::new(store)
+    if store.index.borrow_mut().settle() {
+        save_soon(&store);
+    }
+    store
 }
 
 /// The store, loaded once; a search model that was missing is tried again now and then.
 async fn store() -> Rc<Store> {
+    loaded().await;
     let store = match STORE.with_borrow(Clone::clone) {
         Some(store) => store,
         None => {
-            let loaded = load().await;
-            // Two first calls may both load; the first to finish is kept.
-            STORE.with_borrow_mut(|slot| Rc::clone(slot.get_or_insert(loaded)))
+            LOADING.set(true);
+            let store = load().await;
+            STORE.with_borrow_mut(|slot| *slot = Some(Rc::clone(&store)));
+            LOADING.set(false);
+            store
         }
     };
     if !store.index.borrow().has_model() && now() - store.model_tried.get() > MODEL_RETRY_MS {
         store.model_tried.set(now());
         let later = Rc::clone(&store);
         spawn_local(async move {
-            if model::search_model_fetch().await && later.index.borrow_mut().use_search_model() {
+            if fetch_model().await && later.index.borrow_mut().use_search_model() {
                 for entry in stored().await {
                     let text = |key: &str| entry[key].as_str().unwrap_or_default().to_owned();
                     later
@@ -329,6 +392,13 @@ async fn store() -> Rc<Store> {
         });
     }
     store
+}
+
+/// Waits for a load that is running.
+async fn loaded() {
+    while LOADING.get() {
+        sleep(20).await;
+    }
 }
 
 async fn save(store: &Store) {
@@ -370,44 +440,62 @@ fn save_soon(store: &Rc<Store>) {
     });
 }
 
-/// Writes `entries` and their source's hash in one cache transaction.
-async fn keep(entries: &[Value], hash: Option<(&str, &str, usize)>) {
-    let Some(db) = page_summary::cache().await else {
-        return;
-    };
-    keep_in(&db, entries, hash, &[]).await;
-    db.close();
+/// The hash kept for `source` while its chunks last, and how many of its chunks are stored.
+async fn kept_hash(db: &web_sys::IdbDatabase, source: &Source) -> Option<(Value, usize)> {
+    let names = js_sys::Array::of2(&PAGES.into(), &HASHES.into());
+    let tx = db.transaction_with_str_sequence(&names).ok()?;
+    let hash = tx.object_store(HASHES).ok()?.get(&source.source_id.as_str().into()).ok()?;
+    let hash = from_js(&keys::done(&hash).await.ok()?);
+    let prefix = format!("rag:{}:{}:chunk", source.source_type, source.source_id);
+    let chunks = keys_between(&format!("{prefix}:"), &format!("{prefix};"))?;
+    let chunks = keys::done(&tx.object_store(PAGES).ok()?.count_with_key(&chunks).ok()?).await.ok()?;
+    let hash = if expired(&hash, Some(CHUNK_KEEP_MS)) { Value::Null } else { hash };
+    Some((hash, chunks.as_f64()? as usize))
 }
 
-/// [`keep`] on an open cache, so one indexing run opens it once.
-/// Chunk ids in `removed` are deleted in the same transaction.
-async fn keep_in(
+/// Stores `entries` as all of source `id` with its content `hash`, deleting the chunk ids in
+/// `removed`: in one transaction, so a worker stopped halfway leaves the source as it was. A
+/// loaded index follows.
+async fn keep(
     db: &web_sys::IdbDatabase,
+    id: &str,
+    hash: &str,
     entries: &[Value],
-    hash: Option<(&str, &str, usize)>,
     removed: &[String],
-) {
-    let written = async {
-        let names = js_sys::Array::of2(&PAGES.into(), &HASHES.into());
-        let tx = db
-            .transaction_with_str_sequence_and_mode(&names, IdbTransactionMode::Readwrite)
-            .map_err(err)?;
-        let pages = tx.object_store(PAGES).map_err(err)?;
-        for entry in entries {
-            pages.put(&to_js(entry)).map_err(err)?;
-        }
-        for id in removed {
-            pages.delete(&format!("rag:{id}").into()).map_err(err)?;
-        }
-        if let Some((source, hash, chunks)) = hash {
-            let record = json!({"sourceId": source, "contentHash": hash, "chunkCount": chunks, "timestamp": now()});
-            tx.object_store(HASHES)
-                .and_then(|s| s.put(&to_js(&record)))
-                .map_err(err)?;
-        }
-        dictionary::finished(&tx).await
+) -> Result<(), Error> {
+    let names = js_sys::Array::of2(&PAGES.into(), &HASHES.into());
+    let tx = db
+        .transaction_with_str_sequence_and_mode(&names, IdbTransactionMode::Readwrite)
+        .map_err(err)?;
+    let pages = tx.object_store(PAGES).map_err(err)?;
+    for entry in entries {
+        pages.put(&to_js(entry)).map_err(err)?;
+    }
+    for id in removed {
+        pages.delete(&format!("rag:{id}").into()).map_err(err)?;
+    }
+    let record = json!({"sourceId": id, "contentHash": hash, "chunkCount": entries.len(), "timestamp": now()});
+    tx.object_store(HASHES)
+        .and_then(|s| s.put(&to_js(&record)))
+        .map_err(err)?;
+    dictionary::finished(&tx).await?;
+    keep_model();
+    // A load that began before the write may have missed it.
+    loaded().await;
+    let Some(store) = STORE.with_borrow(Clone::clone) else {
+        return Ok(());
     };
-    let _ = written.await;
+    for gone in removed {
+        store.index.borrow_mut().remove(gone);
+    }
+    for part in entries.chunks(BATCH) {
+        for entry in part {
+            remember(&mut store.index.borrow_mut(), entry);
+        }
+        sleep(0).await;
+    }
+    store.queries.borrow_mut().clear();
+    Ok(())
 }
 
 fn entry(id: String, source: &Source, content: &str, meta: Value) -> Value {
@@ -415,93 +503,64 @@ fn entry(id: String, source: &Source, content: &str, meta: Value) -> Value {
         "metadata": meta, "timestamp": now(), "ttl": CHUNK_KEEP_MS})
 }
 
-/// Indexes `text` from `source` unless the same text is indexed already. A second call for a
-/// source being indexed waits for the first.
-async fn index(store: &Rc<Store>, text: &str, source: &Source) {
+/// Stores `text` from `source` for search unless the same text is stored already.
+async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result<(), Error> {
     let id = &source.source_id;
-    if store.indexing.borrow().contains(id) {
-        while store.indexing.borrow().contains(id) {
-            sleep(100).await;
-        }
-        return;
-    }
-    store.indexing.borrow_mut().insert(id.clone());
     let hash = fingerprint(text);
-    let known = store.hashes.borrow().get(id).cloned();
-    let before = known.as_ref().map_or(0, |(_, chunks)| *chunks);
-    let present = store.index.borrow().has_source(id);
-    let done = match known {
-        Some((known, _)) if known == hash && present => true,
-        None if present => {
-            store.hashes.borrow_mut().insert(id.clone(), (hash.clone(), 0));
-            keep(&[], Some((id, &hash, 0))).await;
-            true
-        }
-        _ => false,
-    };
-    if !done {
-        let kind = match source.source_type.as_str() {
-            "email" => crate::ContentType::Email,
-            "pdf" => crate::ContentType::Pdf,
-            _ => crate::ContentType::Article,
-        };
-        let chunks = crate::chunk_for_embedding(text, kind);
-        let total = chunks.len();
-        let db = page_summary::cache().await;
-        for part in chunks.chunks(BATCH) {
-            let entries: Vec<Value> = part
-                .iter()
-                .map(|chunk| {
-                    let meta = json!({"sourceId": id, "sourceUrl": source.source_url,
-                        "title": source.title.as_deref().unwrap_or_default(),
-                        "chunkIndex": chunk.index, "totalChunks": total});
-                    entry(
-                        format!("{}:{id}:chunk:{}", source.source_type, chunk.index),
-                        source,
-                        &chunk.text,
-                        meta,
-                    )
-                })
-                .collect();
-            if let Some(db) = &db {
-                keep_in(db, &entries, None, &[]).await;
-            }
-            for entry in &entries {
-                remember(&mut store.index.borrow_mut(), entry);
-            }
-        }
-        if total > 0 {
-            // A page that now cuts into fewer chunks drops the ones past its new end.
-            let chunk_id = |n| format!("{}:{id}:chunk:{n}", source.source_type);
-            let stale: Vec<String> = (total..before).map(chunk_id).collect();
-            for gone in &stale {
-                store.index.borrow_mut().remove(gone);
-            }
-            store.hashes.borrow_mut().insert(id.clone(), (hash.clone(), total));
-            if let Some(db) = &db {
-                keep_in(db, &[], Some((id, &hash, total)), &stale).await;
-            }
-            store.queries.borrow_mut().clear();
-        }
-        if let Some(db) = db {
-            db.close();
-        }
-        if total > 0 {
-            save(store).await;
-        }
+    let (known, before) = kept_hash(db, source).await.unwrap_or_default();
+    let whole = known["chunkCount"].as_u64().unwrap_or(0).max(1) as usize;
+    if known["contentHash"] == *hash && before >= whole {
+        return Ok(());
     }
-    store.indexing.borrow_mut().remove(id);
+    let kind = match source.source_type.as_str() {
+        "email" => crate::ContentType::Email,
+        "pdf" => crate::ContentType::Pdf,
+        _ => crate::ContentType::Article,
+    };
+    let chunk_id = |n| format!("{}:{id}:chunk:{n}", source.source_type);
+    let chunks = crate::chunk_for_embedding(text, kind);
+    let total = chunks.len();
+    if total == 0 {
+        return Ok(());
+    }
+    let entries: Vec<Value> = chunks
+        .iter()
+        .map(|chunk| {
+            let meta = json!({"sourceId": id, "sourceUrl": source.source_url,
+                "title": source.title.as_deref().unwrap_or_default(),
+                "chunkIndex": chunk.index, "totalChunks": total});
+            entry(chunk_id(chunk.index), source, &chunk.text, meta)
+        })
+        .collect();
+    // A page that now cuts into fewer chunks drops the ones past its new end.
+    let stale: Vec<String> = (total..before.max(whole)).map(chunk_id).collect();
+    keep(db, id, &hash, &entries, &stale).await
 }
 
 fn source(value: JsValue) -> Result<Source, JsValue> {
     serde_json::from_value(from_js(&value)).map_err(|_| js_error("That source is not valid."))
 }
 
-/// Indexes `text` from `source` `{sourceId, sourceUrl, sourceType, title?}` for search.
+/// Indexes `text` from `source` `{sourceId, sourceUrl, sourceType, title?}` for search. A second
+/// call for a source being indexed waits for the first.
 pub(super) async fn search_index(text: String, source_of: JsValue) -> Result<(), JsValue> {
     let source = source(source_of)?;
-    index(&store().await, &text, &source).await;
-    Ok(())
+    let id = &source.source_id;
+    if INDEXING.with_borrow(|all| all.contains(id)) {
+        while INDEXING.with_borrow(|all| all.contains(id)) {
+            sleep(100).await;
+        }
+        return Ok(());
+    }
+    INDEXING.with_borrow_mut(|all| all.insert(id.clone()));
+    let mut done = Ok(());
+    if let Some(db) = page_summary::cache().await {
+        done = index(&db, &text, &source).await;
+        db.close();
+    }
+    INDEXING.with_borrow_mut(|all| all.remove(id));
+    prune().await;
+    done.map_err(js_error)
 }
 
 /// Indexes a source's summary once, as its own searchable entry.
@@ -510,11 +569,10 @@ pub(super) async fn search_index_summary(text: String, source_of: JsValue) -> Re
     if text.trim().is_empty() {
         return Ok(());
     }
-    let store = store().await;
-    let id = format!("{}:summary", source.source_id);
-    if store.hashes.borrow().contains_key(&id) {
+    let Some(db) = page_summary::cache().await else {
         return Ok(());
-    }
+    };
+    let id = format!("{}:summary", source.source_id);
     let title = format!(
         "Summary: {}",
         source
@@ -526,13 +584,14 @@ pub(super) async fn search_index_summary(text: String, source_of: JsValue) -> Re
     let meta = json!({"sourceId": id, "sourceUrl": source.source_url, "sourceType": source.source_type,
         "title": title, "isSummary": true});
     source.source_id = id.clone();
-    let summary = entry(format!("{}:{id}", source.source_type), &source, &text, meta);
-    let hash = fingerprint(&text);
-    store.hashes.borrow_mut().insert(id.clone(), (hash.clone(), 1));
-    keep(std::slice::from_ref(&summary), Some((&id, &hash, 1))).await;
-    remember(&mut store.index.borrow_mut(), &summary);
-    save_soon(&store);
-    Ok(())
+    let mut done = Ok(());
+    if kept_hash(&db, &source).await.is_none_or(|(hash, _)| hash.is_null()) {
+        let summary = entry(format!("{}:{id}", source.source_type), &source, &text, meta);
+        done = keep(&db, &id, &fingerprint(&text), &[summary], &[]).await;
+    }
+    db.close();
+    prune().await;
+    done.map_err(js_error)
 }
 
 /// The slow half of a search for `query`: the model's expansion, then the dense neighbours of
