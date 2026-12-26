@@ -12,16 +12,26 @@ use web_sys::{
 const SILENCE: f64 = 0.0001;
 
 thread_local! {
-    static AUDIO: RefCell<AudioState> = const { RefCell::new(AudioState { context: None, master: None, noise: None, down_at: f64::NEG_INFINITY, played_at: f64::NEG_INFINITY }) };
+    static AUDIO: RefCell<AudioState> = const { RefCell::new(AudioState { context: None, master: None, noise: None, rest: 0, down_at: f64::NEG_INFINITY, played_at: f64::NEG_INFINITY }) };
+    static PAUSE: Closure<dyn Fn()> = Closure::new(|| AUDIO.with_borrow(|audio| {
+        if let Some(context) = &audio.context {
+            let _ = context.suspend();
+        }
+    }));
     static RELEASE_LABEL: RegExp = RegExp::new("close|dismiss|remove|delete|collapse|cancel|clear", "i");
     static PULSE_LABEL: RegExp = RegExp::new("send|save|submit|calculate|create|add|upgrade|replay", "i");
 }
+
+/// A running context costs CPU even in silence, so it is paused this long after the last sound.
+const REST_MS: i32 = 5_000;
 
 struct AudioState {
     context: Option<AudioContext>,
     master: Option<GainNode>,
     /// Half a second of white noise for this context: every noise layer plays a slice of it.
     noise: Option<AudioBuffer>,
+    /// The timer that pauses the context.
+    rest: i32,
     /// When a molded key last sounded its down-stroke, so its activation sounds the return.
     down_at: f64,
     /// When the last sound played, so a popup the same press opened stays silent.
@@ -162,20 +172,46 @@ pub(super) fn rune(
     let Some(snapshot) = snapshot.filter(|snapshot| snapshot.sounds_enabled()) else {
         return Ok(());
     };
-    if let Some(kit) = match snapshot.theme_key() {
+    let kit = match snapshot.theme_key() {
         "hardware" => Some(Kit::Molded),
         "cyberpunk" => Some(Kit::Neon),
         "gruvbox" => Some(Kit::Retro),
         _ => None,
-    } {
-        return AUDIO.with(|audio| play_voice(audio, cue, kit));
-    }
+    };
     let cue = match cue {
+        cue if kit.is_some() => cue,
         Cue::Latch(_) => Cue::Tick,
         Cue::KeyDown(_) | Cue::Type(_) | Cue::Open => return Ok(()),
         cue => cue,
     };
-    AUDIO.with(|audio| play(audio, cue))
+    let sound = move || {
+        AUDIO.with(|audio| match kit {
+            Some(kit) => play_voice(audio, cue, kit),
+            None => play(audio, cue),
+        })
+    };
+    if AUDIO.with(|audio| audio.borrow().context.is_some()) {
+        return sound();
+    }
+    // Starting audio holds the page for 50 to 100 ms, so the first press waits two frames: one
+    // draws the press and the next what it opened.
+    after_frame(move || {
+        let _ = after_frame(move || {
+            let _ = sound();
+        });
+    })
+}
+
+#[cfg(feature = "rune-ui")]
+fn after_frame(run: impl FnOnce() + 'static) -> Result<(), JsValue> {
+    let window = web_sys::window().ok_or("no window")?;
+    let run = Closure::once_into_js(run);
+    let frame = Closure::once_into_js(move || {
+        if let Some(window) = web_sys::window() {
+            let _ = window.set_timeout_with_callback(run.unchecked_ref());
+        }
+    });
+    window.request_animation_frame(frame.unchecked_ref()).map(|_| ())
 }
 
 /// The context, the bus every sound plays into and this context's noise, made on first use.
@@ -275,8 +311,13 @@ fn get_context(audio: &mut AudioState) -> Result<AudioContext, JsValue> {
         }
     };
     audio.context = Some(context.clone());
-    if context.state() == AudioContextState::Suspended {
-        let _ = context.resume()?;
+    // Asked for every time: a pause still on its way leaves the state reading as running.
+    let _ = context.resume()?;
+    if let Some(window) = web_sys::window() {
+        window.clear_timeout_with_handle(audio.rest);
+        audio.rest = PAUSE.with(|pause| {
+            window.set_timeout_with_callback_and_timeout_and_arguments_0(pause.as_ref().unchecked_ref(), REST_MS)
+        })?;
     }
     Ok(context)
 }
