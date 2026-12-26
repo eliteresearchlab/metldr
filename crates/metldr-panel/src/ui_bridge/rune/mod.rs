@@ -935,7 +935,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
                 let (draft, focus_tab) = state.tabs.arrive(&core.scope.conversation);
                 state
                     .conversations
-                    .set_older_cursor(updates.presentation.borrow_mut().older_cursor.take());
+                    .set_older_cursor(updates.presentation.borrow_mut().older_cursor.take(), false);
                 let key = format!("metldr:review-draft:{}", core.scope.conversation);
                 let restored = web_sys::window()
                     .ok_or(())
@@ -1059,7 +1059,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             Some(conversations::Completion::Search) => {
                 state.conversations.refresh_titles(&core, &updates);
             }
-            Some(conversations::Completion::Archive(page)) => {
+            Some(conversations::Completion::Archive(page, older)) => {
                 let replaced = updates
                     .presentation
                     .borrow_mut()
@@ -1068,7 +1068,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
                 match replaced {
                     Ok(()) => {
                         state.conversations.invalidate_archive();
-                        state.conversations.set_older_cursor(page.older_cursor);
+                        state.conversations.set_older_cursor(page.older_cursor, older);
                     }
                     Err(error) => state.fail(error),
                 }
@@ -1740,17 +1740,39 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
     }
 }
 
-/// The chat under its card's header: `head` and the thread scroll in one centred 720 px column.
-/// `pinned` stays above them and `composer` below.
-fn page_body(state: &State, empty: bool, pinned: Option<El>, composer: Option<El>, head: El, thread: El) -> El {
-    let body = col().w_full().max_w(720.0).gap(32.0).child(head).child(thread);
+/// The chat's bar, one line in every state: its status and lamp, then `tools`. A `problem` is
+/// written in full under them, never cut short.
+fn bar(state: &State, status: &str, lamp: ::rune::Color, problem: Option<&str>, tools: Vec<El>) -> El {
+    let (p, typography) = (state.preferences.palette(), state.preferences.typography());
+    // On a flat theme the last icon, not its 32 px target, lines up with the text below.
+    let (gap, edge) = if p.crafted() { (6.0, 0.0) } else { (2.0, -8.0) };
+    let room = tools.len() as f32 * (32.0 + gap) + edge + 8.0;
+    // The tools end a layer as wide as the bar, over the room the status leaves them: the layer
+    // never moves, so a tool that appears does not slide in across the ones already there.
+    let tools = row().absolute(-edge, 0.0).w_full().h(32.0).gap(gap).justify_end().children(tools);
+    let tools = metldr_ui::toolbar::toolbar(tools, "Chat actions", Default::default());
+    let line = row()
+        .w_full()
+        .h(32.0)
+        .pr(room)
+        .items_center()
+        .child(col().grow(1.0).min_w(0.0).child(readout(state, status, lamp)))
+        .child(tools);
+    let problem = problem.map(|text| typography.text(text).font(typography.font(12.5, 400.0)).wrap().color(p.ink).role("alert"));
+    col().w_full().gap(6.0).child(line).children(problem)
+}
+
+/// The chat under its card's header: `bar`, then `head` and the thread scrolling in one centred
+/// 720 px column, then `composer`.
+fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: El, thread: El) -> El {
+    // A scroll area does not count its own bottom padding, so the space below the last message is here.
+    let body = col().w_full().max_w(720.0).pb(16.0).gap(32.0).child(head).child(thread);
     // An empty chat starts from the top, not the centre: a row that arrives late lands under the
     // others and moves none of them.
     let scroll = col()
         .w_full()
         .px(16.0)
-        .pt(if empty { 48.0 } else { 32.0 })
-        .pb(24.0)
+        .pt(24.0)
         .items_center()
         .child(body)
         .drawn_rect_into(&state.thread_rect)
@@ -1762,9 +1784,25 @@ fn page_body(state: &State, empty: bool, pinned: Option<El>, composer: Option<El
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .children(pinned.map(|toolbar| col().w_full().px(16.0).py(8.0).items_center().child(toolbar.max_w(720.0))))
+        .children(bar.map(|bar| col().w_full().px(16.0).py(6.0).items_center().child(bar.max_w(720.0))))
         .child(scroll)
         .children(composer.map(|composer| col().w_full().px(16.0).pb(24.0).center_y().child(composer)))
+}
+
+/// The reader's own message: inset from the left, further on a `wide` panel, and wrapped inside it.
+fn asked(body: El, p: &preferences::Palette, wide: bool) -> El {
+    let bubble = col().px(14.0).py(8.0).radius(12.0).fill(p.field).border(1.0, p.line).shrink().min_w(0.0).child(body);
+    row().w_full().justify_end().pl(if wide { 96.0 } else { 40.0 }).child(bubble)
+}
+
+/// What an empty chat offers to start with, one under another; on a theme with its own keys, side
+/// by side.
+fn starters(p: &preferences::Palette, entries: impl IntoIterator<Item = El>) -> El {
+    let (list, axis) = match p.crafted() {
+        true => (row().w_full().flex_wrap().gap(8.0), ::rune::FocusAxis::Horizontal),
+        false => (col().w_full(), ::rune::FocusAxis::Vertical),
+    };
+    metldr_ui::toolbar::toolbar(list.children(entries), "Start with", metldr_ui::toolbar::Props { axis, wrap: true })
 }
 
 /// The panel's one card on the canvas: its header rows, then the chat.
@@ -1798,48 +1836,46 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
         (presentation.messages.messages.is_empty(), presentation.error.clone())
     });
     let lamp = if error.is_some() { p.red } else if gateway.streaming() { p.orange } else { p.green };
-    let line = error.unwrap_or_else(|| match gateway.everywhere() {
-        true => "Searching everything you have read and saved".to_owned(),
-        false => format!("Answering with {}", gateway.route()),
-    });
+    let status = match (&error, gateway.streaming(), gateway.everywhere()) {
+        (Some(_), ..) => "Not answered",
+        (_, true, _) => "Answering",
+        (_, _, true) => "Searching all",
+        _ => "Ready",
+    };
     let mut composer = col().w_full().max_w(720.0).child(composer::view(state, cx));
     if let Some(menu) = composer::menu(state) {
         composer = composer.child(menu);
     }
-    let rows = empty && !p.crafted();
     let idle = !gateway.streaming();
-    let toolbar = if rows { col().w_full() } else { row().w_full().flex_wrap().gap(8.0).items_center() };
-    let toolbar = toolbar
-        .children((!empty).then(|| {
-            conversations::entry(p, typography, "New chat", "gateway-new-chat".into(), &composer::PLUS, rows, idle, |state: &mut State, _| {
-                if let (Some(gateway), Some(updates)) = (state.gateway(), state.updates.as_ref()) {
-                    gateway.clear(updates);
-                }
-            })
-        }))
-        .child(conversations::entry(p, typography, "Summarize page", "gateway-summarize".into(), &conversations::SUMMARY, rows, idle, |state: &mut State, _| {
-            state.summarize_page(true)
-        }))
-        .child(conversations::entry_toggle(p, typography, "Search everything", "gateway-everywhere", &conversations::SEARCH, rows, idle, gateway.everywhere(), State::search_everywhere))
-        .child(conversations::entry(p, typography, "Settings", "settings-open".into(), &conversations::TUNE, rows, true, |state: &mut State, tx| {
-            state.open_settings(tx)
-        }))
-        .child(conversations::entry(p, typography, "Stats", "stats-open".into(), &conversations::STATS, rows, true, |state: &mut State, tx| {
-            state.open_stats(tx)
-        }));
-    let axis = if rows { ::rune::FocusAxis::Vertical } else { ::rune::FocusAxis::Horizontal };
-    let toolbar = metldr_ui::toolbar::toolbar(toolbar, "Chat actions", metldr_ui::toolbar::Props { axis, wrap: true });
-    let toolbar = col().w_full().gap(6.0).child(toolbar).child(readout(state, &line, lamp));
+    let everywhere = gateway.everywhere();
+    let summarize = |state: &mut State, _: &mut Tx| state.summarize_page(true);
+    let mut tools = Vec::with_capacity(5);
     let mut head = col().w_full().gap(24.0);
-    // The composer is at the bottom from the start: the page's summary begins by itself, and a
-    // field that moved then would lose the reader's click.
-    let pinned = if empty {
-        head = head.child(welcome(state, cx.is_reduced_motion(), false)).child(toolbar);
-        None
+    if empty {
+        head = head.child(welcome(state, cx.is_reduced_motion(), false)).child(starters(p, [
+            conversations::entry(p, typography, "Summarize page", "gateway-summarize".into(), &conversations::SUMMARY, !p.crafted(), idle, summarize),
+            conversations::entry_toggle(p, typography, "Search everything", "gateway-everywhere", &conversations::SEARCH, !p.crafted(), idle, everywhere, State::search_everywhere),
+        ]));
     } else {
-        Some(toolbar)
-    };
-    card(state, Vec::new(), page_body(state, empty, pinned, Some(composer), head, thread))
+        tools.push(conversations::tool(state, "New chat", "gateway-new-chat", &conversations::COMPOSE, idle, |state: &mut State, _| {
+            if let (Some(gateway), Some(updates)) = (state.gateway(), state.updates.as_ref()) {
+                gateway.clear(updates);
+            }
+        }));
+        tools.push(conversations::tool(state, "Summarize page", "gateway-summarize", &conversations::SUMMARY, idle, summarize));
+        tools.push(conversations::tool_toggle(state, "Search everything", "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere));
+    }
+    tools.extend(screens(state));
+    let bar = bar(state, status, lamp, error.as_deref(), tools);
+    card(state, Vec::new(), page_body(state, Some(bar), Some(composer), head, thread)).children(theme::tooltip(state))
+}
+
+/// The bar's last two tools in both chats, which open a screen of their own.
+fn screens(state: &State) -> [El; 2] {
+    [
+        conversations::tool(state, "Stats", "stats-open", &conversations::STATS, true, |state: &mut State, tx| state.open_stats(tx)),
+        conversations::tool(state, "Settings", "settings-open", &conversations::TUNE, true, |state: &mut State, tx| state.open_settings(tx)),
+    ]
 }
 
 /// What the panel shows when neither the companion nor a model on this device or with a key
@@ -1892,22 +1928,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     markdown::view(content, typography, palette)
                 };
                 let message = if user {
-                    // Inset from the left, wider on a wide panel; a new message rises 8 px into place.
-                    let wide = state.thread_rect.get()[2] >= 640.0;
-                    row()
-                        .w_full()
-                        .justify_end()
-                        .pl(if wide { 96.0 } else { 40.0 })
-                        .child(
-                            col()
-                                .px(14.0)
-                                .py(8.0)
-                                .radius(12.0)
-                                .fill(palette.field)
-                                .border(1.0, palette.line)
-                                .child(body),
-                        )
-                        .transition(theme::rise())
+                    asked(body, palette, state.thread_rect.get()[2] >= 640.0).transition(theme::rise())
                 } else {
                     col().w_full().child(body)
                 };
@@ -1921,6 +1942,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                         typography
                             .text(format!("[{n}] {words}"))
                             .font(typography.font(12.0, 400.0))
+                            .truncate()
+                            .shrink()
                             .color(palette.ink_2)
                             .px(8.0)
                             .py(5.0)
@@ -1986,7 +2009,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 );
             }
         }
-        return card(state, Vec::new(), page_body(state, true, None, None, col(), thread));
+        return card(state, Vec::new(), page_body(state, None, None, col(), thread));
     };
     let connection = connection::UiConnectionSnapshot::read(core);
     if let Some(plan) = core.page.view.borrow().task_plan.as_ref() {
@@ -2106,114 +2129,59 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(menu) = composer::menu(state) {
         composer = composer.child(menu);
     }
-    // The status reads the error in place: the presentation stays borrowed only while this
-    // block builds the line, and no message is copied for it.
+    // The bar reads the error in place: the presentation stays borrowed only while this block
+    // builds it, and no message is copied for it.
     let p = palette;
-    let line = {
+    let summarize = |state: &mut State, tx: &mut Tx| state.summarize(tx);
+    let mut tools = vec![
+        conversations::tool(state, "Saved chats", "saved-chats-open", &conversations::HISTORY, true, |state: &mut State, tx| state.open_conversations(tx))
+            .has_popup("dialog"),
+    ];
+    if !empty {
+        tools.insert(0, conversations::tool(state, "Summarize page", "summarize-page", &conversations::SUMMARY, state.can_start(), summarize));
+    }
+    tools.extend(screens(state));
+    let bar = {
         let presentation = state.updates.as_ref().map(|updates| updates.presentation.borrow());
-        let error = presentation.as_ref().and_then(|presentation| presentation.error.as_deref());
-        let status = if connection.stale() {
-                        "The conversation changed. Reload the panel."
-                    } else if connection.reconnecting() {
-                        "Reconnecting"
-                    } else if !connection.connected() {
-                        "Connection lost"
-                    } else if connection.uncertain() {
-                        "Check saved work before starting again"
-                    } else if let Some(error) = error {
-                        error
-                    } else if let Some(error) = &state.conversations.error {
-                        error
-                    } else if matches!(*core.owner.borrow(), Owner::Capturing) {
-                        "Reading current page"
-                    } else if core.rune_has_native_requests()
-                        || core.rune_browser_action().is_some()
-                    {
-                        "Waiting for approval"
-                    } else if state.running() {
-                        "Running"
-                    } else if state.conversations.busy || core.history_loading.get() {
-                        "Loading history"
-                    } else {
-                        "Ready"
-                    };
+        let error = presentation.as_ref().and_then(|presentation| presentation.error.as_deref()).or(state.conversations.error.as_deref());
+        let (status, problem) = if connection.stale() {
+            ("Out of date", Some("The conversation changed. Reload the panel."))
+        } else if connection.reconnecting() {
+            ("Reconnecting", None)
+        } else if !connection.connected() {
+            ("Connection lost", error)
+        } else if connection.uncertain() {
+            ("Needs a check", Some("Check saved work before starting again"))
+        } else if error.is_some() {
+            ("Something went wrong", error)
+        } else if matches!(*core.owner.borrow(), Owner::Capturing) {
+            ("Reading current page", None)
+        } else if core.rune_has_native_requests() || core.rune_browser_action().is_some() {
+            ("Waiting for approval", None)
+        } else if state.running() {
+            ("Running", None)
+        } else if state.conversations.busy || core.history_loading.get() {
+            ("Loading history", None)
+        } else {
+            ("Ready", None)
+        };
         // The lamp beside the status: lost or failing is red, working amber, ready green.
-        let fault = connection.stale() || !connection.connected() || connection.uncertain() || error.is_some()
-            || state.conversations.error.is_some();
+        let fault = connection.stale() || !connection.connected() || connection.uncertain() || error.is_some();
         let lamp = if fault { p.red } else if status == "Ready" { p.green } else { p.orange };
-        readout(state, status, lamp)
+        bar(state, status, lamp, problem, tools)
     };
-    // An empty chat under a flat theme lists its entries as the reference lists suggestions;
-    // otherwise they are chips in one wrapping row.
-    let rows = empty && !p.crafted();
-    let toolbar = if rows { col().w_full() } else { row().w_full().flex_wrap().gap(8.0).items_center() };
-    let toolbar = toolbar
-        .child(conversations::entry(
-            p,
-            typography,
-            "Saved chats",
-            "saved-chats-open".into(),
-            &conversations::HISTORY,
-            rows,
-            true,
-            |state: &mut State, tx| state.open_conversations(tx),
-        )
-        .has_popup("dialog"))
-        .child(conversations::entry(
-            p,
-            typography,
-            "Settings",
-            "settings-open".into(),
-            &conversations::TUNE,
-            rows,
-            true,
-            |state: &mut State, tx| state.open_settings(tx),
-        ))
-        .child(conversations::entry(
-            p,
-            typography,
-            "Stats",
-            "stats-open".into(),
-            &conversations::STATS,
-            rows,
-            true,
-            |state: &mut State, tx| state.open_stats(tx),
-        ))
-        .child(conversations::entry(
-            p,
-            typography,
-            "Summarize page",
-            "summarize-page".into(),
-            &conversations::SUMMARY,
-            rows,
-            state.can_start(),
-            |state: &mut State, tx| state.summarize(tx),
-        ));
-    let toolbar = metldr_ui::toolbar::toolbar(
-        state.conversations.toolbar(state, toolbar, rows),
-        "Chat actions",
-        metldr_ui::toolbar::Props {
-            axis: if rows { ::rune::FocusAxis::Vertical } else { ::rune::FocusAxis::Horizontal },
-            wrap: true,
-        },
-    );
-    let toolbar = col().w_full().gap(6.0).child(toolbar).child(line);
+    // The composer is docked from the start, so neither late history nor the first message moves
+    // it under the pointer.
     let mut head = col().w_full().gap(if empty { 24.0 } else { 16.0 });
     if empty {
-        head = head.child(welcome(state, cx.is_reduced_motion(), core.history_loading.get()));
+        head = head.child(welcome(state, cx.is_reduced_motion(), core.history_loading.get())).child(starters(p, [
+            conversations::entry(p, typography, "Summarize page", "summarize-page".into(), &conversations::SUMMARY, !p.crafted(), state.can_start(), summarize),
+        ]));
     }
-    // The composer is docked from the start, so neither late history nor the first message moves
-    // it under the pointer. An empty chat lists its entries under the welcome; a chat with
-    // messages pins them under the tabs, reachable while the thread scrolls.
-    let pinned = if empty {
-        head = head.child(toolbar);
-        None
-    } else {
-        Some(toolbar)
-    };
+    head = head.children(state.conversations.paging(state));
     head = head.child(state.sources.view(typography, p));
     let body = metldr_ui::tabs::panel(
-        page_body(state, empty, pinned, Some(composer), head, thread),
+        page_body(state, Some(bar), Some(composer), head, thread),
         state.tabs.title(&core.scope.conversation).unwrap_or("New chat"),
     );
     card(state, vec![state.conversations.tabs(state, core), col().w_full().h(1.0).fill(p.line)], body)
