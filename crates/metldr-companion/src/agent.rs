@@ -209,6 +209,9 @@ fn prompt_message(text: &str, source: &Source, server: &str) -> Result<String> {
     ))
 }
 
+/// The longest an authorized correction waits for a gap in Pi's output.
+const CORRECTION_HOLD: Duration = Duration::from_millis(250);
+
 struct PendingPiCorrection {
     request: String,
     id: String,
@@ -229,7 +232,8 @@ fn stream(
     let (mut handled, mut handled_idle) = (false, false);
     let mut final_reason = None;
     let (mut tools, mut seen_tools) = (BTreeMap::<String, (String, Call)>::new(), BTreeSet::new());
-    let mut held_correction: Option<Command> = None;
+    let mut held_correction: Option<(Command, Instant)> = None;
+    let mut quiet = false;
     let mut pending_correction: Option<PendingPiCorrection> = None;
     let mut terminal_drain = None;
     let browser_prefix = std::cell::LazyCell::new(|| format!("mcp__{}__", browser::name(&job.run)));
@@ -244,7 +248,7 @@ fn stream(
             return Err("Pi correction response deadline expired".into());
         }
         if stop.load(Ordering::Acquire)
-            && let Some(command) = held_correction.take() {
+            && let Some((command, _)) = held_correction.take() {
                 corrections.finish(
                     &command.request,
                     Phase::NotSent {
@@ -262,50 +266,49 @@ fn stream(
             abort_sent = true;
         }
         ui.poll(pi, stopping)?;
+        // A correction goes out at the first gap in Pi's output, or after `CORRECTION_HOLD` of a
+        // stream that never pauses, so a turn that is just settling is seen first.
+        if settled.is_none() && !stopping {
+            if let Some((command, _)) = held_correction.take_if(|(_, latest)| quiet || Instant::now() >= *latest) {
+                let id = format!("correction:{}", command.request);
+                pi.send(json!({"id":id,"type":"steer","message":command.text}))?;
+                pending_correction = Some(PendingPiCorrection {
+                    request: command.request,
+                    id,
+                    deadline: Instant::now() + Duration::from_secs(15),
+                });
+            } else if held_correction.is_none()
+                && pending_correction.is_none()
+                && let Some(command) = corrections.take()?
+            {
+                if corrections.authorize(&command, &Target::Pi, stop)? {
+                    held_correction = Some((command, Instant::now() + CORRECTION_HOLD));
+                } else {
+                    corrections.finish(
+                        &command.request,
+                        Phase::NotSent {
+                            message: "Pi correction was not authorized for sending".into(),
+                        },
+                    )?;
+                }
+            }
+        }
+        quiet = false;
         let v = match pi.recv(Duration::from_millis(50)) {
             Ok(v) => v,
             Err(e)
                 if e.downcast_ref::<io::Error>()
                     .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut) =>
             {
-                if settled.is_some() {
-                    if (!abort_sent || abort_reply.is_some())
-                        && tools.is_empty()
-                        && (pending_correction.is_none()
-                            || terminal_drain.is_some_and(|deadline| Instant::now() >= deadline))
-                    {
-                        return settlement(settled.unwrap(), final_reason.as_deref(), abort_reply);
-                    }
-                } else if let Some(command) = held_correction.take() {
-                    if stop.load(Ordering::Acquire) {
-                        corrections.finish(
-                            &command.request,
-                            Phase::NotSent {
-                                message: "Pi correction was stopped before sending".into(),
-                            },
-                        )?;
-                    } else {
-                        let id = format!("correction:{}", command.request);
-                        pi.send(json!({"id":id,"type":"steer","message":command.text}))?;
-                        pending_correction = Some(PendingPiCorrection {
-                            request: command.request,
-                            id,
-                            deadline: Instant::now() + Duration::from_secs(15),
-                        });
-                    }
-                } else if !stop.load(Ordering::Acquire) && pending_correction.is_none()
-                    && let Some(command) = corrections.take()? {
-                        if corrections.authorize(&command, &Target::Pi, stop)? {
-                            held_correction = Some(command);
-                        } else {
-                            corrections.finish(
-                                &command.request,
-                                Phase::NotSent {
-                                    message: "Pi correction was not authorized for sending".into(),
-                                },
-                            )?;
-                        }
-                    }
+                if let Some(aborted) = settled
+                    && (!abort_sent || abort_reply.is_some())
+                    && tools.is_empty()
+                    && (pending_correction.is_none()
+                        || terminal_drain.is_some_and(|deadline| Instant::now() >= deadline))
+                {
+                    return settlement(aborted, final_reason.as_deref(), abort_reply);
+                }
+                quiet = true;
                 continue;
             }
             Err(e) => return Err(e),
@@ -351,7 +354,7 @@ fn stream(
                 return Err("duplicate Pi settlement".into());
             }
             corrections.close()?;
-            if let Some(command) = held_correction.take() {
+            if let Some((command, _)) = held_correction.take() {
                 corrections.finish(
                     &command.request,
                     Phase::NotSent {
