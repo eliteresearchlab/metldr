@@ -1076,42 +1076,24 @@ fn js_error(message: impl AsRef<str>) -> JsValue {
     js_sys::Error::new(message.as_ref()).into()
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Summarize {
-    content: String,
-    /// key-points, tldr, teaser or headline.
-    kind: Option<String>,
-    /// short, medium or long.
-    length: Option<String>,
-    context: Option<String>,
-}
+/// Longest content Chrome's own Summarizer is given.
+const CHROME_SUMMARY_MAX: usize = 12_000;
 
-/// A summary of `request` on the preferred route: its text, route and model.
-async fn summarized(request: &Summarize) -> Result<(String, &'static str, String), Error> {
-    let kind = request.kind.as_deref().unwrap_or("key-points");
-    let length = request.length.as_deref().unwrap_or("medium");
+/// A summary of the page `content` on the preferred route, and the model that wrote it. One
+/// request, whatever the page's length: a long page goes as its outline and central sections.
+async fn summarized(content: &str, title: &str, url: &str) -> Result<(String, String), Error> {
     let target = target(None, None).await?;
-    let (route, model) = (target.route.id, target.model.clone());
-    let long = request.content.chars().count() > DIRECT_MAX;
+    let model = target.model.clone();
     if target.route.protocol == Protocol::ChromeAi
-        && !long
-        && let Some(text) = chrome_summary(request, kind, length).await
+        && content.len() <= CHROME_SUMMARY_MAX
+        && let Some(text) = chrome_summary(content, title).await
     {
-        return Ok((text, route, model));
+        return Ok((text, model));
     }
-    let text = if long {
-        map_reduce(&target, request, kind, length).await
-    } else {
-        let context = request.context.as_deref();
-        summary(target, &request.content, context, kind, length).await
-    }?;
-    Ok((text, route, model))
+    let page = crate::page::Sections::new(content.to_owned());
+    let text = ask(target, crate::page::ANSWER, page.summary_request(title, url)).await?;
+    Ok((text, model))
 }
-
-/// Longest content summarized in one request; longer content is summarized in sections first.
-const DIRECT_MAX: usize = 12_000;
-const SECTION_TARGET: usize = 2_500;
 
 async fn ask(target: Target, system: &str, input: String) -> Result<String, Error> {
     let messages = [Message {
@@ -1125,127 +1107,11 @@ async fn ask(target: Target, system: &str, input: String) -> Result<String, Erro
         .0)
 }
 
-async fn summary(
-    target: Target,
-    content: &str,
-    context: Option<&str>,
-    kind: &str,
-    length: &str,
-) -> Result<String, Error> {
-    let shape = match kind {
-        "tldr" => "Give a short, concise summary in one or two sentences",
-        "teaser" => "Write an intriguing teaser that makes the reader want to learn more",
-        "headline" => "Write one headline that captures the main point",
-        _ => "Extract the most important points as a bullet list, each line starting with \"-\"",
-    };
-    let size = match length {
-        "short" => "Be very brief: one to three bullets or one or two sentences",
-        "long" => "Be thorough: five to seven bullets or five or six sentences",
-        _ => "Use a moderate length: three to five bullets or three or four sentences",
-    };
-    let system = format!(
-        "You are a factual summarizer. {shape}. {size}.\nRules:\n\
-         1. Only use information the content states\n\
-         2. Never infer or add information\n\
-         3. Be specific, not vague"
-    );
-    let input = match context {
-        Some(context) => format!("Context: {context}\n\nContent to summarize:\n{content}"),
-        None => format!("Summarize this content:\n{content}"),
-    };
-    ask(target, &system, input).await
-}
-
-/// Paragraph groups of about `SECTION_TARGET` characters, cut inside a paragraph only when one
-/// paragraph is longer than that.
-/// Summarizes each section, two at a time, then merges the section summaries; a failed merge
-/// falls back to the section summaries themselves.
-async fn map_reduce(
-    target: &Target,
-    request: &Summarize,
-    kind: &str,
-    length: &str,
-) -> Result<String, Error> {
-    let page = crate::page::Sections::new(request.content.clone());
-    let sections = page.spans(SECTION_TARGET);
-    let total = sections.len();
-    let about = request
-        .context
-        .as_deref()
-        .map_or(String::new(), |c| format!(" Context: {c}"));
-    let section = |index: usize, text: &str| {
-        let input = format!(
-            "This is section {index} of {total} of a longer document.{about}\n\n\
-             Summarize its key points in 150 words or less, facts and main ideas only.\n\n\
-             SECTION {index}:\n{text}"
-        );
-        let target = target.clone();
-        async move {
-            let summary = ask(
-                target,
-                "You summarize text sections concisely. Output only the summary, no preamble.",
-                input,
-            )
-            .await;
-            format!(
-                "[Section {index}/{total}] {}",
-                summary.as_deref().map_or("(not summarized)", str::trim)
-            )
-        }
-    };
-    let mut summaries = Vec::with_capacity(total);
-    for (pair, texts) in sections.chunks(2).enumerate() {
-        let first = section(pair * 2 + 1, texts[0]);
-        match texts.get(1) {
-            Some(second) => {
-                let (a, b) = join(first, section(pair * 2 + 2, second)).await;
-                summaries.extend([a, b]);
-            }
-            None => summaries.push(first.await),
-        }
-    }
-    let combined = summaries.join("\n\n");
-    let input = format!(
-        "These are summaries of the sections of one document.{about}\n\n\
-         Write one summary of the whole document.\n\nSECTION SUMMARIES:\n{combined}"
-    );
-    let merged = summary(target.clone(), &input, None, kind, length).await;
-    Ok(merged.unwrap_or(combined))
-}
-
-/// Runs two futures together on this thread and returns both results.
-async fn join<A: std::future::Future, B: std::future::Future>(
-    a: A,
-    b: B,
-) -> (A::Output, B::Output) {
-    let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
-    let (mut left, mut right) = (None, None);
-    std::future::poll_fn(|cx| {
-        if left.is_none()
-            && let std::task::Poll::Ready(out) = a.as_mut().poll(cx)
-        {
-            left = Some(out);
-        }
-        if right.is_none()
-            && let std::task::Poll::Ready(out) = b.as_mut().poll(cx)
-        {
-            right = Some(out);
-        }
-        if left.is_some() && right.is_some() {
-            std::task::Poll::Ready(())
-        } else {
-            std::task::Poll::Pending
-        }
-    })
-    .await;
-    (left.expect("joined"), right.expect("joined"))
-}
-
 /// Chrome's Summarizer, when this browser offers it; `None` lets the prompt path answer.
-async fn chrome_summary(request: &Summarize, kind: &str, length: &str) -> Option<String> {
+async fn chrome_summary(content: &str, title: &str) -> Option<String> {
     let summarizer = Some(get(&js_sys::global(), "Summarizer")).filter(JsValue::is_function)?;
     let options = to_js(
-        &json!({"type": kind, "length": length, "format": "markdown", "outputLanguage": "en"}),
+        &json!({"type": "key-points", "length": "medium", "format": "markdown", "outputLanguage": "en"}),
     );
     let create: js_sys::Function = get(&summarizer, "create").dyn_into().ok()?;
     let session = JsFuture::from(
@@ -1258,9 +1124,9 @@ async fn chrome_summary(request: &Summarize, kind: &str, length: &str) -> Option
     .await
     .ok()?;
     let summarize: js_sys::Function = get(&session, "summarize").dyn_into().ok()?;
-    let context = to_js(&json!({"context": request.context}));
+    let context = to_js(&json!({"context": format!("This article is titled \"{title}\"")}));
     let done = summarize
-        .call2(&session, &request.content.as_str().into(), &context)
+        .call2(&session, &content.into(), &context)
         .ok()?;
     let text = JsFuture::from(done.dyn_into::<js_sys::Promise>().ok()?)
         .await

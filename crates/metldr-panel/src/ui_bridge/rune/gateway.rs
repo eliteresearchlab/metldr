@@ -11,8 +11,6 @@ use wasm_bindgen::closure::Closure;
 const DETECT: u64 = 1;
 /// The search messages the extension reads: the question and the six before it.
 const SEARCH_TURNS: usize = 7;
-/// The page text a conversation's first turn sends, in bytes.
-const PAGE_BUDGET: usize = crate::MAX_PAGE;
 /// The unsent page text a later turn may add for its request, in bytes.
 const MORE_BUDGET: usize = 4_096;
 /// How an attached document's source is named, in place of a page URL.
@@ -71,6 +69,8 @@ pub(super) struct Gateway {
     citations: RefCell<std::collections::HashMap<String, Vec<Citation>>>,
     /// A page summary or a search answer is on its way.
     waiting: Cell<bool>,
+    /// The page's automatic summary is being written; a question does not wait for it.
+    summarizing: Cell<bool>,
     /// Questions go to everything the reader has read and saved, not the page.
     everywhere: Cell<bool>,
     /// The search chat as the extension's search takes it: each question and answer.
@@ -142,6 +142,7 @@ impl Gateway {
             shown: RefCell::default(),
             shown_ids: RefCell::default(),
             waiting: Cell::new(false),
+            summarizing: Cell::new(false),
             everywhere: Cell::new(false),
             searches: RefCell::default(),
             summarized: RefCell::default(),
@@ -246,6 +247,10 @@ impl Gateway {
         ask_extension(&json!({"type":"GLOBAL_CHAT","messages":messages})).await.unwrap_or_default()
     }
 
+    pub(super) fn summarizing(&self) -> bool {
+        self.summarizing.get()
+    }
+
     pub(super) fn streaming(&self) -> bool {
         self.streaming.get().is_some() || self.waiting.get()
     }
@@ -261,7 +266,9 @@ impl Gateway {
         if !manual && self.summarized.borrow().as_deref() == Some(url.as_str()) {
             return Ok(());
         }
-        self.waiting.set(true);
+        let busy = if manual { &self.waiting } else { &self.summarizing };
+        let before = (self.key.borrow().clone(), self.shown.borrow().len());
+        busy.set(true);
         updates.changed();
         // The page is read as the chat reads it (a PDF tab's file included), then summarized.
         let reply = match capture(true).await {
@@ -278,8 +285,12 @@ impl Gateway {
             }
             Err(error) => json!({"error": error.to_string()}),
         };
-        self.waiting.set(false);
+        busy.set(false);
         updates.changed();
+        // The reader asked something meanwhile: their question stands, and the summary stays kept.
+        if !manual && (self.key.borrow().as_str(), self.shown.borrow().len()) != (before.0.as_str(), before.1) {
+            return Ok(());
+        }
         let Some(text) = summary_text(&reply["summary"]).filter(|_| reply["success"] == true) else {
             return match reply["error"].as_str() {
                 Some(error) if manual => Err(FlowError::Host(error.to_owned())),
@@ -324,22 +335,16 @@ impl Gateway {
         // its outline and the sections ranked for the request; later turns add unsent sections.
         let mut sections = self.sections.borrow_mut();
         let mut content = String::new();
+        let mut budget = MORE_BUDGET;
         if same_page {
             if !markdown.is_empty() {
                 sections.refresh(markdown);
             }
         } else {
             *sections = metldr_core::page::Sections::new(markdown);
-            content = format!("Source: {title} ({url})\n\n");
+            budget = sections.open(&title, &url, &mut content);
             *self.page.borrow_mut() = Some(url);
-            if !sections.fits(PAGE_BUDGET) {
-                content.push_str("The page is longer than this message. ");
-                content.push_str("Its outline, by section and size:\n");
-                sections.write_outline(PAGE_BUDGET / 4, &mut content);
-                content.push_str("\nThe sections for this request:\n\n");
-            }
         }
-        let budget = if same_page { MORE_BUDGET } else { PAGE_BUDGET.saturating_sub(content.len()) };
         let picked = sections.pick(&text, budget);
         if same_page && !picked.is_empty() {
             content.push_str("More from the page:\n\n");
@@ -481,7 +486,7 @@ impl Gateway {
     }
 
     fn busy(&self) -> bool {
-        self.streaming() || self.waiting.get()
+        self.streaming() || self.summarizing.get()
     }
 
     /// The page the reader moved to while busy, once the answer is in.

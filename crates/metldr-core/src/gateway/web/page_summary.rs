@@ -104,27 +104,9 @@ pub(super) async fn gateway_page_summary(page: JsValue, force: bool) -> Result<J
         summary["timing"]["total"] = json!((js_sys::Date::now() - started).round());
         return Ok(to_js(&summary));
     }
-    let mut content = format!("ARTICLE METADATA:\n- Title: \"{}\"\n", page.title);
-    let about = [
-        ("Author", &page.author),
-        ("Publication", &page.publication),
-        ("Published", &page.publish_date),
-    ];
-    for (label, value) in about {
-        if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
-            content.push_str(&format!("- {label}: {value}\n"));
-        }
-    }
-    content.push_str("\n---\nARTICLE CONTENT:\n\n");
-    content.push_str(&page.content);
-    let request = Summarize {
-        content,
-        kind: Some("key-points".into()),
-        length: Some("medium".into()),
-        context: Some(format!("This article is titled \"{}\"", page.title)),
-    };
     let asked = js_sys::Date::now();
-    let (text, _, model) = match summarized(&request).await {
+    let written = summarized(&page.content, &page.title, url.unwrap_or_default()).await;
+    let (text, model) = match written {
         Ok(written) => written,
         // With no model to write one, the page's own central sentences, never cached, so the
         // first summary after a model is set up replaces it.
