@@ -128,7 +128,7 @@ impl Gateway {
         let on_message = crate::get(&port, "onMessage").ok()?;
         crate::call(&on_message, "addListener", &[listener.as_ref().clone()]).ok()?;
         listener.forget();
-        post(&port, &json!({"id":DETECT,"op":"detect"})).ok()?;
+        post(&port, &json!({"id":DETECT,"op":"detect","quick":true})).ok()?;
         let reply = json_of(&wasm_bindgen_futures::JsFuture::from(promise).await.ok()?)?;
         let (routes, chosen) = ready_routes(&reply)?;
         let gateway = Rc::new(Self {

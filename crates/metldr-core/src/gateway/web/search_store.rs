@@ -152,13 +152,7 @@ fn now() -> f64 {
 }
 
 async fn sleep(ms: i32) {
-    let timer = js_sys::Promise::new(&mut |resolve, _| {
-        if let Ok(set_timeout) = get(&js_sys::global(), "setTimeout").dyn_into::<js_sys::Function>()
-        {
-            let _ = set_timeout.call2(&JsValue::UNDEFINED, &resolve, &ms.into());
-        }
-    });
-    let _ = JsFuture::from(timer).await;
+    let _ = JsFuture::from(super::timer(ms)).await;
 }
 
 /// The cache's content fingerprint as the extension wrote it: length, first and last 200
