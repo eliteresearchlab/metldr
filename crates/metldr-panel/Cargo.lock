@@ -1841,6 +1841,7 @@ dependencies = [
  "metldr-retrieval",
  "metldr-ui",
  "rune",
+ "rune-markdown",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -3112,6 +3113,10 @@ dependencies = [
  "xkbcommon",
  "zeroize",
 ]
+
+[[package]]
+name = "rune-markdown"
+version = "0.1.0"
 
 [[package]]
 name = "rune-motion"

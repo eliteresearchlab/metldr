@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rune", "crates/rune-motion", "crates/rune-staging", "crates/rune-taffy", "crates/procwatch"]
+members = ["crates/rune", "crates/rune-motion", "crates/rune-markdown", "crates/rune-staging", "crates/rune-taffy", "crates/procwatch"]
 
 [workspace.package]
 edition = "2024"

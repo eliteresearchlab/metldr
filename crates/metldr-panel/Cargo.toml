@@ -27,7 +27,7 @@ incremental = true
 crate-type = ["cdylib"]
 
 [features]
-rune-ui = ["dep:rune", "dep:wgpu", "dep:metldr-ui"]
+rune-ui = ["dep:rune", "dep:wgpu", "dep:metldr-ui", "dep:rune-markdown"]
 # The service worker's one module: the companion relay here and the core's gateway, store and
 # message handlers.
 worker = ["metldr-core/web"]
@@ -35,6 +35,7 @@ worker = ["metldr-core/web"]
 [dependencies]
 metldr-harness = { path = "../metldr-harness" }
 metldr-ui = { path = "../metldr-ui", optional = true }
+rune-markdown = { path = "../../vendor/rune/crates/rune-markdown", optional = true }
 rune = { path = "../../vendor/rune/crates/rune", optional = true, default-features = false, features = ["accessibility", "svg", "webgl"] }
 wgpu = { version = "~30.0.1", optional = true, default-features = false, features = ["wgsl"] }
 metldr-answer-codec = { path = "../metldr-answer-codec" }
