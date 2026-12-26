@@ -18,6 +18,7 @@ mod inpage;
 mod ground;
 use theme::Root as _;
 mod glimm;
+mod markdown;
 mod messages;
 mod pi_replies;
 mod page_tools;
@@ -1880,12 +1881,17 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             if let Some(content) = message.text() {
                 let id = message.id();
                 let user = matches!(message, crate::ag_ui::AgUiMessage::User { .. });
-                let body = typography
-                    .text(content)
-                    .wrap()
-                    .font(typography.font(13.0, 400.0).lh(13.0 * 1.625 * typography.scale))
-                    .color(ink)
-                    .selectable(true);
+                // An answer is Markdown; what the reader wrote shows as written.
+                let body = if user {
+                    typography
+                        .text(content)
+                        .wrap_anywhere()
+                        .font(typography.font(13.0, 400.0).lh(13.0 * 1.625 * typography.scale))
+                        .color(ink)
+                        .selectable(true)
+                } else {
+                    markdown::view(content, typography, palette)
+                };
                 let message = if user {
                     // Inset from the left, wider on a wide panel; a new message rises 8 px into place.
                     let wide = state.thread_rect.get()[2] >= 640.0;
@@ -1918,7 +1924,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                             .font(typography.font(12.0, 400.0))
                             .color(palette.ink_2)
                             .px(8.0)
-                            .py(4.0)
+                            .py(5.0)
                             .radius(8.0)
                             .border(1.0, palette.line)
                             .key(format!("cite-{id}-{n}"))

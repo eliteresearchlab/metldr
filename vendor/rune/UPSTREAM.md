@@ -2,6 +2,7 @@
 
 Source: https://github.com/anomalyco/rune
 Revision: 781e2b6d87cd5f32d6f4365956fad4baaf24ee50
+`crates/rune-markdown`: fe9b5cfd5409a32d66958d3ecad4645197ae2c75, unchanged, without its `tests` directory
 
 This directory keeps the Rune runtime, motion, staging, layout and optional profiling crates with their original relative paths. The workspace lists these crates and retains the upstream edition, license and lint settings. Dependency versions are owned by the consuming crate lockfile.
 
