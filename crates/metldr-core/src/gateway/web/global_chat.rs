@@ -47,7 +47,7 @@ async fn summaries(sources: &[Value]) -> Vec<String> {
             let Ok(request) = store.get(&key.into()) else {
                 continue;
             };
-            let record = keys::done(&request)
+            let record = idb::done(&request)
                 .await
                 .map(|record| from_js(&record))
                 .unwrap_or_default();

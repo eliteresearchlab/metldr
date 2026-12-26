@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::stats::{self, Day};
-use web_sys::{IdbDatabase, IdbObjectStoreParameters, IdbOpenDbRequest, IdbTransactionMode};
+use web_sys::{IdbDatabase, IdbTransactionMode};
 
 /// The analytics database the extension's tracker opens at this version, with these stores.
 const DATABASE: &str = "metldr-analytics";
@@ -24,7 +24,7 @@ pub(super) async fn stats_summary(days: u32) -> JsValue {
                     .transaction_with_str(DAYS)
                     .and_then(|tx| tx.object_store(DAYS))
                     .map_err(err)?;
-                keys::done(&store.get_all().map_err(err)?).await
+                idb::done(&store.get_all().map_err(err)?).await
             };
             let found = read
                 .await
@@ -54,11 +54,11 @@ pub(super) async fn record(event: &stats::Event<'_>) {
             .map_err(err)?;
         let store = tx.object_store(DAYS).map_err(err)?;
         let date = today();
-        let day = from_js(&keys::done(&store.get(&date.as_str().into()).map_err(err)?).await?);
+        let day = from_js(&idb::done(&store.get(&date.as_str().into()).map_err(err)?).await?);
         store
             .put(&to_js(&stats::record(day, &date, event)))
             .map_err(err)?;
-        dictionary::finished(&tx).await
+        idb::finished(&tx).await
     };
     let _ = recorded.await;
     db.close();
@@ -104,36 +104,12 @@ fn today() -> String {
 
 /// The analytics database, created with the tracker's stores and indexes when it is missing.
 async fn database() -> Result<IdbDatabase, Error> {
-    let factory: web_sys::IdbFactory = get(&js_sys::global(), "indexedDB")
-        .dyn_into()
-        .map_err(|_| "No IndexedDB here.")?;
-    let open: IdbOpenDbRequest = factory.open_with_u32(DATABASE, VERSION).map_err(err)?;
-    let upgrade = Closure::once_into_js({
-        let open = open.clone();
-        move || {
-            let Some(db) = open
-                .result()
-                .ok()
-                .and_then(|r| r.dyn_into::<IdbDatabase>().ok())
-            else {
-                return;
-            };
-            let names = db.object_store_names();
-            for (name, key, index) in STORES
-                .into_iter()
-                .filter(|(name, ..)| !names.contains(name))
-            {
-                let params = IdbObjectStoreParameters::new();
-                params.set_key_path(&key.into());
-                if let Ok(store) = db.create_object_store_with_optional_parameters(name, &params) {
-                    let _ = store.create_index_with_str(index, index);
-                }
+    idb::open(DATABASE, VERSION, |db, _| {
+        for (name, key, index) in STORES {
+            if let Some(store) = idb::add_store(db, name, key) {
+                let _ = store.create_index_with_str(index, index);
             }
         }
-    });
-    open.set_onupgradeneeded(Some(upgrade.unchecked_ref()));
-    keys::done(&open)
-        .await?
-        .dyn_into()
-        .map_err(|_| "The stats could not be opened.".into())
+    })
+    .await
 }

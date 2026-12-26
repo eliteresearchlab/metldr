@@ -4,7 +4,6 @@
 
 use super::*;
 use std::cell::Cell;
-use web_sys::{IdbDatabase, IdbObjectStoreParameters, IdbOpenDbRequest};
 
 #[wasm_bindgen]
 extern "C" {
@@ -34,16 +33,8 @@ thread_local! {
     static SUMMARY_TAIL: RefCell<Option<js_sys::Promise>> = const { RefCell::new(None) };
 }
 
-/// A rejection's readable reason.
-fn reason(error: &JsValue) -> String {
-    error
-        .as_string()
-        .or_else(|| get(error, "message").as_string())
-        .unwrap_or_else(|| "The browser refused the request.".into())
-}
-
 async fn promise(made: Result<js_sys::Promise, JsValue>) -> Result<JsValue, String> {
-    JsFuture::from(made.map_err(|e| reason(&e))?).await.map_err(|e| reason(&e))
+    JsFuture::from(made.map_err(err)?).await.map_err(err)
 }
 
 /// Opens the cache with its schema once per worker: stores it no longer names are deleted, no
@@ -52,41 +43,24 @@ async fn cache_ready() -> Result<(), String> {
     if CACHE_OPEN.get() {
         return Ok(());
     }
-    let factory: web_sys::IdbFactory = get(&js_sys::global(), "indexedDB").dyn_into().map_err(|_| "No IndexedDB here.")?;
-    let open: IdbOpenDbRequest = factory.open_with_u32(page_summary::CACHE, CACHE_VERSION).map_err(|e| reason(&e))?;
-    let upgrade = Closure::once_into_js({
-        let open = open.clone();
-        move || {
-            let (Ok(result), Some(tx)) = (open.result(), open.transaction()) else { return };
-            let Ok(db) = result.dyn_into::<IdbDatabase>() else { return };
-            let names = db.object_store_names();
-            for i in 0..names.length() {
-                let Some(name) = names.get(i) else { continue };
-                match CACHE_STORES.iter().any(|(wanted, _)| *wanted == name) {
-                    false => {
-                        let _ = db.delete_object_store(&name);
-                    }
-                    true => {
-                        let Ok(store) = tx.object_store(&name) else { continue };
-                        let indexes = store.index_names();
-                        let indexes: Vec<String> = (0..indexes.length()).filter_map(|i| indexes.get(i)).collect();
-                        for index in indexes {
-                            let _ = store.delete_index(&index);
-                        }
-                    }
-                }
-            }
-            for (name, key) in CACHE_STORES {
-                if !db.object_store_names().contains(name) {
-                    let parameters = IdbObjectStoreParameters::new();
-                    parameters.set_key_path(&key.into());
-                    let _ = db.create_object_store_with_optional_parameters(name, &parameters);
+    let db = idb::open(page_summary::CACHE, CACHE_VERSION, |db, tx| {
+        let names = db.object_store_names();
+        for name in (0..names.length()).filter_map(|i| names.get(i)) {
+            if !CACHE_STORES.iter().any(|(wanted, _)| *wanted == name) {
+                let _ = db.delete_object_store(&name);
+            } else if let Ok(store) = tx.object_store(&name) {
+                let indexes = store.index_names();
+                let indexes: Vec<String> = (0..indexes.length()).filter_map(|i| indexes.get(i)).collect();
+                for index in indexes {
+                    let _ = store.delete_index(&index);
                 }
             }
         }
-    });
-    open.set_onupgradeneeded(Some(upgrade.unchecked_ref()));
-    let db: IdbDatabase = keys::done(&open).await?.dyn_into().map_err(|_| "The cache could not be opened.")?;
+        for (name, key) in CACHE_STORES {
+            idb::add_store(db, name, key);
+        }
+    })
+    .await?;
     db.close();
     CACHE_OPEN.set(true);
     email::prune().await;
@@ -126,7 +100,7 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
         "INPAGE_PULL" => return inpage_pull(&sender, tab).await,
         "WORD_LOOKUP" => word_answer(&msg).await,
         "DICTIONARY" => {
-            return dictionary::dictionary_request(message).await.unwrap_or_else(|e| to_js(&json!({"error": reason(&e)})));
+            return dictionary::dictionary_request(message).await.unwrap_or_else(|e| to_js(&json!({"error": err(e)})));
         }
         "STATS_RECORD" => {
             stats::stats_record(to_js(&msg["event"])).await;
@@ -135,7 +109,7 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
         "STATS_SUMMARY" => return stats::stats_summary(msg["days"].as_u64().unwrap_or(7) as u32).await,
         "CLEAR_SUMMARY_CACHE" => match page_summary::summary_cache_clear().await {
             Ok(()) => json!({"ok": true}),
-            Err(e) => json!({"ok": false, "error": reason(&e)}),
+            Err(e) => json!({"ok": false, "error": err(e)}),
         },
         "GLOBAL_CHAT" => global_chat_answer(&msg).await,
         "GET_EMAIL_CACHE" => match cache_ready().await {
@@ -152,7 +126,7 @@ async fn email_summary_answer(msg: &Value) -> Value {
     let content = msg["emailContent"].as_str().unwrap_or_default().to_owned();
     let force = msg["forceRegenerate"].as_bool().unwrap_or(false);
     let summary = match cache_ready().await {
-        Ok(()) => email::email_summary(content, id, to_js(&msg["metadata"]), force).await.map_err(|e| reason(&e)),
+        Ok(()) => email::email_summary(content, id, to_js(&msg["metadata"]), force).await.map_err(err),
         Err(error) => Err(error),
     };
     match summary {
@@ -248,7 +222,7 @@ async fn word_answer(msg: &Value) -> Value {
             spawn_local(stats::stats_record(to_js(&json!({"kind": "lookup"}))));
             json!({"success": true, "result": from_js(&result)})
         }
-        Err(error) => json!({"success": false, "error": reason(&error)}),
+        Err(error) => json!({"success": false, "error": err(error)}),
     }
 }
 
@@ -293,7 +267,7 @@ async fn summarize(tab: i32, msg: &Value) -> Value {
     }
     let summary = match page_summary::gateway_page_summary(to_js(&page), force).await {
         Ok(summary) => from_js(&summary),
-        Err(error) => return json!({"success": false, "error": reason(&error)}),
+        Err(error) => return json!({"success": false, "error": err(error)}),
     };
     if !url.is_empty() && summary["timing"]["cached"] != true {
         let bullets: Vec<&str> = summary["bullets"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
