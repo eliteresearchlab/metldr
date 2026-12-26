@@ -679,13 +679,18 @@ async fn reply(
         .iter()
         .position(|m| m.role == Role::User)
         .unwrap_or(0)..];
-    let turns: Vec<Turn<'_>> = messages
+    let mut turns: Vec<Turn<'_>> = messages
         .iter()
         .map(|m| Turn {
             assistant: m.role == Role::Assistant,
             text: &m.content,
+            shared: 0,
         })
         .collect();
+    // The page opens the conversation; what follows it is saved with the latest message.
+    if let Some(first) = turns.first_mut() {
+        first.shared = crate::page::shared(first.text);
+    }
     let mut text = String::new();
     let mut on_event = |event: TextEvent| -> metldr_chat_completions::Result<()> {
         match event {

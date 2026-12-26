@@ -103,14 +103,28 @@ impl Client {
         Ok(turn.usage)
     }
 
-    fn text_request(&self, system: &str, turns: &[sse::Turn<'_>]) -> Value {
+    pub(super) fn text_request(&self, system: &str, turns: &[sse::Turn<'_>]) -> Value {
         let mut messages = Vec::with_capacity(turns.len());
+        let mut reused = false;
         for turn in turns {
             let role = if turn.assistant { "assistant" } else { "user" };
-            messages.push(json!({"role": role, "content": [{"type": "text", "text": turn.text}]}));
+            let (shared, rest) = turn.parts();
+            let mut content = Vec::with_capacity(2);
+            if let Some(shared) = shared {
+                reused = true;
+                content.push(json!({"type":"text","text":shared,"cache_control":saved()}));
+            }
+            content.push(json!({"type":"text","text":rest}));
+            messages.push(json!({"role":role,"content":content}));
         }
-        json!({"model":self.model,"system":system,"max_tokens":self.bounds.tokens,"stream":true,
-            "messages":messages})
+        let mut request = json!({"model":self.model,"system":system,
+            "max_tokens":self.bounds.tokens,"stream":true,"messages":messages});
+        // The next question repeats this whole conversation. A single request saves nothing,
+        // since a write costs more than a plain read.
+        if reused {
+            request["cache_control"] = saved();
+        }
+        request
     }
 
     pub(super) fn request(&self, prompt: Prompt<'_>) -> Value {
@@ -124,7 +138,8 @@ impl Client {
             })
             .collect();
         json!({"model":self.model,"system":BROWSER_POLICY,"max_tokens":2048,
-            "stream":true,"tools":tools,
+            "stream":true,"tools":tools,"cache_control":saved(),
+            "tool_choice":{"type":"auto","disable_parallel_tool_use":true},
             "messages":[{"role":"user","content":[{"type":"text","text":context.to_string()}]}]})
     }
 
@@ -164,6 +179,11 @@ impl Client {
         }
         Ok(turn)
     }
+}
+
+/// Marks where the service saves the prompt so far; it stays for five minutes after each use.
+fn saved() -> Value {
+    json!({"type":"ephemeral"})
 }
 
 fn cancelled(stop: &AtomicBool) -> Result<()> {

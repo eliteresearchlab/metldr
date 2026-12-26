@@ -15,6 +15,16 @@ pub const ANSWER: &str = "Answer the user's request about the page in the source
     block like this, with bar, line or pie:\n```chart bar\nfirst name | 12\nsecond name | 7\n```";
 
 /// What a page's summary asks, after the page.
+/// Stands between a page and the request about it.
+pub const REQUEST: &str = "\n\nRequest: ";
+
+/// The bytes of `message` that hold a page `Sections::open` began, up to its request; the next
+/// request about that page starts with the same ones.
+pub fn shared(message: &str) -> usize {
+    let page = message.starts_with("Source: ").then(|| message.rfind(REQUEST));
+    page.flatten().unwrap_or(0)
+}
+
 const SUMMARIZE: &str = "Summarize the source as three to five bullet points, each line starting \
     with \"- \". State only what the source states, be specific, and leave out section numbers.";
 
@@ -215,7 +225,7 @@ impl Sections {
         let mut out = String::with_capacity(BUDGET + SUMMARIZE.len() + 16);
         let room = self.open(title, url, &mut out);
         self.write_numbered(&self.central(room), &mut out);
-        out.push_str("\n\nRequest: ");
+        out.push_str(REQUEST);
         out.push_str(SUMMARIZE);
         out
     }
@@ -327,6 +337,7 @@ mod tests {
         let room = short.open("Bridges", "https://example.com/", &mut question);
         short.write_numbered(&short.central(room), &mut question);
         assert!(request.starts_with(&question) && question.ends_with("closed in May."));
+        assert_eq!((shared(&request), shared("What is new?")), (question.len(), 0));
         // A long page goes as its outline, its first section and the ones most like the rest.
         let part = |n: usize| {
             let sums = "Sales of electric buses grew as cities replaced diesel buses. ".repeat(9);

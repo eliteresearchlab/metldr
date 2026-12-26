@@ -464,7 +464,7 @@ fn usage(value: &Value) -> Result<Usage> {
     Ok(Usage {
         input: count(&value["input_tokens"])?,
         cached: count(&value["input_tokens_details"]["cached_tokens"])?,
-        written: None,
+        written: count(&value["input_tokens_details"]["cache_write_tokens"])?,
         output: count(&value["output_tokens"])?,
         reasoning: count(&value["output_tokens_details"]["reasoning_tokens"])?,
     })

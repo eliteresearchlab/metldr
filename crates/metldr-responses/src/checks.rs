@@ -614,6 +614,16 @@ fn a_reply_that_reaches_its_token_limit_is_kept_but_a_browser_step_is_not() {
     assert!(run(sse::Bounds::STEP).is_err());
 }
 
+#[test]
+fn a_repeated_page_is_marked_for_the_models_that_need_it() {
+    let page = sse::Turn { shared: 4, ..sse::Turn::user("page question") };
+    for (model, parts) in [("gpt-5.6-sol", 2), ("gpt-6-luna", 2), ("gpt-5.5", 1), ("o3", 1)] {
+        let client = Client::new("https://example.com/v1", model, "owned", None).unwrap();
+        let request = client.text_request("Be brief.", &[page]);
+        assert_eq!(request["input"][0]["content"].as_array().unwrap().len(), parts, "{model}");
+    }
+}
+
 fn presentation(events: usize) -> stream::State {
     let bounds = metldr_sse::Bounds { block: 393_216, events, ..metldr_sse::Bounds::STEP };
     stream::State::new(bounds, true)
