@@ -227,6 +227,7 @@ impl CodexSession {
                     return Err(invalid("Codex completed with unanswered approvals"));
                 }
                 self.approvals.clear();
+                self.inputs.end_turn();
                 self.pending_tools.clear();
                 self.reports.clear();
                 Some(Event::Finished {

@@ -50,8 +50,15 @@ fn safe(intent: &Intent) -> bool {
     match intent {
         Intent::Navigate { .. } => true,
         Intent::Act { tool, args, elements } => match tool.as_str() {
-            "fill" | "type" => args["submit"] != true,
-            "press" => !pressed(&args["key"]).any(|key| key.ends_with("Enter")),
+            "fill" => args["submit"] != true,
+            // Typing presses each key: a line break is Enter, and a space presses whatever button
+            // has the focus, so text with either needs a field to go to.
+            "type" => {
+                let text = args["text"].as_str().unwrap_or_default();
+                let field = elements.first().is_some_and(|element| FIELDS.contains(&element.role.as_str()));
+                args["submit"] != true && !text.contains(['\n', '\r']) && (field || !text.contains(' '))
+            }
+            "press" => pressed(&args["key"]).all(harmless),
             "select" | "hover" | "scroll" => true,
             "click" | "drag" => !elements.iter().any(|element| {
                 let name = element.name.to_lowercase();
@@ -60,6 +67,21 @@ fn safe(intent: &Intent) -> bool {
             _ => false,
         },
         Intent::Secret { .. } => false,
+    }
+}
+
+/// The roles of an element that takes text.
+const FIELDS: [&str; 4] = ["textbox", "searchbox", "combobox", "spinbutton"];
+
+/// A key that only moves, selects, copies or dismisses. Every other key can activate the
+/// focused control or be a page's own shortcut to send or delete.
+fn harmless(key: &str) -> bool {
+    let (held, key) = key.rsplit_once('+').unwrap_or(("", key));
+    match key {
+        "Tab" | "Escape" | "Esc" | "Home" | "End" | "PageUp" | "PageDown" => matches!(held, "" | "Shift"),
+        "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" => !held.contains("Alt") && !held.contains("Meta"),
+        "A" | "a" | "C" | "c" => matches!(held, "Control" | "Meta" | "ControlOrMeta"),
+        _ => false,
     }
 }
 
@@ -89,12 +111,22 @@ mod tests {
             let args = json!({"ref":"e3","value":"x","submit":submit});
             Intent::act("fill", args, &[("e3", "textbox", "Search")])
         };
-        for intent in [click("Apply update"), fill(false), press(json!("Tab"))] {
+        let typed = |text, role| Intent::act("type", json!({"ref":"e4","text":text}), &[("e4", role, "Search")]);
+        let free = [
+            click("Apply update"),
+            fill(false),
+            press(json!("Tab")),
+            press(json!(["Control+A", "Shift+ArrowLeft"])),
+            typed("two words", "textbox"),
+        ];
+        for intent in free {
             assert!(!ApprovalMode::Ask.approves(&intent));
             assert!(ApprovalMode::Auto.approves(&intent));
             assert!(ApprovalMode::Full.approves(&intent));
         }
-        let risky = [click("Place order"), click("Delete account"), fill(true), press(json!(["a", "Shift+Enter"]))];
+        let mut risky = vec![click("Place order"), click("Delete account"), fill(true), typed("yes\n", "textbox"), typed(" ", "button")];
+        // Return and Space press a focused button; a bare letter can be the page's own shortcut.
+        risky.extend(["Enter", "Shift+Enter", "Return", "Space", " ", "Backspace", "Delete", "e", "Control+Enter", "Alt+ArrowLeft"].map(|key| press(json!(["Tab", key]))));
         for intent in risky {
             assert!(!ApprovalMode::Auto.approves(&intent), "{intent:?} can submit or delete");
             assert!(ApprovalMode::Full.approves(&intent));

@@ -24,7 +24,8 @@ struct Downloads {
     progress: BTreeMap<&'static str, (usize, u32)>,
     /// The ones running in this worker.
     running: Vec<&'static str>,
-    /// The ones that stored nothing, say offline; only the reader choosing one again retries.
+    /// The ones that stopped, say offline: the reader choosing one again, or the next worker,
+    /// goes on from the letter that failed.
     failed: Vec<&'static str>,
     loaded: bool,
 }
@@ -69,6 +70,7 @@ pub(super) async fn dictionary_request(request: JsValue) -> Result<JsValue, JsVa
     let progress: serde_json::Map<String, Value> = DOWNLOADS.with_borrow(|d| {
         d.progress
             .iter()
+            .filter(|(code, _)| !d.failed.contains(code))
             .map(|(code, (next, _))| ((*code).into(), json!(next * 100 / LETTERS.len())))
             .collect()
     });
@@ -157,14 +159,20 @@ fn start(code: &'static str) {
     });
     if fresh {
         spawn_local(async move {
-            let _ = download(code).await;
-            DOWNLOADS.with_borrow_mut(|d| d.running.retain(|c| *c != code));
+            let stopped = download(code).await.is_err();
+            DOWNLOADS.with_borrow_mut(|d| {
+                d.running.retain(|c| *c != code);
+                if stopped {
+                    d.failed.push(code);
+                }
+            });
         });
     }
 }
 
 /// Fetches and stores each remaining letter of `code`, saving progress after each one, and
-/// marks the language downloaded when any letter stored words. Deleting the language stops it.
+/// marks the language downloaded when any letter stored words. A letter that fails for any reason
+/// but having no file stops it there, so no words go missing. Deleting the language stops it.
 async fn download(code: &'static str) -> Result<(), Error> {
     let db = database().await?;
     let filled = fill(&db, code).await;
@@ -177,8 +185,9 @@ async fn fill(db: &IdbDatabase, code: &'static str) -> Result<(), Error> {
     while let Some((next, records)) = progress().filter(|(next, _)| *next < LETTERS.len()) {
         let url = dictionary::letter_url(code, next).ok_or("No such letter.")?;
         let stored = match get_json(&url, &[], LETTER_MS, LETTER_BOUND).await {
-            Ok(body) => store(db, code, &body).await.unwrap_or(0),
-            Err(_) => 0,
+            Ok(body) => store(db, code, &body).await?,
+            Err(404) => 0,
+            Err(status) => return Err(format!("The dictionary download stopped ({status}).")),
         };
         if progress().is_none() {
             // Deleted while this letter was stored: its words go too.
@@ -209,7 +218,7 @@ async fn fill(db: &IdbDatabase, code: &'static str) -> Result<(), Error> {
 
 /// Puts one letter file's records in one transaction; answers how many it stored.
 async fn store(db: &IdbDatabase, code: &str, body: &[u8]) -> Result<u32, Error> {
-    let (json, count) = dictionary::records(body).ok_or("Not a dictionary file.")?;
+    let Some((json, count)) = dictionary::records(body) else { return Ok(0) };
     // One parse of the whole letter, not one object built per record across the boundary.
     let text = std::str::from_utf8(&json).map_err(|_| "Not text.")?;
     let records: js_sys::Array = js_sys::JSON::parse(text).map_err(err)?.unchecked_into();

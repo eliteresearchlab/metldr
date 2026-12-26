@@ -253,7 +253,7 @@ fn contacts(text: &str, facts: &mut Facts) {
     let local = |c: char| c.is_ascii_alphanumeric() || "._%+-".contains(c);
     let domain = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
     for (at, _) in text.match_indices('@') {
-        let start = text[..at].rfind(|c| !local(c)).map_or(0, |i| i + 1);
+        let start = text[..at].trim_end_matches(local).len();
         let end = text[at + 1..].find(|c| !domain(c)).map_or(text.len(), |i| at + 1 + i);
         let host = text[at + 1..end].trim_end_matches('.');
         let tld = host.rsplit('.').next().unwrap_or_default();
@@ -322,9 +322,8 @@ fn lines(text: &str, facts: &mut Facts) {
 
 /// The facts `text` states.
 pub fn facts(text: &str) -> Facts {
-    let lower = text.to_lowercase();
-    // Lowercasing keeps ASCII offsets only when no character changes length.
-    let lower = if lower.len() == text.len() { lower } else { text.to_ascii_lowercase() };
+    // Every word looked for is ASCII, and an ASCII copy keeps each byte at its place.
+    let lower = text.to_ascii_lowercase();
     let mut facts = Facts::default();
     amounts(text, &lower, &mut facts);
     ids(text, &lower, &mut facts);
@@ -676,7 +675,7 @@ mod checks {
     fn an_order_email_yields_its_facts_and_a_slipped_answer_still_parses() {
         let mail = "Thanks for your order!\nOrder number: AB12345\nTotal: $1,234.50\n\
             Departure flight on Tue, 19 Nov 2026 10:30 AM GMT\nTracking ID: 1Z999AA10123456784\n\
-            Questions? Write to help@shop.example or call +1 (555) 123-4567.\nPlease confirm your address.\n\
+            Questions? Write to “help@shop.example” or call +1 (555) 123-4567.\nPlease confirm your address.\n\
             Z-Box Central Station\nPlatform 3\nDelivered 2026-11-20 by noon.";
         let facts = facts(mail);
         assert_eq!(facts.amounts, [("total".to_owned(), "1,234.50".to_owned(), Some("USD"))]);

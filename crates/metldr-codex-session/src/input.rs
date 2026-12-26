@@ -97,6 +97,11 @@ impl Inputs {
     pub(crate) fn contains(&self, request: &Value) -> bool {
         self.pending.iter().any(|p| p.request == *request)
     }
+    /// Drops the questions of the turn that ended: nobody can answer them any more, and one left
+    /// behind would refuse every later prompt.
+    pub(crate) fn end_turn(&mut self) {
+        self.pending.retain(|p| p.input.turn.is_none());
+    }
     pub(crate) fn turn_pending(&self) -> bool {
         self.pending.iter().any(|p| p.input.turn.is_some())
     }
