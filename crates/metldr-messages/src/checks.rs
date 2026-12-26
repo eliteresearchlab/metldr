@@ -279,3 +279,25 @@ fn constructs_native_request_and_enforces_conversation_order() {
     assert!(Client::new("https://example.com/", "model", "bad\nkey", None).is_err());
     assert!(Client::new("https://example.com/", "model", "key", Some(b"invalid PEM")).is_err());
 }
+
+#[test]
+fn a_reply_that_reaches_its_token_limit_is_kept_but_a_browser_step_is_not() {
+    let mut events = vec![
+        initial(),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x".repeat(20_000)}}),
+        json!({"type":"content_block_stop","index":0}),
+    ];
+    events.extend(stop("max_tokens"));
+    let run = |bounds| {
+        let mut state = stream::State::new("fixture-model");
+        state.bounds = bounds;
+        for event in &events {
+            state.frame("", &event.to_string())?;
+        }
+        state.finish()
+    };
+    let turn = run(sse::Bounds::REPLY).unwrap();
+    assert!(turn.cut && turn.text.len() == 20_000);
+    assert!(run(sse::Bounds::STEP).is_err());
+}

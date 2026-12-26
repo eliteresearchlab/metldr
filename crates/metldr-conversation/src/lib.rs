@@ -28,6 +28,18 @@ pub enum TextEvent {
     Final(String),
 }
 
+impl TextEvent {
+    /// The message that ends a reply the provider stopped at its length limit.
+    pub fn cut_short() -> [Self; 2] {
+        const NOTE: &str = "\n\n*The answer stopped at its length limit. Ask to continue.*";
+        [Self::Delta(NOTE.into()), Self::Final(NOTE.into())]
+    }
+}
+
+/// Why a reply has no text when the length limit went to the model's reasoning.
+pub const ALL_REASONING: &str =
+    "The model spent the whole answer on thinking. Ask again or choose another model.";
+
 pub const MAX_MESSAGES: usize = 64;
 pub const MAX_TOOLS: usize = 64;
 const MAX_ENTRIES: usize = 132;

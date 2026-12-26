@@ -15,6 +15,53 @@ impl<'a> Turn<'a> {
     }
 }
 
+/// How far one response may grow before its client gives up on it.
+#[derive(Clone, Copy, Debug)]
+pub struct Bounds {
+    /// Bytes of reply text.
+    pub text: usize,
+    /// Bytes of one reasoning, signature or argument block.
+    pub block: usize,
+    pub events: usize,
+    /// Bytes of the whole stream; providers spend 100 to 400 of them on one token.
+    pub stream: usize,
+    /// Tokens the model may write, its reasoning included.
+    pub tokens: u32,
+    /// Seconds the provider may stay silent.
+    pub secs: u16,
+    /// Whether text that stops at the token limit still is the reply.
+    pub cut: bool,
+}
+
+impl Bounds {
+    /// One browser step, or one short text.
+    pub const STEP: Self = Self {
+        text: 8_192,
+        block: 16_384,
+        events: 4_096,
+        stream: 524_288,
+        tokens: 2_048,
+        secs: 45,
+        cut: false,
+    };
+    /// One chat reply.
+    pub const REPLY: Self = Self {
+        text: 65_536,
+        block: 262_144,
+        events: 65_536,
+        stream: 8_388_608,
+        tokens: 16_384,
+        secs: 300,
+        cut: true,
+    };
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        Self::STEP
+    }
+}
+
 #[cfg(test)]
 mod checks;
 pub mod http;

@@ -7,12 +7,10 @@ const CALL_MAX: usize = 32;
 const ID_MAX: usize = 256;
 const NAME_MAX: usize = 128;
 const ARG_MAX: usize = 65_536;
-const TEXT_MAX: usize = 8_192;
 
 #[derive(Default)]
 pub(super) struct State {
-    /// Longest reply text; `None` keeps the browser step bound.
-    pub(super) text_max: Option<usize>,
+    pub(super) bounds: metldr_sse::Bounds,
     response_id: Option<String>,
     role_seen: bool,
     assistant: Map<String, Value>,
@@ -38,6 +36,8 @@ pub(super) struct Turn {
     pub calls: Vec<Invocation>,
     pub text: String,
     pub usage: Option<Usage>,
+    /// Whether the reply stopped at its token limit.
+    pub cut: bool,
 }
 
 impl State {
@@ -119,7 +119,7 @@ impl State {
                     .len()
                     .checked_add(fragment.len())
                     .ok_or("Chat text exceeds bound")?;
-                if new_len > self.text_max.unwrap_or(TEXT_MAX) {
+                if new_len > self.bounds.text {
                     return Err("Chat text exceeds bound".into());
                 }
                 self.text.push_str(fragment);
@@ -290,7 +290,12 @@ impl State {
                 call,
             });
         }
+        let cut = finish == "length" && self.bounds.cut && calls.is_empty();
         match finish {
+            "length" if cut && self.text.is_empty() => {
+                return Err(metldr_conversation::ALL_REASONING.into());
+            }
+            "length" if cut => (),
             "tool_calls" if calls.is_empty() => return Err("Chat finish has no tool calls".into()),
             "stop" if !calls.is_empty() && !has_encrypted_reasoning(&self.assistant) => {
                 return Err("Chat stop with tool calls lacks encrypted reasoning".into());
@@ -319,6 +324,7 @@ impl State {
             calls,
             text: self.text,
             usage: self.usage,
+            cut,
         })
     }
 }

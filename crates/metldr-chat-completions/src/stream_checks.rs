@@ -241,6 +241,21 @@ fn page_tool_replies_may_exceed_the_browser_step_bound() {
     let mut step = State::default();
     assert!(step.frame("", &part.to_string()).is_err());
     let mut reply = State::default();
-    reply.text_max = Some(65_536);
+    reply.bounds = metldr_sse::Bounds::REPLY;
     assert!(reply.frame("", &part.to_string()).is_ok());
+}
+
+#[test]
+fn a_reply_that_reaches_its_token_limit_is_kept_but_a_browser_step_is_not() {
+    let run = |bounds, text: &str| {
+        let mut state = State::default();
+        state.bounds = bounds;
+        frame(&mut state, chunk(json!({"role":"assistant","content":text}), Some("length")));
+        frame(&mut state, json!("[DONE]"));
+        state.finish()
+    };
+    let turn = run(metldr_sse::Bounds::REPLY, "Half an answer").unwrap();
+    assert!(turn.cut && turn.text == "Half an answer");
+    assert!(run(metldr_sse::Bounds::REPLY, "").is_err());
+    assert!(run(metldr_sse::Bounds::STEP, "Half an answer").is_err());
 }

@@ -10,11 +10,11 @@ use stream::Turn;
 pub struct Client {
     http: sse::http::Http,
     model: String,
-    text_max: Option<usize>,
+    bounds: sse::Bounds,
 }
 
 /// Response timeout when the connection does not set one.
-pub const DEFAULT_TIMEOUT_SECS: u16 = 45;
+pub const DEFAULT_TIMEOUT_SECS: u16 = sse::Bounds::STEP.secs;
 /// Shortest and longest response timeout a connection may set.
 pub const TIMEOUT_SECS: std::ops::RangeInclusive<u16> = 5..=600;
 
@@ -76,7 +76,10 @@ impl Client {
         Ok(Self {
             http,
             model: model.into(),
-            text_max: None,
+            bounds: sse::Bounds {
+                tokens: 4_096,
+                ..sse::Bounds::STEP
+            },
         })
     }
 
@@ -93,7 +96,7 @@ impl Client {
     }
 
     /// Streams the reply to a conversation that ends with the user's turn, without tools; the
-    /// reply may be as long as a page tool answer (64 KB).
+    /// reply may be as long as `Bounds::REPLY` lets it.
     pub async fn turns(
         mut self,
         system: &str,
@@ -101,7 +104,11 @@ impl Client {
         stop: &AtomicBool,
         emit: impl FnMut(TextEvent) -> Result<()>,
     ) -> Result<crate::Usage> {
-        self.text_max = Some(65_536);
+        self.bounds = sse::Bounds {
+            // Several services refuse a request for more.
+            tokens: 8_192,
+            ..sse::Bounds::REPLY
+        };
         self.converse(system, turns, stop, emit).await
     }
 
@@ -110,16 +117,19 @@ impl Client {
         system: &str,
         turns: &[sse::Turn<'_>],
         stop: &AtomicBool,
-        emit: impl FnMut(TextEvent) -> Result<()>,
+        mut emit: impl FnMut(TextEvent) -> Result<()>,
     ) -> Result<crate::Usage> {
         if turns.is_empty() || turns.len() > metldr_conversation::MAX_MESSAGES {
             return Err("text conversation has no turns or too many".into());
         }
         let turn = self
-            .send(&self.text_request(system, turns), stop, emit)
+            .send(&self.text_request(system, turns), stop, &mut emit)
             .await?;
         if !turn.calls.is_empty() {
             return Err("Chat text request returned a tool call".into());
+        }
+        if turn.cut {
+            TextEvent::cut_short().into_iter().try_for_each(emit)?;
         }
         Ok(turn.usage.unwrap_or_default())
     }
@@ -131,7 +141,7 @@ impl Client {
             messages.push(json!({"role": role, "content": turn.text}));
         }
         json!({"model":self.model,"messages":messages,
-            "stream":true,"stream_options":{"include_usage":true},"max_tokens":4096})
+            "stream":true,"stream_options":{"include_usage":true},"max_tokens":self.bounds.tokens})
     }
 
     pub(super) fn request(&self, prompt: Prompt<'_>) -> Value {
@@ -166,10 +176,10 @@ impl Client {
         let events = self.http.events(body, stop).await?;
         let sse = sse::Sse::new("Chat");
         let mut state = stream::State::default();
-        state.text_max = self.text_max;
+        state.bounds = self.bounds;
         let mut rendered = String::new();
         events
-            .frames(stop, sse, 524_288, |event, data| -> Result<()> {
+            .frames(stop, sse, self.bounds.stream, |event, data| -> Result<()> {
                 if let Some(event) = state.frame(event, data)? {
                     if let TextEvent::Delta(text) = &event {
                         rendered.push_str(text);

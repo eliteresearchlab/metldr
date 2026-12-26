@@ -15,7 +15,6 @@ use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const TEXT_MAX: usize = 8_192;
 
 pub struct Conversation {
     client: Client,

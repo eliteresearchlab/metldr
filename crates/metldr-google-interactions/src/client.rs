@@ -9,7 +9,7 @@ use stream::Turn;
 pub struct Client {
     http: sse::http::Http,
     model: String,
-    text_max: Option<usize>,
+    bounds: sse::Bounds,
 }
 
 impl Client {
@@ -44,7 +44,7 @@ impl Client {
         let http = sse::http::Http::new(sse::http::Options {
             provider: "Google Interactions",
             url: url.as_str(),
-            timeout_secs: 45,
+            timeout_secs: sse::Bounds::STEP.secs,
             localhost_port: None,
             trust_ca_pem,
             headers: &[],
@@ -53,7 +53,7 @@ impl Client {
         Ok(Self {
             http,
             model: model.into(),
-            text_max: None,
+            bounds: sse::Bounds::STEP,
         })
     }
 
@@ -70,7 +70,7 @@ impl Client {
     }
 
     /// Streams the reply to a conversation that ends with the user's turn, without tools; the
-    /// reply may be as long as a page tool answer (64 KB).
+    /// reply may be as long as `Bounds::REPLY` lets it.
     pub async fn turns(
         mut self,
         system: &str,
@@ -78,7 +78,8 @@ impl Client {
         stop: &AtomicBool,
         emit: impl FnMut(TextEvent) -> Result<()>,
     ) -> Result<crate::Usage> {
-        self.text_max = Some(65_536);
+        self.bounds = sse::Bounds::REPLY;
+        self.http.set_timeout(self.bounds.secs);
         self.converse(system, turns, stop, emit).await
     }
 
@@ -87,16 +88,19 @@ impl Client {
         system: &str,
         turns: &[sse::Turn<'_>],
         stop: &AtomicBool,
-        emit: impl FnMut(TextEvent) -> Result<()>,
+        mut emit: impl FnMut(TextEvent) -> Result<()>,
     ) -> Result<crate::Usage> {
         if turns.is_empty() || turns.len() > metldr_conversation::MAX_MESSAGES {
             return Err("text conversation has no turns or too many".into());
         }
         let turn = self
-            .send(&self.text_request(system, turns), stop, emit)
+            .send(&self.text_request(system, turns), stop, &mut emit)
             .await?;
         if turn.call.is_some() {
             return Err("Google Interactions text request returned a tool call".into());
+        }
+        if turn.cut {
+            TextEvent::cut_short().into_iter().try_for_each(emit)?;
         }
         Ok(turn.usage)
     }
@@ -112,7 +116,7 @@ impl Client {
             input.push(json!({"type": kind, "content": [{"type": "text", "text": turn.text}]}));
         }
         json!({"model":self.model,"system_instruction":system,"input":input,
-            "stream":true,"store":false,"generation_config":{"max_output_tokens":2048}})
+            "stream":true,"store":false,"generation_config":{"max_output_tokens":self.bounds.tokens}})
     }
 
     pub(super) fn request(&self, prompt: Prompt<'_>) -> Value {
@@ -143,10 +147,10 @@ impl Client {
         let events = self.http.events(body, stop).await?;
         let sse = sse::Sse::new("Google");
         let mut state = stream::State::default();
-        state.text_max = self.text_max;
+        state.bounds = self.bounds;
         let mut rendered = String::new();
         events
-            .frames(stop, sse, 524_288, |event, data| -> Result<()> {
+            .frames(stop, sse, self.bounds.stream, |event, data| -> Result<()> {
                 for text_event in state.frame(event, data)? {
                     if let TextEvent::Delta(text) = &text_event {
                         rendered.push_str(text);

@@ -412,7 +412,7 @@ async fn presentation_pending_turn_keeps_exact_tool_continuation() {
 fn presentation_fragmentation_has_a_separate_bounded_event_budget() {
     let created = &events(true)[0];
     for (limit, accepted) in [(4_096, false), (65_536, true)] {
-        let mut state = stream::State::with_limits(393_216, limit, true);
+        let mut state = presentation(limit);
         state
             .frame("response.created", &created.to_string())
             .unwrap();
@@ -455,7 +455,7 @@ fn generated_progress_preserves_closed_values_and_requires_terminal_agreement() 
             })
             .collect();
         let mut decoder = sse::Sse::with_bound("Responses", 1_048_576);
-        let mut state = stream::State::with_limits(393_216, 65_536, true);
+        let mut state = presentation(65_536);
         let mut progress = Vec::new();
         for mut chunk in wire.as_bytes().chunks(size) {
             while let Some((event, data)) = decoder.next(&mut chunk).unwrap() {
@@ -486,7 +486,7 @@ fn generated_progress_preserves_closed_values_and_requires_terminal_agreement() 
     }
 
     for mismatch in [false, true] {
-        let mut state = stream::State::with_limits(393_216, 65_536, true);
+        let mut state = presentation(65_536);
         for frame in &frames[..8] {
             state.frame("", &frame.to_string()).unwrap();
             state.presentation_progress().unwrap();
@@ -590,4 +590,31 @@ async fn enforces_order_and_rejects_unsafe_configuration() {
     stop.store(false, std::sync::atomic::Ordering::Release);
     assert!(conversation.next(&stop, |_| Ok(())).await.is_err());
     assert!(conversation.submit_tool_result(&json!({})).is_err());
+}
+
+#[test]
+fn a_reply_that_reaches_its_token_limit_is_kept_but_a_browser_step_is_not() {
+    let mut events = events(false);
+    // The text and its item never finish: the limit arrived first.
+    let mut last = events.pop().unwrap();
+    events.truncate(events.len() - 2);
+    last["type"] = json!("response.incomplete");
+    last["response"]["status"] = json!("incomplete");
+    last["response"]["incomplete_details"] = json!({"reason":"max_output_tokens"});
+    events.push(last);
+    let run = |bounds| {
+        let mut state = stream::State::new(bounds, false);
+        for event in &events {
+            state.frame("", &event.to_string())?;
+        }
+        state.finish()
+    };
+    let turn = run(sse::Bounds::REPLY).unwrap();
+    assert!(turn.cut && turn.text == "North 🌍 ready");
+    assert!(run(sse::Bounds::STEP).is_err());
+}
+
+fn presentation(events: usize) -> stream::State {
+    let bounds = metldr_sse::Bounds { block: 393_216, events, ..metldr_sse::Bounds::STEP };
+    stream::State::new(bounds, true)
 }

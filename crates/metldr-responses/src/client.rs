@@ -38,34 +38,33 @@ pub struct PresentationProgress {
 #[derive(Clone, Copy)]
 pub(super) struct Bounds {
     request: usize,
-    argument: usize,
     sse: usize,
-    stream: usize,
-    events: usize,
     pause_at_call: bool,
+    response: sse::Bounds,
 }
 
 pub(super) const BROWSER_BOUNDS: Bounds = Bounds {
     request: 131_072,
-    argument: 16_384,
     sse: 131_072,
-    stream: 524_288,
-    events: 4_096,
     pause_at_call: false,
+    response: sse::Bounds::STEP,
 };
 const PRESENTATION_BOUNDS: Bounds = Bounds {
     request: 2_097_152,
-    argument: 393_216,
     sse: 1_048_576,
-    stream: 8_388_608,
-    events: 65_536,
     pause_at_call: true,
+    response: sse::Bounds {
+        block: 393_216,
+        events: 65_536,
+        stream: 8_388_608,
+        ..sse::Bounds::STEP
+    },
 };
 
 pub struct Client {
     http: sse::http::Http,
     model: String,
-    text_max: Option<usize>,
+    bounds: sse::Bounds,
 }
 
 impl Client {
@@ -100,7 +99,7 @@ impl Client {
         let http = sse::http::Http::new(sse::http::Options {
             provider: "Responses",
             url: url.as_str(),
-            timeout_secs: 45,
+            timeout_secs: sse::Bounds::STEP.secs,
             localhost_port: None,
             trust_ca_pem,
             headers: &[],
@@ -109,7 +108,7 @@ impl Client {
         Ok(Self {
             http,
             model: model.into(),
-            text_max: None,
+            bounds: sse::Bounds::STEP,
         })
     }
 
@@ -126,7 +125,7 @@ impl Client {
     }
 
     /// Streams the reply to a conversation that ends with the user's turn, without tools; the
-    /// reply may be as long as a page tool answer (64 KB).
+    /// reply may be as long as `Bounds::REPLY` lets it.
     pub async fn turns(
         mut self,
         system: &str,
@@ -134,7 +133,8 @@ impl Client {
         stop: &AtomicBool,
         emit: impl FnMut(TextEvent) -> Result<()>,
     ) -> Result<crate::Usage> {
-        self.text_max = Some(65_536);
+        self.bounds = sse::Bounds::REPLY;
+        self.http.set_timeout(self.bounds.secs);
         self.converse(system, turns, stop, emit).await
     }
 
@@ -143,22 +143,31 @@ impl Client {
         system: &str,
         turns: &[sse::Turn<'_>],
         stop: &AtomicBool,
-        emit: impl FnMut(TextEvent) -> Result<()>,
+        mut emit: impl FnMut(TextEvent) -> Result<()>,
     ) -> Result<crate::Usage> {
         if turns.is_empty() || turns.len() > metldr_conversation::MAX_MESSAGES {
             return Err("text conversation has no turns or too many".into());
         }
+        // The last event repeats the whole reply.
+        let bounds = Bounds {
+            sse: 1_048_576,
+            response: self.bounds,
+            ..BROWSER_BOUNDS
+        };
         let turn = self
             .send(
                 &self.text_request(system, turns),
                 stop,
-                emit,
-                BROWSER_BOUNDS,
+                &mut emit,
+                bounds,
                 |_| Err("unexpected Responses presentation progress".into()),
             )
             .await?;
         if turn.call.is_some() {
             return Err("Responses text request returned a tool call".into());
+        }
+        if turn.cut {
+            TextEvent::cut_short().into_iter().try_for_each(emit)?;
         }
         Ok(turn.usage)
     }
@@ -173,7 +182,7 @@ impl Client {
             input.push(json!({"role": role, "content": [{"type": kind, "text": turn.text}]}));
         }
         json!({"model":self.model,"instructions":system,"input":input,
-            "stream":true,"store":false,"truncation":"disabled","max_output_tokens":2048})
+            "stream":true,"store":false,"truncation":"disabled","max_output_tokens":self.bounds.tokens})
     }
 
     pub fn start_presentation(self, system: &str, input: &str) -> Result<PresentationConversation> {
@@ -238,12 +247,10 @@ impl Client {
         }
         let events = self.http.events(body, stop).await?;
         let sse = sse::Sse::with_bound("Responses", bounds.sse);
-        let mut state =
-            stream::State::with_limits(bounds.argument, bounds.events, bounds.pause_at_call);
-        state.text_max = self.text_max;
+        let mut state = stream::State::new(bounds.response, bounds.pause_at_call);
         let mut rendered = String::new();
         events
-            .frames(stop, sse, bounds.stream, |event, data| -> Result<()> {
+            .frames(stop, sse, bounds.response.stream, |event, data| -> Result<()> {
                 for text_event in state.frame(event, data)? {
                     if let TextEvent::Delta(text) = &text_event {
                         rendered.push_str(text);
