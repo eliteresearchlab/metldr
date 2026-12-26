@@ -5,20 +5,41 @@ export function capturePage(find, about) {
   // `about`, it also returns what the page tools' summary settings judge a page by (`signals`)
   // and the article's byline (`meta`).
   if (typeof find === "string") {
-    const words = find.replace(/\s+/gu, " ").trim();
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const at = node.data.replace(/\s+/gu, " ").indexOf(words.slice(0, 40));
-      if (at < 0) continue;
-      const range = document.createRange();
-      range.setStart(node, at);
-      range.setEnd(node, Math.min(node.data.length, at + words.length));
-      getSelection().removeAllRanges();
-      getSelection().addRange(range);
-      node.parentElement?.scrollIntoView({ block: "center" });
-      return { found: true };
+    // Letters and digits alone are compared, across elements: markdown marks, links and the space
+    // between a heading and its paragraph differ between the page and the words.
+    const letters = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+    const words = letters(find.replace(/\]\([^)]*\)/gu, "")).slice(0, 60);
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, (node) =>
+      node.parentElement?.closest("script,style,noscript,template") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
+    const nodes = [];
+    let text = "";
+    while (walker.nextNode()) {
+      nodes.push([text.length, walker.currentNode]);
+      text += letters(walker.currentNode.data);
     }
-    return { found: false };
+    const start = words ? text.indexOf(words) : -1;
+    if (start < 0) return { found: false };
+    // The node holding letter `at` of the page, and that letter's place in it.
+    const place = (at) => {
+      const [first, node] = nodes.findLast(([first]) => first <= at);
+      let left = at - first, offset = 0;
+      for (const char of node.data) {
+        const size = letters(char).length;
+        if (size > left) break;
+        left -= size;
+        offset += char.length;
+      }
+      return [node, offset];
+    };
+    const range = document.createRange();
+    const [node, offset] = place(start);
+    const [last, end] = place(start + words.length - 1);
+    range.setStart(node, offset);
+    range.setEnd(last, Math.min(last.data.length, end + 1));
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    node.parentElement.scrollIntoView({ block: "center" });
+    return { found: true };
   }
   // A PDF tab shows the browser's viewer, not the document; the chat reads the file instead.
   if (document.contentType === "application/pdf") {
