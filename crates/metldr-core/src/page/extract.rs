@@ -31,8 +31,7 @@ pub fn first_summary(markdown: &str, budget: usize) -> Vec<&str> {
     if candidates.len() < 3 {
         return Vec::new();
     }
-    let vectors = tfidf(candidates.iter().map(|(_, s)| *s));
-    let ranks = pagerank(&vectors);
+    let ranks = centrality(candidates.iter().map(|(_, s)| *s));
     let top = ranks.iter().copied().fold(0.0, f32::max).max(f32::MIN_POSITIVE);
     let mut order: Vec<usize> = (0..candidates.len()).collect();
     let score = |i: usize| ranks[i] / top / (candidates[i].0 as f32 + 1.0).powf(LATENESS);
@@ -48,6 +47,11 @@ pub fn first_summary(markdown: &str, budget: usize) -> Vec<&str> {
     }
     chosen.sort_unstable();
     chosen.into_iter().map(|i| candidates[i].1).collect()
+}
+
+/// How central each of `texts` is to all of them.
+pub(super) fn centrality<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<f32> {
+    pagerank(&tfidf(texts))
 }
 
 /// Whether `sentence` closes with a stop, so taglines, captions and menu lines are left out.

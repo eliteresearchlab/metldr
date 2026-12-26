@@ -1835,10 +1835,11 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
         let presentation = updates.presentation.borrow();
         (presentation.messages.messages.is_empty(), presentation.error.clone())
     });
-    let lamp = if error.is_some() { p.red } else if gateway.streaming() { p.orange } else { p.green };
+    let lamp = if error.is_some() { p.red } else if gateway.streaming() || gateway.summarizing() { p.orange } else { p.green };
     let status = match (&error, gateway.streaming(), gateway.everywhere()) {
         (Some(_), ..) => "Not answered",
         (_, true, _) => "Answering",
+        _ if gateway.summarizing() => "Summarizing",
         (_, _, true) => "Searching all",
         _ => "Ready",
     };

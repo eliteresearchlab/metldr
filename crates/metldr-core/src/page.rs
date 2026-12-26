@@ -13,8 +13,19 @@ pub const ANSWER: &str = "Answer the user's request about the page in the source
     change files or perform external actions. Answer in the user's language, briefly, in plain \
     paragraphs or lists.";
 
+/// What a page's summary asks, after the page.
+const SUMMARIZE: &str = "Summarize the source as three to five bullet points, each line starting \
+    with \"- \". State only what the source states, be specific, and leave out section numbers.";
+
 /// The longest section a page is split into for citing, in bytes.
 pub const SECTION: usize = 700;
+
+/// The most of a page one request carries, in bytes: what a local model's default window holds
+/// beside its answer.
+const BUDGET: usize = 8_192;
+
+/// Only the first sections are ranked: the work grows with their square.
+const MAX_RANKED: usize = 400;
 
 /// A page's markdown in numbered sections for citing, kept as byte ranges into the one text:
 /// paragraphs joined up to `SECTION` bytes, a heading always starting a new one. A saved chat
@@ -78,24 +89,6 @@ impl Sections {
         self.text.get(self.ranges.get(n.checked_sub(1)?)?.clone())
     }
 
-    /// Consecutive sections joined into pieces of at most `max` bytes, for work on larger parts,
-    /// such as summarizing a long page a part at a time. Pieces of one wall of text join up to
-    /// twice that, so a page without blank lines takes no more requests than its size needs.
-    pub fn spans(&self, max: usize) -> Vec<&str> {
-        let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
-        for range in &self.ranges {
-            let joins = |last: &std::ops::Range<usize>| {
-                let limit = if range.start == last.end { max.saturating_mul(2) } else { max };
-                range.end - last.start <= limit
-            };
-            match spans.last_mut() {
-                Some(last) if joins(last) => last.end = range.end,
-                _ => spans.push(range.clone()),
-            }
-        }
-        spans.into_iter().map(|range| &self.text[range]).collect()
-    }
-
     /// Section `n` as sent: its number, a space and the text.
     fn cost(&self, n: usize) -> usize {
         self.ranges[n - 1].len() + 8
@@ -143,6 +136,29 @@ impl Sections {
         picked
     }
 
+    /// The sections that stand best for the whole page within `budget` bytes, in page order: all of
+    /// them when they fit, else the first, then those most like the rest, earlier ones preferred.
+    pub fn central(&self, budget: usize) -> Vec<usize> {
+        let count = self.len().min(MAX_RANKED);
+        if self.fits(budget) || count == 0 {
+            return (1..=self.len()).collect();
+        }
+        let ranks = extract::centrality((1..=count).filter_map(|n| self.get(n)));
+        let score = |n: &usize| ranks[n - 1] / (*n as f32).powf(0.25);
+        let mut order: Vec<usize> = (2..=count).collect();
+        order.sort_by(|a, b| score(b).total_cmp(&score(a)));
+        let mut room = budget.saturating_sub(self.cost(1));
+        let mut picked = vec![1];
+        for n in order {
+            if self.cost(n) <= room {
+                room -= self.cost(n);
+                picked.push(n);
+            }
+        }
+        picked.sort_unstable();
+        picked
+    }
+
     /// Writes sections `which` after their numbers, `[1] ...`, a blank line apart.
     pub fn write_numbered(&self, which: &[usize], out: &mut String) {
         use std::fmt::Write;
@@ -171,6 +187,36 @@ impl Sections {
             }
             out.push_str(&line);
         }
+    }
+
+    /// Opens a message about the page: its title and address and, when it is too long to send whole,
+    /// its outline. Returns the bytes left for sections. The summary and the chat's first question
+    /// open the same way, so a model that wrote the one has already read the page for the other.
+    pub fn open(&self, title: &str, url: &str, out: &mut String) -> usize {
+        out.push_str(&format!("Source: {title} ({url})\n\n"));
+        if !self.fits(BUDGET.saturating_sub(out.len())) {
+            out.push_str("The page is longer than this message. ");
+            let bare = out.len();
+            out.push_str("Its outline, by section and size:\n");
+            let headed = out.len();
+            self.write_outline(BUDGET / 4, out);
+            // A page without headings has no outline to announce.
+            if out.len() == headed {
+                out.truncate(bare);
+            }
+            out.push_str("\nThe sections for this request:\n\n");
+        }
+        BUDGET.saturating_sub(out.len())
+    }
+
+    /// The request for a summary of the page.
+    pub fn summary_request(&self, title: &str, url: &str) -> String {
+        let mut out = String::with_capacity(BUDGET + SUMMARIZE.len() + 16);
+        let room = self.open(title, url, &mut out);
+        self.write_numbered(&self.central(room), &mut out);
+        out.push_str("\n\nRequest: ");
+        out.push_str(SUMMARIZE);
+        out
     }
 
     /// The first `words` words of section `n` as plain text, to name it and find it on the page.
@@ -266,12 +312,29 @@ mod tests {
         assert_eq!(bullets(&summary), points);
         let plain = "No bullets here, only one plain sentence.";
         assert_eq!(bullets(plain), [plain]);
-        // A wall of text splits at character boundaries, and spans join sections back up.
-        let wall = "word ".repeat(1000);
-        let walled = Sections::new(wall.clone());
+        // A wall of text splits at character boundaries.
+        let walled = Sections::new("word ".repeat(1000));
         let bounded = |n| walled.get(n).is_some_and(|s| s.len() <= 2 * SECTION);
         assert!(walled.len() > 1 && (1..=walled.len()).all(bounded));
-        assert_eq!(walled.spans(usize::MAX).concat(), wall.trim());
-        assert!(walled.spans(2500).iter().all(|span| span.len() <= 5000));
+    }
+
+    #[test]
+    fn a_summary_and_a_first_question_open_with_the_same_page() {
+        let short = Sections::new("# Bridges\n\nThe old bridge closed in May.".into());
+        let request = short.summary_request("Bridges", "https://example.com/");
+        let mut question = String::new();
+        let room = short.open("Bridges", "https://example.com/", &mut question);
+        short.write_numbered(&short.central(room), &mut question);
+        assert!(request.starts_with(&question) && question.ends_with("closed in May."));
+        // A long page goes as its outline, its first section and the ones most like the rest.
+        let part = |n: usize| {
+            let sums = "Sales of electric buses grew as cities replaced diesel buses. ".repeat(9);
+            let aside = "Lunch was soup. ".repeat(35);
+            format!("## Part {n}\n\n{}\n\n", if n % 2 == 1 { aside } else { sums })
+        };
+        let long = Sections::new((0..60).map(part).collect());
+        let request = long.summary_request("Buses", "https://example.com/");
+        assert!(request.len() < BUDGET + SUMMARIZE.len() + 16);
+        assert!(request.contains("[1] ## Part 0") && request.contains("electric buses"));
     }
 }
