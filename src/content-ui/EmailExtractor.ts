@@ -51,10 +51,31 @@ const clickEach = async (elements: HTMLElement[], gap: number): Promise<number> 
   return elements.length
 }
 
+type Loads = Map<MessageView, Promise<unknown>>
+
+// Clicks each message open, the next as soon as fewer than four are loading. While four or more
+// are, the pace is one click every 50 ms from the start, so a slow connection is not flooded.
+const openEach = async (messages: MessageView[], loads: Loads): Promise<number> => {
+  const start = performance.now()
+  const loading = new Set<Promise<unknown>>()
+  let clicks = 0
+  const due = () => pause(Math.max(50, start + clicks * 50 - performance.now()))
+  for (const message of messages) {
+    if (loading.size >= 4) await Promise.race([...loading, due()])
+    const element = message.getElement()
+    if (!element || message.isLoaded()) continue
+    ;(element.querySelector<HTMLElement>('.gE, .gs, [data-legacy-message-id]') ?? element).click()
+    clicks++
+    const load: Promise<unknown> = loads.get(message)!.then(() => loading.delete(load))
+    loading.add(load)
+  }
+  await Promise.race([Promise.all(loading), due()])
+  return clicks
+}
+
 // The ways Gmail shows collapsed messages, each clicked open in turn.
-const openers: ((unloaded: MessageView[]) => Promise<number>)[] = [
-  unloaded => clickEach(unloaded.map(m => m.getElement()).filter(Boolean)
-    .map(el => el.querySelector<HTMLElement>('.gE, .gs, [data-legacy-message-id]') ?? el), 50),
+const openers: ((unloaded: MessageView[], loads: Loads) => Promise<number>)[] = [
+  openEach,
   () => clickEach(all('[data-tooltip="Expand all"], [aria-label*="Expand"]').filter(visible).slice(0, 1), 150),
   () => clickEach(all('.kx, .kQ').filter(visible), 80),
   () => clickEach(all('.h7[role="listitem"][aria-expanded="false"]').filter(visible), 50),
@@ -67,7 +88,8 @@ async function openAll(messages: MessageView[], timeoutMs = 10000): Promise<void
   const unloaded = () => messages.filter(m => !m.isLoaded())
   const waiting = unloaded()
   if (waiting.length === 0) return
-  const loaded = Promise.all(waiting.map(m => new Promise<void>(resolve => m.once('load', () => resolve()))))
+  const loads: Loads = new Map(waiting.map(m => [m, new Promise<void>(resolve => m.once('load', () => resolve()))]))
+  const loaded = Promise.all(loads.values())
   let before = -1
   for (let pass = 0; pass < 5; pass++) {
     const left = unloaded()
@@ -75,10 +97,11 @@ async function openAll(messages: MessageView[], timeoutMs = 10000): Promise<void
     before = left.length
     for (const open of openers) {
       // A message opened by an earlier way is clicked no more, so it is not closed again.
-      const clicked = await open(unloaded()).catch(() => 0)
-      if (clicked > 0) await pause(100)
+      const clicked = await open(unloaded(), loads).catch(() => 0)
+      if (clicked > 0) await Promise.race([loaded, pause(100)])
+      if (unloaded().length === 0) break
     }
-    await pause(150)
+    if (unloaded().length > 0) await Promise.race([loaded, pause(150)])
   }
   if (unloaded().length > 0) await Promise.race([loaded, pause(timeoutMs)])
   // Opening messages moves the thread, so the newest message is brought back into view.
