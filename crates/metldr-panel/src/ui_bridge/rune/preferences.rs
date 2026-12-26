@@ -606,6 +606,23 @@ mod checks {
     }
 
     #[test]
+    fn an_answer_is_read_after_its_question_inside_the_conversation() {
+        fn view(_: &(), _: &mut Cx<()>) -> El {
+            col().w_full().role("region").label("Conversation").children([
+                ::rune::text("Question"),
+                col().role("article").child(::rune::text("Answer")),
+            ])
+        }
+        let mut rt = ::rune::Runtime::new((), view, (480.0, 320.0), ::rune::Env::default());
+        rt.frame(0.0);
+        let items: Vec<serde_json::Value> = serde_json::from_str(&rt.a11y_json()).unwrap();
+        let kinds: Vec<&str> = items.iter().filter_map(|item| item["k"].as_str()).collect();
+        assert_eq!(kinds, ["region", "text", "article", "text"]);
+        assert_eq!(items[2]["parent"], items[0]["p"]);
+        assert_eq!(items[3]["parent"], items[2]["p"]);
+    }
+
+    #[test]
     fn preference_status_returns_focus_without_overriding_another_control() {
         fn view(state: &State, _: &mut Cx<State>) -> El {
             let waiting = state.preferences.parking.is_some();
