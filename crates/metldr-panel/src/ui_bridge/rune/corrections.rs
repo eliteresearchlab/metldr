@@ -1,4 +1,4 @@
-use super::{Core, FlowError, State, Tx};
+use super::{Core, FlowError, State, Tx, cards};
 use crate::model::{RunId, UserText};
 use crate::ui_bridge::corrections::correction_key;
 use ::rune::{El, col};
@@ -168,49 +168,31 @@ pub(super) fn control(state: &State) -> Option<El> {
         && state.corrections.submitted.is_none()
         && state.draft.preedit.is_none()
         && UserText::try_from(draft.as_str()).is_ok();
-    let control = state
-        .preferences
-        .typography()
-        .text("Send correction")
-        .key(correction_key(&run, draft_version))
-        .min_h(28.0)
-        .role("button")
-        .focusable(enabled)
-        .disabled(!enabled)
-        .label("Send correction");
-    Some(if enabled {
-        control
-            .native_activation()
-            .press(state.preferences.palette().press)
-            .press_scale(super::theme::PRESS_SCALE)
-            .on_press_tx(move |state: &mut State, tx| {
-                if let Err(error) = submit(state, &core, &run, draft_version, &draft, tx) {
-                    state.fail(error);
-                }
-            })
-    } else {
-        control
-    })
+    let typography = state.preferences.typography();
+    let pill = cards::pill(state.preferences.palette(), typography, "Send correction", correction_key(&run, draft_version), enabled, true);
+    Some(cards::press(pill, typography, enabled, move |state: &mut State, tx| {
+        if let Err(error) = submit(state, &core, &run, draft_version, &draft, tx) {
+            state.fail(error);
+        }
+    }))
 }
 
 pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
-    let typography = state.preferences.typography();
+    let (palette, typography) = (state.preferences.palette(), state.preferences.typography());
     let snapshot = core.rune_correction_snapshot();
     let run = snapshot.run_id();
     let mut result = Vec::new();
     let receipts = snapshot.receipts();
     if let Some(run) = &run {
         for receipt in receipts.iter().filter(|receipt| receipt.run_id() == *run) {
-            let mut entry = col()
-                .w_full()
-                .gap(4.0)
-                .child(typography.text(receipt.label()).wrap())
+            let mut entry = super::theme::card(palette)
+                .child(cards::note(palette, typography, receipt.label()))
                 .child(typography.text(receipt.text()).wrap());
             if receipt.truncated() {
-                entry = entry.child(typography.text("Correction preview truncated").wrap());
+                entry = entry.child(cards::note(palette, typography, "Correction preview truncated"));
             }
             if let Some(detail) = receipt.detail() {
-                entry = entry.child(typography.text(detail).wrap());
+                entry = entry.child(cards::note(palette, typography, detail));
             }
             result.push(entry);
         }
@@ -220,30 +202,14 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
     }
     if snapshot.uncertain() {
         result.push(typography.text("Correction status is unconfirmed.").wrap());
-        result.push(
-            typography
-                .text("Check correction")
-                .key("correction-refresh")
-                .min_h(28.0)
-                .role("button")
-                .focusable(true)
-                .label("Check correction")
-                .native_activation()
-                .press(state.preferences.palette().press)
-                .press_scale(super::theme::PRESS_SCALE)
-                .on_press_tx(|state: &mut State, _| {
-                    let Some(core) = state.core().cloned() else {
-                        return;
-                    };
-                    let Some(updates) = state.updates.clone() else {
-                        return;
-                    };
-                    state.sound(crate::interaction_audio::Cue::Press);
-                    spawn_local(async move {
-                        updates.finish(core.refresh_correction().await);
-                    });
-                }),
-        );
+        let pill = cards::pill(palette, typography, "Check correction", "correction-refresh".into(), true, true);
+        result.push(cards::choices([cards::press(pill, typography, true, |state: &mut State, _| {
+            let (Some(core), Some(updates)) = (state.core().cloned(), state.updates.clone()) else { return };
+            state.sound(crate::interaction_audio::Cue::Press);
+            spawn_local(async move {
+                updates.finish(core.refresh_correction().await);
+            });
+        })]));
     }
     result
 }

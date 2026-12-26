@@ -85,11 +85,8 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
             add("secret", "Kind", secret.label().to_owned());
         }
         BrowserActionIntent::Navigate { destination } => {
-            add(
-                "destination",
-                "Destination",
-                format!("{} → {destination}", action.url),
-            );
+            add("source", "From", action.url.clone());
+            add("destination", "To", destination.clone());
         }
         BrowserActionIntent::Act {
             tool,
@@ -173,7 +170,7 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
                 add("key", "Then", "Press Enter".to_owned());
             }
             if let Some(result) = &action.result {
-                add("result", "What changed", result.clone());
+                add("result", "Result", result.clone());
             }
         }
     }

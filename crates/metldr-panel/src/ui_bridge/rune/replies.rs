@@ -1,5 +1,5 @@
 use super::theme::ThemeCaret;
-use super::{Core, FlowError, State, Tx};
+use super::{Core, FlowError, State, Tx, cards};
 use crate::model::{CodexInputPrompt, RunId};
 use crate::ui_bridge::codex_input::{
     UiCodexAnswer, UiCodexFieldAnswer, UiCodexQuestionAnswer, rune_reply_key,
@@ -63,52 +63,6 @@ pub(super) fn sync(state: &mut State) {
     state.replies.selected.retain(|key, _| active.contains(key));
 }
 
-fn button(
-    palette: &super::theme::Palette,
-    typography: super::preferences::Typography,
-    label: String,
-    key: String,
-    enabled: bool,
-) -> El {
-    pill(palette, typography, label, key, enabled, false)
-}
-
-/// A 28 px pill action: dark for the primary choice, quiet with a hairline for the rest.
-fn pill(
-    palette: &super::theme::Palette,
-    typography: super::preferences::Typography,
-    label: String,
-    key: String,
-    enabled: bool,
-    primary: bool,
-) -> El {
-    let (fill, ink) = if primary {
-        (palette.ink, palette.page)
-    } else {
-        (palette.field, palette.ink)
-    };
-    let pill = ::rune::row()
-        .key(key)
-        .min_h(28.0)
-        .px(12.0)
-        .radius(14.0)
-        .center()
-        .fill(fill)
-        .child(
-            typography
-                .legend(label.as_str())
-                .font(typography.font(12.5, 500.0))
-                .color(ink)
-                .wrap(),
-        )
-        .role("button")
-        .focusable(enabled)
-        .disabled(!enabled)
-        .opacity(if enabled { 1.0 } else { 0.5 })
-        .label(label);
-    if primary { pill } else { pill.border(1.0, palette.line) }
-}
-
 fn input(
     edit: &TextEdit,
     typography: super::preferences::Typography,
@@ -122,7 +76,7 @@ fn input(
     .w_full()
     .min_h(36.0)
     .padding(8.0)
-    .radius(5.0)
+    .radius(8.0)
     .border(1.0, palette.line)
     .fill(palette.field)
     .color(ink)
@@ -131,23 +85,11 @@ fn input(
     .theme_caret(palette)
 }
 
-fn activate(
-    el: El,
-    press: ::rune::Color,
-    enabled: bool,
-    handler: impl Fn(&mut State, &mut Tx) + 'static,
-) -> El {
-    if enabled {
-        el.native_activation()
-            .press(press)
-            .press_scale(super::theme::PRESS_SCALE)
-            .on_press_tx(move |state: &mut State, tx| {
-                state.sound(crate::interaction_audio::Cue::Press);
-                handler(state, tx)
-            })
-    } else {
-        el
-    }
+fn activate(el: El, typography: super::preferences::Typography, enabled: bool, handler: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    cards::press(el, typography, enabled, move |state: &mut State, tx| {
+        state.sound(crate::interaction_audio::Cue::Press);
+        handler(state, tx)
+    })
 }
 
 fn send(state: &State, run: RunId, request: RunId, answer: UiCodexAnswer, tx: &mut Tx) {
@@ -193,9 +135,9 @@ fn codex_action(
     let run = run.clone();
     let request = request.clone();
     activate(
-        button(palette, typography, label.into(), key, enabled)
+        cards::pill(palette, typography, label, key, enabled, action == "allow")
             .label(format!("{label} for request {}", request.as_str())),
-        typography.press,
+        typography,
         enabled,
         move |state: &mut State, tx| {
             let answer = match action {
@@ -224,14 +166,14 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
             CodexInputPrompt::Questions {
                 item, questions, ..
             } => {
-                panel = panel.child(typography.text(item).wrap());
+                panel = panel.child(cards::note(palette, typography, item));
                 for question in &questions {
                     let heading = if question.header.is_empty() {
                         "Question"
                     } else {
                         &question.header
                     };
-                    panel = panel.child(typography.text(heading).wrap());
+                    panel = panel.child(cards::title(typography, heading));
                     if !question.text.is_empty() {
                         panel = panel.child(typography.text(&question.text).wrap());
                     }
@@ -258,9 +200,9 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                         let entry = key.clone();
                         let value = option.label.clone();
                         panel = panel.child(activate(
-                            button(palette, typography, label.clone(), choice_key, enabled)
+                            cards::option(palette, typography, &option.label, &option.description, choice_key, selected, enabled)
                                 .label(format!("{label} for {question_label}")),
-                            typography.press,
+                            typography,
                             enabled,
                             move |state: &mut State, _| {
                                 let choices =
@@ -273,9 +215,6 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                                 }
                             },
                         ));
-                        if !option.description.is_empty() {
-                            panel = panel.child(typography.text(&option.description).wrap());
-                        }
                     }
                     if question.other
                         && let Some(edit) = state.replies.edits.get(&key)
@@ -315,10 +254,10 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                 let action_key = rune_reply_key("codex", &run, &request, "questions");
                 let submit_run = run.clone();
                 let submit_request = request.clone();
-                panel = panel.child(activate(
-                    button(palette, typography, "Submit answers".into(), action_key, ready)
+                let submit = activate(
+                    cards::pill(palette, typography, "Submit answers", action_key, ready, true)
                         .label(format!("Submit answers for request {}", request.as_str())),
-                    typography.press,
+                    typography,
                     ready,
                     move |state: &mut State, tx| {
                         if questions.iter().any(|question| {
@@ -370,35 +309,28 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                             tx,
                         );
                     },
-                ));
-                panel = panel.child(codex_action(
-                    palette,
-                    typography, &run, &request, "skip", "Skip", enabled,
-                ));
+                );
+                let skip = codex_action(palette, typography, &run, &request, "skip", "Skip", enabled);
+                panel = panel.child(cards::choices([submit, skip]));
             }
             CodexInputPrompt::McpForm {
                 server,
                 message,
                 fields,
             } => {
-                panel = panel.child(typography.text(format!("{server}: {message}")).wrap());
+                panel = panel.child(cards::note(palette, typography, server)).child(cards::title(typography, message));
                 for field in &fields {
                     let title = if field.title.is_empty() {
                         &field.name
                     } else {
                         &field.title
                     };
-                    panel = panel.child(typography.text(title).wrap());
-                    panel = panel.child(
-                        typography
-                            .text(format!(
-                                "{} to {} characters",
-                                field.min_chars, field.max_chars
-                            ))
-                            .wrap(),
-                    );
+                    panel = panel.child(typography.text(title).font(typography.font(13.0, 500.0)).wrap());
                     if let Some(description) = &field.description {
-                        panel = panel.child(typography.text(description).wrap());
+                        panel = panel.child(cards::note(palette, typography, description));
+                    }
+                    if field.choices.is_none() {
+                        panel = panel.child(cards::note(palette, typography, format!("{} to {} characters", field.min_chars, field.max_chars)));
                     }
                     let key = field_key(&run, &request, "field", &field.name);
                     if let Some(choices) = &field.choices {
@@ -419,9 +351,9 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                             let entry = key.clone();
                             let value = choice.clone();
                             panel = panel.child(activate(
-                                button(palette, typography, label.clone(), choice_key, enabled)
+                                cards::option(palette, typography, choice, "", choice_key, selected, enabled)
                                     .label(format!("{label} for {title}")),
-                                typography.press,
+                                typography,
                                 enabled,
                                 move |state: &mut State, _| {
                                     if let Some(edit) = state.replies.edits.get_mut(&entry) {
@@ -455,10 +387,10 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                 let action_key = rune_reply_key("codex", &run, &request, "form");
                 let submit_run = run.clone();
                 let submit_request = request.clone();
-                panel = panel.child(activate(
-                    button(palette, typography, "Submit form".into(), action_key, enabled)
+                let submit = activate(
+                    cards::pill(palette, typography, "Submit form", action_key, enabled, true)
                         .label(format!("Submit form for request {}", request.as_str())),
-                    typography.press,
+                    typography,
                     enabled,
                     move |state: &mut State, tx| {
                         if fields.iter().any(|field| {
@@ -498,16 +430,9 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                             tx,
                         );
                     },
-                ));
-                panel = panel
-                    .child(codex_action(
-                        palette,
-                        typography, &run, &request, "deny", "Decline", enabled,
-                    ))
-                    .child(codex_action(
-                        palette,
-                        typography, &run, &request, "cancel", "Cancel", enabled,
-                    ));
+                );
+                let end = [("deny", "Decline"), ("cancel", "Cancel")].map(|(action, label)| codex_action(palette, typography, &run, &request, action, label, enabled));
+                panel = panel.child(cards::choices([submit].into_iter().chain(end)));
             }
             CodexInputPrompt::McpToolApproval {
                 server,
@@ -515,21 +440,12 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
                 review,
             } => {
                 panel = panel
-                    .child(typography.text(format!("{server}: {message}")).wrap())
-                    .child(typography.text(review).wrap());
-                panel = panel
-                    .child(codex_action(
-                        palette,
-                        typography, &run, &request, "allow", "Allow", enabled,
-                    ))
-                    .child(codex_action(
-                        palette,
-                        typography, &run, &request, "deny", "Decline", enabled,
-                    ))
-                    .child(codex_action(
-                        palette,
-                        typography, &run, &request, "cancel", "Cancel", enabled,
-                    ));
+                    .child(cards::note(palette, typography, server))
+                    .child(cards::title(typography, message))
+                    .child(cards::facts(palette, [typography.text(review).wrap_anywhere().selectable(true)]));
+                panel = panel.child(cards::choices([("allow", "Allow"), ("deny", "Decline"), ("cancel", "Cancel")].map(|(action, label)| {
+                    codex_action(palette, typography, &run, &request, action, label, enabled)
+                })));
             }
         }
         result.push(panel);
@@ -540,29 +456,13 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
     }
     for (permission, enabled) in permissions {
         let mut panel = super::theme::card(palette)
-            .child(
-                typography
-                    .text(&permission.title)
-                    .font(typography.font(14.0, 500.0))
-                    .wrap(),
-            )
-            .child(
-                typography
-                    .text(format!("{} · {}", permission.agent.label(), permission.tool))
-                    .font(typography.font(12.0, 400.0))
-                    .color(palette.ink_2)
-                    .wrap(),
-            )
-            .child(
-                col().w_full().padding(8.0).radius(8.0).fill(palette.field).child(
-                    typography
-                        .text(&permission.input)
-                        .font(typography.font(12.0, 400.0).mono())
-                        .wrap()
-                        .selectable(true),
-                ),
-            );
-        let mut actions = ::rune::row().w_full().flex_wrap().gap(6.0).justify_end();
+            .child(cards::note(palette, typography, format!("{} · {}", permission.agent.label(), permission.tool)))
+            .child(cards::title(typography, &permission.title))
+            .child(cards::facts(
+                palette,
+                [typography.text(&permission.input).font(typography.font(12.0, 400.0).mono()).wrap_anywhere().selectable(true)],
+            ));
+        let mut actions = cards::choices([]);
         for (index, option) in permission.options.into_iter().enumerate() {
             let action = super::super::native_permissions::native_action(Some(&option.id));
             let key = rune_reply_key("native", &permission.run, &permission.request, &action);
@@ -570,9 +470,9 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
             let request = permission.request.clone();
             let value = option.id;
             actions = actions.child(activate(
-                pill(palette, typography, option.name.clone(), key, enabled, index == 0)
+                cards::pill(palette, typography, option.name.clone(), key, enabled, index == 0)
                     .label(format!("{} for {}", option.name, permission.title)),
-                typography.press,
+                typography,
                 enabled,
                 move |state: &mut State, tx| {
                     native(state, run.clone(), request.clone(), Some(value.clone()), tx)
@@ -584,9 +484,9 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
         let run = permission.run;
         let request = permission.request;
         actions = actions.child(activate(
-            button(palette, typography, "Cancel".into(), key, enabled)
+            cards::pill(palette, typography, "Cancel", key, enabled, false)
                 .label(format!("Cancel {}", permission.title)),
-            typography.press,
+            typography,
             enabled,
             move |state: &mut State, tx| native(state, run.clone(), request.clone(), None, tx),
         ));
