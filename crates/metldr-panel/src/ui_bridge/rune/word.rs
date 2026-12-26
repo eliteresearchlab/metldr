@@ -80,7 +80,7 @@ fn chip(t: Typography, p: &Palette, label: &str) -> El {
 
 fn header(s: &Popup, found: Option<&Found>) -> El {
     let (p, t) = (&s.palette, s.typography);
-    let word = t.text(s.word.as_str()).font(t.font(15.0, 650.0)).color(p.accent).role("heading");
+    let word = t.text(s.word.as_str()).font(t.font(15.0, 650.0)).color(p.ink).role("heading");
     let mut out = row().gap(6.0).flex_wrap().child(word);
     let Some(found) = found else { return out };
     for synonym in found.synonyms.iter().take(SYNONYMS) {
@@ -101,7 +101,7 @@ fn header(s: &Popup, found: Option<&Found>) -> El {
 fn sense(t: Typography, p: &Palette, sense: &Sense) -> El {
     let pos = if sense.part_of_speech.is_empty() { "unknown" } else { &sense.part_of_speech };
     let mut out = col().w_full().gap(3.0).child(
-        t.legend(pos.to_uppercase()).font(t.font(10.0, 600.0).tracking(0.5)).color(p.orange),
+        t.legend(pos.to_uppercase()).font(t.font(10.0, 600.0).tracking(0.5)).color(p.ink_2),
     );
     out = out.child(t.text(plain(&sense.definition)).font(t.font(13.0, 400.0).lh(19.5)).w_full().wrap());
     if let Some(example) = sense.example.as_deref().filter(|e| !e.is_empty()) {

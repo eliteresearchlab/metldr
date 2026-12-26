@@ -22,6 +22,8 @@ pub struct Palette {
     pub line: Color,
     pub line_strong: Color,
     pub accent: Color,
+    /// The accent as text: links. Its lightness is held where it reads on every ground.
+    pub accent_ink: Color,
     pub green: Color,
     pub orange: Color,
     pub red: Color,
@@ -146,14 +148,14 @@ const LIGHT: Ramp = Ramp {
     hover: (0.97, 0.002, 247.839),
     hover_2: (0.933, 0.003, 247.86),
     ink: (0.247, 0.006, 258.361),
-    ink_2: (0.506, 0.01, 264.477),
-    ink_3: (0.695, 0.009, 264.505),
+    ink_2: (0.452, 0.01, 264.477),
+    ink_3: (0.538, 0.009, 264.505),
     line: (0.946, 0.003, 264.542),
     line_strong: (0.912, 0.005, 258.326),
     accent: (0.626, 0.205, 254.947),
     green: (0.603, 0.155, 150.883),
     orange: (0.689, 0.179, 49.902),
-    red: (0.621, 0.192, 23.042),
+    red: (0.56, 0.192, 23.042),
     lip: (0.912, 0.005, 258.326),
     highlight: (1.0, 0.0, 0.0),
     tooltip: (0.272, 0.008, 264.435),
@@ -170,14 +172,14 @@ const DARK: Ramp = Ramp {
     hover: (0.289, 0.006, 271.22),
     hover_2: (0.318, 0.007, 274.747),
     ink: (0.964, 0.002, 247.839),
-    ink_2: (0.731, 0.008, 260.731),
-    ink_3: (0.541, 0.01, 264.484),
+    ink_2: (0.77, 0.008, 260.731),
+    ink_3: (0.665, 0.01, 264.484),
     line: (0.308, 0.006, 258.354),
     line_strong: (0.356, 0.007, 264.474),
     accent: (0.68, 0.173, 253.301),
     green: (0.705, 0.154, 153.814),
     orange: (0.746, 0.156, 55.642),
-    red: (0.666, 0.18, 21.433),
+    red: (0.687, 0.18, 21.433),
     lip: (0.356, 0.007, 264.474),
     highlight: (0.26, 0.006, 271.191),
     tooltip: (0.182, 0.004, 264.459),
@@ -192,14 +194,14 @@ const GRUVBOX: Ramp = Ramp {
     hover: (0.33, 0.03, 75.0),
     hover_2: (0.36, 0.03, 75.0),
     ink: (0.91, 0.04, 85.0),
-    ink_2: (0.74, 0.045, 80.0),
-    ink_3: (0.65, 0.045, 80.0),
+    ink_2: (0.79, 0.045, 80.0),
+    ink_3: (0.7, 0.045, 80.0),
     line: (0.38, 0.03, 75.0),
     line_strong: (0.44, 0.035, 75.0),
     accent: (0.8, 0.15, 85.0),
     green: (0.72, 0.13, 125.0),
     orange: (0.72, 0.16, 55.0),
-    red: (0.64, 0.19, 28.0),
+    red: (0.735, 0.15, 28.0),
     lip: (0.16, 0.02, 70.0),
     highlight: (0.3, 0.03, 75.0),
     tooltip: (0.18, 0.02, 70.0),
@@ -216,14 +218,14 @@ const HARDWARE: Ramp = Ramp {
     hover: (0.939, 0.007, 106.5),
     hover_2: (0.915, 0.005, 95.1),
     ink: (0.221, 0.004, 106.7),
-    ink_2: (0.448, 0.01, 106.8),
-    ink_3: (0.632, 0.009, 106.6),
+    ink_2: (0.42, 0.01, 106.8),
+    ink_3: (0.503, 0.009, 106.6),
     line: (0.862, 0.008, 106.6),
     line_strong: (0.831, 0.008, 106.6),
     accent: (0.24, 0.0, 0.0),
     green: (0.623, 0.149, 153.1),
     orange: (0.64, 0.31, 48.0),
-    red: (0.6, 0.22, 25.0),
+    red: (0.525, 0.2, 25.0),
     lip: (0.797, 0.008, 106.6),
     highlight: (1.0, 0.0, 0.0),
     tooltip: (0.221, 0.004, 106.7),
@@ -239,13 +241,13 @@ const CYBERPUNK: Ramp = Ramp {
     hover_2: (0.29, 0.06, 290.0),
     ink: (0.94, 0.04, 195.0),
     ink_2: (0.78, 0.07, 195.0),
-    ink_3: (0.62, 0.07, 290.0),
+    ink_3: (0.64, 0.07, 290.0),
     line: (0.31, 0.06, 290.0),
     line_strong: (0.37, 0.07, 290.0),
     accent: (0.82, 0.14, 195.0),
     green: (0.8, 0.18, 150.0),
     orange: (0.76, 0.17, 60.0),
-    red: (0.66, 0.24, 15.0),
+    red: (0.68, 0.24, 15.0),
     lip: (0.37, 0.07, 290.0),
     highlight: (0.23, 0.06, 290.0),
     tooltip: (0.12, 0.04, 290.0),
@@ -283,6 +285,7 @@ impl Palette {
             line: c(ramp.line),
             line_strong: c(ramp.line_strong),
             accent: c(accent),
+            accent_ink: c((if light { accent.0.min(0.52) } else { accent.0.max(0.67) }, accent.1, accent.2)),
             green: c(ramp.green),
             orange: c(ramp.orange),
             red: c(ramp.red),
@@ -560,5 +563,26 @@ impl Typography {
             (false, false, _) => {}
         }
         self.text(label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WCAG AA for body text, 4.5 to 1, for every ink that carries words.
+    #[test]
+    fn every_ink_reads_on_every_ground() {
+        for theme in ["light", "dark", "gruvbox", "cyberpunk", "hardware"] {
+            let p = Palette::for_theme(theme);
+            let inks = [("ink", p.ink), ("ink_2", p.ink_2), ("ink_3", p.ink_3), ("accent_ink", p.accent_ink), ("red", p.red)];
+            for (name, ink) in inks {
+                for ground in [p.page, p.canvas, p.surface, p.field] {
+                    let (a, b) = (ink.luminance(), ground.luminance());
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(ratio >= 4.5, "{theme} {name} is {ratio:.2} to 1; change its lightness in the ramp");
+                }
+            }
+        }
     }
 }

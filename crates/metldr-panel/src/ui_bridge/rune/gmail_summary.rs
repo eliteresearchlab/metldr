@@ -117,7 +117,7 @@ fn body(s: &Card) -> El {
         Phase::Ready { summary } => {
             let mut head = row().w_full().gap(8.0).center_y().child(t.text("Summary").font(t.font(14.0, 650.0)).color(p.ink).role("heading").grow(1.0));
             if let Some(intent) = summary.intent.as_deref().filter(|i| !i.is_empty()) {
-                head = head.child(t.legend(intent.to_uppercase()).font(t.font(10.0, 600.0).tracking(0.5)).color(p.orange));
+                head = head.child(t.legend(intent.to_uppercase()).font(t.font(10.0, 600.0).tracking(0.5)).color(p.ink_2));
             }
             let mut out = col().w_full().gap(10.0).child(head);
             if !summary.summary.is_empty() {

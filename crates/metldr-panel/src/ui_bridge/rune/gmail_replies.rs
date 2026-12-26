@@ -87,7 +87,7 @@ fn suggestion(t: Typography, p: &Palette, index: usize, reply: &Suggestion) -> E
     let tone = if reply.label.is_empty() { &reply.tone } else { &reply.label };
     let mut card = col().key(format!("replies-{index}")).w_full().gap(4.0).px(12.0).py(10.0).radius(10.0).border(1.0, p.line);
     if !tone.is_empty() {
-        card = card.child(t.legend(tone.to_uppercase()).font(t.font(10.0, 600.0).tracking(0.5)).color(p.orange));
+        card = card.child(t.legend(tone.to_uppercase()).font(t.font(10.0, 600.0).tracking(0.5)).color(p.ink_2));
     }
     let card = card
         .child(t.text(reply.body.clone()).font(t.font(13.0, 400.0).lh(19.5)).color(p.ink).w_full().wrap())

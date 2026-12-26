@@ -243,7 +243,7 @@ impl Builder<'_> {
 
 /// `inline` as one selectable element.
 fn text(mut inline: Inline, font: ::rune::TextStyle, typography: Typography, palette: &Palette) -> El {
-    let accent = palette.accent;
+    let accent = palette.accent_ink;
     inline.spans.extend(inline.links.iter().map(|(start, end, _)| Span::new(*start, *end).color(accent).underline(accent)));
     let mut el = typography.text(inline.text).font(font).selectable(true).selection_color(palette.selection);
     el = el.spans(inline.spans).strikes(inline.strikes.into_iter().map(|(start, end)| (start, end, None)));
