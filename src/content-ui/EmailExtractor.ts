@@ -142,9 +142,9 @@ export class EmailExtractor {
   private last: Email | null = null
   private latest: ThreadView | null = null
 
-  // The thread read last, for the extension's chat and reply suggestions.
-  lastRead(): Email | null {
-    return this.last
+  // Thread `id` as it was last read; null while another thread is the last one read.
+  lastRead(id: string): Email | null {
+    return this.last?.thread === id ? this.last : null
   }
 
   init(sdk: InboxSDK): void {
