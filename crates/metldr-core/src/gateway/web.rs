@@ -49,6 +49,13 @@ extern "C" {
     #[wasm_bindgen(catch, js_namespace = ["chrome", "storage", "local"], js_name = set)]
     fn storage_set(items: &JsValue) -> Result<js_sys::Promise, JsValue>;
 
+    /// Bytes to and from base64, by Chrome itself.
+    type Bytes;
+    #[wasm_bindgen(method, js_name = toBase64)]
+    fn to_base64(this: &Bytes) -> String;
+    #[wasm_bindgen(catch, js_namespace = Uint8Array, js_name = fromBase64)]
+    fn from_base64(text: &str) -> Result<js_sys::Uint8Array, JsValue>;
+
     #[wasm_bindgen(js_name = fetch)]
     fn fetch(input: &str, init: &web_sys::RequestInit) -> js_sys::Promise;
 }
@@ -263,13 +270,13 @@ mod keys {
         let sealed = subtle()?
             .encrypt_with_object_and_buffer_source(&params(route, &iv), &key, &data)
             .map_err(err)?;
-        let sealed = js_sys::Uint8Array::new(&JsFuture::from(sealed).await.map_err(err)?).to_vec();
+        let sealed = js_sys::Uint8Array::new(&JsFuture::from(sealed).await.map_err(err)?);
         let mut all = read(KEYS)
             .await
             .ok()
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
-        all[route] = json!({"iv": base64(&iv), "data": base64(&sealed)});
+        all[route] = json!({"iv": js_sys::Uint8Array::from(&iv[..]).unchecked_ref::<Bytes>().to_base64(), "data": sealed.unchecked_ref::<Bytes>().to_base64()});
         write(KEYS, all).await
     }
 
@@ -279,10 +286,8 @@ mod keys {
         else {
             return Ok(None);
         };
-        let (iv, data) = (
-            unbase64(iv).ok_or("A saved key is damaged.")?,
-            unbase64(data).ok_or("A saved key is damaged.")?,
-        );
+        let bytes = |text: &str| from_base64(text).map(|b| b.to_vec()).map_err(|_| "A saved key is damaged.");
+        let (iv, data) = (bytes(iv)?, bytes(data)?);
         let key = device_key().await?;
         let opened = subtle()?
             .decrypt_with_object_and_u8_array(&params(route, &iv), &key, &data)
@@ -310,40 +315,6 @@ mod keys {
             write(KEYS, all).await?;
         }
         Ok(())
-    }
-
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-    fn base64(bytes: &[u8]) -> String {
-        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-        for group in bytes.chunks(3) {
-            let n = group
-                .iter()
-                .enumerate()
-                .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
-            for i in 0..4 {
-                out.push(if i <= group.len() {
-                    ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char
-                } else {
-                    '='
-                });
-            }
-        }
-        out
-    }
-
-    fn unbase64(text: &str) -> Option<Vec<u8>> {
-        let mut out = Vec::with_capacity(text.len() / 4 * 3);
-        for group in text.as_bytes().chunks(4) {
-            let mut n = 0u32;
-            let mut len = 0usize;
-            for &c in group.iter().filter(|&&c| c != b'=') {
-                n |= (ALPHABET.iter().position(|&a| a == c)? as u32) << (18 - 6 * len);
-                len += 1;
-            }
-            out.extend((0..len.saturating_sub(1)).map(|i| (n >> (16 - 8 * i)) as u8));
-        }
-        Some(out)
     }
 }
 

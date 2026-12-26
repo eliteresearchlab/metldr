@@ -26,7 +26,7 @@ async function options() {
     jsx: 'automatic',
     format: 'esm',
     platform: 'browser',
-    target: 'chrome148',
+    target: 'chrome149',
     minify: true,
     metafile: true,
     legalComments: 'eof',
@@ -51,7 +51,7 @@ async function options() {
       }));
       builder.onLoad({ filter: anyImportPattern, namespace: 'metldr-worker-source' }, async args => {
         const worker = await build({ entryPoints: [args.path], bundle: true, write: false,
-          format: 'iife', platform: 'browser', target: 'chrome148', minify: true, metafile: true,
+          format: 'iife', platform: 'browser', target: 'chrome149', minify: true, metafile: true,
           define: { 'process.env.NODE_ENV': '"production"' },
         });
         if (worker.outputFiles.length !== 1 || Object.values(worker.metafile.outputs).some(item => item.imports.length)) {
