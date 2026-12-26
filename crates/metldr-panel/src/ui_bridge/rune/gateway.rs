@@ -50,7 +50,10 @@ pub(super) struct RouteChoice {
 }
 
 pub(super) struct Gateway {
-    port: JsValue,
+    /// Chrome closes it with the idle service worker; [`Gateway::post`] opens it again.
+    port: RefCell<JsValue>,
+    /// What listens on every port: its messages, then its close.
+    listeners: [JsValue; 2],
     /// The ready routes, and the one that answers.
     pub(super) routes: Vec<RouteChoice>,
     chosen: Cell<usize>,
@@ -75,8 +78,6 @@ pub(super) struct Gateway {
     everywhere: Cell<bool>,
     /// The search chat as the extension's search takes it: each question and answer.
     searches: RefCell<Vec<(&'static str, String)>>,
-    /// The page last summarized, by URL, so opening the panel again does not repeat it.
-    summarized: RefCell<Option<String>>,
     /// An attached document, by name with its markdown: the source in place of the page until
     /// New chat.
     /// The markdown is empty once the sections hold it.
@@ -87,12 +88,15 @@ pub(super) struct Gateway {
     pending: RefCell<Option<String>>,
 }
 
-/// Posts `message` on `port`.
-fn post(port: &JsValue, message: &Value) -> Result<(), FlowError> {
-    let message = crate::flow::json_value(message)?;
-    crate::call(port, "postMessage", &[message])
-        .map(|_| ())
-        .map_err(|_| FlowError::Host("The model gateway closed. Reload the panel.".into()))
+/// Opens the port to the service worker, which starts it when it sleeps.
+fn connect(listeners: &[JsValue; 2]) -> Result<JsValue, JsValue> {
+    let name = js_sys::Object::new();
+    js_sys::Reflect::set(&name, &"name".into(), &"metldr-gateway".into())?;
+    let port = crate::call(&crate::chrome_api("runtime")?, "connect", &[name.into()])?;
+    for (event, listener) in ["onMessage", "onDisconnect"].into_iter().zip(listeners) {
+        crate::call(&crate::get(&port, event)?, "addListener", std::slice::from_ref(listener))?;
+    }
+    Ok(port)
 }
 
 /// A JavaScript message as JSON.
@@ -104,15 +108,12 @@ pub(super) fn json_of(message: &JsValue) -> Option<Value> {
 impl Gateway {
     /// The gateway with a ready route, or None when no route can answer.
     pub(super) async fn open(updates: &Rc<Updates>) -> Option<Rc<Self>> {
-        let runtime = crate::chrome_api("runtime").ok()?;
-        let name = crate::flow::json_value(&json!({"name":"metldr-gateway"})).ok()?;
-        let port = crate::call(&runtime, "connect", &[name]).ok()?;
         // The detect reply resolves this promise; stream events go to the opened gateway.
         let resolve: Rc<RefCell<Option<js_sys::Function>>> = Rc::default();
         let promise = Promise::new(&mut |done, _| *resolve.borrow_mut() = Some(done));
         let opened: Rc<RefCell<Option<Rc<Self>>>> = Rc::default();
-        let (weak, slot) = (Rc::downgrade(updates), Rc::clone(&opened));
-        let listener = Closure::<dyn FnMut(JsValue)>::new(move |message: JsValue| {
+        let (weak, slot, unresolved) = (Rc::downgrade(updates), Rc::clone(&opened), Rc::clone(&resolve));
+        let on_message = Closure::<dyn FnMut(JsValue)>::new(move |message: JsValue| {
             let Some(value) = json_of(&message) else { return };
             if value["id"] == DETECT {
                 if let Some(done) = resolve.borrow_mut().take() {
@@ -125,14 +126,26 @@ impl Gateway {
                 gateway.event(&value, &updates);
             }
         });
-        let on_message = crate::get(&port, "onMessage").ok()?;
-        crate::call(&on_message, "addListener", &[listener.as_ref().clone()]).ok()?;
-        listener.forget();
-        post(&port, &json!({"id":DETECT,"op":"detect","quick":true})).ok()?;
+        let (weak, slot) = (Rc::downgrade(updates), Rc::clone(&opened));
+        let on_close = Closure::<dyn FnMut()>::new(move || {
+            if let Some(done) = unresolved.borrow_mut().take() {
+                let _ = done.call0(&JsValue::NULL);
+            }
+            let gateway = slot.borrow().clone();
+            if let (Some(gateway), Some(updates)) = (gateway, weak.upgrade()) {
+                gateway.fail(Some("The answer was interrupted."), &updates);
+            }
+        });
+        // They live as long as the panel.
+        let listeners = [on_message.into_js_value(), on_close.into_js_value()];
+        let port = connect(&listeners).ok()?;
+        let detect = crate::flow::json_value(&json!({"id":DETECT,"op":"detect","quick":true})).ok()?;
+        crate::call(&port, "postMessage", &[detect]).ok()?;
         let reply = json_of(&wasm_bindgen_futures::JsFuture::from(promise).await.ok()?)?;
         let (routes, chosen) = ready_routes(&reply)?;
         let gateway = Rc::new(Self {
-            port,
+            port: RefCell::new(port),
+            listeners,
             routes,
             chosen: Cell::new(chosen),
             next: Cell::new(DETECT + 1),
@@ -145,7 +158,6 @@ impl Gateway {
             summarizing: Cell::new(false),
             everywhere: Cell::new(false),
             searches: RefCell::default(),
-            summarized: RefCell::default(),
             document: RefCell::default(),
             key: RefCell::default(),
             pending: RefCell::default(),
@@ -160,6 +172,20 @@ impl Gateway {
         *opened.borrow_mut() = Some(Rc::clone(&gateway));
         gateway.watch_tabs(updates);
         Some(gateway)
+    }
+
+    /// Posts `message`, on a new port when Chrome has closed the last one.
+    fn post(&self, message: &Value) -> Result<(), FlowError> {
+        let message = [crate::flow::json_value(message)?];
+        if crate::call(&self.port.borrow(), "postMessage", &message).is_ok() {
+            return Ok(());
+        }
+        let opened = connect(&self.listeners).and_then(|port| {
+            crate::call(&port, "postMessage", &message)?;
+            self.port.replace(port);
+            Ok(())
+        });
+        opened.map_err(|_| FlowError::Host("The extension did not answer. Reload the panel.".into()))
     }
 
     /// The route that answers, as people read it.
@@ -188,10 +214,9 @@ impl Gateway {
     pub(super) fn choose(&self, index: usize) -> Result<(), FlowError> {
         let Some(choice) = self.routes.get(index) else { return Ok(()) };
         self.chosen.set(index);
-        let id = self.next.get();
-        self.next.set(id + 1);
+        let id = self.next_id();
         let model = choice.model.clone().unwrap_or_default();
-        post(&self.port, &json!({"id":id,"op":"prefer","route":choice.route,"model":model}))
+        self.post(&json!({"id":id,"op":"prefer","route":choice.route,"model":model}))
     }
 
     /// Whether questions go to everything the reader has read, not the page.
@@ -208,35 +233,16 @@ impl Gateway {
 
     /// Asks `text` of everything the reader has read and saved, through the extension's search;
     /// the sources the answer cites open their pages.
-    async fn search(self: Rc<Self>, text: String, updates: Rc<Updates>) -> Result<(), FlowError> {
-        let id = format!("gateway-{}", self.next.get());
-        self.next.set(self.next.get() + 1);
-        push_bounded(&mut self.searches.borrow_mut(), ("user", text.clone()));
-        show(&updates, &id, text.clone(), String::new());
-        updates.presentation.borrow_mut().error = None;
-        self.waiting.set(true);
-        updates.changed();
-
+    async fn search(&self, text: &str, updates: &Updates) -> Result<(), FlowError> {
+        push_bounded(&mut self.searches.borrow_mut(), ("user", text.to_owned()));
         let reply = self.search_reply().await;
-        self.waiting.set(false);
         let Some(answer) = reply["content"].as_str().filter(|_| reply["ok"] == true) else {
             self.searches.borrow_mut().pop();
-            updates.changed();
             let error = reply["error"].as_str().unwrap_or("Search could not answer.");
             return Err(FlowError::Host(error.to_owned()));
         };
-
-        self.citations.borrow_mut().insert(id.clone(), search_citations(answer, &reply["sources"]));
         push_bounded(&mut self.searches.borrow_mut(), ("assistant", answer.to_owned()));
-        let mut presentation = updates.presentation.borrow_mut();
-        if let Some(AgUiMessage::Assistant { content, .. }) = presentation.messages.messages.last_mut() {
-            answer.clone_into(content);
-        }
-        drop(presentation);
-        self.shown.borrow_mut().push((text, answer.to_owned()));
-        self.shown_ids.borrow_mut().push(id);
-        self.persist();
-        updates.changed();
+        self.settle(answer, search_citations(answer, &reply["sources"]), updates);
         Ok(())
     }
 
@@ -262,8 +268,8 @@ impl Gateway {
         updates: Rc<Updates>,
         manual: bool,
     ) -> Result<(), FlowError> {
-        let (_, url) = active_tab().await?;
-        if !manual && self.summarized.borrow().as_deref() == Some(url.as_str()) {
+        // A chat the reader comes back to stands as they left it.
+        if !manual && !self.shown.borrow().is_empty() {
             return Ok(());
         }
         let busy = if manual { &self.waiting } else { &self.summarizing };
@@ -300,9 +306,7 @@ impl Gateway {
                 _ => Ok(()),
             };
         };
-        *self.summarized.borrow_mut() = Some(url);
-        let id = self.next.get();
-        self.next.set(id + 1);
+        let id = self.next_id();
         show(&updates, &format!("gateway-{id}"), "Summarize page".into(), text.clone());
         self.shown.borrow_mut().push(("Summarize page".into(), text));
         self.shown_ids.borrow_mut().push(format!("gateway-{id}"));
@@ -311,12 +315,53 @@ impl Gateway {
         Ok(())
     }
 
-    /// Asks `text` about the page in the active tab, capturing it when the conversation starts
-    /// or the tab shows another page.
+    /// Asks `text` of the page in the active tab, the attached document or everything read. The
+    /// question shows at once, and stays when nothing answers it.
     pub(super) async fn ask(self: Rc<Self>, text: String, updates: Rc<Updates>) -> Result<(), FlowError> {
-        if self.everywhere.get() {
-            return self.search(text, updates).await;
+        let everywhere = self.everywhere.get();
+        if !everywhere && self.document.borrow().is_none() {
+            if let Ok((_, url)) = active_tab().await {
+                self.switch(&page_key(&url), &updates).await;
+            }
         }
+        let id = format!("gateway-{}", self.next_id());
+        show(&updates, &id, text.clone(), String::new());
+        self.shown.borrow_mut().push((text.clone(), String::new()));
+        self.shown_ids.borrow_mut().push(id);
+        updates.presentation.borrow_mut().error = None;
+        self.waiting.set(true);
+        updates.changed();
+        let asked = if everywhere { self.search(&text, &updates).await } else { self.question(&text).await };
+        self.waiting.set(false);
+        if asked.is_err() {
+            self.persist();
+        }
+        updates.changed();
+        asked
+    }
+
+    /// Whether the last question has no answer and none is on its way.
+    pub(super) fn unanswered(&self) -> bool {
+        !self.streaming() && self.shown.borrow().last().is_some_and(|(_, answer)| answer.is_empty())
+    }
+
+    /// Asks the unanswered question again, in its place.
+    pub(super) async fn retry(self: Rc<Self>, updates: Rc<Updates>) -> Result<(), FlowError> {
+        if !self.unanswered() {
+            return Ok(());
+        }
+        let Some((text, _)) = self.shown.borrow_mut().pop() else { return Ok(()) };
+        self.shown_ids.borrow_mut().pop();
+        {
+            let shown = &mut updates.presentation.borrow_mut().messages.messages;
+            shown.truncate(shown.len().saturating_sub(2));
+        }
+        self.ask(text, Rc::clone(&updates)).await
+    }
+
+    /// Sends `text` to the chosen route, with the page when the conversation starts or the tab
+    /// shows another page.
+    async fn question(&self, text: &str) -> Result<(), FlowError> {
         // An attached document's text moves into the sections on its first turn; later turns
         // find it there, so it is never copied or read again.
         let attached = self.document.borrow_mut().as_mut().map(|(name, markdown)| {
@@ -326,7 +371,9 @@ impl Gateway {
             Some(attached) => attached,
             None => {
                 let page = capture(false).await?;
-                self.switch(&page_key(&page.url), &updates).await;
+                if page_key(&page.url) != *self.key.borrow() {
+                    return Err(FlowError::Host("The page changed before it was read.".into()));
+                }
                 (page.url, page.title, page.markdown)
             }
         };
@@ -334,19 +381,24 @@ impl Gateway {
         // The page goes into one buffer as numbered sections: the whole page when it fits, else
         // its outline and the sections ranked for the request; later turns add unsent sections.
         let mut sections = self.sections.borrow_mut();
-        let mut content = String::new();
+        // An unanswered turn gives way to this one, which takes over the page it carried.
+        let mut content = unanswered_page(&mut self.turns.borrow_mut());
         let mut budget = MORE_BUDGET;
         if same_page {
             if !markdown.is_empty() {
                 sections.refresh(markdown);
             }
         } else {
+            content.clear();
             *sections = metldr_core::page::Sections::new(markdown);
             budget = sections.open(&title, &url, &mut content);
             *self.page.borrow_mut() = Some(url);
         }
-        let picked = sections.pick(&text, budget);
+        let picked = sections.pick(text, budget);
         if same_page && !picked.is_empty() {
+            if !content.is_empty() {
+                content.push_str("\n\n");
+            }
             content.push_str("More from the page:\n\n");
         }
         sections.write_numbered(&picked, &mut content);
@@ -354,15 +406,9 @@ impl Gateway {
         if !content.is_empty() {
             content.push_str(metldr_core::page::REQUEST);
         }
-        content.push_str(&text);
-        let id = self.next.get();
-        self.next.set(id + 1);
+        content.push_str(text);
         self.turns.borrow_mut().push(("user", content));
-        self.shown.borrow_mut().push((text.clone(), String::new()));
-        self.shown_ids.borrow_mut().push(format!("gateway-{id}"));
-        show(&updates, &format!("gateway-{id}"), text, String::new());
-        updates.presentation.borrow_mut().error = None;
-        self.streaming.set(Some(id));
+        let id = self.next_id();
         let turns = self.turns.borrow();
         let messages: Vec<Value> = kept(&turns)
             .map(|(role, content)| json!({"role":role,"content":content}))
@@ -371,8 +417,8 @@ impl Gateway {
         let choice = &self.routes[self.chosen.get()];
         let request = json!({"id":id,"op":"stream","route":choice.route,"model":choice.model,
             "system":metldr_core::page::ANSWER,"messages":messages});
-        post(&self.port, &request)?;
-        updates.changed();
+        self.post(&request)?;
+        self.streaming.set(Some(id));
         Ok(())
     }
 
@@ -390,9 +436,13 @@ impl Gateway {
 
     pub(super) fn stop(&self) -> Result<(), FlowError> {
         match self.streaming.get() {
-            Some(id) => post(&self.port, &json!({"id":id,"op":"stop"})),
+            Some(id) => self.post(&json!({"id":id,"op":"stop"})),
             None => Ok(()),
         }
+    }
+
+    fn next_id(&self) -> u64 {
+        self.next.replace(self.next.get() + 1)
     }
 
     /// One stream event: a delta grows the answer, done settles it, an error says why.
@@ -400,36 +450,67 @@ impl Gateway {
         if self.streaming.get().is_none_or(|id| value["id"] != id) {
             return;
         }
-        let mut presentation = updates.presentation.borrow_mut();
-        let last = presentation.messages.messages.last_mut();
-        let Some(AgUiMessage::Assistant { id, content }) = last else { return };
         match value["type"].as_str() {
-            Some("delta") => content.push_str(value["text"].as_str().unwrap_or_default()),
+            Some("delta") => {
+                if let Some(AgUiMessage::Assistant { content, .. }) =
+                    updates.presentation.borrow_mut().messages.messages.last_mut()
+                {
+                    content.push_str(value["text"].as_str().unwrap_or_default());
+                }
+                updates.changed();
+            }
             Some("done") => {
-                if let Some(text) = value["text"].as_str() {
-                    text.clone_into(content);
-                }
-                self.turns.borrow_mut().push(("assistant", content.clone()));
-                let cites = self.cite(content);
-                self.citations.borrow_mut().insert(id.clone(), cites);
-                if let Some(last) = self.shown.borrow_mut().last_mut() {
-                    last.1.clone_from(content);
-                }
                 self.streaming.set(None);
-                self.persist();
+                self.answer(value["text"].as_str().unwrap_or_default(), updates);
+                updates.changed();
             }
-            _ => {
-                // The question goes unanswered, so the model will not see it next turn.
-                self.turns.borrow_mut().pop();
-                self.shown.borrow_mut().pop();
-                self.shown_ids.borrow_mut().pop();
-                self.streaming.set(None);
-                let message = value["message"].as_str().unwrap_or("The model could not answer.");
-                presentation.error = Some(message.to_owned());
-            }
+            // The reader's own Stop is no fault.
+            _ => match value["message"].as_str() {
+                Some("stopped") => self.fail(None, updates),
+                message => self.fail(message.or(Some("The model could not answer.")), updates),
+            },
         }
+    }
+
+    /// Ends the running answer early. What arrived stays as the answer; with nothing, the
+    /// question waits to be asked again.
+    fn fail(&self, error: Option<&str>, updates: &Updates) {
+        if self.streaming.take().is_none() {
+            return;
+        }
+        let mut presentation = updates.presentation.borrow_mut();
+        presentation.error = error.map(str::to_owned);
+        let partial = match presentation.messages.messages.last() {
+            Some(AgUiMessage::Assistant { content, .. }) => content.clone(),
+            _ => String::new(),
+        };
         drop(presentation);
+        if partial.trim().is_empty() {
+            self.persist();
+        } else {
+            self.answer(&partial, updates);
+        }
         updates.changed();
+    }
+
+    /// Settles the model's answer, for the reader and for its next turn.
+    fn answer(&self, answer: &str, updates: &Updates) {
+        self.turns.borrow_mut().push(("assistant", answer.to_owned()));
+        self.settle(answer, self.cite(answer), updates);
+    }
+
+    /// Puts `answer` and what it cites under the last question, and saves the chat.
+    fn settle(&self, answer: &str, cites: Vec<Citation>, updates: &Updates) {
+        if let Some(AgUiMessage::Assistant { id, content }) =
+            updates.presentation.borrow_mut().messages.messages.last_mut()
+        {
+            answer.clone_into(content);
+            self.citations.borrow_mut().insert(id.clone(), cites);
+        }
+        if let Some(last) = self.shown.borrow_mut().last_mut() {
+            answer.clone_into(&mut last.1);
+        }
+        self.persist();
     }
 }
 
@@ -558,7 +639,6 @@ impl Gateway {
         self.citations.borrow_mut().clear();
         self.sections.take();
         *self.page.borrow_mut() = None;
-        *self.summarized.borrow_mut() = None;
         self.document.take();
         updates.presentation.borrow_mut().messages.messages.clear();
         spawn_local(forget(self.key.borrow().clone()));
@@ -575,6 +655,14 @@ fn kept<T>(turns: &[T]) -> impl Iterator<Item = &T> {
         (turns, &turns[..0])
     };
     head.iter().chain(tail)
+}
+
+/// Takes an unanswered last turn off `turns` and gives the page text it carried, without its
+/// request.
+fn unanswered_page(turns: &mut Vec<(&'static str, String)>) -> String {
+    let Some((_, mut turn)) = turns.pop_if(|(role, _)| *role == "user") else { return String::new() };
+    turn.truncate(turn.rfind(metldr_core::page::REQUEST).unwrap_or(0));
+    turn
 }
 
 /// A saved turn's role, from the two the model takes.
@@ -843,6 +931,19 @@ async fn capture(about: bool) -> Result<Captured, FlowError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_question_takes_over_the_page_of_an_unanswered_one() {
+        let request = metldr_core::page::REQUEST;
+        let mut turns = vec![("user", format!("Source: A\n\n[1] Text{request}Why?"))];
+        assert_eq!(super::unanswered_page(&mut turns), "Source: A\n\n[1] Text");
+        assert!(turns.is_empty());
+        turns.push(("user", "No page".into()));
+        assert_eq!(super::unanswered_page(&mut turns), "");
+        turns.extend([("user", "Q".to_owned()), ("assistant", "A".to_owned())]);
+        assert_eq!(super::unanswered_page(&mut turns), "");
+        assert_eq!(turns.len(), 2);
+    }
+
     #[test]
     fn a_long_chat_keeps_its_first_exchange_and_latest_turns() {
         let turns: Vec<u32> = (0..30).collect();
