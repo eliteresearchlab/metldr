@@ -1,4 +1,4 @@
-use super::{History, edit::Failure, fixture, schema::*};
+use super::{History, edit::Failure, fixture::{self, Directory}, schema::*};
 use crate::{
     Result,
     agent_model::Launch,
@@ -6,18 +6,6 @@ use crate::{
     model::{Status, Store},
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
-use std::{
-    fs,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-struct Directory(PathBuf);
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn navigate(
     state: &mut Store,
@@ -88,14 +76,7 @@ fn navigate(
 #[test]
 fn imported_native_destinations_and_latest_runs_survive_reopen_and_reject_wrong_indexes()
 -> Result<()> {
-    let directory = Directory(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp").join(
-        format!(
-            "native-target-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-        ),
-    ));
-    fs::create_dir_all(&directory.0)?;
+    let directory = Directory::new("native-target")?;
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let mut legacy = fixture::legacy();
     legacy.browser_actions.clear();

@@ -505,30 +505,7 @@ mod checks {
         let state = history.edit(|edit| edit.project(&scope, None)).unwrap();
         let (transport, _) = crate::transport::Transport::captured();
         let (tx, _) = mpsc::sync_channel(8);
-        Owner {
-            transport,
-            disk,
-            settings: Default::default(),
-            agent_runtime: Default::default(),
-            state,
-            browser_view: BTreeMap::new(),
-            fixture: None,
-            subscribers: Default::default(),
-            operations: BTreeMap::new(),
-            tx,
-            native_permissions: Default::default(),
-            pi_ui: Default::default(),
-            codex_input: Default::default(),
-            plan_hold: None,
-            stopping: std::collections::BTreeSet::new(),
-            browser_approval: None,
-            browser_route: None,
-            responses_route: None,
-            google_route: None,
-            chat_route: None,
-            record_history: history,
-            history_pins: Default::default(),
-        }
+        Owner::new(transport, disk, state, history, tx)
     }
 
     #[test]

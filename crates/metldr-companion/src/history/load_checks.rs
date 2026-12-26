@@ -1,4 +1,4 @@
-use super::{ConversationChange, Edit, History, NativeWorkflow, Selection, fixture, schema::*};
+use super::{ConversationChange, Edit, History, NativeWorkflow, Selection, fixture::{self, Directory}, schema::*};
 use crate::{
     Result,
     agent_model::Launch,
@@ -10,29 +10,8 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    path::PathBuf,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
-
-struct Directory(PathBuf);
-impl Directory {
-    fn new() -> Result<Self> {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "history-load-{}-{}",
-                std::process::id(),
-                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-            ));
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn setting(name: &str, default: &str, allowed: &[&str]) -> Result<String> {
     let value = match std::env::var(name) {
@@ -213,7 +192,7 @@ fn history_load_real_relationships() -> Result<()> {
         &["128", "1024", "8192"],
     )?
     .parse::<usize>()?;
-    let directory = Directory::new()?;
+    let directory = Directory::new("history-load")?;
     let (disk, mut empty) = crate::store::Disk::open(directory.0.clone())?;
     empty.view.store = "0123456789abcdef0123456789abcdef".into();
     empty.validate()?;

@@ -153,17 +153,10 @@ mod tests {
                 .unwrap();
         });
         let mut owner = Owner {
-            transport: crate::transport::Transport::stdio(),
-            disk,
-            settings: Default::default(),
-            agent_runtime: Default::default(),
-            state,
-            browser_view: BTreeMap::new(),
             fixture: Some(crate::native::Fixture {
                 origin: "http://127.0.0.1:1".into(),
                 address: "127.0.0.1:1".parse().unwrap(),
             }),
-            subscribers: BTreeMap::new(),
             operations: BTreeMap::from([(
                 run.clone(),
                 Operation {
@@ -173,19 +166,7 @@ mod tests {
                     browser_io: None,
                 },
             )]),
-            tx,
-            native_permissions: BTreeMap::new(),
-            pi_ui: Default::default(),
-            codex_input: Default::default(),
-            plan_hold: None,
-            stopping: std::collections::BTreeSet::new(),
-            browser_approval: None,
-            browser_route: None,
-            responses_route: None,
-            google_route: None,
-            chat_route: None,
-            record_history: history,
-            history_pins: Default::default(),
+            ..Owner::new(crate::transport::Transport::stdio(), disk, state, history, tx)
         };
         owner.operations.insert(
             sibling.clone(),
@@ -304,30 +285,7 @@ mod tests {
         };
         let (transport, frames) = crate::transport::Transport::captured();
         let (tx, _) = mpsc::sync_channel(1);
-        let mut owner = Owner {
-            transport,
-            disk,
-            settings: Default::default(),
-            agent_runtime: Default::default(),
-            state,
-            browser_view: BTreeMap::new(),
-            fixture: None,
-            subscribers: BTreeMap::new(),
-            operations: BTreeMap::new(),
-            tx,
-            native_permissions: BTreeMap::new(),
-            pi_ui: Default::default(),
-            codex_input: Default::default(),
-            plan_hold: None,
-            stopping: std::collections::BTreeSet::new(),
-            browser_approval: None,
-            browser_route: None,
-            responses_route: None,
-            google_route: None,
-            chat_route: None,
-            record_history: history,
-            history_pins: Default::default(),
-        };
+        let mut owner = Owner::new(transport, disk, state, history, tx);
         let capture = || Command::Conversation {
             scope: scope.clone(),
             action: crate::model::ConversationAction::Capture {
@@ -526,14 +484,6 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let second_stop = Arc::new(AtomicBool::new(false));
         let mut owner = Owner {
-            transport,
-            disk,
-            settings: Default::default(),
-            agent_runtime: Default::default(),
-            state,
-            browser_view: BTreeMap::new(),
-            fixture: None,
-            subscribers: BTreeMap::new(),
             operations: BTreeMap::from([(
                 run.clone(),
                 Operation {
@@ -543,19 +493,7 @@ mod tests {
                     browser_io: None,
                 },
             )]),
-            tx,
-            native_permissions: BTreeMap::new(),
-            pi_ui: Default::default(),
-            codex_input: Default::default(),
-            plan_hold: None,
-            stopping: std::collections::BTreeSet::new(),
-            browser_approval: None,
-            browser_route: None,
-            responses_route: None,
-            google_route: None,
-            chat_route: None,
-            record_history: history,
-            history_pins: Default::default(),
+            ..Owner::new(transport, disk, state, history, tx)
         };
 
         let nonce = owner.state.next;

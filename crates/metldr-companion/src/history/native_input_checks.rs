@@ -1,4 +1,4 @@
-use super::{History, fixture, schema::*};
+use super::{History, fixture::{self, Directory}, schema::*};
 use crate::{
     Result,
     flow::{Event, Operation, Owner},
@@ -10,40 +10,16 @@ use redb::{ReadableDatabase, ReadableTable};
 use std::{
     collections::BTreeMap,
     fs,
-    path::PathBuf,
     sync::{Arc, atomic::AtomicBool, mpsc},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
 };
-
-struct Directory(PathBuf);
-
-impl Directory {
-    fn new() -> Result<Self> {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "native-input-{}-{}",
-                std::process::id(),
-                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-            ));
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn make_owner(engine: &str) -> Result<(Directory, Owner, Arc<std::sync::Mutex<Vec<u8>>>, String)> {
     make_owner_with_binding(engine, false)
 }
 
 fn input_fixture(engine: &str, bound: bool) -> Result<(Directory, crate::model::Store, String)> {
-    let directory = Directory::new()?;
+    let directory = Directory::new("native-input")?;
     let mut original = fixture::legacy();
     crate::recovery::interrupt(&mut original)?;
     let run = match engine {
@@ -110,16 +86,6 @@ fn import_owner(
     let (transport, frames) = Transport::captured();
     let (tx, _) = mpsc::sync_channel::<Event>(8);
     let owner = Owner {
-        transport,
-        disk,
-        state,
-        browser_view: BTreeMap::new(),
-        record_history: history,
-        history_pins: Default::default(),
-        settings: Default::default(),
-        agent_runtime: Default::default(),
-        fixture: None,
-        subscribers: BTreeMap::new(),
         operations: original
             .view
             .runs
@@ -137,17 +103,7 @@ fn import_owner(
                 )
             })
             .collect(),
-        tx,
-        native_permissions: BTreeMap::new(),
-        pi_ui: Default::default(),
-        codex_input: Default::default(),
-        plan_hold: None,
-        stopping: std::collections::BTreeSet::new(),
-        browser_approval: None,
-        browser_route: None,
-        responses_route: None,
-        google_route: None,
-        chat_route: None,
+        ..Owner::new(transport, disk, state, history, tx)
     };
     Ok((owner, frames))
 }

@@ -1,38 +1,11 @@
-use super::{Commit, History, edit::Failure, fixture, schema::*};
+use super::{Commit, History, edit::Failure, fixture::{self, Directory}, schema::*};
 use crate::{
     Result,
     agent_model::Launch,
     model::{Run, Status},
 };
 use redb::{ReadableDatabase, ReadableTableMetadata};
-use std::{
-    fs,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-struct Directory(PathBuf);
-impl Directory {
-    fn new() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "history-edit-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use std::fs;
 
 fn empty_snapshot() -> Result<Vec<u8>> {
     let mut state = fixture::legacy();
@@ -123,7 +96,7 @@ fn chart_records_keep_order_scope_and_identity_after_restart() -> Result<()> {
     use metldr_conversation::{
         ArtifactPresentation, Change, Chart, ChartDatum, ChartKind, EntryRef, MessageKey,
     };
-    let directory = Directory::new();
+    let directory = Directory::new("history-edit").unwrap();
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let path = directory.0.join("history.redb");
     let mut history = History::import_new(&path, &empty_snapshot()?, disk.lease())?;
@@ -234,7 +207,7 @@ fn chart_records_keep_order_scope_and_identity_after_restart() -> Result<()> {
 fn table_records_are_atomic_scoped_idempotent_and_survive_reopen() -> Result<()> {
     use metldr_conversation::{Change, Content, MessageKey, Table};
     use metldr_history_pages::{Assembler, DocumentKind, Identity, Snapshot};
-    let directory = Directory::new();
+    let directory = Directory::new("history-edit").unwrap();
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let path = directory.0.join("history.redb");
     let mut history = History::import_new(&path, &empty_snapshot()?, disk.lease())?;
@@ -445,7 +418,7 @@ fn generated_artifacts_revise_complete_interrupt_and_reopen() -> Result<()> {
     use metldr_conversation::{
         ArtifactCompletion, ArtifactPresentation, GeneratedAnswer, GeneratedUpdate,
     };
-    let directory = Directory::new();
+    let directory = Directory::new("history-edit").unwrap();
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let path = directory.0.join("history.redb");
     let mut history = History::import_new(&path, &empty_snapshot()?, disk.lease())?;
@@ -603,7 +576,7 @@ fn generated_artifacts_revise_complete_interrupt_and_reopen() -> Result<()> {
 
 #[test]
 fn actual_records_commit_update_retry_abort_and_reopen() -> Result<()> {
-    let directory = Directory::new();
+    let directory = Directory::new("history-edit").unwrap();
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let original = empty_snapshot()?;
     let path = directory.0.join("history.redb");
@@ -846,7 +819,7 @@ fn actual_records_commit_update_retry_abort_and_reopen() -> Result<()> {
             .text(),
         "Exact saved text, repeated repeated. 🦀"
     );
-    let legacy_directory = Directory::new();
+    let legacy_directory = Directory::new("history-edit").unwrap();
     let legacy_disk = crate::store::Disk::lock(legacy_directory.0.clone())?;
     let mut legacy = fixture::legacy();
     let legacy_run = legacy.view.runs[1].id.clone();
@@ -923,7 +896,7 @@ fn actual_records_commit_update_retry_abort_and_reopen() -> Result<()> {
 
 #[test]
 fn caught_late_failure_cannot_commit_partial_records() -> Result<()> {
-    let directory = Directory::new();
+    let directory = Directory::new("history-edit").unwrap();
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let path = directory.0.join("history.redb");
     let mut history = History::import_new(&path, &empty_snapshot()?, disk.lease())?;
@@ -998,7 +971,7 @@ fn streamed_turns_keep_the_history_file_within_a_bounded_size() -> Result<()> {
     // all-Immediate path, while per-turn accumulation would reach tens of megabytes over 50 turns.
     const BOUND_BYTES: u64 = 768 * 1024;
 
-    let directory = Directory::new();
+    let directory = Directory::new("history-edit").unwrap();
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let path = directory.0.join("history.redb");
     let mut history = History::import_new(&path, &empty_snapshot()?, disk.lease())?;
@@ -1062,7 +1035,7 @@ fn history_bytes_plateau() -> Result<()> {
     const DELTAS: usize = 200;
     const RECORD_BYTES: usize = 4096;
     for (label, streamed) in [("streamed", true), ("immediate", false)] {
-        let directory = Directory::new();
+        let directory = Directory::new("history-edit").unwrap();
         let disk = crate::store::Disk::lock(directory.0.clone())?;
         let path = directory.0.join("history.redb");
         let mut history = History::import_new(&path, &empty_snapshot()?, disk.lease())?;

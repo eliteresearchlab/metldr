@@ -144,17 +144,10 @@ fn with_owner_seed(
         .unwrap();
     let (tx, _) = mpsc::sync_channel(16);
     let mut owner = Owner {
-        transport: crate::transport::Transport::stdio(),
-        disk,
-        settings: Default::default(),
-        agent_runtime: Default::default(),
-        state,
-        browser_view: BTreeMap::new(),
         fixture: Some(crate::native::Fixture {
             origin: "http://127.0.0.1:1".into(),
             address: "127.0.0.1:1".parse().unwrap(),
         }),
-        subscribers: BTreeMap::new(),
         operations: BTreeMap::from([(
             run.clone(),
             Operation {
@@ -164,19 +157,7 @@ fn with_owner_seed(
                 browser_io: None,
             },
         )]),
-        tx,
-        native_permissions: BTreeMap::new(),
-        pi_ui: Default::default(),
-        codex_input: Default::default(),
-        plan_hold: None,
-        stopping: std::collections::BTreeSet::new(),
-        browser_approval: None,
-        browser_route: None,
-        responses_route: None,
-        record_history: history,
-        history_pins: Default::default(),
-        google_route: None,
-        chat_route: None,
+        ..Owner::new(crate::transport::Transport::stdio(), disk, state, history, tx)
     };
     check(&mut owner, proposal);
     for (_, mut operation) in std::mem::take(&mut owner.operations) {

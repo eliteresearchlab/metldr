@@ -1,4 +1,4 @@
-use super::{History, schema::*};
+use super::{History, fixture::Directory, schema::*};
 use crate::{
     Result,
     flow::{Event, Owner, drain_texts},
@@ -9,35 +9,13 @@ use crate::{
 use redb::{ReadableDatabase, ReadableTableMetadata};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     fs,
     io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
-    path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-
-struct Directory(PathBuf);
-impl Directory {
-    fn new() -> Result<Self> {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "owner-records-{}-{}",
-                std::process::id(),
-                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-            ));
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn profile(history: &History) -> Result<Profile> {
     let read = history.db.begin_read()?;
@@ -55,31 +33,11 @@ fn owner(
     let (tx, rx) = mpsc::sync_channel(64);
     Ok((
         Owner {
-            transport,
-            disk,
-            state,
-            browser_view: BTreeMap::new(),
-            record_history: history,
-            history_pins: Default::default(),
-            settings: Default::default(),
-            agent_runtime: Default::default(),
             fixture: Some(crate::native::Fixture {
                 origin: format!("http://{address}"),
                 address,
             }),
-            subscribers: BTreeMap::new(),
-            operations: BTreeMap::new(),
-            tx,
-            native_permissions: BTreeMap::new(),
-            pi_ui: Default::default(),
-            codex_input: Default::default(),
-            plan_hold: None,
-            stopping: std::collections::BTreeSet::new(),
-            browser_approval: None,
-            browser_route: None,
-            responses_route: None,
-            google_route: None,
-            chat_route: None,
+            ..Owner::new(transport, disk, state, history, tx)
         },
         rx,
         frames,
@@ -282,7 +240,7 @@ fn reopen_projection(
 
 #[test]
 fn stop_all_stops_the_active_run_ends_its_grant_and_reports_idle() -> Result<()> {
-    let directory = Directory::new()?;
+    let directory = Directory::new("owner-records")?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let (mut owner, rx, wire) = setup(&directory, listener.local_addr()?)?;
@@ -317,7 +275,7 @@ fn stop_all_stops_the_active_run_ends_its_grant_and_reports_idle() -> Result<()>
 
 #[test]
 fn watches_keep_their_run_when_the_visible_run_changes() -> Result<()> {
-    let directory = Directory::new()?;
+    let directory = Directory::new("owner-records")?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let (mut owner, rx, wire) = setup(&directory, listener.local_addr()?)?;
@@ -410,7 +368,7 @@ fn watches_keep_their_run_when_the_visible_run_changes() -> Result<()> {
 fn native_choices_survive_a_flat_result_without_loading_native_runs() -> Result<()> {
     use crate::agent_settings::Kind;
     for kind in Kind::ALL {
-        let directory = Directory::new()?;
+        let directory = Directory::new("owner-records")?;
         let disk = Disk::lock(directory.0.clone())?;
         let mut legacy = super::fixture::legacy();
         crate::recovery::interrupt(&mut legacy)?;
@@ -455,7 +413,7 @@ fn native_choices_survive_a_flat_result_without_loading_native_runs() -> Result<
 
 #[test]
 fn actual_owner_admission_stream_and_durable_retry() -> Result<()> {
-    let directory = Directory::new()?;
+    let directory = Directory::new("owner-records")?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
@@ -660,7 +618,7 @@ fn actual_owner_admission_stream_and_durable_retry() -> Result<()> {
 #[test]
 fn actual_owner_commit_failure_and_restart_before_dispatch() -> Result<()> {
     for before_commit in [true, false] {
-        let directory = Directory::new()?;
+        let directory = Directory::new("owner-records")?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -774,7 +732,7 @@ fn actual_owner_conversation_switch_waits_for_work_and_preserves_retry() -> Resu
             .ok_or_else(|| "change reply absent".into())
     }
 
-    let directory = Directory::new()?;
+    let directory = Directory::new("owner-records")?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
@@ -1016,7 +974,7 @@ fn actual_owner_conversation_switch_waits_for_work_and_preserves_retry() -> Resu
 #[test]
 fn streamed_deltas_settle_durably_and_reopen_with_the_final_text() -> Result<()> {
     const DELTAS: usize = 64;
-    let directory = Directory::new()?;
+    let directory = Directory::new("owner-records")?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
@@ -1055,7 +1013,7 @@ fn streamed_deltas_settle_durably_and_reopen_with_the_final_text() -> Result<()>
 #[ignore = "timing harness; run with --ignored --nocapture"]
 fn streamed_turn_persistence_timing() -> Result<()> {
     const DELTAS: usize = 200;
-    let directory = Directory::new()?;
+    let directory = Directory::new("owner-records")?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
