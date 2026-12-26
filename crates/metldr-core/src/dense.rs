@@ -19,6 +19,8 @@ pub struct Dense {
     scales: Vec<f32>,
     owners: Vec<Option<Box<str>>>,
     free: Vec<usize>,
+    /// Whether any vector was embedded here, not restored.
+    embedded: bool,
     /// Scratch kept between calls.
     ids: Vec<u32>,
     floats: Vec<f32>,
@@ -74,6 +76,7 @@ impl Dense {
             None => {
                 self.floats.resize(dim, 0.0);
                 model.embed(text, &mut self.ids, &mut self.floats);
+                self.embedded = true;
                 quantize(&self.floats, &mut self.quantized)
             }
         };
@@ -88,6 +91,11 @@ impl Dense {
         self.owners[slot] = Some(id.into());
         self.scales[slot] = scale;
         self.entries.insert(id.into(), Entry { hash, scale, slot });
+    }
+
+    /// Drops the restored vectors no chunk claimed; true when the saved blob is out of date.
+    pub fn settle(&mut self) -> bool {
+        self.model.is_some() && (!std::mem::take(&mut self.restored).is_empty() || self.embedded)
     }
 
     pub fn remove(&mut self, id: &str) {
@@ -194,6 +202,23 @@ impl Dense {
     }
 }
 
+/// `blob` with only the chunks whose id `keep` accepts; nothing for a damaged blob.
+pub fn retain(blob: &[u8], keep: impl Fn(&str) -> bool) -> Option<Vec<u8>> {
+    let mut rest = blob.strip_prefix(MAGIC)?;
+    let (dim, count) = (u32::from_le_bytes(*rest.split_off(..4)?.as_array()?), u32::from_le_bytes(*rest.split_off(..4)?.as_array()?));
+    let (mut out, mut live) = (blob[..16].to_vec(), 0u32);
+    for _ in 0..count {
+        let len = u16::from_le_bytes(*rest.get(..2)?.as_array()?) as usize;
+        let entry = rest.split_off(..2 + len + 12 + dim as usize)?;
+        if keep(std::str::from_utf8(&entry[2..2 + len]).ok()?) {
+            out.extend_from_slice(entry);
+            live += 1;
+        }
+    }
+    out[12..16].copy_from_slice(&live.to_le_bytes());
+    Some(out)
+}
+
 #[cfg(test)]
 mod checks {
     use super::*;
@@ -226,5 +251,14 @@ mod checks {
         assert_eq!(again.search("dog", 1), ["b"]);
         again.remove("b");
         assert_eq!(again.search("dog", 5), ["a"]);
+        assert!(again.settle(), "one vector was embedded and one was left over");
+        let blob = retain(&blob, |id| id != "b").unwrap();
+        let mut last = Dense::default();
+        last.load_model(model());
+        last.restore(&blob);
+        last.add("a", "cat cat dog");
+        last.add("c", "dog");
+        assert!(!last.settle() && last.entries.len() == 2);
+        assert!(retain(&blob[..blob.len() - 1], |_| true).is_none());
     }
 }

@@ -19,6 +19,12 @@ pub(crate) struct Pinned {
     pub gzip: bool,
 }
 
+impl Pinned {
+    fn key(&self) -> String {
+        format!("{}:{}", self.name, self.version)
+    }
+}
+
 /// The search model (see `crate::dense`): blink-8M as int8, chosen on four retrieval benchmarks.
 pub(crate) const SEARCH: Pinned = Pinned {
     name: "search",
@@ -58,16 +64,32 @@ pub(crate) fn take_search_model() -> Option<Vec<u8>> {
     SEARCH_READY.with_borrow_mut(Option::take)
 }
 
+/// Keeps `model` for later use, downloading it when it is not kept yet; false when it could not.
+/// Its bytes never enter this module's memory, which does not shrink again.
+pub(crate) async fn ensure(model: &Pinned) -> bool {
+    let Ok(db) = database().await else {
+        return false;
+    };
+    let key = model.key();
+    let kept = has(&db, &key).await
+        || match download(model).await {
+            Ok(bytes) => store(&db, model.name, &key, &bytes).await.is_ok(),
+            Err(_) => false,
+        };
+    db.close();
+    kept
+}
+
 /// `model`'s bytes: from IndexedDB, else downloaded, checked and kept.
 pub(crate) async fn fetch_pinned(model: &Pinned) -> Option<Vec<u8>> {
     let db = database().await.ok()?;
-    let key = format!("{}:{}", model.name, model.version);
+    let key = model.key();
     let kept = match stored(&db, &key).await {
         Some(bytes) => Some(bytes),
         None => match download(model).await {
             Ok(bytes) => {
                 let _ = store(&db, model.name, &key, &bytes).await;
-                Some(bytes)
+                Some(bytes.to_vec())
             }
             Err(_) => None,
         },
@@ -81,7 +103,7 @@ pub(crate) async fn fetch_pinned(model: &Pinned) -> Option<Vec<u8>> {
     }
 }
 
-async fn download(model: &Pinned) -> Result<Vec<u8>, Error> {
+async fn download(model: &Pinned) -> Result<js_sys::Uint8Array, Error> {
     let init = web_sys::RequestInit::new();
     init.set_credentials(web_sys::RequestCredentials::Omit);
     let response: web_sys::Response = JsFuture::from(fetch(model.url, &init))
@@ -97,7 +119,7 @@ async fn download(model: &Pinned) -> Result<Vec<u8>, Error> {
     if subtle_digest(&buffer).await? != model.sha256 {
         return Err("A model did not match its pinned hash.".into());
     }
-    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
+    Ok(js_sys::Uint8Array::new(&buffer))
 }
 
 /// `bytes` expanded by the browser's own gzip decoder.
@@ -141,6 +163,16 @@ async fn subtle_digest(buffer: &JsValue) -> Result<String, Error> {
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Whether a file is kept under `key`, without reading it.
+async fn has(db: &IdbDatabase, key: &str) -> bool {
+    let count = async {
+        let tx = db.transaction_with_str(STORE).ok()?;
+        let count = tx.object_store(STORE).ok()?.count_with_key(&key.into()).ok()?;
+        keys::done(&count).await.ok()?.as_f64()
+    };
+    count.await > Some(0.0)
+}
+
 async fn stored(db: &IdbDatabase, key: &str) -> Option<Vec<u8>> {
     let store = db
         .transaction_with_str(STORE)
@@ -153,7 +185,7 @@ async fn stored(db: &IdbDatabase, key: &str) -> Option<Vec<u8>> {
 }
 
 /// Keeps `bytes` under `key`, removing any other version of model `name` in the same write.
-async fn store(db: &IdbDatabase, name: &str, key: &str, bytes: &[u8]) -> Result<(), Error> {
+async fn store(db: &IdbDatabase, name: &str, key: &str, bytes: &js_sys::Uint8Array) -> Result<(), Error> {
     let tx = db
         .transaction_with_str_and_mode(STORE, IdbTransactionMode::Readwrite)
         .map_err(err)?;
@@ -164,7 +196,7 @@ async fn store(db: &IdbDatabase, name: &str, key: &str, bytes: &[u8]) -> Result<
             .map_err(err)?;
     files.delete(&versions).map_err(err)?;
     files
-        .put_with_key(&js_sys::Uint8Array::from(bytes), &key.into())
+        .put_with_key(bytes, &key.into())
         .map_err(err)?;
     dictionary::finished(&tx).await
 }
