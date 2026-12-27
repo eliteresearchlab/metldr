@@ -239,14 +239,28 @@ impl Actor {
             return Ok(());
         }
         self.documents.event(&event);
-        if self.page_events.receiver_count() != 0 && self.contexts.owns(event.session.as_deref()) {
+        let change = self.contexts.event(&event)?;
+        // The page consumes no network or console payloads. Keep that traffic out of its
+        // bounded queue so setup cannot crowd out a child attachment.
+        if event.method.starts_with("Page.") || matches!(event.method.as_str(),
+            "Target.attachedToTarget" | "Target.detachedFromTarget" | "Input.dragIntercepted" | "Inspector.targetCrashed"
+        ) {
+            let params = if event.method == "Page.windowOpen" {
+                // A popup can carry a sign-in token even in its path. Report only its origin.
+                let origin = event.params["url"].as_str()
+                    .and_then(|url| reqwest::Url::parse(url).ok())
+                    .filter(|url| matches!(url.scheme(), "http" | "https"))
+                    .map(|url| url.origin().ascii_serialization());
+                json!({"url": origin.unwrap_or_default()})
+            } else {
+                event.params
+            };
             let _ = self.page_events.send(browse_core::CdpEvent {
                 method: event.method.clone(),
-                params: event.params.clone(),
+                params,
                 session_id: event.session.clone(),
             });
         }
-        let change = self.contexts.event(&event)?;
         if event.method == "Target.detachedFromTarget" {
             self.page_logs
                 .retain_sessions(|session| self.contexts.owns(session));
@@ -354,6 +368,8 @@ impl Actor {
         }
         self.transport.dispatch(&command)?;
         let navigating = matches!(pending.work, Work::Navigate { .. });
+        let input = command.method.starts_with("Input.")
+            || super::page::paste_event(&command.method, &command.params);
         let operation = match &pending.work {
             Work::EnterSecret { action, .. } => Operation::EnterSecret {
                 action: action.id.clone(),
@@ -392,7 +408,7 @@ impl Actor {
             _ => self.client.begin(operation)?,
         };
         if matches!(pending.work, Work::Page(_))
-            && command.method.starts_with("Input.")
+            && input
             && let Some(window) = &self.acting
         {
             window.sent.store(true, Ordering::Release);

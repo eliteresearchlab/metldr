@@ -10,7 +10,7 @@ use browse_core::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
     time::Instant,
@@ -95,13 +95,20 @@ pub(super) enum Route {
     Refused,
 }
 
-pub(super) fn route(method: &str) -> Route {
+/// The paste listener can consume the event before Chrome gets any Input.insertText.
+pub(super) fn paste_event(method: &str, params: &Value) -> bool {
+    static PASTE: OnceLock<String> = OnceLock::new();
+    method == "Runtime.callFunctionOn"
+        && params["functionDeclaration"] == *PASTE.get_or_init(|| browse_page::page::encode_call("pasteText", &[]).1)
+}
+
+pub(super) fn route(method: &str, params: &Value) -> Route {
     if DONE.contains(&method) {
         Route::Done
+    } else if INPUT.contains(&method) || paste_event(method, params) {
+        Route::Input
     } else if READ.contains(&method) {
         Route::Send
-    } else if INPUT.contains(&method) {
-        Route::Input
     } else {
         Route::Refused
     }
@@ -110,6 +117,8 @@ pub(super) fn route(method: &str) -> Route {
 struct ActorCdp {
     requests: mpsc::Sender<Request>,
     events: broadcast::Sender<CdpEvent>,
+    // Chrome announces existing out-of-process frames during setup, before the first snapshot.
+    initial: Mutex<Option<broadcast::Receiver<CdpEvent>>>,
 }
 
 #[async_trait]
@@ -145,7 +154,7 @@ impl Cdp for ActorCdp {
     }
 
     fn events(&self) -> broadcast::Receiver<CdpEvent> {
-        self.events.subscribe()
+        self.initial.lock().unwrap().take().unwrap_or_else(|| self.events.subscribe())
     }
 }
 
@@ -162,7 +171,8 @@ impl Browser for AttachedTab {
         anyhow::bail!("metldr works only in the attached tab")
     }
     async fn tabs(&self) -> anyhow::Result<Vec<TabInfo>> {
-        Ok(Vec::new())
+        // Use the page's windowOpen events. We have no grant to enumerate the reader's tabs.
+        anyhow::bail!("only the attached tab is available")
     }
     async fn close_tab(&self, _tab: TabId) -> anyhow::Result<()> {
         anyhow::bail!("metldr works only in the attached tab")
@@ -200,7 +210,11 @@ impl Page {
         let tab = TabId::from(tab);
         let browser = AttachedTab {
             tab,
-            cdp: Arc::new(ActorCdp { requests, events }),
+            cdp: Arc::new(ActorCdp {
+                initial: Mutex::new(Some(events.subscribe())),
+                requests,
+                events,
+            }),
             state: Arc::default(),
         };
         Self {
@@ -214,10 +228,7 @@ impl Page {
 
     /// Runs Browse's tool `name` on the attached tab and returns its text.
     pub(super) async fn tool(&self, name: &str, mut args: Value) -> crate::Result<String> {
-        let tool = browse_page::tools()
-            .into_iter()
-            .find(|tool| tool.spec().name == name)
-            .ok_or("the browser tool is missing")?;
+        let tool = browse_page::tool(name).ok_or("the browser tool is missing")?;
         args["tab"] = json!(self.tab);
         let output = tool
             .call(self.context.clone(), args)
@@ -311,6 +322,12 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paste_consumed_by_the_page_counts_as_input() {
+        let params = json!({"functionDeclaration":browse_page::page::encode_call("pasteText", &[]).1});
+        assert!(matches!(route("Runtime.callFunctionOn", &params), Route::Input));
+    }
 
     #[test]
     fn page_scripts_cross_the_native_pipe_as_markers() {

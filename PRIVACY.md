@@ -68,4 +68,8 @@ Page permissions let metldr add its controls and read content for its features. 
 
 In every mode, a secret entry requires separate consent. You type the secret in the panel for that one action. Installed agents also have their own permission rules.
 
+Pasting supplied text leaves your system clipboard alone. You must approve keyboard shortcuts that copy, cut or paste through the system clipboard, even in Full access. A page can read content you paste into it.
+
+When an action opens a popup, the result can include its site. Approval for the original page does not grant access to the new tab.
+
 Review your selected connection and permissions before sharing private content. For questions, use the support contact on the [Chrome Web Store listing](https://chromewebstore.google.com/detail/kbfdmfgmmibkdnbfdaeganjckfgbfjlh).

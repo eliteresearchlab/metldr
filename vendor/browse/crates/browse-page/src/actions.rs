@@ -66,6 +66,14 @@ fn describe(resolved: &Resolved, spec: &Spec) -> String {
     if resolved.label.is_empty() { spec.label() } else { format!("{} ({})", resolved.label, spec.label()) }
 }
 
+/// A control already resolved by identity must not be looked up again after it detaches.
+pub(crate) async fn exact_point(page: &Arc<TabPage>, input: &mut Input<'_>, resolved: &Resolved, options: PointerOptions) -> Result<Point> {
+    prepare(page, input, resolved, Instant::now() + options.timeout, options).await.map_err(|error| match error {
+        Prepare::Detached => anyhow!("The control changed; take a new snapshot"),
+        Prepare::Failed(error) => error,
+    })
+}
+
 async fn prepare(page: &Arc<TabPage>, input: &mut Input<'_>, resolved: &Resolved, deadline: Instant, options: PointerOptions) -> std::result::Result<Point, Prepare> {
     let element = &resolved.element;
     let name = if resolved.label.is_empty() { "the element".to_string() } else { resolved.label.clone() };

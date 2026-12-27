@@ -1,6 +1,6 @@
 //! The page actions: click, fill, type, press, select, hover, drag and scroll on refs from the
-//! latest snapshot. Each runs the browser's own trusted input once the user (or the chat's
-//! approval mode) allows it. Arguments are checked here and passed on unchanged.
+//! latest snapshot. Each runs after approval. Supplied text can also be delivered as a plain
+//! paste event without using the system clipboard.
 
 use crate::{ActTool, Call, Definition, Result, valid_ref};
 use serde_json::{Map, Value, json};
@@ -9,7 +9,7 @@ const TEXT_MAX: usize = 8192;
 const KEY_MAX: usize = 64;
 
 fn reference() -> Value {
-    json!({"type":"string","minLength":1,"maxLength":16,"pattern":"^[a-z0-9]+$","description":"A ref from the latest snapshot_page, e.g. \"e12\"."})
+    json!({"type":"string","minLength":1,"maxLength":16,"pattern":"^[a-z0-9]+$","description":"Latest snapshot_page ref."})
 }
 
 fn schema(properties: Value, required: &[&str]) -> Value {
@@ -19,7 +19,7 @@ fn schema(properties: Value, required: &[&str]) -> Value {
 pub(super) fn definition(tool: ActTool) -> Definition {
     let (description, input_schema) = match tool {
         ActTool::Click => (
-            "Click an element. It waits until the element is visible, enabled and still, scrolls it into view and fails naming whatever covers it. Returns what changed: navigation, a dialog, new tabs.",
+            "Click a visible, enabled, stable control. Use clickCount 2 for double click or button right for a menu. Reports navigation, dialogs and popup origins.",
             schema(
                 json!({"ref":reference(),"button":{"type":"string","enum":["left","right","middle"]},"clickCount":{"type":"integer","minimum":1,"maximum":3},"modifiers":{"type":"array","maxItems":4,"items":{"type":"string","enum":["Shift","Control","Alt","Meta","ControlOrMeta"]}}}),
                 &["ref"],
@@ -33,21 +33,21 @@ pub(super) fn definition(tool: ActTool) -> Definition {
             ),
         ),
         ActTool::Type => (
-            "Type text key by key into ref, or into the focused element. It keeps what is there and fires real key events: use it for search boxes with suggestions and editors. submit presses Enter afterwards.",
+            "Type into ref or the focused field. submit presses Enter. For a plain text paste event use paste with ref and text, without submit. Leaves the system clipboard alone.",
             schema(
-                json!({"ref":reference(),"text":{"type":"string","minLength":1,"maxLength":TEXT_MAX},"submit":{"type":"boolean"}}),
+                json!({"ref":reference(),"text":{"type":"string","minLength":1,"maxLength":TEXT_MAX},"paste":{"type":"boolean"},"submit":{"type":"boolean"}}),
                 &["text"],
             ),
         ),
         ActTool::Press => (
-            "Press a key or shortcut on ref, or on the focused element: \"Enter\", \"Escape\", \"Tab\", \"Backspace\", \"ArrowDown\", \"Control+A\", \"Shift+Tab\". key may be a list pressed in order; count repeats it.",
+            "Press a key, shortcut or list on ref or the focused control. count repeats it. System clipboard shortcuts such as ControlOrMeta+V always ask first.",
             schema(
                 json!({"ref":reference(),"key":{"anyOf":[{"type":"string","minLength":1,"maxLength":KEY_MAX},{"type":"array","minItems":1,"maxItems":16,"items":{"type":"string","minLength":1,"maxLength":KEY_MAX}}]},"count":{"type":"integer","minimum":1,"maximum":50}}),
                 &["key"],
             ),
         ),
         ActTool::Select => (
-            "Choose option(s) of a select by value or label. For custom dropdowns click the control, take a snapshot, then click the option.",
+            "Select by exact value or label. For an ARIA combobox or listbox give one unique choice.",
             schema(
                 json!({"ref":reference(),"values":{"anyOf":[{"type":"string","maxLength":512},{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","maxLength":512}}]}}),
                 &["ref", "values"],
@@ -143,6 +143,7 @@ pub(super) fn decode(tool: ActTool, object: Map<String, Value>) -> Result<Call> 
                 .as_array()
                 .is_some_and(|fields| (1..=32).contains(&fields.len()) && fields.iter().all(field)),
             (ActTool::Type, "text") => text(value, 1, TEXT_MAX).is_some(),
+            (ActTool::Type, "paste") => value.is_boolean(),
             (ActTool::Press, "key") => {
                 key(value)
                     || value
@@ -172,7 +173,8 @@ pub(super) fn decode(tool: ActTool, object: Map<String, Value>) -> Result<Call> 
                 && (!has("ref") || has("value") != has("checked"))
                 && (has("ref") || !has("value") && !has("checked"))
         }
-        ActTool::Type => has("text"),
+        ActTool::Type => has("text") && (object.get("paste") != Some(&Value::Bool(true))
+            || has("ref") && !has("submit")),
         ActTool::Press => has("key"),
         ActTool::Select => has("ref") && has("values"),
         ActTool::Drag => has("from") && has("to"),

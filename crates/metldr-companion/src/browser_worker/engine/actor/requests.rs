@@ -292,7 +292,7 @@ impl Actor {
             .acting
             .as_ref()
             .is_some_and(|open| Instant::now() < open.until);
-        match route(&method) {
+        match route(&method, &params) {
             Route::Done => {
                 let _ = job.reply.send(Ok(json!({})));
                 Ok(())

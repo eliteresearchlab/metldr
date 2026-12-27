@@ -18,10 +18,13 @@ pub(crate) struct Detail {
 }
 
 /// The card title of a page action: to approve, and once it ran.
-fn act_title(tool: &str) -> (&'static str, &'static str) {
+fn act_title(tool: &str, args: &Value) -> (&'static str, &'static str) {
     match tool {
+        "click" if args["button"] == "right" => ("Approve right click", "Right click"),
+        "click" if args["clickCount"] == 2 => ("Approve double click", "Double click"),
         "click" => ("Approve click", "Click"),
         "fill" => ("Approve fill", "Fill"),
+        "type" if args["paste"] == true => ("Approve paste", "Paste"),
         "type" => ("Approve typing", "Typing"),
         "press" => ("Approve key press", "Key press"),
         "select" => ("Approve option choice", "Option choice"),
@@ -67,8 +70,8 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
     let title = match &action.intent {
         BrowserActionIntent::Navigate { .. } if pending => "Approve navigation",
         BrowserActionIntent::Navigate { .. } => "Navigation",
-        BrowserActionIntent::Act { tool, .. } => {
-            let (ask, done) = act_title(tool);
+        BrowserActionIntent::Act { tool, args, .. } => {
+            let (ask, done) = act_title(tool, args);
             if pending { ask } else { done }
         }
         BrowserActionIntent::EnterSecret { .. } if pending => "Enter a secret",

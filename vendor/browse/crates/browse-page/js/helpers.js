@@ -438,6 +438,19 @@
     fill(element, value) {
       return this.inj.fill(element, value)
     },
+    // Only the supplied text enters this event. A page that cancels it owns the insertion.
+    pasteText(element, text) {
+      const ready = () => element.isConnected && element.getRootNode().activeElement === element &&
+        !this.isSecret(element) && !element.disabled && !element.readOnly &&
+        (element.isContentEditable || element instanceof HTMLTextAreaElement ||
+         (element instanceof HTMLInputElement && /^(text|search|url|tel|email)$/.test(element.type)))
+      if (!ready()) return "lost"
+      const clipboardData = new DataTransfer()
+      clipboardData.setData("text/plain", text)
+      const event = new ClipboardEvent("paste", { clipboardData, bubbles: true, composed: true, cancelable: true })
+      if (!element.dispatchEvent(event)) return "handled"
+      return ready() ? "insert" : "lost"
+    },
     focus(element) {
       return this.inj.focusNode(element, true)
     },
@@ -488,7 +501,50 @@
       const result = this.inj.elementState(element, "checked")
       return result.matches
     },
+    // A list belongs to the control only through containment or an unambiguous ARIA link.
+    customOption(control, choice, expected) {
+      if (!control.isConnected) return "stale"
+      if (this.inj.retarget(control, "follow-label") instanceof HTMLSelectElement) return "native"
+      if (!control.matches('[role="combobox"],[role="listbox"],[aria-haspopup="listbox"]')) return "unsupported"
+      if (!choice) return "missing"
+      const id = control.getAttribute("aria-controls") || control.getAttribute("aria-owns")
+      let list = control
+      if (id) {
+        if (/\s/.test(id)) return "ambiguous"
+        const linked = control.getRootNode().querySelectorAll("#" + CSS.escape(id))
+        if (linked.length > 1) return "ambiguous"
+        list = linked[0]
+        if (list && !list.matches('[role="listbox"]')) return "unsupported"
+      }
+      const naming = createNaming()
+      const matches = Array.from(list?.querySelectorAll('[role="option"]') || []).filter(option =>
+        option.getAttribute("value") === choice || option.getAttribute("data-value") === choice ||
+        naming.accessibleName(option) === choice)
+      if (matches.length > 1) return "ambiguous"
+      const option = matches[0]
+      if (expected && expected !== option) return "stale"
+      if (option && !hiddenFromAria(option)) {
+        if (option.closest('[aria-disabled="true"],:disabled')) return "disabled"
+        return expected ? "same" : option
+      }
+      return !control.matches('[role="listbox"],[aria-expanded="true"]') ? "open" : "missing"
+    },
     selectOptions(element, options) {
+      const select = this.inj.retarget(element, "follow-label")
+      if (select instanceof HTMLSelectElement) {
+        if (!select.multiple && options.length > 1) return "error:ambiguous"
+        const normalize = s => s.replace(/[\u200b\u00ad]/g, "").trim().replace(/\s+/g, " ")
+        for (const { valueOrLabel: value } of options) {
+          if (value === undefined) continue
+          const label = normalize(value)
+          let found = false
+          for (const option of select.options) {
+            if (option.value !== value && normalize(option.label) !== label) continue
+            if (found) return "error:ambiguous"
+            found = true
+          }
+        }
+      }
       return this.inj.selectOptions(element, options)
     },
     fileInput(element) {

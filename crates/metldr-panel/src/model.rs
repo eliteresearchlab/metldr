@@ -205,7 +205,7 @@ pub(crate) struct TaskPlanView {
 
 /// What a chat's browser runs may do without asking (BR2b-2). Ask: the plan and every step
 /// ask. Auto: the plan asks, then steps that cannot submit, send, buy, pay or delete run. Full
-/// access: nothing asks. A secret entry always asks.
+/// access approves other steps too. Secret entry and system clipboard shortcuts always ask.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ApprovalMode {

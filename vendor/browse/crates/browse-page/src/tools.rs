@@ -19,11 +19,12 @@ use crate::navigation::{self, NavResult, WaitUntil};
 use crate::page::{Arg, DialogPolicy, ElementOr, TabPage, truncate, v};
 use crate::snapshot;
 use crate::state::{self, PageTab};
-use crate::target::{self, ResolveOptions, Spec};
+use crate::target::{self, ResolveOptions, Resolved, Spec};
 
 type Future_<'a> = Pin<Box<dyn Future<Output = Result<ToolOutput>> + Send + 'a>>;
 type Handler = fn(ToolContext, Value) -> Future_<'static>;
 
+#[derive(Clone)]
 struct PageTool {
     name: &'static str,
     description: &'static str,
@@ -54,8 +55,7 @@ impl Tool for PageTool {
     }
 }
 
-pub fn tools() -> Vec<Arc<dyn Tool>> {
-    let list: Vec<PageTool> = vec![
+static TOOLS: &[PageTool] = &[
         PageTool { name: "navigate", description: NAVIGATE, schema: navigate_schema, handler: |c, a| Box::pin(navigate(c, a)) },
         PageTool { name: "snapshot", description: SNAPSHOT, schema: snapshot_schema, handler: |c, a| Box::pin(snapshot_tool(c, a)) },
         PageTool { name: "click", description: CLICK, schema: click_schema, handler: |c, a| Box::pin(click(c, a)) },
@@ -72,8 +72,14 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
         PageTool { name: "upload", description: UPLOAD, schema: upload_schema, handler: |c, a| Box::pin(upload(c, a)) },
         PageTool { name: "emulate", description: EMULATE, schema: emulate_schema, handler: |c, a| Box::pin(emulate(c, a)) },
         PageTool { name: "webmcp", description: WEBMCP, schema: webmcp_schema, handler: |c, a| Box::pin(webmcp(c, a)) },
-    ];
-    list.into_iter().map(|tool| Arc::new(tool) as Arc<dyn Tool>).collect()
+];
+
+pub fn tools() -> Vec<Arc<dyn Tool>> {
+    TOOLS.iter().cloned().map(|tool| Arc::new(tool) as Arc<dyn Tool>).collect()
+}
+
+pub fn tool(name: &str) -> Option<&'static dyn Tool> {
+    TOOLS.iter().find(|tool| tool.name == name).map(|tool| tool as &dyn Tool)
 }
 
 // Shared argument handling.
@@ -132,13 +138,6 @@ async fn open_tab(ctx: &ToolContext, tab: i64) -> Result<Ctx> {
     Ok(Ctx { ctx: ctx.clone(), state, tab_state, page })
 }
 
-async fn human_enabled(ctx: &ToolContext, page: &TabPage) -> bool {
-    match crate::human::override_from_env() {
-        Some(value) => value,
-        None => ctx.browser.human_input(page.tab()).await,
-    }
-}
-
 fn json_output(value: Value) -> ToolOutput {
     ToolOutput::text(serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string()))
 }
@@ -156,14 +155,15 @@ fn map(value: Value) -> Map<String, Value> {
     }
 }
 
-/// Runs an input action, then reports what it changed. A dialog that opens mid-action ends the action normally.
+/// Runs an input action, then reports what it changed. A dialog that opens mid-action ends it; the result says so,
+/// because the steps after the dialog did not run.
 async fn run_action<F>(c: &Ctx, options: AfterOptions, action: F) -> Result<ToolOutput>
 where
     F: for<'a, 'b> FnOnce(&'a Ctx, &'a mut Input<'b>) -> Pin<Box<dyn Future<Output = Result<Map<String, Value>>> + Send + 'a>>,
 {
     c.page.ensure_no_dialog()?;
     let before = aftermath::before(&c.ctx, &c.page).await;
-    let human = human_enabled(&c.ctx, &c.page).await;
+    let human = c.ctx.browser.human_input(c.page.tab()).await;
     let outcome = {
         let mut input = Input::new(&c.page, human).await;
         let outcome = action(c, &mut input).await;
@@ -174,7 +174,7 @@ where
     };
     let base = match outcome {
         Ok(base) => base,
-        Err(error) if error.downcast_ref::<Interrupted>().is_some() => Map::new(),
+        Err(error) if error.downcast_ref::<Interrupted>().is_some() => map(json!({"interrupted": "a dialog opened during this step"})),
         Err(error) => {
             c.page.release().await;
             return Err(error);
@@ -568,6 +568,25 @@ async fn type_tool(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     run_action(&c, AfterOptions::default(), move |c, input| {
         Box::pin(async move {
             let mut out = Map::new();
+            if bool_arg(&args, "paste") {
+                let spec = Spec::from_args(&args).ok_or_else(|| anyhow!("paste needs a field ref"))?;
+                let timeout = timeout_arg(&args, ACTION_TIMEOUT_MS);
+                let resolved = target::resolve(&c.page, &c.tab_state, &spec, ResolveOptions { timeout, act: true }).await?;
+                actions::wait_editable(&c.page, &resolved, timeout, false).await?;
+                let field = &resolved.element;
+                if c.page.call_element(field, "isSecret", vec![], true).await? != false {
+                    bail!("Use secret entry for this field");
+                }
+                c.page.call_element(field, "focusForTyping", vec![], true).await?;
+                match c.page.call_element(field, "pasteText", vec![v(&text)], true).await?.as_str() {
+                    Some("handled") => {}
+                    Some("insert") => input.insert_text(&text).await?,
+                    _ => bail!("Paste needs the same focused text field"),
+                }
+                out.insert("target".into(), target_label(&spec, &resolved.label));
+                out.insert("pasteEvent".into(), json!(true));
+                return Ok(out);
+            }
             if let Some(target) = focus_target(c, input, &args).await? {
                 out.insert("target".into(), target);
             }
@@ -634,10 +653,50 @@ async fn select_options(c: &Ctx, element: &crate::page::Element, options: &[Valu
                 bail!("No option matches {}. Options: {}", wanted.join(", "), listed.join(", "));
             }
             Some("error:optionnotenabled") => bail!("The option is disabled"),
+            Some("error:ambiguous") => bail!("The choice is ambiguous; use one unique value or label"),
             Some("error:notconnected") => bail!("The select was removed from the page"),
             _ => return Ok(result),
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn choose(c: &Ctx, input: &mut Input<'_>, control: &Resolved, options: &[Value], pointer: PointerOptions) -> Result<Value> {
+    let element = &control.element;
+    let choice = options.first().and_then(|o| o["valueOrLabel"].as_str()).filter(|_| options.len() == 1);
+    let args = || vec![Arg::Element(element.clone()), v(choice)];
+    let mut opened = false;
+    let deadline = std::time::Instant::now() + pointer.timeout.min(Duration::from_secs(2));
+    loop {
+        match c.page.call_element_result(&element.frame, "customOption", args(), true).await? {
+            ElementOr::Status(status) => match status.as_str() {
+                "native" if !opened => return select_options(c, element, options, pointer.timeout).await,
+                "open" if !opened => {
+                    let at = actions::exact_point(&c.page, input, control, pointer).await?;
+                    input.click(at, "left", 1).await?;
+                    opened = true;
+                }
+                "missing" | "open" if choice.is_some() && std::time::Instant::now() < deadline =>
+                    tokio::time::sleep(Duration::from_millis(50)).await,
+                _ => bail!("Cannot choose a unique option ({status}); take a new snapshot"),
+            },
+            ElementOr::Element(option) => {
+                let target = Resolved { element: option, label: "option".into() };
+                let at = actions::exact_point(&c.page, input, &target, pointer).await?;
+                input.move_to(at, 1).await?;
+                if actions::exact_point(&c.page, input, &target, pointer).await? != at {
+                    bail!("The option moved before the click");
+                }
+                let mut check = args();
+                check.push(Arg::Element(target.element));
+                if c.page.call_value(&element.frame, "customOption", check, true).await? != "same" {
+                    bail!("The option changed before the click");
+                }
+                input.down("left", 1).await?;
+                input.up("left", 1).await?;
+                return Ok(json!([choice]));
+            }
+        }
     }
 }
 
@@ -661,10 +720,11 @@ async fn select(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
         })
         .collect::<Result<_>>()?;
     let timeout = timeout_arg(&args, ACTION_TIMEOUT_MS);
-    run_action(&c, AfterOptions::default(), move |c, _input| {
+    let pointer = pointer_options(&args, true);
+    run_action(&c, AfterOptions::default(), move |c, input| {
         Box::pin(async move {
             let resolved = target::resolve(&c.page, &c.tab_state, &spec, ResolveOptions { timeout, act: true }).await?;
-            let selected = select_options(c, &resolved.element, &options, timeout).await?;
+            let selected = choose(c, input, &resolved, &options, pointer).await?;
             let mut out = Map::new();
             out.insert("target".into(), target_label(&spec, &resolved.label));
             out.insert("selected".into(), selected);

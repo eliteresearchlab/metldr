@@ -434,7 +434,9 @@ async fn command(
         if pending && !navigation::allowed_while_pending(method) {
             return Err("Debugger command is blocked until navigation is confirmed.".into());
         }
-        if act::INPUT.contains(&method) && !act::open(active) {
+        let paste = method == "Runtime.callFunctionOn"
+            && params["functionDeclaration"].as_str().is_some_and(|s| s.ends_with("return this.pasteText(...args) }"));
+        if (act::INPUT.contains(&method) || paste) && !act::open(active) {
             return Err("Input is allowed only during an approved step.".into());
         }
         active.command_count = active
