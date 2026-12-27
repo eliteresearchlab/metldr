@@ -1078,22 +1078,14 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Resu
     let title = crate::string_property(&observed, "title").unwrap_or_default();
     // A PDF tab shows the browser's viewer, so the file is read instead of the page.
     let pdf = crate::get(&observed, "pdf").is_ok_and(|pdf| pdf.is_truthy());
-    let mut described = json!({});
-    if about && !pdf {
-        let meta = crate::get(&observed, "meta").ok().and_then(|meta| json_of(&meta)).unwrap_or_default();
-        described = json!({
-            "pageSignals": crate::get(&observed, "signals").ok().and_then(|signals| json_of(&signals)),
-            "author": meta["author"], "publication": meta["publication"], "publishDate": meta["publishDate"],
-        });
-    }
-    let markdown = if pdf {
+    let (markdown, described) = if pdf {
         let text = crate::flow::read_pdf(&url).await?;
         if text.is_empty() {
             return Err(failure(SCANNED));
         }
-        text
+        (text, json!({}))
     } else {
-        crate::flow::page_text(&observed, &url, crate::reading::FULL_PAGE).await?
+        crate::flow::read_page(&observed, &url, crate::reading::FULL_PAGE).await?
     };
     Ok(Captured { tab: id, document, url, title, markdown, pdf, about: described })
 }
