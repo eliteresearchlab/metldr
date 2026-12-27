@@ -125,6 +125,9 @@ async fn native(
         let _ = session.interrupt().await;
     }
     let exit = session.close().await?;
+    if exit.code().is_none() {
+        return Err("Claude Code was killed".into());
+    }
     if matches!(result, Ok(Outcome::Complete)) && !exit.success() {
         return Err("Claude Code exited unsuccessfully after its answer".into());
     }
@@ -285,7 +288,7 @@ async fn stream(
                     report(job, tx, &name, phase, call)?;
                 }
             }
-            NativeEvent::Finished { is_error, .. } => {
+            NativeEvent::Finished { is_error, finished_turn } => {
                 if !pending.is_empty() {
                     return Err("Claude Code settled with unanswered permissions".into());
                 }
@@ -295,6 +298,9 @@ async fn stream(
                 return match (is_error, interrupted) {
                     (_, true) => Ok(Outcome::Cancelled),
                     (false, false) => Ok(Outcome::Complete),
+                    (true, false) if finished_turn => {
+                        Ok(Outcome::Failed("Claude Code reported an error result".into()))
+                    }
                     (true, false) => Err("Claude Code reported an error result".into()),
                 };
             }

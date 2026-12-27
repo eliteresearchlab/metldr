@@ -88,6 +88,7 @@ pub enum Event {
     Permission(Permission),
     Finished {
         is_error: bool,
+        finished_turn: bool,
     },
 }
 
@@ -331,9 +332,16 @@ pub fn parse_line(line: &[u8], session: &str) -> Result<Option<Event>> {
         (Some("stream_event"), _) => Event::Partial(value["event"].clone()),
         (Some("assistant"), _) => Event::Assistant(value["message"].clone()),
         (Some("user"), _) => Event::ToolResult(value["message"].clone()),
-        (Some("result"), _) => Event::Finished {
-            is_error: value["is_error"].as_bool().unwrap_or(true),
-        },
+        (Some("result"), subtype) => {
+            let is_error = value["is_error"]
+                .as_bool()
+                .ok_or_else(|| invalid("invalid Claude Code result"))?;
+            // Provider errors finish a turn with subtype "success". A refused resume runs zero turns.
+            let finished_turn = subtype == Some("success")
+                && value["num_turns"].as_u64().is_some_and(|n| n > 0)
+                && value["session_id"] == session;
+            Event::Finished { is_error, finished_turn }
+        }
         (Some("control_request"), _) if value["request"]["subtype"] == "can_use_tool" => {
             let request = &value["request"];
             let text = |key: &str| request[key].as_str().map(String::from);
