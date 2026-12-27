@@ -3,16 +3,41 @@
 
 use crate::{
     Result,
+    agent::Outcome,
     agent_model::{Activity, Launch},
-    flow::{Operation, Owner},
+    flow::{Event, Operation, Owner},
     model::ConversationAction,
 };
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, atomic::AtomicBool, mpsc},
     thread,
 };
 
 impl Owner {
+    pub(super) fn spawn_harness(
+        &self,
+        run: &str,
+        work: impl FnOnce() -> Result<(Outcome, bool)> + Send + 'static,
+    ) -> thread::JoinHandle<()> {
+        let tx = self.tx.clone();
+        let run = run.to_owned();
+        thread::spawn(move || {
+            // A panic cannot confirm release of the session. Do not resume it.
+            let (result, released) = catch_unwind(AssertUnwindSafe(|| {
+                work().unwrap_or_else(|error| (Outcome::Failed(error.to_string()), true))
+            }))
+            .unwrap_or_else(|_| {
+                (Outcome::Failed("Agent worker stopped unexpectedly.".into()), false)
+            });
+            let _ = tx.send(Event::HarnessSettled {
+                run,
+                result,
+                released,
+            });
+        })
+    }
+
     pub(super) fn harness_start(
         &mut self,
         request: &str,
@@ -74,7 +99,9 @@ impl Owner {
             (None, None)
         };
         let execute = adapter.execute;
-        let worker = thread::spawn(move || execute(job, worker_stop, tx, events, corrections));
+        let worker = self.spawn_harness(&run, move || {
+            execute(job, worker_stop, tx, events, corrections)
+        });
         self.operations.insert(
             run.clone(),
             Operation {

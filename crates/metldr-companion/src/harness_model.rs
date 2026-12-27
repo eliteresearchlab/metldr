@@ -33,7 +33,7 @@ pub(crate) type Execute = fn(
     mpsc::SyncSender<crate::flow::Event>,
     tokio::sync::mpsc::Receiver<crate::browser_io::Notice>,
     Option<crate::native_correction::Receiver>,
-);
+) -> Result<(crate::agent::Outcome, bool)>;
 
 pub(crate) fn adapter(key: &str) -> Result<&'static Adapter> {
     Ok(match HarnessId::from_key(key).ok_or("unknown harness")? {

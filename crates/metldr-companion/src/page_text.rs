@@ -1,6 +1,6 @@
 use crate::{
     Result,
-    flow::{Event, Operation, Owner},
+    flow::{Operation, Owner},
     history::Selection,
     https_profile::Profile,
     model::{Run, Source, Status},
@@ -9,10 +9,7 @@ use crate::{
 use metldr_core::page::ANSWER;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{
-    sync::{Arc, atomic::AtomicBool},
-    thread,
-};
+use std::sync::{Arc, atomic::AtomicBool};
 
 const INPUT_MAX: usize = 131_072;
 
@@ -127,72 +124,60 @@ impl Owner {
         })?;
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
-        let worker_run = run.clone();
-        let tx = self.tx.clone();
-        let worker = thread::spawn(move || {
-            let mut recorder = crate::ledger::Recorder::start();
-            let result = (|| -> Result<()> {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?;
-                runtime.block_on(async {
-                    let mut output = crate::direct_output::DirectOutput::new(&worker_run, &tx);
-                    let recorder = &mut recorder;
-                    recorder.begin_step();
-                    let mut emit = |event| {
-                        recorder.text();
-                        output.accept(event)
-                    };
-                    let usage = match protocol {
-                        Protocol::ChromeAi => {
-                            return Err("Chrome's built-in model runs in the extension".into());
-                        }
-                        Protocol::SystemOne => {
-                            return Err("a decision connection cannot answer page questions".into());
-                        }
-                        Protocol::Messages => {
-                            profile
-                                .client::<metldr_messages::Messages>()?
-                                .text(ANSWER, &input, &worker_stop, &mut emit)
-                                .await?
-                        }
-                        Protocol::Responses => {
-                            drop(emit);
-                            return crate::presentation::run(
-                                profile.client()?,
-                                ANSWER,
-                                &input,
-                                &worker_run,
-                                &tx,
-                                &worker_stop,
-                                &mut output,
-                                recorder,
-                            )
-                            .await;
-                        }
-                        Protocol::GoogleInteractions => {
-                            profile
-                                .client::<metldr_google_interactions::Interactions>()?
-                                .text(ANSWER, &input, &worker_stop, &mut emit)
-                                .await?
-                        }
-                        Protocol::ChatCompletions => {
-                            profile
-                                .client::<metldr_chat_completions::Chat>()?
-                                .text(ANSWER, &input, &worker_stop, &mut emit)
-                                .await?
-                        }
-                    };
-                    recorder.end_step(Some(usage), false);
-                    Ok(())
-                })
-            })()
-            .map_err(|error| error.to_string());
-            let _ = tx.send(Event::Settled {
-                run: worker_run,
-                result,
-                ledger: recorder.finish(),
-            });
+        let worker = self.spawn_provider(&run, move |worker_run, tx, recorder| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(async {
+                let mut output = crate::direct_output::DirectOutput::new(worker_run, tx);
+                recorder.begin_step();
+                let mut emit = |event| {
+                    recorder.text();
+                    output.accept(event)
+                };
+                let usage = match protocol {
+                    Protocol::ChromeAi => {
+                        return Err("Chrome's built-in model runs in the extension".into());
+                    }
+                    Protocol::SystemOne => {
+                        return Err("a decision connection cannot answer page questions".into());
+                    }
+                    Protocol::Messages => {
+                        profile
+                            .client::<metldr_messages::Messages>()?
+                            .text(ANSWER, &input, &worker_stop, &mut emit)
+                            .await?
+                    }
+                    Protocol::Responses => {
+                        drop(emit);
+                        return crate::presentation::run(
+                            profile.client()?,
+                            ANSWER,
+                            &input,
+                            worker_run,
+                            tx,
+                            &worker_stop,
+                            &mut output,
+                            recorder,
+                        )
+                        .await;
+                    }
+                    Protocol::GoogleInteractions => {
+                        profile
+                            .client::<metldr_google_interactions::Interactions>()?
+                            .text(ANSWER, &input, &worker_stop, &mut emit)
+                            .await?
+                    }
+                    Protocol::ChatCompletions => {
+                        profile
+                            .client::<metldr_chat_completions::Chat>()?
+                            .text(ANSWER, &input, &worker_stop, &mut emit)
+                            .await?
+                    }
+                };
+                recorder.end_step(Some(usage), false);
+                Ok(())
+            })
         });
         self.operations.insert(
             run.clone(),

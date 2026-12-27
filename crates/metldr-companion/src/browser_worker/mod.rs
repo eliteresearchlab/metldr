@@ -8,15 +8,12 @@ pub(crate) use metldr_browser_tools::{BROWSER_POLICY, Call, decode_call, definit
 use crate::{
     Result,
     browser_io::{Client, Slot},
-    flow::{Event, Operation, Owner},
+    flow::{Operation, Owner},
     https_profile::Profile,
     model::{Run, Status},
 };
 use serde_json::json;
-use std::{
-    sync::{Arc, atomic::AtomicBool},
-    thread,
-};
+use std::sync::{Arc, atomic::AtomicBool};
 
 use metldr_chat_completions::Chat;
 use metldr_google_interactions::Interactions;
@@ -216,60 +213,48 @@ impl Owner {
             tx: self.tx.clone(),
         };
         let (slot, events) = Slot::new(source.page.tab);
-        let worker_run = run.clone();
         let instruction = text.to_owned();
-        let tx = self.tx.clone();
-        let worker = thread::spawn(move || {
-            let mut recorder = crate::ledger::Recorder::start();
-            let result = (|| -> Result<()> {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?;
-                runtime.block_on(async {
-                    let recorder = &mut recorder;
-                    let page = &source.page;
-                    let mut tools =
-                        Tools::new(client.clone(), page.into(), events, worker_stop.clone());
-                    let prompt = metldr_browser_tools::Prompt {
-                        instruction: &instruction,
-                        title: &page.title,
-                        url: &page.url,
-                        text: &page.text,
-                    };
-                    let (browser, stop) = (&mut tools, &worker_stop);
-                    let result = match &route {
-                        Route::Messages(profile) => {
-                            execute::<Messages>(profile, prompt, browser, &client, stop, recorder)
-                                .await
-                        }
-                        Route::Responses(profile) => {
-                            execute::<Responses>(profile, prompt, browser, &client, stop, recorder)
-                                .await
-                        }
-                        Route::Google(profile) => {
-                            execute::<Interactions>(
-                                profile, prompt, browser, &client, stop, recorder,
-                            )
+        let worker = self.spawn_provider(&run, move |_, _, recorder| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(async {
+                let page = &source.page;
+                let mut tools =
+                    Tools::new(client.clone(), page.into(), events, worker_stop.clone());
+                let prompt = metldr_browser_tools::Prompt {
+                    instruction: &instruction,
+                    title: &page.title,
+                    url: &page.url,
+                    text: &page.text,
+                };
+                let (browser, stop) = (&mut tools, &worker_stop);
+                let result = match &route {
+                    Route::Messages(profile) => {
+                        execute::<Messages>(profile, prompt, browser, &client, stop, recorder)
                             .await
-                        }
-                        Route::Chat(profile) => {
-                            execute::<Chat>(profile, prompt, browser, &client, stop, recorder).await
-                        }
-                    };
-                    let detached = tools.close().await;
-                    match (result, detached) {
-                        (_, Err(error)) => Err(error),
-                        (Err(error), Ok(())) => Err(error),
-                        (Ok(()), Ok(())) => Ok(()),
                     }
-                })
-            })()
-            .map_err(|e| e.to_string());
-            let _ = tx.send(Event::Settled {
-                run: worker_run,
-                result,
-                ledger: recorder.finish(),
-            });
+                    Route::Responses(profile) => {
+                        execute::<Responses>(profile, prompt, browser, &client, stop, recorder)
+                            .await
+                    }
+                    Route::Google(profile) => {
+                        execute::<Interactions>(
+                            profile, prompt, browser, &client, stop, recorder,
+                        )
+                        .await
+                    }
+                    Route::Chat(profile) => {
+                        execute::<Chat>(profile, prompt, browser, &client, stop, recorder).await
+                    }
+                };
+                let detached = tools.close().await;
+                match (result, detached) {
+                    (_, Err(error)) => Err(error),
+                    (Err(error), Ok(())) => Err(error),
+                    (Ok(()), Ok(())) => Ok(()),
+                }
+            })
         });
         self.operations.insert(
             run.clone(),

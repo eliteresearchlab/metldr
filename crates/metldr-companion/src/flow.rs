@@ -712,6 +712,28 @@ impl Owner {
             Ok(())
         })
     }
+
+    pub(super) fn spawn_provider(
+        &self,
+        run: &str,
+        work: impl FnOnce(&str, &SyncSender<Event>, &mut crate::ledger::Recorder) -> Result<()>
+            + Send
+            + 'static,
+    ) -> JoinHandle<()> {
+        let tx = self.tx.clone();
+        let run = run.to_owned();
+        std::thread::spawn(move || {
+            // Only the terminal event crosses this boundary after a panic.
+            let (result, ledger) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut recorder = crate::ledger::Recorder::start();
+                let result = work(&run, &tx, &mut recorder).map_err(|error| error.to_string());
+                (result, recorder.finish())
+            }))
+            .unwrap_or_else(|_| (Err("Provider worker stopped unexpectedly.".into()), None));
+            let _ = tx.send(Event::Settled { run, result, ledger });
+        })
+    }
+
     pub(super) fn settled(
         &mut self,
         run: &str,

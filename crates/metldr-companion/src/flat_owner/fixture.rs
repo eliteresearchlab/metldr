@@ -3,15 +3,12 @@
 use crate::{
     Result,
     agent_model::{Launch, digest},
-    flow::{Event, Operation, Owner},
+    flow::{Operation, Owner},
     history::Selection,
     model::{ConversationAction, Run, Source, Status, check_page_fields},
 };
 use serde_json::{Value, json};
-use std::{
-    sync::{Arc, atomic::AtomicBool},
-    thread,
-};
+use std::sync::{Arc, atomic::AtomicBool};
 
 impl Owner {
     pub(crate) fn fixture_start(
@@ -75,16 +72,8 @@ impl Owner {
         })?;
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
-        let worker_run = run.clone();
-        let tx = self.tx.clone();
-        let worker = thread::spawn(move || {
-            let result = crate::provider::provider(address, &body, &worker_run, &worker_stop, &tx)
-                .map_err(|e| e.to_string());
-            let _ = tx.send(Event::Settled {
-                run: worker_run,
-                result,
-                ledger: None,
-            });
+        let worker = self.spawn_provider(&run, move |worker_run, tx, _| {
+            crate::provider::provider(address, &body, worker_run, &worker_stop, tx)
         });
         self.operations.insert(
             run.clone(),

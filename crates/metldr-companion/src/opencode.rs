@@ -61,20 +61,11 @@ pub(crate) fn execute(
     tx: mpsc::SyncSender<Event>,
     events: tokio::sync::mpsc::Receiver<Notice>,
     _corrections: Option<crate::native_correction::Receiver>,
-) {
-    let result = (|| -> Result<(Outcome, bool)> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        Ok(runtime.block_on(execute_inner(&job, stop, &tx, events)))
-    })();
-    let (result, released) =
-        result.unwrap_or_else(|error| (Outcome::Failed(error.to_string()), true));
-    let _ = tx.send(Event::HarnessSettled {
-        run: job.run,
-        result,
-        released,
-    });
+) -> Result<(Outcome, bool)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    Ok(runtime.block_on(execute_inner(&job, stop, &tx, events)))
 }
 
 async fn execute_inner(
