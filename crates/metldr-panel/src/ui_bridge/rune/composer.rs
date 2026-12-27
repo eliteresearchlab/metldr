@@ -22,6 +22,7 @@
 
 use super::theme::ThemeCaret;
 use super::theme::Palette;
+use super::prompts::USAGE;
 use super::{Menu, Mode, State};
 use ::rune::{Cx, El, Icon, Key, KeyEvent, Side, TextStyle, Tx, col, row};
 
@@ -30,6 +31,10 @@ const BORDER: f32 = 1.0;
 // Rune's border takes no layout space. Include it in the inset from the outer curve.
 const INSET: f32 = 14.0 + BORDER;
 const RADIUS: f32 = 22.0;
+/// The most saved prompts the `/` list shows at once.
+const COMMANDS: usize = 8;
+/// The `/` list's last row. A saved prompt's name holds no space, so none can take it.
+const MANAGE: &str = "Saved prompts";
 
 pub(super) const PLUS: Icon = Icon {
     name: "metldr-plus",
@@ -185,8 +190,50 @@ pub(super) fn close_menu(state: &mut State) {
 
 pub(super) fn source_menu_owns_enter(state: &State) -> bool {
     state.menu == Some(Menu::Sources)
-        && page_matches(&state.draft.text)
-        && !state.capture_disabled()
+        && if slash(state).is_some() {
+            command_at(state).is_some()
+        } else {
+            page_matches(&state.draft.text) && !state.capture_disabled()
+        }
+}
+
+/// What is typed after the `/` the draft ends with.
+fn slash(state: &State) -> Option<&str> {
+    let token = token(&state.draft.text).filter(|token| token.marker == '/')?;
+    Some(&state.draft.text[token.start + 1..])
+}
+
+/// The commands the `/` list shows: what the typed name finds, then the way to the saved prompts.
+fn commands<'a>(state: &'a State, query: &str) -> Vec<&'a str> {
+    let mut found = state.page_tools.prompts.found(query);
+    found.truncate(COMMANDS);
+    found.push(MANAGE);
+    found
+}
+
+/// The highlighted command: the first one found, until the arrows move it. A name nothing matches
+/// highlights nothing, so Enter sends it as text.
+fn command_at(state: &State) -> Option<usize> {
+    let rows = commands(state, slash(state)?).len();
+    state.page_tools.prompts.at.map(|at| at.min(rows - 1)).or((rows > 1).then_some(0))
+}
+
+/// Puts a saved prompt in place of the typed name, or opens what the row names.
+fn choose_command(state: &mut State, name: &str, tx: &mut Tx) {
+    let start = token(&state.draft.text).map_or(state.draft.text.len(), |token| token.start);
+    let mut text = state.draft.text[..start].to_owned();
+    let prompt = state.page_tools.prompts.get(name).map(|prompt| prompt.text.clone());
+    text.push_str(prompt.as_deref().unwrap_or_default());
+    close_menu(state);
+    if text.len() > metldr_conversation::MAX_QUESTION_BYTES {
+        return state.fail(super::FlowError::Host("This prompt does not fit after what you wrote.".into()));
+    }
+    state.replace_draft(text);
+    match name {
+        MANAGE => state.open_prompts(false, tx),
+        USAGE => state.open_stats(tx),
+        _ => tx.focus("rune-composer-field"),
+    }
 }
 
 fn capture(state: &mut State, tx: &mut Tx) {
@@ -219,8 +266,11 @@ fn button(key: &'static str, label: &'static str, icon: &'static Icon, color: ::
 /// The prompt is the sources list's combobox: while the list is open it names it and, once the
 /// arrows reach it, the highlighted source, while keyboard focus stays in the prompt.
 fn prompt(el: El, state: &State) -> El {
-    let active = (state.source_engaged && page_matches(&state.draft.text)).then_some("rune-current-page");
-    metldr_ui::combobox::input(el, "rune-source-menu", state.menu == Some(Menu::Sources), active)
+    let active = match command_at(state) {
+        Some(at) => Some(format!("rune-command-{at}")),
+        None => (state.source_engaged && page_matches(&state.draft.text)).then(|| "rune-current-page".into()),
+    };
+    metldr_ui::combobox::input(el, "rune-source-menu", state.menu == Some(Menu::Sources), active.as_deref())
 }
 
 /// The composer's corner radius on the theme's material.
@@ -331,6 +381,36 @@ pub(super) fn menu_row(
         })
 }
 
+/// A row of the prompt's list: an icon when it is a source, a name, and what it holds or does.
+fn menu_line(
+    typography: super::preferences::Typography,
+    p: &Palette,
+    key: String,
+    icon: Option<(&'static Icon, f32)>,
+    name: &str,
+    said: &str,
+    active: bool,
+) -> El {
+    let label = if said.is_empty() { name.to_owned() } else { format!("{name}, {said}") };
+    let icon = icon.map(|(icon, size)| row().size(22.0, 22.0).center().child(::rune::el::icon(icon, size).color(p.ink_2)));
+    row()
+        .key(key)
+        .w_full()
+        .h(36.0)
+        .gap(10.0)
+        .px(8.0)
+        .center_y()
+        .radius(6.0)
+        .fill(if active { p.hover } else { p.surface })
+        .hover(p.hover)
+        .focus_highlight(p.hover)
+        .press(p.line_strong)
+        .children(icon)
+        .child(typography.legend(name.to_owned()).font(typography.font(12.5, 500.0)).color(p.ink).truncate())
+        .child(typography.legend(said.to_owned()).grow(1.0).font(typography.font(12.0, 400.0)).color(p.ink_3).truncate())
+        .label(label)
+}
+
 fn selection_chip(state: &State) -> Option<El> {
     let (words, cut) = state.gateway()?.selection_preview()?;
     let p = palette(state);
@@ -414,6 +494,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
         }
         state.menu = menu;
         state.source_engaged = false;
+        state.page_tools.prompts.at = None;
     })
     .on_physical_input(|state: &mut State, input, _| {
         if let Some(cue) = typed(input) {
@@ -429,12 +510,22 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
             true
         }
         Key::Up | Key::Down if state.menu.is_none() && key.mods == Default::default() => state.recall(key.key == Key::Up),
-        Key::Enter if !key.mods.shift && source_menu_owns_enter(state) => {
-            capture(state, tx);
+        Key::Enter | Key::Tab
+            if !key.mods.shift && (key.key == Key::Enter || key.mods == Default::default()) && source_menu_owns_enter(state) =>
+        {
+            match command_at(state).zip(slash(state)) {
+                Some((at, query)) => {
+                    let name = commands(state, query)[at].to_owned();
+                    choose_command(state, &name, tx);
+                }
+                None => capture(state, tx),
+            }
             true
         }
-        Key::Tab if key.mods == Default::default() && source_menu_owns_enter(state) => {
-            capture(state, tx);
+        _ if state.menu == Some(Menu::Sources) && slash(state).is_some() => {
+            let Some(metldr_ui::combobox::Action::Move(by)) = metldr_ui::combobox::action(key, true) else { return false };
+            let rows = slash(state).map_or(0, |query| commands(state, query).len());
+            state.page_tools.prompts.at = metldr_ui::combobox::moved(command_at(state), rows, by);
             true
         }
         _ if matches!(metldr_ui::combobox::action(key, state.menu == Some(Menu::Sources)), Some(metldr_ui::combobox::Action::Move(_)))
@@ -623,105 +714,49 @@ fn menu(state: &State, running: bool) -> Option<El> {
             let typed = token(&state.draft.text);
             let marker = typed.as_ref().map(|t| t.marker);
             let query = typed.map_or("", |t| &state.draft.text[t.start + 1..]);
-            let show_page = marker != Some('/') && names_page(query);
             let mut rows = col().key("rune-source-rows").w_full();
-            if show_page {
-                let disabled = state.capture_disabled();
-                let mut page = row()
-                    .key("rune-current-page")
-                    .w_full()
-                    .h(36.0)
-                    .gap(10.0)
-                    .px(8.0)
-                    .center_y()
-                    .radius(6.0)
-                    .fill(if state.source_engaged {
-                        p.hover
-                    } else {
-                        p.surface
-                    })
-                    .hover(p.hover)
-                    .focus_highlight(p.hover)
-                    .child(
-                        row()
-                            .size(22.0, 22.0)
-                            .center()
-                            .child(::rune::el::icon(&GLOBE, 15.0).color(p.ink_2)),
-                    )
-                    .child(
+            if marker == Some('/') {
+                let at = command_at(state);
+                for (index, name) in commands(state, query).into_iter().enumerate() {
+                    let (title, said) = match name {
+                        MANAGE => (MANAGE.to_owned(), "Add, edit or import"),
+                        USAGE => ("/usage".to_owned(), "Tokens and time saved"),
+                        name => (format!("/{name}"), state.page_tools.prompts.get(name).map_or("", |prompt| prompt.opening())),
+                    };
+                    let row = menu_line(typography, p, format!("rune-command-{index}"), None, &title, said, at == Some(index));
+                    let name = name.to_owned();
+                    rows = rows.child(metldr_ui::combobox::option(row, false, at == Some(index), move |state: &mut State, tx| {
+                        choose_command(state, &name, tx);
+                    }));
+                }
+            } else {
+                let show_page = names_page(query);
+                if show_page {
+                    let page = menu_line(typography, p, "rune-current-page".into(), Some((&GLOBE, 15.0)), "Current page", "Use the page you are viewing", state.source_engaged);
+                    rows = rows.child(metldr_ui::combobox::option(page, state.capture_disabled(), state.source_engaged, capture));
+                }
+                if query.is_empty() {
+                    // Without the companion a PDF becomes the chat's source; with it, files wait.
+                    let can_attach = state.gateway().is_some();
+                    let (name, said) = if can_attach { ("Attach a PDF", "") } else { ("Photos and files", "Unavailable") };
+                    let files = menu_line(typography, p, "rune-attach-document".into(), Some((&PAPERCLIP, 16.0)), name, said, false);
+                    rows = rows.child(metldr_ui::combobox::option(files, !can_attach, false, State::pick_document));
+                    if marker.is_none() && !state.draft.text.trim().is_empty() {
+                        let save = menu_line(typography, p, "rune-save-prompt".into(), Some((&PLUS, 15.0)), "Save as a prompt", "", false);
+                        rows = rows.child(metldr_ui::combobox::option(save, false, false, |state: &mut State, tx| state.open_prompts(true, tx)));
+                    }
+                }
+                if !show_page {
+                    rows = rows.child(
                         typography
-                            .legend("Current page")
-                            .font(typography.font(12.5, 500.0))
-                            .color(p.ink)
-                            .truncate(),
-                    )
-                    .child(
-                        typography
-                            .legend("Use the page you are viewing")
-                            .grow(1.0)
+                            .text("No matching sources.")
+                            .w_full()
+                            .padding(8.0)
                             .font(typography.font(12.0, 400.0))
                             .color(p.ink_3)
-                            .truncate(),
-                    )
-                    .label("Current page, Use the page you are viewing");
-                if !disabled {
-                    page = page.press(p.line_strong);
-                }
-                rows = rows.child(metldr_ui::combobox::option(page, disabled, state.source_engaged, capture));
-            }
-            if marker != Some('/') && query.is_empty() {
-                // Without the companion a PDF becomes the chat's source; with it, files wait.
-                let can_attach = state.gateway().is_some();
-                let icon = if can_attach { p.ink_2 } else { p.ink_3 };
-                let mut files = row()
-                    .key("rune-attach-document")
-                    .w_full()
-                    .h(36.0)
-                    .gap(10.0)
-                    .px(8.0)
-                    .center_y()
-                    .radius(6.0)
-                    .child(::rune::el::icon(&PAPERCLIP, 16.0).color(icon))
-                    .child(
-                        typography
-                            .legend(if can_attach { "Attach a PDF" } else { "Photos and files" })
-                            .grow(1.0)
-                            .font(typography.font(12.5, 500.0))
-                            .color(p.ink),
+                            .wrap(),
                     );
-                if can_attach {
-                    files = files
-                        .hover(p.hover)
-                        .focus_highlight(p.hover)
-                        .press(p.line_strong)
-                        .label("Attach a PDF");
-                } else {
-                    files = files
-                        .child(
-                            typography
-                                .legend("Unavailable")
-                                .font(typography.font(12.0, 400.0))
-                                .color(p.ink_3),
-                        )
-                        .label("Photos and files, unavailable");
                 }
-                let files = metldr_ui::combobox::option(files, !can_attach, false, State::pick_document);
-                rows = rows.child(files);
-            }
-            if marker == Some('/') || !show_page {
-                rows = rows.child(
-                    typography
-                        .text(if marker == Some('/') {
-                            "Commands are unavailable."
-                        } else {
-                            "No matching sources."
-                        })
-                        .w_full()
-                        .padding(8.0)
-                        .font(typography.font(12.0, 400.0))
-                        .color(p.ink_3)
-                        .wrap(),
-                );
             }
             let list = col()
                     .key("rune-source-menu")
@@ -732,23 +767,10 @@ fn menu(state: &State, running: bool) -> Option<El> {
                     .border(1.0, p.line)
                     .radius(10.0)
                     .shadow(0.0, 8.0, p.line.alpha(0.28))
-                    .child(rows)
-                    .child(row().w_full().h(1.0).fill(p.line))
-                    .child(
-                        typography
-                            .text(if marker == Some('/') {
-                                "Saved commands"
-                            } else {
-                                "Type to search sources and files"
-                            })
-                            .w_full()
-                            .padding(7.0)
-                            .font(typography.font(11.0, 400.0))
-                            .color(p.ink_3),
-                    );
+                    .child(rows);
             // The prompt keeps focus while the list is open; opened from its trigger, focus sits
             // in the list and returns to the trigger.
-            let list = metldr_ui::combobox::list(list, "Sources", "rune-composer", Side::Top, "rune-source-trigger", super::theme::pop_in(p), |state: &mut State, _| close_menu(state));
+            let list = metldr_ui::combobox::list(list, if marker == Some('/') { "Saved prompts" } else { "Sources" }, "rune-composer", Side::Top, "rune-source-trigger", super::theme::pop_in(p), |state: &mut State, _| close_menu(state));
             Some(list.focus_return("rune-source-trigger"))
         }
         Menu::Models => {

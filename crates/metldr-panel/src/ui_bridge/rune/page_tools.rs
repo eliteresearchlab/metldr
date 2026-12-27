@@ -55,6 +55,7 @@ pub(super) struct PageTools {
     /// The last clear of the cached summaries: whether it worked.
     cleared: Option<bool>,
     pub(super) summaries: super::summary_settings::SummarySettings,
+    pub(super) prompts: prompts::Prompts,
 }
 
 impl Drop for PageTools {
@@ -77,6 +78,8 @@ impl PageTools {
         };
         let (inbox, wake) = (Rc::clone(&self.inbox), self.wake.clone());
         let summaries = self.summaries.loader();
+        let prompts = self.prompts.loader();
+        prompts.load(self.wake.clone());
         let callback =
             Closure::<dyn FnMut(JsValue, JsValue)>::new(move |changes: JsValue, area: JsValue| {
                 if area.as_string().as_deref() != Some("local") {
@@ -100,6 +103,9 @@ impl PageTools {
                         wake();
                     }
                 }
+                if has(prompts::KEY) {
+                    prompts.load(wake.clone());
+                }
                 if has(SUMMARY_PREFS) {
                     summaries.load(wake.clone());
                 }
@@ -116,13 +122,7 @@ impl PageTools {
         }
         let (inbox, wake) = (Rc::clone(&self.inbox), self.wake.clone());
         spawn_local(async move {
-            let stored = match crate::chrome_api("storage").and_then(|s| crate::get(&s, "local")) {
-                Ok(local) => crate::await_call(&local, "get", &[POPUP.into()]).await.ok(),
-                Err(_) => None,
-            };
-            let on = stored
-                .and_then(|items| crate::get(&items, POPUP).ok())
-                .and_then(|v| v.as_bool());
+            let on = store::value(POPUP).await.ok().and_then(|v| v.as_bool());
             inbox.borrow_mut().popup = Some(on != Some(false));
             if let Some(wake) = &wake {
                 wake();
@@ -146,7 +146,7 @@ impl PageTools {
     }
 
     pub(super) fn poll(&mut self) -> bool {
-        let summaries = self.summaries.poll();
+        let forms = self.summaries.poll() | self.prompts.poll();
         let mut inbox = self.inbox.borrow_mut();
         let changed =
             inbox.popup.is_some() || inbox.dictionaries.is_some() || inbox.cleared.is_some();
@@ -157,19 +157,14 @@ impl PageTools {
         if let Some(cleared) = inbox.cleared.take() {
             self.cleared = Some(cleared);
         }
-        changed || summaries
+        changed || forms
     }
 
     fn set_popup(&mut self, on: bool) {
         self.popup = on;
-        let items = js_sys::Object::new();
-        let set = js_sys::Reflect::set(&items, &POPUP.into(), &on.into());
-        if let (Ok(_), Ok(local)) = (
-            set,
-            crate::chrome_api("storage").and_then(|s| crate::get(&s, "local")),
-        ) {
-            let _ = crate::call(&local, "set", &[items.into()]);
-        }
+        spawn_local(async move {
+            let _ = store::keep(&[(POPUP, on.into())]).await;
+        });
     }
 
     fn dictionary(&self, action: &str, code: &str, on: bool) {

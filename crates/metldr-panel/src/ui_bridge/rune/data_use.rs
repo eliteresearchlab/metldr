@@ -16,20 +16,9 @@ const POINTS: [(&str, &str); 4] = [
     ("Never", "metldr has no server. Your data is not sold, used for ads or used to train models by metldr."),
 ];
 
-fn local() -> Result<JsValue, JsValue> {
-    crate::get(&crate::chrome_api("storage")?, "local")
-}
-
 /// Whether the reader accepted this version. A store that cannot be read has no answer.
 pub(super) async fn accepted() -> bool {
-    let read = async { crate::get(&crate::await_call(&local()?, "get", &[KEY.into()]).await?, KEY) };
-    read.await.is_ok_and(|kept| kept.as_f64() == Some(VERSION))
-}
-
-async fn accept() -> Result<(), JsValue> {
-    let kept = js_sys::Object::new();
-    js_sys::Reflect::set(&kept, &KEY.into(), &VERSION.into())?;
-    crate::await_call(&local()?, "set", &[kept.into()]).await.map(|_| ())
+    store::value(KEY).await.is_ok_and(|kept| kept.as_f64() == Some(VERSION))
 }
 
 fn open_policy(state: &mut State, _: &mut Tx) {
@@ -41,7 +30,7 @@ fn open_policy(state: &mut State, _: &mut Tx) {
 fn accepted_now(state: &mut State, _: &mut Tx) {
     let Some(updates) = state.updates.clone() else { return };
     spawn_local(async move {
-        match accept().await {
+        match store::keep(&[(KEY, VERSION.into())]).await {
             Ok(()) => connect(&updates).await,
             Err(_) => {
                 updates.presentation.borrow_mut().error = Some("Your choice could not be saved. Try again.".into());

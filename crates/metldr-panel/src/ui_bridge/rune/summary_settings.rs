@@ -7,7 +7,6 @@ use super::theme::ThemeCaret;
 use super::*;
 use ::rune::{El, TextEdit, col, row};
 use metldr_core::decide::summary::Prefs;
-use serde_json::json;
 
 const KEY: &str = "summaryPrefs";
 /// Each mode as stored, and its label.
@@ -62,10 +61,6 @@ fn sites(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn local_storage() -> Option<JsValue> {
-    crate::chrome_api("storage").and_then(|s| crate::get(&s, "local")).ok()
-}
-
 /// Reads the stored settings into a form's inbox.
 pub(super) struct Loader(Rc<RefCell<Inbox>>);
 
@@ -73,12 +68,8 @@ impl Loader {
     pub(super) fn load(&self, wake: Option<::rune::Waker>) {
         let inbox = Rc::clone(&self.0);
         spawn_local(async move {
-            let Some(local) = local_storage() else { return };
-            let stored = crate::await_call(&local, "get", &[KEY.into()]).await.ok();
-            let value = stored
-                .and_then(|items| crate::get(&items, KEY).ok())
-                .and_then(|v| gateway::json_of(&v))
-                .unwrap_or_default();
+            let Ok(stored) = store::value(KEY).await else { return };
+            let value = gateway::json_of(&stored).unwrap_or_default();
             inbox.borrow_mut().prefs = Some(Prefs::from_stored(&value));
             if let Some(wake) = &wake {
                 wake();
@@ -139,10 +130,9 @@ impl SummarySettings {
         self.saved = Saved::Idle;
         let inbox = Rc::clone(&self.inbox);
         spawn_local(async move {
-            let items = crate::flow::json_value(&json!({KEY: &prefs})).ok();
-            let written = match (local_storage(), items) {
-                (Some(local), Some(items)) => crate::await_call(&local, "set", &[items]).await.is_ok(),
-                _ => false,
+            let written = match serde_json::to_value(&prefs).ok().and_then(|v| crate::flow::json_value(&v).ok()) {
+                Some(value) => store::keep(&[(KEY, value)]).await.is_ok(),
+                None => false,
             };
             let mut inbox = inbox.borrow_mut();
             inbox.saved = Some(written);
