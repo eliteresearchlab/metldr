@@ -2,6 +2,8 @@ mod config;
 mod install;
 mod installation;
 pub(super) use config::Fixture;
+#[cfg(test)]
+pub(super) use installation::private_folder;
 
 #[cfg(test)]
 pub(super) use crate::wire::read_frame;

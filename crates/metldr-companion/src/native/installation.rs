@@ -85,6 +85,20 @@ fn private_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+/// Makes `path` when it is missing and requires that only this user can open it.
+pub(crate) fn private_folder(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error.into()),
+            _ => {}
+        }
+    }
+    private_directory(path)
+}
+
 impl Installation {
     fn load(executable: &Path, actual: &str) -> Result<Self> {
         let path = executable.with_file_name("metldr-companion.json");
