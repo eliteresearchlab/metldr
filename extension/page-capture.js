@@ -259,7 +259,7 @@ export function capturePage(find, about) {
   if (find?.collect) {
     // A pager supplies an address, never a command. Never follow a redirect or insert fetched
     // content into a live document. A template also keeps images and frames from loading.
-    const { url, fields, limit, source } = find.collect;
+    const { url, fields, limit, bytes, source } = find.collect;
     if (location.href !== source || new URL(url).origin !== location.origin) return null;
     if (fields.length > 12 || fields.some(f => f.length > 200)) return { full: true, columns: [], rows: [], next: "", instead: "" };
     const next = root => {
@@ -287,7 +287,7 @@ export function capturePage(find, about) {
       const add = row => {
         if (!row.some(Boolean)) return;
         for (const value of row) length += value.length;
-        if (rows.length >= limit || length > 262144 || row.some(value => value.length > 2000)) full = true;
+        if (rows.length >= limit || length > bytes) full = true;
         else rows.push(row);
       };
       const main = root.querySelector("main,[role=main]") ?? root;
@@ -308,7 +308,7 @@ export function capturePage(find, about) {
       if (chosen) {
         const { table, names, indices, header } = chosen;
         columns = indices.map((i, n) => names[i] || fields[n]);
-        if (columns.length > 12) return { full: true, columns: [], rows, next: "", instead: "" };
+        if (columns.length > 12 || columns.some(name => name.length > 200)) return { full: true, columns: [], rows, next: "", instead: "" };
         let group, spans;
         for (const row of table.rows) {
           if (full) break;
@@ -335,7 +335,8 @@ export function capturePage(find, about) {
           }
         }
       }
-      return { columns, rows, full, next: next(root), instead: replacement(root, code, length) };
+      const instead = rows.length ? (code >= 400 ? String(code) : "") : replacement(root, code, 0);
+      return { columns, rows, full, next: next(root), instead };
     };
     if (url === source) return extract(document, status);
     return (async () => {

@@ -868,7 +868,7 @@ fn table_view(table: &Table, typography: super::preferences::Typography, palette
     col()
         .gap(6.0)
         .child(typography.text(table.title()).role("heading").wrap())
-        .child(markdown::table(table, typography, palette, tables))
+        .child(markdown::table(table.title(), table.columns(), table.rows(), typography, palette, tables))
         .children(empty)
         .child(typography.text(table.source()).color(palette.ink_2).wrap())
 }

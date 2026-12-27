@@ -1,13 +1,15 @@
 //! A local answer. Each completed page and its next address are saved together.
 use super::*;
-use metldr_conversation::{MAX_TABLE_ROWS, Table};
+use metldr_conversation::MAX_TABLE_ROWS;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
 
+const MAX_ROWS: usize = 5_000;
+const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PAGES: usize = 50;
 const BETWEEN_PAGES_MS: i32 = 1000;
-const KEY: &str = "metldr:collected-rows";
+pub(super) const KEY: &str = "metldr:collected-rows";
 
 /// Only a direct request from the composer can start paging.
 fn fields(question: &str) -> Option<Vec<String>> {
@@ -47,13 +49,19 @@ pub(super) struct Collection {
     source: String,
     visited: Vec<String>,
     next: Option<String>,
-    table: Option<Table>,
+    pub(super) columns: Vec<String>,
+    pub(super) rows: Vec<Vec<String>>,
     reason: String,
 }
 
 impl Collection {
-    fn count(&self) -> usize {
-        self.table.as_ref().map_or(0, |t| t.rows().len())
+    fn bytes(&self) -> usize {
+        self.columns.iter().chain(self.rows.iter().flatten()).map(String::len).sum()
+    }
+
+    fn valid(&self) -> bool {
+        self.visited.len() <= MAX_PAGES && self.columns.len() <= 12 && self.rows.len() <= MAX_ROWS
+            && self.rows.iter().all(|row| row.len() == self.columns.len()) && self.bytes() <= MAX_BYTES
     }
 
     fn accept(&mut self, page: Page) {
@@ -61,28 +69,34 @@ impl Collection {
             self.reason = reason;
             return;
         }
-        let before = self.count();
-        let old = self.table.as_ref().map_or(&[][..], Table::rows);
-        let mut seen: HashSet<_> = old.iter().collect();
-        let fresh = page.rows.iter().filter(|row| seen.insert(row));
-        let rows: Vec<_> = old.iter().chain(fresh).take(MAX_TABLE_ROWS).cloned().collect();
+        let before = self.rows.len();
+        if self.columns.is_empty() {
+            self.columns = page.columns;
+        }
+        let mut bytes = self.bytes();
+        let mut seen: HashSet<_> = self.rows.iter().collect();
+        let mut fresh = Vec::new();
+        for row in &page.rows {
+            if !seen.insert(row) {
+                continue;
+            }
+            bytes += row.iter().map(String::len).sum::<usize>();
+            if bytes > MAX_BYTES || before + fresh.len() == MAX_ROWS {
+                break;
+            }
+            fresh.push(row.clone());
+        }
+        self.rows.extend(fresh);
         let Some(mut url) = self.next.take() else { return };
         if let Some(fragment) = url.find('#') {
             url.truncate(fragment);
         }
         self.visited.push(url);
-        if rows.len() > before {
-            let columns = self.table.as_ref().map_or(page.columns, |t| t.columns().to_vec());
-            let Ok(table) = Table::new("Collected rows".into(), columns, rows, String::new()) else {
-                self.reason = "The next page exceeds the table size limit.".into();
-                return;
-            };
-            self.table = Some(table);
-        }
         self.reason = match page.next {
-            _ if self.count() == MAX_TABLE_ROWS => format!("Reached the limit of {MAX_TABLE_ROWS} rows."),
+            _ if self.rows.len() == MAX_ROWS => "Reached the limit of 5,000 rows.".into(),
+            _ if bytes > MAX_BYTES => "Reached the 2 MB text limit.".into(),
             _ if page.full => "Reached the table size limit.".into(),
-            _ if self.count() == before => "This page had no new rows.".into(),
+            _ if self.rows.len() == before => "This page had no new rows.".into(),
             None => "The next link leaves this site or is invalid.".into(),
             Some(next) if next.is_empty() => "Reached the last page.".into(),
             Some(next) if self.visited.contains(&next) => "The next link returns to a page already read.".into(),
@@ -95,21 +109,28 @@ impl Collection {
     }
 
     fn report(&self) -> String {
-        let (rows, pages) = (self.count(), self.visited.len());
+        let (rows, pages) = (self.rows.len(), self.visited.len());
         let row = if rows == 1 { "row" } else { "rows" };
         let page = if pages == 1 { "page" } else { "pages" };
+        let count = if rows >= 1000 { format!("{},{:03}", rows / 1000, rows % 1000) } else { rows.to_string() };
         if self.running.is_some() {
-            return format!("Collecting rows. {rows} {row} from {pages} {page}.");
+            return format!("Collecting rows. {count} {row} from {pages} {page}.");
         }
-        let mut text = format!("{rows} {row} from {pages} {page}. {}", self.reason);
-        if let Some(table) = &self.table {
-            for (i, name) in table.columns().iter().enumerate() {
-                let empty = table.rows().iter().enumerate().filter(|(_, row)| row[i].is_empty());
-                let missing: Vec<_> = empty.map(|(n, _)| (n + 1).to_string()).collect();
-                if !missing.is_empty() {
-                    let noun = if missing.len() == 1 { "row" } else { "rows" };
-                    text.push_str(&format!("\n{name} is missing in {noun} {}.", missing.join(", ")));
+        let mut text = format!("{count} {row} from {pages} {page}. {}", self.reason);
+        if rows > MAX_TABLE_ROWS {
+            text.push_str(&format!("\nShowing the first {MAX_TABLE_ROWS} of {count} rows."));
+        }
+        for (i, name) in self.columns.iter().enumerate() {
+            let mut empty = self.rows.iter().enumerate().filter(|(_, row)| row[i].is_empty());
+            let missing: Vec<_> = empty.by_ref().take(10).map(|(n, _)| (n + 1).to_string()).collect();
+            if !missing.is_empty() {
+                let noun = if missing.len() == 1 { "row" } else { "rows" };
+                text.push_str(&format!("\n{name} is missing in {noun} {}", missing.join(", ")));
+                let more = empty.count();
+                if more != 0 {
+                    text.push_str(&format!(" and {more} more"));
                 }
+                text.push('.');
             }
         }
         text
@@ -131,7 +152,7 @@ impl Updates {
     pub(super) fn restore_rows(&self, chat: &str) {
         let raw = draft::storage().and_then(|s| s.get_item(KEY).ok().flatten());
         let saved = raw.and_then(|s| serde_json::from_str::<Collection>(&s).ok())
-            .filter(|c| c.chat == chat && c.visited.len() <= MAX_PAGES);
+            .filter(|c| c.chat == chat && c.valid());
         self.collection.replace(saved.map(|mut c| { c.pause(); c }));
     }
 
@@ -190,17 +211,14 @@ impl Updates {
                 let (url, names) = {
                     let slot = updates.collection.borrow();
                     let Some(c) = slot.as_ref() else { return };
-                    let names = match &c.table {
-                        Some(table) => table.columns().to_vec(),
-                        None => fields(&c.question).unwrap_or_default(),
-                    };
+                    let names = if c.columns.is_empty() { fields(&c.question).unwrap_or_default() } else { c.columns.clone() };
                     let Some(url) = c.next.clone() else { return };
                     (url, names)
                 };
                 let read = async {
                     crate::flow::check_access(&url, url == source).await.ok()?;
                     if !current() { return None }
-                    let args = json!([{"collect":{"source":source,"url":url,"fields":names,"limit":MAX_TABLE_ROWS}}]);
+                    let args = json!([{"collect":{"source":source,"url":url,"fields":names,"limit":MAX_ROWS,"bytes":MAX_BYTES}}]);
                     let (_, result) = gateway::inject(tab, args).await.ok()?;
                     serde_json::from_str::<Page>(&js_sys::JSON::stringify(&result).ok()?.as_string()?).ok()
                 }.await;
@@ -241,7 +259,7 @@ impl State {
         let after = updates.presentation.borrow().messages.messages.len();
         self.clear_draft();
         updates.start_rows(Collection {
-            chat, after, question, source: String::new(), visited: vec![], next: None, table: None,
+            chat, after, question, source: String::new(), visited: vec![], next: None, columns: vec![], rows: vec![],
             reason: String::new(), running: None,
         });
         tx.focus("collect-stop");
@@ -275,12 +293,13 @@ impl Collection {
                 let resume = conversations::sheet_button(p, t, "Continue", "collect-resume".into(), !state.running(), State::resume_rows);
                 body = body.child(row().child(resume));
             }
-            if let Some(table) = &self.table {
+            if !self.rows.is_empty() {
                 let open = matches!(&state.menu, Some(Menu::Table(id, 0)) if id == KEY).then_some(0);
                 let appearance = state.preferences.snapshot().map(|look| (look.theme_key(), look.size_key(), look.key_color().key()));
-                let version = (table.columns(), table.rows(), appearance, open);
+                let visible = &self.rows[..self.rows.len().min(MAX_TABLE_ROWS)];
+                let version = (&self.columns, visible, appearance, open);
                 body = body.child(::rune::memo(KEY, version, || {
-                    markdown::table(table, t, p, markdown::Tables { id: KEY, open })
+                    markdown::table("Collected rows", &self.columns, visible, t, p, markdown::Tables { id: KEY, open })
                 }));
             }
         }
@@ -296,7 +315,7 @@ mod tests {
         Collection {
             question: "collect ID and price from every page".into(), source: "one".into(),
             next: Some("one".into()), chat: "chat".into(), after: 0, visited: vec![],
-            table: None, reason: String::new(), running: None,
+            columns: vec![], rows: vec![], reason: String::new(), running: None,
         }
     }
 
@@ -317,10 +336,22 @@ mod tests {
         let mut second = page("1", "one");
         second.rows.push(vec!["001".into(), String::new()]);
         restored.accept(second);
-        assert_eq!(restored.count(), 2);
+        assert_eq!(restored.rows.len(), 2);
         assert!(restored.report().contains("Price is missing in rows 1, 2."));
         assert!(restored.reason.contains("already read"));
         assert!(restored.next.is_none());
+    }
+
+    #[test]
+    fn keep_the_full_collection_and_bound_the_preview_and_missing_list() {
+        let mut saved = start();
+        let mut many = page("001", "two");
+        many.rows = (0..=MAX_ROWS).map(|n| vec![n.to_string(), String::new()]).collect();
+        saved.accept(many);
+        assert_eq!(saved.rows.len(), MAX_ROWS);
+        assert!(saved.report().contains("Showing the first 200 of 5,000 rows."));
+        assert!(saved.report().contains("9, 10 and 4990 more."));
+        assert!(saved.next.is_none());
     }
 
     #[test]
@@ -330,7 +361,7 @@ mod tests {
         for reason in ["sign-in", "check", "503"] {
             saved.accept(Page { instead: reason.into(), ..page("002", "three") });
             assert_eq!(saved.next.as_deref(), Some("two"));
-            assert_eq!(saved.count(), 1);
+            assert_eq!(saved.rows.len(), 1);
         }
         saved.accept(page("001", "three"));
         assert!(saved.reason.contains("no new rows"));
