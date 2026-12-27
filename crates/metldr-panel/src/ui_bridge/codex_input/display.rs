@@ -1,20 +1,17 @@
 use super::*;
 
-pub struct UiCodexSnapshot {
-    pub(super) state: State,
-}
-impl UiCodexSnapshot {
-    pub fn notice(&self) -> Option<String> {
-        if self.state.stale {
+impl State {
+    pub(super) fn notice(&self) -> Option<String> {
+        if self.stale {
             Some("The conversation changed. Reload to check Codex requests.".into())
-        } else if !self.state.connected {
+        } else if !self.connected {
             Some("Connection lost. Reload to check Codex requests.".into())
-        } else if self.state.recovery_required {
+        } else if self.recovery_required {
             Some("Reload to check saved work before replying.".into())
-        } else if !self.state.ready {
+        } else if !self.ready {
             Some("Opening conversation.".into())
         } else {
-            match self.state.operation {
+            match self.operation {
                 Operation::Idle => None,
                 Operation::Sending(_) => Some("Sending reply to Codex.".into()),
                 Operation::Waiting(_) => {

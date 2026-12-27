@@ -24,13 +24,14 @@ pub(super) fn sync(state: &mut State) {
         state.replies = Replies::default();
         return;
     };
-    let (requests, _) = core.rune_codex_requests();
+    let view = core.page.view.borrow();
+    let requests = view.codex_input.iter().flat_map(|ui| ui.pending.iter().map(|p| (&ui.run, p)));
     let mut active = HashSet::new();
-    for (run, pending, _) in requests {
-        match pending.prompt {
+    for (run, pending) in requests {
+        match &pending.prompt {
             CodexInputPrompt::Questions { questions, .. } => {
                 for question in questions {
-                    let key = field_key(&run, &pending.request, "question", &question.id);
+                    let key = field_key(run, &pending.request, "question", &question.id);
                     active.insert(key.clone());
                     state.replies.selected.entry(key.clone()).or_default();
                     if question.other {
@@ -40,16 +41,14 @@ pub(super) fn sync(state: &mut State) {
             }
             CodexInputPrompt::McpForm { fields, .. } => {
                 for field in fields {
-                    let key = field_key(&run, &pending.request, "field", &field.name);
+                    let key = field_key(run, &pending.request, "field", &field.name);
                     active.insert(key.clone());
                     state.replies.edits.entry(key).or_insert_with(|| {
                         let mut edit = TextEdit::default();
                         edit.replace_text(
-                            field
-                                .default
-                                .or_else(|| {
-                                    field.choices.and_then(|choices| choices.into_iter().next())
-                                })
+                            field.default.as_ref()
+                                .or_else(|| field.choices.as_ref()?.first())
+                                .cloned()
                                 .unwrap_or_default(),
                         );
                         edit
@@ -162,7 +161,7 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
     for (run, pending, enabled) in requests {
         let request = pending.request;
         let mut panel = super::theme::card(palette);
-        match pending.prompt.clone() {
+        match pending.prompt {
             CodexInputPrompt::Questions {
                 item, questions, ..
             } => {
