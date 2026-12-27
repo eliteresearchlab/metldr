@@ -264,3 +264,56 @@ impl Collection {
         body
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start() -> Collection {
+        Collection {
+            question: "collect ID and price from every page".into(), source: "one".into(),
+            next: Some("one".into()), chat: "chat".into(), after: 0, visited: vec![],
+            table: None, reason: String::new(), running: None,
+        }
+    }
+
+    fn page(id: &str, next: &str) -> Page {
+        Page { columns: vec!["ID".into(), "Price".into()], rows: vec![vec![id.into(), String::new()]],
+            instead: String::new(), full: false, next: Some(next.into()) }
+    }
+
+    #[test]
+    fn resume_counts_exact_rows_once_and_keeps_identifiers() {
+        let mut saved = start();
+        assert_eq!(fields(&saved.question).unwrap(), ["id", "price"]);
+        assert!(fields("how do I collect rows on every page?").is_none());
+        saved.accept(page("001", "two"));
+        let mut restored: Collection = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        restored.pause();
+        assert_eq!(restored.next.as_deref(), Some("two"));
+        let mut second = page("1", "one");
+        second.rows.push(vec!["001".into(), String::new()]);
+        restored.accept(second);
+        assert_eq!(restored.count(), 2);
+        assert!(restored.report().contains("Price is missing in rows 1, 2."));
+        assert!(restored.reason.contains("already read"));
+        assert!(restored.next.is_none());
+    }
+
+    #[test]
+    fn retry_only_an_unread_page() {
+        let mut saved = start();
+        saved.accept(page("001", "two"));
+        for reason in ["sign-in", "check", "503"] {
+            saved.accept(Page { instead: reason.into(), ..page("002", "three") });
+            assert_eq!(saved.next.as_deref(), Some("two"));
+            assert_eq!(saved.count(), 1);
+        }
+        saved.accept(page("001", "three"));
+        assert!(saved.reason.contains("no new rows"));
+        assert!(saved.next.is_none());
+        let mut last = start();
+        last.accept(page("001", ""));
+        assert!(last.reason.contains("last page"));
+    }
+}
