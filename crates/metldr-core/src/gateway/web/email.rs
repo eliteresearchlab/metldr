@@ -68,7 +68,7 @@ async fn answer(system: &str, prompt: String, schema: &Value) -> Result<(Value, 
     let target = target(None, None).await?;
     let model = target.model.clone();
     let system = &crate::page::with_notes(system, &notes().await);
-    let messages = [Message { role: Role::User, content: prompt }];
+    let messages = [Message { pictures: Vec::new(), role: Role::User, content: prompt }];
     crate::gateway::check_conversation(system, &messages).map_err(str::to_owned)?;
     let stop = AtomicBool::new(false);
     let (text, _) = reply(target, system, &messages, Some(schema), &stop, &mut |_| {}).await?;

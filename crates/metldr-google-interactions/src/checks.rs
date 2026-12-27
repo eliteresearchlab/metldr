@@ -240,3 +240,10 @@ fn a_reply_that_reaches_its_token_limit_is_kept_but_a_browser_step_is_not() {
     assert!(run(Bounds::REPLY).unwrap().cut);
     assert_eq!(run(Bounds::STEP).err().unwrap().to_string(), STEP_TOO_LONG);
 }
+
+#[test]
+fn picture_with_a_question() {
+    let turn = Turn { pictures: &["/9j/".into()], ..Turn::user("What is here?") };
+    let request = Interactions::text("fixture", 100, "", &[turn]);
+    assert_eq!(request["input"][0]["content"][1], json!({"type":"image","mime_type":"image/jpeg","data":"/9j/"}));
+}

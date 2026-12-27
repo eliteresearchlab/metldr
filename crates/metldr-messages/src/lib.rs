@@ -103,11 +103,19 @@ impl Wire for Messages {
                 reused = true;
                 content.push(json!({"type":"text","text":shared,"cache_control":saved()}));
             }
+            for data in turn.pictures {
+                content.push(json!({"type":"image","source":{
+                    "type":"base64","media_type":"image/jpeg","data":data
+                }}));
+            }
             content.push(json!({"type":"text","text":rest}));
-            messages.push(json!({"role":role,"content":content}));
+            let mut message = json!({"role":role});
+            message["content"] = Value::Array(content);
+            messages.push(message);
         }
         let mut request = json!({"model":model,"system":system,
-            "max_tokens":tokens,"stream":true,"messages":messages});
+            "max_tokens":tokens,"stream":true});
+        request["messages"] = Value::Array(messages);
         // The next question repeats this whole conversation. A single request saves nothing,
         // since a write costs more than a plain read.
         if reused {

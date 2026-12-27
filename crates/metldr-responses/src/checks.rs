@@ -487,3 +487,10 @@ fn a_repeated_page_is_marked_for_the_models_that_need_it() {
 fn presenting(events: usize) -> Responses {
     Responses::presentation(Bounds { events, ..presentation::BOUNDS })
 }
+
+#[test]
+fn picture_with_a_question() {
+    let turn = Turn { pictures: &["/9j/".into()], ..Turn::user("What is here?") };
+    let request = Responses::text("fixture", 100, "", &[turn]);
+    assert_eq!(request["input"][0]["content"][1], json!({"type":"input_image","image_url":"data:image/jpeg;base64,/9j/"}));
+}

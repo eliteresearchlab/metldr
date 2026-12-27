@@ -255,3 +255,10 @@ fn a_reply_that_reaches_its_token_limit_is_kept_but_a_browser_step_is_not() {
     assert!(run(Bounds::REPLY, "").is_err());
     assert!(run(Bounds::STEP, "Half an answer").is_err());
 }
+
+#[test]
+fn picture_with_a_question() {
+    let turn = Turn { pictures: &["/9j/".into()], ..Turn::user("What is here?") };
+    let request = Chat::text("fixture", 100, "", &[turn]);
+    assert_eq!(request["messages"][1]["content"][1], json!({"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/"}}));
+}

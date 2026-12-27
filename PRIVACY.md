@@ -17,7 +17,7 @@ Each route sends content only to the destination listed for it.
 | Chrome built-in AI and the bundled local models | Your computer |
 | Dictation | Chrome uses a speech pack on this device. You can choose to download the pack from Chrome. metldr never uses Chrome’s cloud recognition. If on-device speech is unavailable, metldr asks before each recording. You can use your saved extension key for OpenAI (api.openai.com) or Groq (api.groq.com), or a local transcription server on your computer. The service receives the audio and language when you stop. Its data policy applies. |
 | Local model servers | The server on your computer: Ollama at 127.0.0.1:11434, LM Studio at 127.0.0.1:1234, llama.cpp at 127.0.0.1:8080, or the local address you set. Ollama can also offer cloud models, so check the model you select. |
-| Your own API key in the extension | The service the key belongs to: OpenAI (api.openai.com), Anthropic (api.anthropic.com), Google (generativelanguage.googleapis.com), OpenRouter (openrouter.ai), Groq (api.groq.com), DeepSeek (api.deepseek.com), Mistral (api.mistral.ai), Together (api.together.ai), xAI (api.x.ai), or the OpenAI compatible endpoint you set. It receives your question, the notes you saved for answers, the page content you ask about and the conversation so far. If you choose Connect OpenRouter, metldr opens openrouter.ai for your approval and exchanges a single-use code for your key. |
+| Your own API key in the extension | The service the key belongs to: OpenAI (api.openai.com), Anthropic (api.anthropic.com), Google (generativelanguage.googleapis.com), OpenRouter (openrouter.ai), Groq (api.groq.com), DeepSeek (api.deepseek.com), Mistral (api.mistral.ai), Together (api.together.ai), xAI (api.x.ai), or the OpenAI compatible endpoint you set. It receives your question, the pictures you attach, the notes you saved for answers, the page content you ask about and the conversation so far. If you choose Connect OpenRouter, metldr opens openrouter.ai for your approval and exchanges a single-use code for your key. |
 | Provider connections in the companion (Messages, Responses, Google Interactions, Chat Completions) | The endpoint you configure. It receives task instructions, page content, browser observations and relevant prior answers. |
 | A decision connection in the companion (TypeSafe) | When you set one up, each step where the browser agent looks for a control sends the step's goal, its last three actions and the names of up to 40 shortlisted controls on the page to the endpoint you set (api.typesafe.ai by default), which orders them. Without one, the ordering runs on your computer. |
 | Installed agents (Codex, Claude Code, OpenCode, Pi) | The agent on your computer, which sends what it needs to the account and model you configured for it |
@@ -39,6 +39,7 @@ The extension keeps these in your browser:
 | --- | --- |
 | Settings, saved prompts, your notes, saved chats and downloaded dictionaries | Until you remove them or the extension. Page chats keep the 50 most recent. |
 | Taught tasks | The current steps and the version number last run, until you delete the task or remove the extension. |
+| Pictures in page chats | The resized picture, its name and its preview stay with the question until it leaves the saved history or you delete the chat. |
 | Page summaries | 7 days |
 | Email summaries and suggested replies | 30 days |
 | The text of pages you summarized, with its search index | 60 days |
@@ -49,6 +50,8 @@ The totals hold site names, never page addresses or what you read or asked.
 Chrome asks for microphone access when you set up dictation. You can revoke it in Chrome’s site settings for metldr. Recording starts only when you press a dictation control and stops after one minute at most. Press Escape or close the panel to discard a recording. metldr keeps audio only in memory and never saves it. The transcript goes into your editable draft. You decide when to send it.
 
 When you choose Teach a task, metldr watches the selected tab until you stop, leave the tab or close the panel. You review the steps before saving. Saved steps include the starting address, sites, control names and values you keep. Saving an edit replaces the previous steps. Choose Ask each time to remove a saved value. When you run the task, metldr enters the values on the recorded sites. The task itself stays in this browser.
+
+When you paste, drop or choose a picture, metldr resizes it on this device and removes camera and location metadata. When you send the question, the model you choose receives the picture without its file name. Earlier pictures can go to the selected model again with later questions while they fit in the conversation.
 
 An unsent question stays on this device until you send or clear it.
 

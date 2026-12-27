@@ -97,21 +97,88 @@ async function attach(file, chat) {
 // The PDF a tab shows, for the chat about it.
 const readTabPdf = async url => (await pdfReader()).readPdfAt(url);
 
-// The file picker the chat opens from its sources menu, and PDFs dropped on the chat.
+// Decode one still frame from a byte-checked raster. Drawing into a new canvas discards
+// camera and location metadata. The small RGBA preview is ready for Rune even after a reload.
+async function picture(file, type, chat) {
+  if (file.size > 16 * 1024 * 1024) throw "Choose a picture no larger than 16 MiB.";
+  const url = URL.createObjectURL(file.slice(0, file.size, type));
+  const image = new Image();
+  try {
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = reject;
+      image.src = url;
+    });
+    const { naturalWidth: w, naturalHeight: h } = image;
+    if (w * h > 32_000_000) throw "Choose a picture with at most 32 million pixels.";
+    const scale = Math.min(1, 1568 / Math.max(w, h));
+    const width = Math.max(1, Math.round(w * scale));
+    const height = Math.max(1, Math.round(h * scale));
+    const frame = await createImageBitmap(image, { resizeWidth: width, resizeHeight: height, resizeQuality: "high" });
+    const canvas = Object.assign(document.createElement("canvas"), { width, height });
+    const ctx = canvas.getContext("2d");
+    // Composite transparency against the JPEG paper before encoding.
+    ctx.fillStyle = chat.rune_picture_paper();
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(frame, 0, 0);
+    frame.close();
+    const jpeg = canvas.toDataURL("image/jpeg", 0.88).split(",")[1];
+    const thumb = new OffscreenCanvas(64, 64).getContext("2d");
+    const ratio = 64 / Math.max(width, height);
+    const x = width * ratio, y = height * ratio;
+    thumb.drawImage(canvas, (64 - x) / 2, (64 - y) / 2, x, y);
+    const rgba = thumb.getImageData(0, 0, 64, 64).data;
+    chat.rune_chat_picture(file.name || "Screenshot", jpeg, new Uint8Array(rgba.buffer).toBase64());
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 function documents(chat) {
-  const picker = { type: "file", accept: "application/pdf,.pdf", hidden: true };
+  const picker = { type: "file", accept: "application/pdf,.pdf,image/png,image/jpeg,image/webp,image/gif", multiple: true, hidden: true };
   const input = Object.assign(document.createElement("input"), picker);
+  let busy = false;
+  async function read(files, paste = false) {
+    if (!files.length) return;
+    const refuse = reason => chat.rune_chat_picture("", "", "", reason);
+    if (busy) return refuse("Wait for the pictures to finish loading.");
+    if (files.length > 4) return refuse("Attach up to four pictures at a time.");
+    busy = true;
+    chat.rune_picture_loading(true);
+    try {
+      for (const file of files) {
+        const type = chat.rune_picture_type(new Uint8Array(await file.slice(0, 12).arrayBuffer()));
+        if (!paste && type === "application/pdf") {
+          if (files.length !== 1) return refuse("Choose one PDF by itself.");
+          await attach(file, chat);
+        } else if (type.startsWith("image/")) {
+          await picture(file, type, chat);
+        } else {
+          refuse("Choose a PNG, JPEG, WebP or GIF picture.");
+        }
+      }
+    } catch (error) {
+      refuse(typeof error === "string" ? error : "The picture could not be read.");
+    } finally {
+      busy = false;
+      chat.rune_picture_loading(false);
+    }
+  }
   input.addEventListener("change", () => {
-    attach(input.files[0], chat);
+    read([...input.files]);
     input.value = "";
   });
   document.body.append(input);
   window.addEventListener("dragover", event => event.preventDefault());
   window.addEventListener("drop", event => {
     event.preventDefault();
-    const isPdf = file => file.type === "application/pdf" || file.name.endsWith(".pdf");
-    attach([...event.dataTransfer.files].find(isPdf), chat);
+    read([...event.dataTransfer.files]);
   });
+  // Let Rune handle the text from this same paste, including its current selection and undo.
+  window.addEventListener("paste", event => {
+    if (event.target instanceof HTMLInputElement || !event.clipboardData) return;
+    read([...event.clipboardData.files], true);
+  }, true);
   return () => input.click();
 }
 

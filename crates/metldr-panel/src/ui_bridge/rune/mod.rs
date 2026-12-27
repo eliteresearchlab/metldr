@@ -30,6 +30,7 @@ mod notes;
 mod pi_replies;
 mod page_tools;
 mod pdf;
+mod pictures;
 mod preferences;
 mod prompts;
 mod replies;
@@ -701,7 +702,7 @@ impl State {
     }
 
     fn can_start_with(&self, running: bool, enabled: impl FnOnce(&Core) -> bool) -> bool {
-        !running && (self.gateway().is_some() || self.core().is_some_and(|core| {
+        !running && (self.gateway().is_some_and(|g| !g.pictures.loading.get()) || self.core().is_some_and(|core| {
             core.page.controls_ready()
                 && !core.page.settings_blocked()
                 && core.page.flow.borrow().is_connected()
@@ -850,17 +851,22 @@ impl State {
             self.clear_draft();
             return self.open_stats(tx);
         }
-        if !self.can_send() || self.collect_rows(tx) {
+        let with_pictures = self.gateway().is_some_and(|g| !g.pictures.draft.borrow().is_empty());
+        if !self.can_send() || (!with_pictures && self.collect_rows(tx)) {
             return;
         }
         let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else {
             return self.start_run(self.draft.text.clone(), false);
         };
+        if with_pictures && gateway.everywhere() {
+            return self.fail(FlowError::Host("Turn off Search everything to ask about pictures.".into()));
+        }
+        let pictures = Rc::new(gateway.pictures.draft.take());
         let text = self.draft.text.trim().to_owned();
         self.clear_draft();
         self.sound(crate::interaction_audio::Cue::Pulse);
         spawn_local(async move {
-            let asked = gateway.ask(text, Rc::clone(&updates)).await;
+            let asked = gateway.ask(text, pictures, Rc::clone(&updates)).await;
             updates.finish(asked);
         });
     }
@@ -2283,6 +2289,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     markdown::view(content, typography, palette, tables)
                 };
                 let message = if user {
+                    let body = match state.gateway() {
+                        Some(g) => g.pictures.question(state, index / 2, body),
+                        None => body,
+                    };
                     asked(body, palette, state.thread_rect.get()[2] >= 640.0).transition(theme::rise())
                 } else {
                     col().w_full().child(body)
