@@ -39,7 +39,7 @@ impl Core {
             let pending = pending;
             let core = &pending.core;
             let prepared = async {
-                let Some(view) = core.prepare_current().await? else {
+                let Some(view) = core.prepare_current(request.task_tab.as_deref()).await? else {
                     return Ok(None);
                 };
                 if view.runs.iter().any(|run| !run.status.is_terminal()) {
