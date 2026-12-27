@@ -729,10 +729,7 @@ impl State {
         }
     }
 
-    fn decide_browser_action(&self, decision: browser_actions::DecisionKey, tx: &mut Tx) {
-        if decision.approve && !self.step_card.settled(js_sys::Date::now()) {
-            return;
-        }
+    fn decide_browser_action(&mut self, decision: browser_actions::DecisionKey, tx: &mut Tx) {
         let Some(core) = self.core().cloned() else {
             return;
         };
@@ -751,9 +748,6 @@ impl State {
     }
 
     fn decide_plan(&mut self, plan: crate::model::TaskPlanView, approve: bool, tx: &mut Tx) {
-        if approve && !self.step_card.settled(js_sys::Date::now()) {
-            return;
-        }
         let key = plan_key(&plan, approve);
         if !tx.consume_activation(&key) {
             return;
@@ -1419,6 +1413,7 @@ mod followup_tests {
             cards::plan(
                 &sample_plan(crate::model::PlanState::Declined),
                 true,
+                &cards::Shown::default(),
                 &preferences::Palette::for_theme("light"),
                 preferences::Typography::new(1.0, &preferences::Palette::for_theme("light")),
                 State::decide_plan,
@@ -1447,6 +1442,7 @@ mod followup_tests {
         cards::plan(
             plan,
             true,
+            &cards::Shown::default(),
             &preferences::Palette::for_theme("light"),
             preferences::Typography::new(1.0, &preferences::Palette::for_theme("light")),
             State::decide_plan,
@@ -1487,6 +1483,7 @@ mod followup_tests {
 
     #[derive(Default)]
     struct PlanTest {
+        shown: cards::Shown,
         pending: RefCell<Option<(RunId, u32)>>,
         replies: Vec<serde_json::Value>,
     }
@@ -1497,6 +1494,7 @@ mod followup_tests {
         cards::plan(
             &plan,
             enabled,
+            &state.shown,
             &preferences::Palette::for_theme("light"),
             preferences::Typography::new(1.0, &preferences::Palette::for_theme("light")),
             |state: &mut PlanTest, plan, approve, _| {
@@ -1506,6 +1504,51 @@ mod followup_tests {
                     .push(crate::flow::plan_reply(&plan.run, plan.revision, approve));
             },
         )
+    }
+
+    #[test]
+    fn a_yes_counts_only_once_its_card_has_been_there_for_half_a_second() {
+        #[derive(Default)]
+        struct Steps {
+            shown: cards::Shown,
+            answers: Vec<(&'static str, bool)>,
+        }
+        fn step() -> browser_actions::UiBrowserAction {
+            let action = browser_actions::pending_action();
+            let display = crate::browser_action_display::display(&action);
+            browser_actions::UiBrowserAction { action, display, approve: true, decline: true }
+        }
+        fn both(state: &Steps, _: &mut Cx<Steps>) -> El {
+            let p = preferences::Palette::for_theme("light");
+            let t = preferences::Typography::new(1.0, &p);
+            let plan = sample_plan(crate::model::PlanState::Proposed);
+            col()
+                .w_full()
+                .child(cards::plan(&plan, true, &state.shown, &p, t, |state: &mut Steps, _, approve, _| {
+                    state.answers.push(("plan", approve))
+                }))
+                .child(cards::action(&step(), &state.shown, &p, t, |state: &mut Steps, decision, _| {
+                    state.answers.push(("step", decision.approve))
+                }))
+        }
+        let plan = sample_plan(crate::model::PlanState::Proposed);
+        let action = step().action;
+        let key = |approve| browser_actions::DecisionKey { id: action.id.clone(), revision: action.revision, approve }.element_key();
+        let mut rt = Runtime::new(Steps::default(), both, (640.0, 900.0), Env::default());
+        let mut press = |key: &str, since: f64| {
+            rt.frame(0.0);
+            rt.state.shown.draw(format!("{key} {since}"), secrets::now_ms() - since);
+            let [x, y, w, h] = rt.elements().into_iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
+            rt.pointer_down(x + w / 2.0, y + h / 2.0);
+            rt.pointer_up(x + w / 2.0, y + h / 2.0);
+            rt.frame(0.0);
+            std::mem::take(&mut rt.state.answers)
+        };
+        for (card, yes, no) in [("plan", plan_key(&plan, true), plan_key(&plan, false)), ("step", key(true), key(false))] {
+            assert!(press(&yes, 0.0).is_empty(), "{card}");
+            assert_eq!(press(&no, 0.0), [(card, false)]);
+            assert_eq!(press(&yes, 500.0), [(card, true)]);
+        }
     }
 
     #[test]
@@ -2410,7 +2453,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         return card(state, Vec::new(), page_body(state, None, None, None, thread));
     };
     let connection = connection::UiConnectionSnapshot::read(core);
-    state.step_card.draw(waiting_step(&core.page.view.borrow()), js_sys::Date::now());
+    state.step_card.draw(waiting_step(&core.page.view.borrow()), secrets::now_ms());
     if let Some(plan) = core.page.view.borrow().task_plan.as_ref() {
         let enabled = core.ensure_current().is_ok()
             && core.flow().is_connected()
@@ -2419,6 +2462,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         thread = thread.child(cards::plan(
             plan,
             enabled,
+            &state.step_card,
             palette,
             typography,
             State::decide_plan,
@@ -2467,7 +2511,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         thread = thread.child(if secrets::pending(action) {
             secrets::card(action, state, typography)
         } else {
-            cards::action(action, palette, typography)
+            cards::action(action, &state.step_card, palette, typography, State::decide_browser_action)
         });
     }
     let receipts = actions.iter().filter(|action| action.display.receipt);
@@ -2486,7 +2530,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         if state.browser_receipts_open
             && let Some(panel) = collapsible::panel(
                 col().w_full().gap(16.0)
-                    .children(receipts.map(|action| cards::action(action, palette, typography))),
+                    .children(receipts.map(|action| cards::action(action, &state.step_card, palette, typography, State::decide_browser_action))),
                 "browser-receipts",
                 "browser-receipts-toggle",
                 Default::default(),

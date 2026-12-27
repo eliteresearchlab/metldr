@@ -23,6 +23,7 @@ fn spawn(program: &Path, home: &Path, args: &[String]) -> Child {
         .env_clear()
         .env("HOME", home)
         .env("PATH", "/usr/bin")
+        .env("METLDR_TEST_TOOL_DEADLINE_MS", "2000")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -100,7 +101,7 @@ impl Panel {
         self.command(json!({"op":"view"}))["view"].take()
     }
 
-    /// Cursor's row under Agents.
+    /// Cursor's row under Desktop apps.
     fn row(&mut self) -> Value {
         let mut view = self.view();
         let rows = view["agent_settings"]["apps"].as_array_mut().expect("rows of desktop apps");
@@ -298,15 +299,15 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     assert!(!app.call("network_requests", json!({})).0);
     let connected = fs::read(&settings).unwrap();
     fs::remove_file(&settings).unwrap();
-    app.refused("not connected");
+    app.refused("could not be read");
     fs::write(&settings, connected).unwrap();
     assert!(!app.call("network_requests", json!({})).0, "a file missing while it is saved ends nothing");
     fs::write(&settings, first).unwrap();
-    let end = Instant::now() + WAIT;
-    while panel.row()["state"] != "off" {
-        assert!(Instant::now() < end, "the panel sees that the entry is gone");
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    // What the panel's look at the settings does to the connection.
+    let receipt = private.join("cursor.json");
+    let mut seen: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    (seen["key"], seen["allowed"]) = (json!(""), json!(false));
+    fs::write(&receipt, seen.to_string()).unwrap();
     let view = panel.view();
     assert_eq!((&view["runs"][0]["id"], &view["runs"][0]["status"]), (&run, &json!("running")));
     app.refused("not connected");

@@ -94,7 +94,7 @@ fn write(line: &str) -> Result<()> {
 /// One call to the browser and back; its progress goes to `output` on the way.
 async fn carry(root: &Path, app: &str, message: Value, output: &mpsc::Sender<String>) -> Result<Value> {
     let name = label(app);
-    let unconnected = || format!("{name} is not connected to metldr. Connect it under Agents in metldr's settings.");
+    let unconnected = || format!("{name} is not connected to metldr. Connect it under Desktop apps in metldr's settings.");
     let receipt = Receipt::load(root, app)?.ok_or_else(unconnected)?;
     // A call without a key is refused too, and tells the browser to end a loan that is left.
     let mut stream = UnixStream::connect(receipt.socket(root)).await.map_err(|_| if receipt.key.is_empty() {

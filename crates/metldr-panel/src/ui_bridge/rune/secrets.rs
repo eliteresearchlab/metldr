@@ -43,7 +43,7 @@ pub(super) fn pending(row: &browser_actions::UiBrowserAction) -> bool {
         && matches!(row.action.intent, BrowserActionIntent::EnterSecret { .. })
 }
 
-fn now_ms() -> f64 {
+pub(super) fn now_ms() -> f64 {
     #[cfg(target_arch = "wasm32")]
     {
         js_sys::Date::now()
@@ -57,7 +57,7 @@ fn now_ms() -> f64 {
 }
 
 fn enter(state: &mut State, decision: browser_actions::DecisionKey, tx: &mut Tx) {
-    if !state.step_card.settled(now_ms()) {
+    if state.step_card.early(true) {
         return;
     }
     let Some(core) = state.core().cloned() else {

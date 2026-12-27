@@ -338,7 +338,6 @@ impl Runtime {
         let receipt = self.receipt(app)?;
         (receipt.profile == self.profile
             && receipt.key.len() == 64
-            && receipt.entry(app) != Entry::Blank
             && browser_mcp::constant_time_eq(key.as_bytes(), receipt.key.as_bytes()))
         .then_some(receipt)
     }
@@ -366,11 +365,15 @@ impl crate::flow::Owner {
             let _ = call.reply.send(browser_mcp::tool_error(id, reason));
         };
         let Some(receipt) = apps.admitted(&call.app, &call.key) else {
-            refuse(call, "This app is not connected to metldr. Connect it under Agents in metldr's settings.".into());
+            refuse(call, "This app is not connected to metldr. Connect it under Desktop apps in metldr's settings.".into());
             return self.end_stray_loan("app");
         };
         let app = call.app.clone();
         let name = label(&app);
+        if receipt.entry(&app) == Entry::Blank {
+            refuse(call, format!("{name}'s settings could not be read just now. Call this tool again."));
+            return Ok(());
+        }
         if let Some(loan) = apps.loan.as_ref().filter(|loan| loan.app == app && receipt.allowed) {
             let call = Call { busy: Some(loan.busy.clone()), ..call };
             if let Err(mpsc::error::TrySendError::Full(call)) = loan.calls.try_send(call) {
@@ -551,12 +554,12 @@ mod checks {
         let (mine, key, written) = (apps("one"), load().unwrap().key, fs::read(&config).unwrap());
         for empty in [true, false] {
             if empty { fs::write(&config, " \n").unwrap() } else { fs::remove_file(&config).unwrap() }
-            assert!(mine.admitted("cursor", &key).is_none() && load().unwrap().key == key);
+            assert!(mine.admitted("cursor", &key).is_some_and(|receipt| receipt.entry("cursor") == Entry::Blank));
             fs::write(&config, &written).unwrap();
-            assert!(mine.admitted("cursor", &key).is_some());
+            assert!(mine.admitted("cursor", &key).is_some_and(|receipt| receipt.entry("cursor") == Entry::Present));
         }
         fs::remove_file(&config).unwrap();
-        assert!(mine.admitted("cursor", &key).is_none() && load().unwrap().key == key);
+        assert!(mine.admitted("cursor", &key).is_some());
         *mine.blank.borrow_mut().get_mut("cursor").unwrap() -= SAVING;
         assert!(mine.admitted("cursor", &key).is_none() && load().unwrap().key.is_empty());
         fs::write(&config, first).unwrap();

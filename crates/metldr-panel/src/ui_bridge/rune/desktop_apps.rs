@@ -1,4 +1,4 @@
-//! Desktop apps that use metldr's browser tools: their rows under Agents, and the card in the
+//! Desktop apps that use metldr's browser tools: their rows in Settings, and the card in the
 //! chat when one asks to be let in or for a tab.
 use super::cards::{fact, facts, note, pill, press, title};
 use super::theme::settings as d;
@@ -94,7 +94,7 @@ pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
     let app = asking(&view.agent_settings.apps);
     let page = view.source.as_ref().map(|source| &source.id);
     let card = app.map(|app| format!("{}:{:?}:{page:?}", app.app, app.state)).unwrap_or_default();
-    state.app_card.draw(card, js_sys::Date::now());
+    state.app_card.draw(card, secrets::now_ms());
     let app = app?;
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
     let source = view.source.as_ref();
@@ -109,7 +109,8 @@ pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
                 .child(note(p, typography, "It can then ask for a tab, and sends what it reads there to its own service. It sees nothing until you lend one."));
             let main = pill(p, typography, "Allow", key("allow"), enabled, true).min_h(TARGET).radius(TARGET / 2.0);
             (card, press(main, typography, enabled, move |state: &mut State, _| {
-                if state.app_card.settled(js_sys::Date::now()) {
+                if !state.app_card.early(true) {
+                    state.sound(Cue::Press);
                     state.change_app(AppChange::Allow, &app_key)
                 }
             }))
@@ -131,7 +132,7 @@ pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
             let main = pill(p, typography, main, key("lend"), idle, true).min_h(TARGET).radius(TARGET / 2.0);
             let lend = source.is_some();
             (card, press(main, typography, idle, move |state: &mut State, tx| {
-                if !state.app_card.settled(js_sys::Date::now()) {
+                if state.app_card.early(true) {
                     return;
                 }
                 if lend { state.lend_tab(&app_key, &label) } else { state.capture(tx) }
@@ -141,7 +142,10 @@ pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
     };
     let app_key = app.app.clone();
     let later = pill(p, typography, "Not now", key("later"), enabled, false).min_h(TARGET).radius(TARGET / 2.0);
-    let later = press(later, typography, enabled, move |state: &mut State, _| state.change_app(AppChange::Dismiss, &app_key));
+    let later = press(later, typography, enabled, move |state: &mut State, _| {
+        state.sound(Cue::Press);
+        state.change_app(AppChange::Dismiss, &app_key)
+    });
     Some(card.child(cards::choices([later, main])))
 }
 
@@ -153,7 +157,6 @@ impl State {
         if core.ensure_current().is_err() || !core.flow().is_connected() {
             return;
         }
-        self.sound(crate::interaction_audio::Cue::Press);
         let app = app.to_owned();
         spawn_local(async move {
             let result = core.flow().app_change(change, &app).await.and_then(|view| core.accept(view, |_| ()));

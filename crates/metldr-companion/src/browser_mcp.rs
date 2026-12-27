@@ -29,6 +29,15 @@ const QUEUE_MAX: usize = 8;
 const CONNECTION_MAX: usize = 8;
 const TOOL_DEADLINE: Duration = Duration::from_secs(30);
 
+/// How long one call may work. Only a debug build lets a test shorten it.
+fn tool_deadline() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("METLDR_TEST_TOOL_DEADLINE_MS").ok().and_then(|ms| ms.parse().ok()) {
+        return Duration::from_millis(ms);
+    }
+    TOOL_DEADLINE
+}
+
 mod progress;
 mod protocol;
 mod registry;
@@ -723,7 +732,7 @@ async fn process_message(
             let identity = request_identity(run, &id);
             let (reply, response) = oneshot::channel();
             let call_cancel = Arc::new(AtomicBool::new(false));
-            let budget = Budget::new(TOOL_DEADLINE);
+            let budget = Budget::new(tool_deadline());
             {
                 let mut active = active
                     .pending
