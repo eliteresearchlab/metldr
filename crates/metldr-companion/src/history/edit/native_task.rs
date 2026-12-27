@@ -103,22 +103,26 @@ impl Edit<'_> {
 
     pub(crate) fn project_execution(&self, execution: &Execution) -> Result<Store> {
         self.checked((|| {
-            let mut state = self.native_read(execution, execution.run())?.state;
-            state.view.sequence = self
-                .profile
-                .sequence
-                .checked_add(u64::from(self.changed))
-                .ok_or("native view sequence exhausted")?;
-            state.validate()?;
-            Ok(state)
+            let read = self.native_read(execution, execution.run())?;
+            self.project_native(read.state, None)
         })())
     }
 
-    pub(super) fn project_native(&self, scope: &Selection, id: &str) -> Result<Store> {
-        let execution = self.current_execution(scope, id)?;
-        let mut state = self.project_execution(&execution)?;
-        state.view.source = self.selected_source(scope)?;
+    pub(super) fn project_native(
+        &self,
+        mut state: Store,
+        scope: Option<&Selection>,
+    ) -> Result<Store> {
+        state.view.sequence = self
+            .profile
+            .sequence
+            .checked_add(u64::from(self.changed))
+            .ok_or("native view sequence exhausted")?;
         state.validate()?;
+        if let Some(scope) = scope {
+            state.view.source = self.selected_source(scope)?;
+            state.validate()?;
+        }
         Ok(state)
     }
 

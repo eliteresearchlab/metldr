@@ -20,15 +20,25 @@ impl Edit<'_> {
     }
 
     pub(super) fn native_read(&self, expected: &Execution, run: &str) -> Result<NativeRead> {
+        let record = self.checked(self.run_record(expected, run))?;
+        self.native_read_record(expected, record, None)
+    }
+
+    pub(super) fn native_read_record(
+        &self,
+        expected: &Execution,
+        record: Record<Run>,
+        launch: Option<Record<Launch>>,
+    ) -> Result<NativeRead> {
         let result = (|| {
-            let record = self.run_record(expected, run)?;
             if record.value.kind != "agent" {
                 return Err("browser target requires a native agent run".into());
             }
             storage(|| {
-                let saved = self.native_target_record(expected, record)?;
+                let saved = self.native_target_record(expected, record, launch)?;
                 let source = saved.task.workflow.source();
-                let number = run
+                let number = expected
+                    .run()
                     .rsplit(':')
                     .next()
                     .ok_or("invalid native run identity")?
@@ -53,7 +63,7 @@ impl Edit<'_> {
                         let record = self
                             .saved_run(&prior)?
                             .ok_or("native target run is absent")?;
-                        let previous = self.native_target_record(&prior_execution, record)?;
+                        let previous = self.native_target_record(&prior_execution, record, None)?;
                         if previous.target.workflow != saved.target.workflow
                             || prior.rsplit(':').next().unwrap().parse::<u64>()? != number
                         {
@@ -131,10 +141,17 @@ impl Edit<'_> {
         self.checked(result)
     }
 
-    fn native_target_record(&self, expected: &Execution, run: Record<Run>) -> Result<NativeRead> {
+    fn native_target_record(
+        &self,
+        expected: &Execution,
+        run: Record<Run>,
+        launch: Option<Record<Launch>>,
+    ) -> Result<NativeRead> {
         let id = run.value.id.as_str();
-        let launch: Record<Launch> =
-            record(self.write, LAUNCHES, id)?.ok_or("native target launch is absent")?;
+        let launch = match launch {
+            Some(launch) => launch,
+            None => record(self.write, LAUNCHES, id)?.ok_or("native target launch is absent")?,
+        };
         let target: Record<NativeTarget> =
             record(self.write, NATIVE_TARGETS, id)?.ok_or("native target is absent")?;
         if run.conversation != expected.conversation

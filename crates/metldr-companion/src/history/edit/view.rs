@@ -149,14 +149,16 @@ impl Edit<'_> {
             let mut launches = BTreeMap::new();
             if let Some(id) = run {
                 let execution = self.current_execution(expected, id)?;
-                let value = self.run(&execution, id)?;
+                let run = self.run_record(&execution, id)?;
                 let launch: Record<Launch> = storage(|| {
                     record(self.write, LAUNCHES, id)?
                         .ok_or_else(|| "projected launch is absent".into())
                 })?;
                 if launch.value.native_workflow().is_some() {
-                    return self.project_native(expected, id);
+                    let read = self.native_read_record(&execution, run, Some(launch))?;
+                    return self.project_native(read.state, Some(expected));
                 }
+                let value = run.value;
                 storage(|| {
                     if launch.conversation != expected.conversation {
                         return Err("projected launch ownership differs".into());
