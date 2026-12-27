@@ -230,7 +230,9 @@ impl RuntimeCore {
         let tracked = |m: &Node| if m.scale_track { self.scene.get(m.id, P_SCALE).unwrap_or(m.static_scale) } else { m.static_scale };
         let k = inherited_zoom(&self.nodes, i, &tracked).max(MIN_ZOOM);
         let d = self.drawn[j];
-        let target = if d != [0.0; 4] { [d[0], d[1], d[0] + d[2], d[1] + d[3]] } else {
+        let target = if d != [0.0; 4] {
+            self.nodes[j].face_rect([d[0], d[1], d[0] + d[2], d[1] + d[3]], self.drawn_scale[j])
+        } else {
             let t = sticky::anchored_target(&self.nodes, &self.scrolls, j, self.viewport);
             if k == 1.0 { t } else { zoomed_rect(&self.nodes, &self.scrolls, j, t, self.viewport) }
         };

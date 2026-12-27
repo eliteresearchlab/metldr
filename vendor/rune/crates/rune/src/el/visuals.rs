@@ -8,6 +8,12 @@ impl El {
         self.vis.fill = c;
         self
     }
+    /// Draw a control's face, shadows and focus ring inside its padding. Anchored overlays
+    /// follow the face. Pointer input and accessibility keep the full layout box.
+    pub fn paint_inside_padding(mut self) -> Self {
+        self.vis.cold_mut().paint_inside_padding = true;
+        self
+    }
     pub fn radius(mut self, r: f32) -> Self {
         self.vis.radius = [r; 4];
         self

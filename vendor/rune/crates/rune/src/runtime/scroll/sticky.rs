@@ -305,7 +305,7 @@ pub(super) fn shift(edge: StickyEdge, inset: f32, [top, bottom, left, right]: [f
 /// Target rect of node `j` after its scroll viewports' offsets and any sticky shift on `j` or
 /// its ancestors, for `El::anchored`.
 pub(super) fn anchored_target(nodes: &[Node], scrolls: &HashMap<NodeId, ScrollState>, j: usize, viewport: (f32, f32)) -> [f32; 4] {
-    let mut t = nodes[j].target;
+    let mut t = nodes[j].face_rect(nodes[j].target, 1.0);
     for [ox, oy] in scroll_offsets(scrolls, nodes, j) {
         t[0] -= ox;
         t[2] -= ox;
