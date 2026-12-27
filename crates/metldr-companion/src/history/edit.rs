@@ -287,6 +287,11 @@ impl Edit<'_> {
         selection(&self.profile)
     }
 
+    pub(crate) fn checked_selection(&self) -> Result<Selection> {
+        self.checked(self.conversation())?;
+        Ok(self.selection())
+    }
+
     pub(crate) fn require_selection(&self, expected: &Selection) -> Result<()> {
         self.checked(self.selection_inner(expected))
     }
