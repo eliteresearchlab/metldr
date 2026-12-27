@@ -147,23 +147,27 @@ fn delimited(out: &mut impl Write, columns: &[String], rows: &[Vec<String>], cop
             if n > 0 {
                 out.write_all(if copy { b"\t" } else { b"," })?;
             }
-            if !copy {
+            let quote = !copy || cell.contains('"');
+            if quote {
                 out.write_all(b"\"")?;
             }
             if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) && !cell.parse::<f64>().is_ok_and(f64::is_finite) {
                 out.write_all(b"'")?;
             }
-            if copy {
-                out.write_all(cell.replace(['\t', '\r', '\n'], " ").as_bytes())?;
-                continue;
-            }
+            let flat;
+            let cell = if copy && cell.contains(['\t', '\r', '\n']) {
+                flat = cell.replace(['\t', '\r', '\n'], " ");
+                &flat
+            } else { cell };
             for part in cell.split_inclusive('"') {
                 out.write_all(part.as_bytes())?;
                 if part.ends_with('"') {
                     out.write_all(b"\"")?;
                 }
             }
-            out.write_all(b"\"")?;
+            if quote {
+                out.write_all(b"\"")?;
+            }
         }
     }
     if !copy {
@@ -211,8 +215,14 @@ mod tests {
     #[test]
     fn csv_quotes_cells_and_guards_formulas_but_keeps_numbers() {
         let rows = [vec!["=1+2".into(), "Café, \"A\"\nB".into()], vec!["-2.5".into(), "+3-1".into()]];
-        assert_eq!(encode(&rows[0], &rows[1..], Format::Copy, LIMIT).unwrap(), "'=1+2\tCafé, \"A\" B\n-2.5\t'+3-1");
+        assert_eq!(encode(&rows[0], &rows[1..], Format::Copy, LIMIT).unwrap(), "'=1+2\t\"Café, \"\"A\"\" B\"\n-2.5\t'+3-1");
         assert_eq!(encode(&rows[0], &rows[1..], Format::Csv, LIMIT).unwrap(), "\u{feff}\"'=1+2\",\"Café, \"\"A\"\"\nB\"\r\n\"-2.5\",\"'+3-1\"\r\n");
+    }
+
+    #[test]
+    fn copy_keeps_quotes_literal_and_cells_separate() {
+        let cells = ["\"=1+1\"", "\"open", "001"].map(String::from);
+        assert_eq!(encode(&cells, &[], Format::Copy, LIMIT).unwrap(), "\"\"\"=1+1\"\"\"\t\"\"\"open\"\t001");
     }
 
     #[test]

@@ -850,9 +850,12 @@ impl State {
             self.clear_draft();
             return self.open_stats(tx);
         }
-        if !self.can_send() || self.collect_rows(tx) {
-            return;
+        if self.can_send() && !self.collect_rows() {
+            self.send_question();
         }
+    }
+
+    fn send_question(&mut self) {
         let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else {
             return self.start_run(self.draft.text.clone(), false);
         };
