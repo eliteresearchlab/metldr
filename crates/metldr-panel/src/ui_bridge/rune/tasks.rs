@@ -543,7 +543,7 @@ impl View<'_> {
         }
         if tasks.list.is_empty() {
             out = out.child(
-                self.text("Teach a task once, then type / to run it.")
+                self.text("Teach a task once, then run it here.")
                     .color(self.p.ink_2),
             );
         }
@@ -598,10 +598,14 @@ impl View<'_> {
         let review = t.screen == Screen::Review;
         let task = &t.run.task;
         let mut list = col().w_full().gap(6.0).role("list");
-        for (i, words) in std::iter::once(format!("Open {}", task.url))
-            .chain(task.steps.iter().map(Step::words))
-            .enumerate()
-        {
+        let steps = task.steps.iter().map(|step| {
+            if review && t.at.is_some() && step.action == Action::Type && !step.ask {
+                format!("Type in {}", step.target.label)
+            } else {
+                step.words()
+            }
+        });
+        for (i, words) in std::iter::once(format!("Open {}", task.url)).chain(steps).enumerate() {
             let done = i < t.run.done;
             let mark = if done { "✓".to_owned() } else { format!("{}.", i + 1) };
             let mut line = row()
