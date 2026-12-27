@@ -21,6 +21,7 @@ Each route sends content only to the destination listed for it.
 | Provider connections in the companion (Messages, Responses, Google Interactions, Chat Completions) | The endpoint you configure. It receives task instructions, page content, browser observations and relevant prior answers. |
 | A decision connection in the companion (TypeSafe) | When you set one up, each step where the browser agent looks for a control sends the step's goal, its last three actions and the names of up to 40 shortlisted controls on the page to the endpoint you set (api.typesafe.ai by default), which orders them. Without one, the ordering runs on your computer. |
 | Installed agents (Codex, Claude Code, OpenCode, Pi) | The agent on your computer, which sends what it needs to the account and model you configured for it |
+| Connected desktop apps (Claude Desktop, Codex app, OpenCode, Cursor) | Only after you choose Connect for the app, allow its first use and lend it a tab. The app then reads that tab and the pages it opens there, and sends what it needs to the account and model you configured for it. The loan ends when you press Stop or after five minutes without use. |
 | Start task in a new tab | When you turn this on for a browser task, metldr opens the first web address in your request, or https://www.google.com/ if there is none. Your request is not added to that address. |
 | Reading a page | When the page you ask about links to its own markdown copy on the same site over https, the extension fetches that copy from the site, without cookies, instead of reading the page's layout. No address on your computer or local network is fetched. |
 | Collecting rows | When you ask metldr to collect rows, the extension opens the next pages from the current page on the same site, using your cookies for that site. It reads up to 50 pages in total and sends nothing to a model for this request. |
@@ -55,6 +56,8 @@ An unsent question stays on this device until you send or clear it.
 The companion saves conversations, results and recovery records on your computer. Installed agents can keep their own sessions and files.
 
 API keys you add in the extension are encrypted with a key that cannot leave this browser profile, and only the encrypted form is saved, locally and never synced. Keys you add in the companion stay in its credential store, outside page scripts. Installed agents keep their own authentication.
+
+Connect adds one entry named `metldr` to the desktop app's own settings file. While the app is connected, the companion keeps a copy of that file as it was, a private key for the app and a local socket in its data folder, which only your user account can open. The key is not written to the app's settings. Disconnect deletes all three and puts the settings back; if the app changed the file in the meantime, it removes only the `metldr` entry.
 
 Clearing the extension's cache or browser data does not remove companion records or agent files. Remove those separately using their storage locations and tools. The companion keeps its data in `~/.local/share/metldr`, or in `$XDG_DATA_HOME/metldr` when that is set.
 
