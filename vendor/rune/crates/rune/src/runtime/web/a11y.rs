@@ -636,16 +636,18 @@ impl RuntimeCore {
                             A11yKind::Cell
                             | A11yKind::ColumnHeader
                             | A11yKind::Group
-                            | A11yKind::Article,
+                            | A11yKind::Article
+                            | A11yKind::Region(_)
+                            | A11yKind::Tabpanel,
                         ),
                     ) => Some(A11yKind::Table),
                     (
                         "group",
-                        None | Some(A11yKind::Cell | A11yKind::Group | A11yKind::Article),
+                        None | Some(A11yKind::Cell | A11yKind::Group | A11yKind::Article | A11yKind::Region(_) | A11yKind::Tabpanel),
                     ) if labelled => Some(A11yKind::Group),
                     (
                         "article",
-                        None | Some(A11yKind::Cell | A11yKind::Group | A11yKind::Article),
+                        None | Some(A11yKind::Cell | A11yKind::Group | A11yKind::Article | A11yKind::Region(_) | A11yKind::Tabpanel),
                     ) => Some(A11yKind::Article),
                     ("region", _) if labelled => Some(A11yKind::Region(self.scroll_stop_live(i))),
                     ("listbox", _) => Some(A11yKind::Listbox),
@@ -1387,6 +1389,24 @@ mod tests {
             );
         }
         assert!(!rt.web_a11y_action(&json!({"kind":"a11y_press", "path":table.path})));
+    }
+
+    #[test]
+    fn a_region_keeps_its_articles_in_reading_order() {
+        fn view(_: &(), _: &mut Cx<()>) -> El {
+            crate::col().role("region").label("Conversation").children([
+                crate::text("Question"),
+                crate::col().role("article").child(crate::text("Answer")),
+            ])
+        }
+        let mut rt = Runtime::new((), view, (480.0, 320.0), Env::default());
+        rt.frame(0.0);
+        let items = rt.web_a11y_items();
+        let region = &items.iter().find(|item| matches!(item.kind, A11yKind::Region(_))).unwrap().path;
+        let article = items.iter().find(|item| item.kind == A11yKind::Article).unwrap();
+        assert_eq!(article.parent.as_ref(), Some(region));
+        let answer = items.iter().find(|item| item.kind == A11yKind::Text && item.text == "Answer").unwrap();
+        assert_eq!(answer.parent.as_ref(), Some(&article.path));
     }
 
     #[test]

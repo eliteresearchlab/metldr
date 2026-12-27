@@ -698,6 +698,16 @@ impl State {
         });
     }
 
+    /// Without the companion: asks the unanswered question again.
+    fn ask_again(&mut self) {
+        let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else { return };
+        self.sound(crate::interaction_audio::Cue::Pulse);
+        spawn_local(async move {
+            let asked = gateway.retry(Rc::clone(&updates)).await;
+            updates.finish(asked);
+        });
+    }
+
     /// Summarizes the saved page through the selected route, leaving the draft as it is.
     fn summarize(&mut self, _: &mut Tx) {
         if self.can_start() {
@@ -1894,6 +1904,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
         if state.running() && presentation.messages.waiting() {
             thread = thread.child(typography.text("Working").key("working").role("status"));
+        }
+        if state.gateway().is_some_and(|gateway| gateway.unanswered()) {
+            let again = |state: &mut State, _: &mut Tx| state.ask_again();
+            thread = thread.child(row().child(conversations::button(palette, typography, "Try again", "gateway-retry".into(), true, again)));
         }
     }
     if matches!(state.session, Session::Connecting) {
