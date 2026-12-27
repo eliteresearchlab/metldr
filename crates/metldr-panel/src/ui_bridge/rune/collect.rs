@@ -169,20 +169,22 @@ impl Collection {
     }
 }
 
-impl Updates {
-    pub(super) fn restore_rows(&self, chat: &str) {
-        let saved = draft::storage().and_then(|s| s.get_item(KEY).ok().flatten());
-        let Some(mut c) = saved.and_then(|s| serde_json::from_str::<Collection>(&s).ok())
-            .filter(|c| c.chat == chat && c.valid()) else { return self.forget_rows() };
-        c.pause();
-        self.collection.replace(Some(c));
-    }
+fn saved(chat: &str) -> Option<Collection> {
+    let saved = draft::storage()?.get_item(KEY).ok()??;
+    serde_json::from_str::<Collection>(&saved).ok().filter(|c| c.chat == chat)
+}
 
-    pub(super) fn forget_rows(&self) {
-        self.collection.take();
-        if let Some(storage) = draft::storage() {
-            let _ = storage.remove_item(KEY);
-        }
+/// The rows go with their chat; another chat's rows stay.
+pub(super) fn forget(chat: &str) {
+    if saved(chat).is_some() && let Some(storage) = draft::storage() {
+        let _ = storage.remove_item(KEY);
+    }
+}
+
+impl Updates {
+    /// Shows the rows of `chat`. Rows of another chat stay saved for the reader's return.
+    pub(super) fn restore_rows(&self, chat: &str) {
+        self.collection.replace(saved(chat).filter(Collection::valid).map(|mut c| { c.pause(); c }));
     }
 
     pub(super) fn collecting(&self) -> bool {

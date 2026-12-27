@@ -824,7 +824,8 @@ impl Gateway {
         *self.page.borrow_mut() = None;
         self.document.take();
         updates.presentation.borrow_mut().messages.messages.clear();
-        updates.forget_rows();
+        updates.collection.take();
+        super::collect::forget(&self.key.borrow());
         spawn_local(forget(self.key.borrow().clone()));
         updates.changed();
     }
