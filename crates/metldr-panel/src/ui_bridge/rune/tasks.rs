@@ -449,15 +449,27 @@ impl View<'_> {
     }
 
     fn button(self, id: impl Into<String>, title: &str, action: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+        self.styled(id, title, false, action)
+    }
+
+    /// The one filled button a screen may have.
+    fn primary(self, id: &str, title: &str, action: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+        self.styled(id, title, true, action)
+    }
+
+    fn styled(
+        self,
+        id: impl Into<String>,
+        title: &str,
+        primary: bool,
+        action: impl Fn(&mut State, &mut Tx) + 'static,
+    ) -> El {
         let p = self.p;
         let label = self.font.legend(title).font(self.font.font(14.0, 500.0));
-        let primary = matches!(title, "Save" | "Run" | "Approve" | "Continue" | "Show me again");
-        let label = if primary {
-            label.color(p.page)
-        } else if title == "Delete" {
-            label.color(p.red)
-        } else {
-            label
+        let label = match title {
+            _ if primary => label.color(p.page),
+            "Delete" => label.color(p.ink_2),
+            _ => label,
         };
         let el = row()
             .min_h(44.0)
@@ -622,6 +634,7 @@ impl View<'_> {
                     };
                     let switch = row()
                         .w_full()
+                        .pl(30.0)
                         .min_h(44.0)
                         .items_center()
                         .gap(8.0)
@@ -629,7 +642,7 @@ impl View<'_> {
                         .label(format!("{title} for step {}", i + 1))
                         .hover(self.p.hover)
                         .press(self.p.press)
-                        .child(self.text(title).grow(1.0))
+                        .child(self.text(title).color(self.p.ink_2).grow(1.0))
                         .child(self.font.legend(if on { "On" } else { "Off" }).color(self.p.ink_2));
                     let switch = metldr_ui::choice::switch(switch, false, on, move |s: &mut State, on, _| {
                         let step = &mut s.tasks.run.task.steps[index];
@@ -706,7 +719,7 @@ pub(super) fn view(state: &State) -> El {
                 row()
                     .w_full()
                     .justify_end()
-                    .child(v.button("task-save", "Save", |s, tx| s.tasks.save(&s.page_tools.prompts, tx))),
+                    .child(v.primary("task-save", "Save", |s, tx| s.tasks.save(&s.page_tools.prompts, tx))),
             );
         }
         Ready => {
@@ -724,7 +737,7 @@ pub(super) fn view(state: &State) -> El {
                     .justify_between()
                     .child(v.button("task-new-tab", "Run in new tab", |s, tx| s.tasks.launch(true, tx)))
                     .child(
-                        v.button("task-run", "Run", |s, tx| s.tasks.launch(false, tx))
+                        v.primary("task-run", "Run", |s, tx| s.tasks.launch(false, tx))
                             .label("Run in this tab"),
                     ),
             );
@@ -741,7 +754,7 @@ pub(super) fn view(state: &State) -> El {
                     v.text(format!("Step {}. Allow “{name}” on {}?", t.run.done + 1, step.origin))
                         .role("alert"),
                 )
-                .child(row().child(v.button("task-approve", "Approve", |s, _| {
+                .child(row().child(v.primary("task-approve", "Approve", |s, _| {
                     if let Approval(c) = &s.tasks.screen {
                         s.tasks.approved = Some(c.clone());
                         s.tasks.scan();
@@ -754,10 +767,10 @@ pub(super) fn view(state: &State) -> El {
                     v.text(format!("Fill in {} on the page.", t.run.next().unwrap().target.label))
                         .role("status"),
                 )
-                .child(row().child(v.button("task-continue", "Continue", |s, _| s.tasks.advance())));
+                .child(row().child(v.primary("task-continue", "Continue", |s, _| s.tasks.advance())));
         }
         Missing => {
-            foot = foot.child(row().child(v.button("task-show", "Show me again", |s, _| {
+            foot = foot.child(row().child(v.primary("task-show", "Show me again", |s, _| {
                 let t = &mut s.tasks;
                 t.error.clear();
                 t.screen = Showing;
@@ -775,7 +788,7 @@ pub(super) fn view(state: &State) -> El {
             if let Some(step) = &t.replacement {
                 foot =
                     foot.child(v.text(step.words()))
-                        .child(row().child(v.button("task-next", "Continue", |s, _| {
+                        .child(row().child(v.primary("task-next", "Continue", |s, _| {
                             let t = &mut s.tasks;
                             if let Some(step) = t.replacement.take() {
                                 t.run.task.steps[t.run.done - 1] = step;

@@ -2203,6 +2203,7 @@ fn setup_view(state: &State) -> El {
         .filter(|error| error != "host disconnected");
     let set_up = conversations::button(p, typography, "Set up", "panel-setup-open".into(), true, |state: &mut State, _| state.open_setup());
     let retry = conversations::button(p, typography, "Try again", "panel-setup-retry".into(), true, |_: &mut State, _| retry_models());
+    let tasks = conversations::button(p, typography, tasks::LIST, "panel-setup-tasks".into(), true, |state: &mut State, tx| state.tasks.choose("", tx));
     col()
         .key("panel-setup")
         .w_full()
@@ -2210,7 +2211,7 @@ fn setup_view(state: &State) -> El {
         .child(hero(typography, "metldr needs a model to answer").color(p.ink).role("heading").level(1))
         .child(typography.text("Use a model on this device, an AI provider key, or the metldr companion.").wrap().color(p.ink_2))
         .children(error.map(|error| typography.text(error).role("status").wrap()))
-        .child(row().gap(8.0).child(set_up.min_h(44.0)).child(retry.min_h(44.0)))
+        .child(row().gap(8.0).child(set_up).child(retry).child(tasks))
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
@@ -2338,7 +2339,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
         if matches!(state.session, Session::Failed) {
             thread = thread.child(setup_view(state));
-            let (composer, _) = composer::view(state, cx, false);
             let picked = state.updates.as_ref().and_then(|updates| updates.key_sentences.borrow().clone());
             if let Some((title, sentences)) = picked {
                 let point = |text: String| {
@@ -2359,7 +2359,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                         .children(sentences.into_iter().map(point)),
                 );
             }
-            return card(state, Vec::new(), page_body(state, None, Some(composer), None, thread));
         }
         return card(state, Vec::new(), page_body(state, None, None, None, thread));
     };

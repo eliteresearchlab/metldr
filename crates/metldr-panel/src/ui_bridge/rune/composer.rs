@@ -27,7 +27,7 @@ use super::tasks;
 use super::{Menu, Mode, State};
 use ::rune::{Cx, El, Icon, Key, KeyEvent, Side, TextStyle, Tx, col, row};
 
-const CONTROL: f32 = 44.0;
+const CONTROL: f32 = 28.0;
 const BORDER: f32 = 1.0;
 // Rune's border takes no layout space. Include it in the inset from the outer curve.
 const INSET: f32 = 14.0 + BORDER;
@@ -76,6 +76,11 @@ const TABLE: Icon = Icon {
     name: "metldr-table",
     view: 24.0,
     body: "<path d=\"M4 5h16v14H4zM4 10h16M4 14.5h16M10 5v14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/>",
+};
+const TEACH: Icon = Icon {
+    name: "metldr-teach",
+    view: 24.0,
+    body: "<circle cx=\"12\" cy=\"12\" r=\"8.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/><circle cx=\"12\" cy=\"12\" r=\"3.5\" fill=\"currentColor\"/>",
 };
 const GLOBE: Icon = Icon {
     name: "metldr-globe",
@@ -409,7 +414,7 @@ fn menu_line(
     row()
         .key(key)
         .w_full()
-        .h(44.0)
+        .h(36.0)
         .gap(10.0)
         .px(8.0)
         .center_y()
@@ -765,7 +770,7 @@ fn menu(state: &State, running: bool) -> Option<El> {
                     let files = menu_line(typography, p, "rune-attach-document".into(), Some((&PAPERCLIP, 16.0)), name, said, false);
                     rows = rows.child(metldr_ui::combobox::option(files, !can_attach, false, State::pick_document));
                     if marker.is_none() {
-                        let teach = menu_line(typography, p, "rune-teach".into(), None, "Teach a task", "", false);
+                        let teach = menu_line(typography, p, "rune-teach".into(), Some((&TEACH, 15.0)), "Teach a task", "", false);
                         rows = rows.child(metldr_ui::combobox::option(teach, running, false, tasks::teach));
                     }
                     if marker.is_none() && !state.draft.text.trim().is_empty() {

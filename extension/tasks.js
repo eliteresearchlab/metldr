@@ -22,6 +22,8 @@ function taskPage({ listen, origin, action, label, role, apply }) {
         .test([el.autocomplete, el.name, el.id, el.placeholder, label].join(" ")));
     const button = kind === "Enter" ? submitter(el.form) : el;
     const submit = kind === "Enter" ? !!el.form : el.matches("[type=submit],[type=image]") || !!el.form && el.type === "submit";
+    // The words that mean an effect are English: on a page in another language, every button asks.
+    const unread = kind === "Click" && !el.matches("a") && !/^en\b/i.test(document.documentElement.lang || "en");
     const form = submit && el.form;
     const dest = form ? button?.hasAttribute("formaction") ? button.formAction : form.action : el.href;
     const method = button?.hasAttribute("formmethod") ? button.formMethod : form?.method;
@@ -30,7 +32,7 @@ function taskPage({ listen, origin, action, label, role, apply }) {
     const visible = clean(button?.matches("input[type=submit],input[type=button]") ? button.value : button?.innerText);
     const control = button && (submit || kind === "Click") ? [name(button), visible].filter((s,i,a) => s && a.indexOf(s) === i).join(" / ") : "";
     return { role: field ? el.type : el.getAttribute("role") || el.localName, label: label || el.type || el.localName,
-      hint, private: secret, submit, get, control, destination: dest ? new URL(dest, location.href).origin : "" };
+      hint, private: secret, submit: submit || unread, get, control, destination: dest ? new URL(dest, location.href).origin : "" };
   }
   if (listen) {
     // Hand the naming functions to the recorder in this isolated world only.
