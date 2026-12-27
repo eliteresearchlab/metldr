@@ -130,52 +130,20 @@ impl FlowClient {
         .await
     }
 
+    /// A saved table or chart. It never changes, so its first revision is the only one.
     pub(crate) async fn history_artifact(
         &self,
         context: &Context,
         run: &RunId,
         id: &ArtifactId,
-    ) -> Result<Table> {
-        context
-            .scope
-            .validate()
-            .map_err(|_| FlowError::Protocol("Invalid history scope.".into()))?;
-        validate_artifact_id(id.as_str(), &context.scope.store)?;
-        validate_artifact_id(run.as_str(), &context.scope.store)?;
+    ) -> Result<ArtifactContent> {
+        validate_artifact(context, run, id)?;
         self.history_document(
             context,
             DocumentKind::Artifact,
             id.as_str(),
             Counter(1),
-            |bytes| match decode_artifact(bytes, run, id)?.content {
-                ArtifactContent::Table { table } => Ok(table),
-                _ => Err(FlowError::Protocol("Saved result is not a table.".into())),
-            },
-        )
-        .await
-    }
-
-    pub(crate) async fn history_chart(
-        &self,
-        context: &Context,
-        run: &RunId,
-        id: &ArtifactId,
-    ) -> Result<Chart> {
-        context
-            .scope
-            .validate()
-            .map_err(|_| FlowError::Protocol("Invalid history scope.".into()))?;
-        validate_artifact_id(id.as_str(), &context.scope.store)?;
-        validate_artifact_id(run.as_str(), &context.scope.store)?;
-        self.history_document(
-            context,
-            DocumentKind::Artifact,
-            id.as_str(),
-            Counter(1),
-            |bytes| match decode_artifact(bytes, run, id)?.content {
-                ArtifactContent::Chart { chart } => Ok(chart),
-                _ => Err(FlowError::Protocol("Saved result is not a chart.".into())),
-            },
+            |bytes| Ok(decode_artifact(bytes, run, id)?.content),
         )
         .await
     }
@@ -187,12 +155,7 @@ impl FlowClient {
         id: &ArtifactId,
         revision: Counter,
     ) -> Result<GeneratedRead> {
-        context
-            .scope
-            .validate()
-            .map_err(|_| FlowError::Protocol("Invalid history scope.".into()))?;
-        validate_artifact_id(id.as_str(), &context.scope.store)?;
-        validate_artifact_id(run.as_str(), &context.scope.store)?;
+        validate_artifact(context, run, id)?;
         if revision.0 == 0 {
             return Err(FlowError::Protocol("Invalid generated revision.".into()));
         }
@@ -344,7 +307,7 @@ struct ArtifactRecord {
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum ArtifactContent {
+pub(crate) enum ArtifactContent {
     Table {
         table: Table,
     },
@@ -372,6 +335,15 @@ fn decode_artifact(bytes: &[u8], run: &RunId, id: &ArtifactId) -> Result<Artifac
         return Err(FlowError::Protocol("Invalid saved artifact.".into()));
     }
     Ok(artifact)
+}
+
+fn validate_artifact(context: &Context, run: &RunId, id: &ArtifactId) -> Result<()> {
+    context
+        .scope
+        .validate()
+        .map_err(|_| FlowError::Protocol("Invalid history scope.".into()))?;
+    validate_artifact_id(id.as_str(), &context.scope.store)?;
+    validate_artifact_id(run.as_str(), &context.scope.store)
 }
 
 fn validate_artifact_id(value: &str, store: &str) -> Result<()> {

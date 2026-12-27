@@ -6,15 +6,15 @@ use std::{
 };
 
 use js_sys::Function;
+use metldr_conversation::ArtifactId;
 use metldr_history_pages::Scope;
-use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::{
     ag_ui::{AgUiMessage, Event, RunStream},
     composer,
     execution_preference::ExecutionPreference,
-    flow::{FlowClient, StopReceipt},
+    flow::{ArtifactContent, FlowClient, StopReceipt},
     history::Change,
     model::{FlowError, PageView, RunId, UserText},
 };
@@ -229,93 +229,6 @@ impl UiBridge {
     }
 }
 
-impl UiBridge {
-    pub fn thread_id(&self) -> String {
-        self.core.scope.conversation.clone()
-    }
-
-    pub fn answer_frame(&self, run: String, answer: String) -> Result<UiAnswerFrame, JsValue> {
-        self.core.ensure_current().map_err(js_error)?;
-        UiAnswerFrame::new(Rc::clone(&self.core), self.thread_id(), run, answer)
-    }
-
-    pub async fn table(&self, run: String, artifact: String) -> Result<String, JsValue> {
-        let _read = self.core.begin_read().map_err(js_error)?;
-        let run: RunId = serde_json::from_value(serde_json::Value::String(run))
-            .map_err(|_| crate::err("Invalid table run."))?;
-        let artifact = metldr_conversation::ArtifactId::new(artifact)
-            .map_err(|_| crate::err("Invalid table identity."))?;
-        let flow = self.core.flow();
-        let context = flow.history_current().await.map_err(js_error)?;
-        if context.scope != self.core.scope {
-            return Err(js_error(FlowError::HistoryStale));
-        }
-        let table = flow
-            .history_artifact(&context, &run, &artifact)
-            .await
-            .map_err(js_error)?;
-        self.core.owner.borrow().readable().map_err(js_error)?;
-        serde_json::to_string(&table).map_err(|error| crate::err(&error.to_string()))
-    }
-
-    pub async fn chart(&self, run: String, artifact: String) -> Result<String, JsValue> {
-        let _read = self.core.begin_read().map_err(js_error)?;
-        let run: RunId = serde_json::from_value(serde_json::Value::String(run))
-            .map_err(|_| crate::err("Invalid chart run."))?;
-        let artifact = metldr_conversation::ArtifactId::new(artifact)
-            .map_err(|_| crate::err("Invalid chart identity."))?;
-        let flow = self.core.flow();
-        let context = flow.history_current().await.map_err(js_error)?;
-        if context.scope != self.core.scope {
-            return Err(js_error(FlowError::HistoryStale));
-        }
-        let chart = flow
-            .history_chart(&context, &run, &artifact)
-            .await
-            .map_err(js_error)?;
-        self.core.owner.borrow().readable().map_err(js_error)?;
-        let source = chart.source();
-        serde_json::to_string(&ChartResponse { chart, source })
-            .map_err(|error| crate::err(&error.to_string()))
-    }
-
-    pub async fn chart_export(&self, run: String, artifact: String) -> Result<String, JsValue> {
-        let _read = self.core.begin_read().map_err(js_error)?;
-        let run: RunId = serde_json::from_value(serde_json::Value::String(run))
-            .map_err(|_| crate::err("Invalid chart run."))?;
-        let artifact = metldr_conversation::ArtifactId::new(artifact)
-            .map_err(|_| crate::err("Invalid chart identity."))?;
-        let flow = self.core.flow();
-        let context = flow.history_current().await.map_err(js_error)?;
-        if context.scope != self.core.scope {
-            return Err(js_error(FlowError::HistoryStale));
-        }
-        let chart = flow
-            .history_chart(&context, &run, &artifact)
-            .await
-            .map_err(js_error)?;
-        self.core.owner.borrow().readable().map_err(js_error)?;
-        let html = chart.html().map_err(|error| crate::err(&error))?;
-        serde_json::to_string(&ChartExport {
-            filename: chart.filename(),
-            html,
-        })
-        .map_err(|error| crate::err(&error.to_string()))
-    }
-}
-
-#[derive(Serialize)]
-struct ChartResponse {
-    chart: metldr_conversation::Chart,
-    source: &'static str,
-}
-
-#[derive(Serialize)]
-struct ChartExport {
-    filename: String,
-    html: String,
-}
-
 impl Core {
     fn ensure_current(&self) -> Result<(), FlowError> {
         self.owner.borrow().readable()?;
@@ -457,6 +370,18 @@ impl Core {
     async fn history(&self, cursor: Option<&str>) -> Result<history::Page, FlowError> {
         let _read = self.begin_read()?;
         history::page(&self.flow(), &self.scope, cursor).await
+    }
+
+    async fn artifact(&self, run: &RunId, id: &ArtifactId) -> Result<ArtifactContent, FlowError> {
+        let _read = self.begin_read()?;
+        let flow = self.flow();
+        let context = flow.history_current().await?;
+        if context.scope != self.scope {
+            return Err(FlowError::HistoryStale);
+        }
+        let content = flow.history_artifact(&context, run, id).await?;
+        self.owner.borrow().readable()?;
+        Ok(content)
     }
 
     fn begin_read(&self) -> Result<HistoryRead<'_>, FlowError> {

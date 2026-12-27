@@ -23,7 +23,7 @@ mod capture;
 mod history;
 mod protocol;
 #[cfg(feature = "rune-ui")]
-pub(crate) use history::ConversationRequest;
+pub(crate) use history::{ArtifactContent, ConversationRequest};
 pub(crate) use protocol::StopReceipt;
 use protocol::{Protocol, Reply, ReplyCell, ReplyKind, WatchCell};
 type Result<T> = std::result::Result<T, FlowError>;
