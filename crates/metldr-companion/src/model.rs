@@ -315,9 +315,11 @@ pub(super) enum ConversationAction {
     SetApprovalMode {
         mode: crate::browser_owner::ApprovalMode,
     },
+    #[cfg(test)]
     Summarize {
         page: Page,
     },
+    #[cfg(test)]
     Ask {
         source: String,
         text: String,

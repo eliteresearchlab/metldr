@@ -9,8 +9,7 @@ pub(crate) struct Choice {
 }
 
 /// The fixed rows of the model menu: value and label.
-const ROWS: [(&str, &str); 13] = [
-    ("model", "Test model"),
+const ROWS: [(&str, &str); 12] = [
     ("browser", "Browser task, Messages"),
     ("chat", "Browser task, Chat Completions"),
     (
@@ -49,7 +48,6 @@ pub(crate) enum Section {
     Agents,
     Browser,
     Page,
-    Test,
 }
 
 impl Section {
@@ -58,7 +56,6 @@ impl Section {
             Self::Agents => "Agents",
             Self::Browser => "Browser tasks",
             Self::Page => "Page questions",
-            Self::Test => "Test",
         }
     }
 }
@@ -68,12 +65,11 @@ impl Choice {
     /// a tag (the protocol). The full label stays the accessible name.
     pub(crate) fn short(&self) -> (Section, &str, &'static str) {
         let section = match &*self.value {
-            "model" => Section::Test,
             "pi" | "codex" | "opencode" | "claude" => Section::Agents,
             value if value.starts_with("page:") => Section::Page,
             _ => Section::Browser,
         };
-        if matches!(section, Section::Test | Section::Agents) {
+        if section == Section::Agents {
             return (section, &self.label, "");
         }
         let mut parts = self.label.splitn(4, ", ").skip(1);
@@ -199,13 +195,11 @@ mod checks {
         let unset = choice("page:messages", "Page questions, Messages");
         assert_eq!(unset.short(), (Section::Page, "Messages", "Messages"));
         assert_eq!(choice("claude", "Claude Code").short(), (Section::Agents, "Claude Code", ""));
-        assert_eq!(choice("model", "Test model").short(), (Section::Test, "Test model", ""));
     }
 
     #[test]
     fn choices_preserve_all_routes_and_only_ready_matching_sessions() {
         let expected = [
-            "model",
             "browser",
             "chat",
             "responses",
@@ -229,7 +223,6 @@ mod checks {
         );
         assert!(unavailable.iter().all(|choice| !choice.enabled));
         let mut view = PageView::decode(br#"{"approval_mode":"ask","sequence":1,"store":"0123456789abcdef0123456789abcdef","selection":{"store":"0123456789abcdef0123456789abcdef","conversation":"0123456789abcdef0123456789abcdef:100","epoch":"1"},"source":{"id":"0123456789abcdef0123456789abcdef:1","tab":4,"document":"doc-1","url":"http://127.0.0.1:43123/article","title":"North report","text":"North has 17 units."},"runs":[],"native_correction":null,"pi_profile":null,"pi_sessions":[],"browser_route":null}"#).unwrap();
-        view.fixture_available = true;
         let endpoint = "https://api.example.test/v1".to_owned();
         let model = "online-model".to_owned();
         let fingerprint = "a".repeat(64);
@@ -304,10 +297,10 @@ mod checks {
                 );
             }
         }
-        assert_eq!(choices.len(), 13);
+        assert_eq!(choices.len(), 12);
         assert!(choices.iter().all(|choice| choice.enabled));
         assert_eq!(
-            choices[6].label,
+            choices[5].label,
             "Page questions, OpenAI Responses, online-model, https://api.example.test/v1"
         );
         assert!(
@@ -332,8 +325,8 @@ mod checks {
         assert!(matches!(resolve(&view, "pi"), Ok(Destination::Pi)));
         view.responses_route = None;
         let choices = list(Some(&view));
-        assert!(!choices[3].enabled && !choices[6].enabled);
-        assert_eq!(choices[3].value, "responses");
-        assert_eq!(choices[6].value, "page:responses");
+        assert!(!choices[2].enabled && !choices[5].enabled);
+        assert_eq!(choices[2].value, "responses");
+        assert_eq!(choices[5].value, "page:responses");
     }
 }

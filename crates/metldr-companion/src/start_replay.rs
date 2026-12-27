@@ -15,9 +15,9 @@ impl Owner {
         action: &Action,
     ) -> Result<bool> {
         match action {
-            Action::Summarize { .. }
-            | Action::Ask { .. }
-            | Action::PageText { .. }
+            #[cfg(test)]
+            Action::Summarize { .. } | Action::Ask { .. } => (),
+            Action::PageText { .. }
             | Action::BrowserTask { .. }
             | Action::ResponsesTask { .. }
             | Action::GoogleTask { .. }
@@ -48,6 +48,7 @@ impl Owner {
         }
         let origin = self.fixture.as_ref().map(|fixture| fixture.origin.as_str());
         let identity = match (action, &launch) {
+            #[cfg(test)]
             (Action::Summarize { .. } | Action::Ask { .. }, Launch::Fixture { .. }) => {
                 let origin = origin.ok_or("original fixture route is unavailable")?;
                 json!({"command":action,"origin":origin,"model":"metldr-fixture"})

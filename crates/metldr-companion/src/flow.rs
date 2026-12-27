@@ -649,6 +649,7 @@ impl Owner {
                 self.require_current_run(scope, &run)?;
                 self.stop_run(id, &run)
             }
+            #[cfg(test)]
             start @ (ConversationAction::Summarize { .. } | ConversationAction::Ask { .. }) => {
                 self.fixture_start(id, scope, start)
             }

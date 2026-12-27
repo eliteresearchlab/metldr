@@ -9,6 +9,7 @@ use crate::{
 use redb::ReadableTable;
 
 impl Edit<'_> {
+    #[cfg(test)]
     pub(crate) fn fixture_context(&self, expected: &Selection, source: &str) -> Result<Vec<Run>> {
         self.completed_context(expected, source, Route::Fixture, 16)
     }

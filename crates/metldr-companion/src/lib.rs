@@ -42,6 +42,7 @@ mod decisions;
 mod page_text;
 mod pi_ui;
 mod presentation;
+#[cfg(test)]
 mod provider;
 mod provider_settings;
 mod public_view;

@@ -81,7 +81,6 @@ pub(super) fn render(
     responses_route: Option<&crate::https_profile::Profile>,
     google_route: Option<&crate::https_profile::Profile>,
     chat_route: Option<&crate::https_profile::Profile>,
-    fixture_available: bool,
     native_choices: Option<&crate::history::NativeChoices>,
 ) -> Result<Value> {
     let runs = state.view.runs.iter().map(|run| run_record(state, run, true));
@@ -107,7 +106,6 @@ pub(super) fn render(
         .map(|(run, input)| input.public(run))
         .transpose()?
         .unwrap_or(Value::Null);
-    view["fixture_available"] = json!(fixture_available);
     view["browser_route"] = browser_route
         .map(|route| route.public())
         .unwrap_or(Value::Null);

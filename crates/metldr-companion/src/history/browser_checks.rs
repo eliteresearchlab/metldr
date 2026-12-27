@@ -498,7 +498,6 @@ fn saved_fixture_start_replays_but_cannot_retarget_https() {
             owner.responses_route.as_ref(),
             owner.google_route.as_ref(),
             owner.chat_route.as_ref(),
-            owner.fixture.is_some(),
             None,
         )
         .unwrap()
@@ -921,7 +920,6 @@ fn browser_owner_saves_approval_dispatch_and_observation_before_acknowledging() 
             None,
             None,
             None,
-            owner.fixture.is_some(),
             None,
         )
         .unwrap();

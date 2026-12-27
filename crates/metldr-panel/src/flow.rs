@@ -422,30 +422,6 @@ impl FlowClient {
         }
     }
 
-    pub(crate) async fn ask(
-        &self,
-        scope: metldr_history_pages::Scope,
-        source: SourceId,
-        text: UserText,
-    ) -> Result<RunId> {
-        if self
-            .inner
-            .protocol
-            .borrow()
-            .latest
-            .as_ref()
-            .and_then(PageView::source)
-            != Some(&source)
-        {
-            return Err(FlowError::NoSource);
-        }
-        self.start(
-            scope,
-            json!({"op":"ask","source":source,"text":text.as_str()}),
-        )
-        .await
-    }
-
     pub(crate) async fn browser_task(
         &self,
         scope: metldr_history_pages::Scope,
