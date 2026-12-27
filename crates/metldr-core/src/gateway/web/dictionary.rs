@@ -185,7 +185,7 @@ async fn fill(db: &IdbDatabase, code: &'static str) -> Result<(), Error> {
     while let Some((next, records)) = progress().filter(|(next, _)| *next < LETTERS.len()) {
         let url = dictionary::letter_url(code, next).ok_or("No such letter.")?;
         let stored = match get_json(&url, &[], LETTER_MS, LETTER_BOUND).await {
-            Ok(body) => store(db, code, &body).await?,
+            Ok(body) => store(db, code, next, &body).await?,
             Err(404) => 0,
             Err(status) => return Err(format!("The dictionary download stopped ({status}).")),
         };
@@ -216,21 +216,30 @@ async fn fill(db: &IdbDatabase, code: &'static str) -> Result<(), Error> {
     save().await
 }
 
-/// Puts one letter file's records in one transaction; answers how many it stored.
-async fn store(db: &IdbDatabase, code: &str, body: &[u8]) -> Result<u32, Error> {
-    let Some((json, count)) = dictionary::records(body) else { return Ok(0) };
-    // One parse of the whole letter, not one object built per record across the boundary.
-    let text = std::str::from_utf8(&json).map_err(|_| "Not text.")?;
-    let records: js_sys::Array = js_sys::JSON::parse(text).map_err(err)?.unchecked_into();
+/// Puts letter file number `letter` in one transaction as `{word: [group, letter], json}`, a
+/// group of words to a record; answers how many words it stored.
+async fn store(db: &IdbDatabase, code: &str, letter: usize, body: &[u8]) -> Result<u32, Error> {
+    let Some((groups, count)) = dictionary::records(body) else { return Ok(0) };
     let tx = db
         .transaction_with_str_and_mode(code, IdbTransactionMode::Readwrite)
         .map_err(err)?;
     let store = tx.object_store(code).map_err(err)?;
-    for record in records.iter() {
+    for (group, json) in groups {
+        let record = js_sys::Object::new();
+        let json = js_sys::Uint8Array::from(json.as_slice());
+        for (name, value) in [("word", group_key(group, letter)), ("json", json.into())] {
+            js_sys::Reflect::set(&record, &name.into(), &value).map_err(err)?;
+        }
         store.put(&record).map_err(err)?;
     }
     idb::finished(&tx).await?;
     Ok(count as u32)
+}
+
+/// The key of the words of `group` that letter file number `letter` holds. No word is an array, so
+/// it never meets the key of a word stored as its own record, as downloads were before groups.
+pub(super) fn group_key(group: u32, letter: usize) -> JsValue {
+    js_sys::Array::of2(&group.into(), &(letter as u32).into()).into()
 }
 
 /// Stops `code`'s download and deletes its words and its downloaded mark.
