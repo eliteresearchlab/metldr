@@ -6,6 +6,10 @@ const SEARCH: &str = "https://www.google.com/";
 /// Bare names are ambiguous with filenames. Recognise common web suffixes and require a
 /// scheme for the rest. Chrome and the usual site checks validate the full address.
 fn addresses(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    const SUFFIXES: &[&str] = &[
+        "com", "org", "net", "edu", "gov", "info", "dev", "app", "io", "ai", "co", "me",
+        "uk", "de", "fr", "ca", "au", "in", "jp", "bd", "us", "eu", "xyz", "tech", "online",
+    ];
     text.split_whitespace().filter_map(|word| {
         let word = word
             .trim_start_matches(['(', '[', '<', '"', '\'', '`'])
@@ -18,31 +22,11 @@ fn addresses(text: &str) -> impl Iterator<Item = (&str, &str)> {
             }
         } else {
             let (_, suffix) = host.rsplit_once('.')?;
-            if !host.split('.').all(|label| {
-                !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            }) || !matches!(
-                suffix.to_ascii_lowercase().as_str(),
-                "com"
-                    | "org"
-                    | "net"
-                    | "edu"
-                    | "gov"
-                    | "info"
-                    | "dev"
-                    | "app"
-                    | "io"
-                    | "ai"
-                    | "co"
-                    | "me"
-                    | "uk"
-                    | "de"
-                    | "fr"
-                    | "ca"
-                    | "au"
-                    | "in"
-                    | "jp"
-                    | "bd"
-            ) {
+            if !SUFFIXES.iter().any(|known| suffix.eq_ignore_ascii_case(known))
+                || !host.split('.').all(|label| {
+                    !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            {
                 return None;
             }
         }
@@ -63,7 +47,11 @@ impl TaskTab {
             .extend(addresses(text).map(|(_, host)| host.to_owned()));
     }
 
-    pub(crate) fn address(&self, prompt: &str) -> String {
+    pub(crate) fn take_address(&mut self, prompt: &str) -> Option<String> {
+        std::mem::take(&mut self.enabled).then(|| self.address(prompt))
+    }
+
+    fn address(&self, prompt: &str) -> String {
         let Some((word, _)) = addresses(prompt).find(|(_, host)| {
             !self
                 .supplied_hosts
@@ -126,7 +114,12 @@ async fn loaded(tab: i32, url: &str) -> Result<String> {
 }
 
 impl FlowClient {
-    pub(crate) async fn capture_task_tab(&self, view: PageView, address: &str) -> Result<PageView> {
+    pub(crate) async fn capture_task_tab(
+        &self,
+        scope: metldr_history_pages::Scope,
+        source: Option<SourceId>,
+        address: &str,
+    ) -> Result<PageView> {
         let url = web_sys::Url::new(address)
             .map_err(|_| FlowError::InvalidInput("Check the web address in the prompt.".into()))?
             .href();
@@ -135,21 +128,15 @@ impl FlowClient {
             .and_then(promise)
             .map_err(|_| failed())?;
         let created = opened.await.map_err(|_| failed())?;
-        let tab = get(&created, "id")
-            .ok()
-            .and_then(|id| id.as_f64())
-            .filter(|id| *id >= 0.0 && *id <= f64::from(i32::MAX) && id.fract() == 0.0)
-            .ok_or_else(failed)? as i32;
+        let tab = capture::tab_id(&created).ok_or_else(failed)?;
         let pinned = loaded(tab, &url).await?;
-        let page = self.inner.capture_tab(tab, &url, Some(&pinned)).await?;
-        let source = view.source().cloned();
-        let saved = self.save_capture(view.selection, source, page).await?;
-        if !saved
-            .source
-            .as_ref()
-            .is_some_and(|s| s.tab == tab && s.url == url && s.document == pinned)
-            || document(tab, &url).await? != pinned
-        {
+        let page = self.inner.capture_tab(tab, &url, Some(&pinned)).await.map_err(|error| match error {
+            FlowError::Host(_) => FlowError::Host("metldr could not read the new tab. Check site access.".into()),
+            other => other,
+        })?;
+        let saved = self.save_capture(scope, source, page).await?;
+        let page = saved.source.as_ref().ok_or_else(capture::changed)?;
+        if page.tab != tab || page.url != url || page.document != pinned || document(tab, &url).await? != pinned {
             return Err(capture::changed());
         }
         check_access(&url, false).await?;
@@ -163,7 +150,7 @@ mod tests {
 
     #[test]
     fn first_reader_address_or_an_empty_search() {
-        let mut tab = TaskTab::default();
+        let tab = TaskTab::default();
         assert_eq!(
             tab.address("http://localhost:8080/a then example.com"),
             "http://localhost:8080/a"
@@ -177,10 +164,15 @@ mod tests {
             tab.address("Read notes.md file:///notes.md ftp://example.com"),
             SEARCH
         );
+    }
+
+    #[test]
+    fn a_suggested_host_cannot_choose_the_tab_or_rearm_it() {
+        let mut tab = TaskTab::default();
         tab.exclude("Try https://example.org/start");
-        assert_eq!(
-            tab.address("Read https://example.org/start and example.com"),
-            "https://example.com"
-        );
+        tab.enabled = true;
+        let prompt = "Read https://example.org/start and example.com";
+        assert_eq!(tab.take_address(prompt).as_deref(), Some("https://example.com"));
+        assert_eq!(tab.take_address(prompt), None);
     }
 }

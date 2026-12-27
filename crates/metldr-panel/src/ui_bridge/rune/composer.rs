@@ -408,9 +408,6 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
     .on_edit(|state: &mut State| &mut state.draft)
     .on_input_change(|state: &mut State, _| {
         state.draft_changed();
-        if state.draft.text.is_empty() {
-            state.task_tab = Default::default();
-        }
         let menu = token(&state.draft.text).map(|_| Menu::Sources);
         if menu.is_some() && state.menu.is_none() {
             state.sound(crate::interaction_audio::Cue::Open);

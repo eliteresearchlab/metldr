@@ -8,6 +8,24 @@ pub(super) struct Selected {
     url: String,
 }
 
+pub(super) fn tab_id(tab: &JsValue) -> Option<i32> {
+    let id = get(tab, "id").ok()?.as_f64()?;
+    (id >= 0.0 && id <= f64::from(i32::MAX) && id.fract() == 0.0).then_some(id as i32)
+}
+
+impl Selected {
+    async fn check(&self, inner: &Connection, epoch: u64) -> Result<()> {
+        let current = inner.active_tab().await?;
+        if inner.selection_epoch.get() != epoch
+            || tab_id(&current) != Some(self.tab)
+            || string_property(&current, "url").as_deref() != Ok(self.url.as_str())
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn affects_selected(
     inner: &Connection,
     namespace: &str,
@@ -56,12 +74,7 @@ pub(super) fn refresh(inner: &Rc<Connection>) {
         let Some(inner) = weak.upgrade() else { return };
         let selected = async {
             let tab = inner.active_tab().await?;
-            let id = get(&tab, "id")
-                .map_err(js_error)?
-                .as_f64()
-                .filter(|id| *id >= 0.0 && *id <= f64::from(i32::MAX) && id.fract() == 0.0)
-                .ok_or_else(|| FlowError::Host("Select a browser tab.".into()))?
-                as i32;
+            let id = tab_id(&tab).ok_or_else(|| FlowError::Host("Select a browser tab.".into()))?;
             let url = string_property(&tab, "url").map_err(js_error)?;
             let window = get(&tab, "windowId")
                 .map_err(js_error)?
@@ -108,15 +121,8 @@ pub(super) fn selected(flow: &FlowClient) -> impl Future<Output = Result<Value>>
         if permission.await.map_err(js_error)?.as_bool() != Some(true) {
             return Err(withheld());
         }
-        let current = flow.inner.active_tab().await?;
-        if flow.inner.selection_epoch.get() != epoch
-            || get(&current, "id").map_err(js_error)?.as_f64() != Some(f64::from(selected.tab))
-            || string_property(&current, "url").map_err(js_error)? != selected.url
-        {
-            return Err(changed());
-        }
+        selected.check(&flow.inner, epoch).await?;
         let page = flow.inner.capture_tab(selected.tab, &selected.url, None).await?;
-        let current = flow.inner.active_tab().await?;
         let granted = await_call(
             &chrome_api("permissions").map_err(js_error)?,
             "contains",
@@ -126,13 +132,10 @@ pub(super) fn selected(flow: &FlowClient) -> impl Future<Output = Result<Value>>
         .map_err(js_error)?
         .as_bool()
             == Some(true);
-        if !granted
-            || flow.inner.selection_epoch.get() != epoch
-            || get(&current, "id").map_err(js_error)?.as_f64() != Some(f64::from(selected.tab))
-            || string_property(&current, "url").map_err(js_error)? != selected.url
-        {
+        if !granted {
             return Err(changed());
         }
+        selected.check(&flow.inner, epoch).await?;
         Ok(page)
     }
 }

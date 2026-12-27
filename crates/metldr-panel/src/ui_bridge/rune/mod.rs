@@ -798,8 +798,11 @@ impl State {
                 message: identity()?,
                 destination: self.selection.clone(),
                 text: UserText::try_from(text.as_str())?,
-                task_tab: (!summary && self.supports_task_tab() && self.task_tab.enabled)
-                    .then(|| self.task_tab.address(&text)),
+                task_tab: if !summary && self.supports_task_tab() {
+                    self.task_tab.take_address(&text)
+                } else {
+                    None
+                },
                 mode: match self.mode {
                     Mode::Configured => "configured",
                     Mode::Plan => "plan",
@@ -818,9 +821,6 @@ impl State {
         })();
         match admitted {
             Ok(running) => {
-                if !summary {
-                    self.task_tab.enabled = false;
-                }
                 self.sound(crate::interaction_audio::Cue::Pulse);
                 self.conversations.invalidate_archive();
                 updates.presentation.borrow_mut().error = None;

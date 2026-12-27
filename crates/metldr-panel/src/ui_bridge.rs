@@ -356,13 +356,11 @@ impl Core {
     async fn prepare_current(&self, task_tab: Option<&str>) -> Result<Option<PageView>, FlowError> {
         // Stop can cancel the wait for the new page just like any other run preparation.
         let mut current = std::pin::pin!(async {
-            let view = self.current(PageView::clone).await?;
-            let Some(address) = task_tab else { return Ok(view) };
-            if view.active_run().is_some() {
-                return Err(FlowError::HistoryBusy);
-            }
+            let Some(address) = task_tab else { return self.current(PageView::clone).await };
+            self.ensure_current()?;
+            let expected = self.cached()?.source().cloned();
             let flow = self.flow();
-            let saved = flow.capture_task_tab(view, address).await?;
+            let saved = flow.capture_task_tab(self.scope.clone(), expected, address).await?;
             let source = saved.source().cloned();
             if !flow.same_connection(&self.flow()) {
                 return Err(FlowError::HistoryStale);
