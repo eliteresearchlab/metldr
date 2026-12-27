@@ -102,7 +102,9 @@ pub(super) struct Conversations {
     page: Option<super::super::conversations::Page>,
     /// The title search; empty lists chats by date.
     search: TextEdit,
-    /// The search text changed while a list was loading.
+    /// Lists only chats whose last run did not finish.
+    unfinished: bool,
+    /// The search or its filter changed while a list was loading.
     search_stale: bool,
     older_cursor: Option<String>,
     /// The thread shows an older page than the latest.
@@ -128,6 +130,7 @@ impl Conversations {
     pub(super) fn dismiss(&mut self) {
         self.open = false;
         self.search = TextEdit::default();
+        self.unfinished = false;
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -280,8 +283,9 @@ impl Conversations {
             .then(|| self.search.text.trim().to_owned())
             .filter(|query| !query.is_empty());
         self.search_stale = false;
+        let unfinished = self.unfinished;
         self.complete(owner, updates, async move {
-            ResultPage::Chats(work.conversation_page(cursor.as_deref(), query.as_deref()).await)
+            ResultPage::Chats(work.conversation_page(cursor.as_deref(), query.as_deref(), unfinished).await)
         });
     }
 
@@ -384,22 +388,21 @@ impl Conversations {
             .w_full()
             .min_h(44.0)
             .px(12.0)
-            .py(8.0)
+            .py(12.0)
             .single_line()
             .color(p.ink)
             .placeholder("Search", p.ink_3)
             .caret(p.ink, p.selection)
             .theme_caret(p)
             .on_edit(|state: &mut State| &mut state.conversations.search)
-            .on_input_change(|state: &mut State, _| {
-                if state.conversations.busy {
-                    state.conversations.search_stale = true;
-                } else {
-                    action(state, Action::Recent);
-                }
-            });
+            .on_input_change(|state: &mut State, _| reload(state));
         // The same field surface as the rows and buttons below it, in every theme.
-        let search = super::theme::keycap(search, p);
+        let search = super::theme::keycap(search, p).w(0.0).grow(1.0).min_w(0.0);
+        let unfinished = entry_toggle(p, typography, "Unfinished", "saved-chats-unfinished", &SEARCH, false, true, self.unfinished, |state, on| {
+            state.conversations.unfinished = on;
+            reload(state);
+        });
+        let search = row().w_full().gap(8.0).child(search).child(unfinished.min_h(44.0).px(12.0));
         let mut list = chat_list();
         // A list on screen stays while the next one loads, so typing a search never shifts it.
         if self.busy && self.page.is_none() {
@@ -420,10 +423,10 @@ impl Conversations {
         }
         if let Some(page) = &self.page {
             if page.conversations.is_empty() {
-                list = list.child(typography.text(if self.search.text.trim().is_empty() {
-                    "No saved chats"
-                } else {
-                    "No matching chats"
+                list = list.child(typography.text(match (self.search.text.trim().is_empty(), self.unfinished) {
+                    (true, false) => "No saved chats",
+                    (true, true) => "No unfinished chats",
+                    _ => "No matching chats",
                 }));
             }
             for item in &page.conversations {
@@ -465,6 +468,7 @@ impl Conversations {
                 !self.busy && !retry,
                 |state, _| {
                     state.conversations.search = TextEdit::default();
+                    state.conversations.unfinished = false;
                     action(state, Action::Recent)
                 },
             ))
@@ -542,6 +546,15 @@ enum Action {
     OlderArchive,
     LatestArchive,
 }
+/// Lists the chats again for the search as it now stands.
+fn reload(state: &mut State) {
+    if state.conversations.busy {
+        state.conversations.search_stale = true;
+    } else {
+        action(state, Action::Recent);
+    }
+}
+
 fn action(state: &mut State, action: Action) {
     let (Some(core), Some(updates)) = (state.core().cloned(), state.updates.clone()) else {
         return;
@@ -805,7 +818,8 @@ pub(super) fn entry_toggle(
     } else {
         let legend = typography.legend(label).font(typography.font(12.0, 400.0)).color(if on { p.ink } else { p.ink_2 });
         let chip = row().key(key.to_owned()).min_h(32.0).px(8.0).items_center().child(legend);
-        super::theme::keycap(chip, p).label(label).hover(p.hover).press(p.hover_2)
+        let chip = super::theme::keycap(chip, p).label(label).hover(p.hover).press(p.hover_2);
+        if on { chip.border(1.0, p.ink_2) } else { chip }
     };
     let el = if on { el.fill(p.hover_2) } else { el };
     let el = metldr_ui::toggle::toggle(el, metldr_ui::toggle::Props { disabled: !enabled }, on, move |state: &mut State, on, _| action(state, on));

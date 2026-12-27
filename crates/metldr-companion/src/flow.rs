@@ -410,7 +410,8 @@ impl Owner {
                 generation,
                 cursor,
                 query,
-            } => self.history_conversations(id, scope, &generation, cursor, query),
+                unfinished,
+            } => self.history_conversations(id, scope, &generation, cursor, query, unfinished),
             Command::HistoryRuns {
                 scope,
                 generation,

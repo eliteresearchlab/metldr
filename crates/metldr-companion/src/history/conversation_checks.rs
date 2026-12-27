@@ -132,10 +132,10 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
     assert_eq!(retry.current, b);
     assert_eq!(profile(&history)?, while_active);
     history.edit(|tx| {
-        let mut complete = run.clone();
-        complete.status = Status::Complete;
-        tx.current_execution(&b, &complete.id)
-            .and_then(|execution| tx.put_run(&execution, complete))
+        let mut stopped = run.clone();
+        stopped.status = Status::Cancelled;
+        tx.current_execution(&b, &stopped.id)
+            .and_then(|execution| tx.put_run(&execution, stopped))
     })?;
     let mut current = select(&mut history, &b, "select-a", &original.conversation)?;
     assert_ne!(current.epoch, original.epoch);
@@ -203,7 +203,7 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
         })?;
         ids.insert(current.conversation.clone());
     }
-    let page = history.edit(|tx| tx.conversations_page(&current, None))?;
+    let page = history.edit(|tx| tx.conversations_page(&current, None, false))?;
     assert_eq!(page.conversations.len(), 16);
     assert!(serde_json::to_vec(&page)?.len() <= 32_768);
     let encoded = serde_json::to_value(&page)?;
@@ -232,10 +232,10 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
     })?;
     assert!(
         history
-            .edit(|tx| tx.conversations_page(&old_scope, page.next.as_ref()))
+            .edit(|tx| tx.conversations_page(&old_scope, page.next.as_ref(), false))
             .is_err()
     );
-    let earlier = history.edit(|tx| tx.conversations_page(&current, page.next.as_ref()))?;
+    let earlier = history.edit(|tx| tx.conversations_page(&current, page.next.as_ref(), false))?;
     assert_eq!(earlier.conversations.len(), 3);
     assert!(earlier.next.is_none());
     let listed: BTreeSet<_> = page
@@ -246,15 +246,19 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
         .collect();
     assert_eq!(listed, ids);
     for query in ["work in b", "wrok in b"] {
-        let found = history.edit(|tx| tx.search_conversations(&current, query))?;
+        let found = history.edit(|tx| tx.search_conversations(&current, query, false))?;
         assert_eq!(found.conversations[0].id, b.conversation);
-        assert_eq!(found.conversations[0].status, Some(Status::Complete));
+        assert_eq!(found.conversations[0].status, Some(Status::Cancelled));
         assert!(found.next.is_none());
     }
-    let fresh = history.edit(|tx| tx.search_conversations(&current, "new conversation"))?;
+    let fresh = history.edit(|tx| tx.search_conversations(&current, "new conversation", false))?;
     assert_eq!(fresh.conversations.len(), 16);
     assert!(fresh.conversations.iter().all(|row| row.status.is_none()));
-    let others = history.edit(|tx| tx.search_conversations(&current, "!new"))?;
+    assert!(history.edit(|tx| tx.search_conversations(&current, "current source", true))?.conversations.is_empty());
+    let unfinished = history.edit(|tx| tx.conversations_page(&current, None, true))?;
+    assert_eq!(unfinished.conversations.iter().map(|row| &row.id).collect::<Vec<_>>(), [&b.conversation]);
+    assert!(unfinished.next.is_none());
+    let others = history.edit(|tx| tx.search_conversations(&current, "!new", false))?;
     assert!(
         others
             .conversations
@@ -270,7 +274,7 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
     for query in ["", "   ", "a\nb"] {
         assert!(
             history
-                .edit(|tx| tx.search_conversations(&current, query))
+                .edit(|tx| tx.search_conversations(&current, query, false))
                 .is_err()
         );
     }
