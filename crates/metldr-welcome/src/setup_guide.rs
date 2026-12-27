@@ -93,7 +93,7 @@ impl Command {
 
 pub fn render_html() -> String {
     let mut html = String::from(
-        "<details id=\"ollama-setup\" class=\"setup-guide\"><summary>Set up Ollama<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m9 6 6 6-6 6\"/></svg></summary>\
+        "<details id=\"ollama-setup\" class=\"setup-guide\"><summary>Set up Ollama</summary>\
         <p><a href=\"https://ollama.com/download\" target=\"_blank\" rel=\"noreferrer\">Install Ollama</a> from its official download page. The extension checks the model list at 127.0.0.1:11434. Ollama supports local and cloud models. A cloud model can send content to its provider.</p>\
         <h4>Allow this extension</h4><p>The origin below updates to match this extension when setup loads. If it stays a placeholder, find your extension ID at chrome://extensions. Enable Developer mode to see it, then replace YOUR_EXTENSION_ID manually.</p>",
     );
@@ -127,14 +127,14 @@ pub fn render_html() -> String {
     ] {
         html.push_str(&command_html(command));
     }
-    html.push_str("<p>After configuring Ollama, return to setup and choose Ollama, then Check. Select a model before saving.</p>\
+    html.push_str("<p>After configuring Ollama, return to setup and choose Ollama, then Check again. Select a model before saving.</p>\
         <p>Read the <a href=\"https://docs.ollama.com/faq\" target=\"_blank\" rel=\"noreferrer\">Ollama setup FAQ</a> or the <a href=\"https://docs.ollama.com/cli\" target=\"_blank\" rel=\"noreferrer\">CLI documentation</a> for more details.</p></details>");
     html
 }
 
 fn command_html(command: Command) -> String {
     format!(
-        "<div class=\"setup-command\"><p class=\"command-label\">{label}</p><pre><code id=\"setup-command-{id}\">{text}</code></pre><button type=\"button\" disabled data-copy-command=\"{id}\">Copy {label}</button></div>",
+        "<div class=\"setup-command\"><p class=\"command-label\">{label}</p><pre><code id=\"setup-command-{id}\">{text}</code></pre><button type=\"button\" disabled data-copy-command=\"{id}\" aria-label=\"Copy {label}\">Copy</button></div>",
         label = command.label(),
         id = command.id(),
         text = escape(&command.text(None))

@@ -143,10 +143,10 @@ pub fn render(document: &Document, setup: &Setup, downloading: bool) -> Result<(
     } else {
         match setup.status {
             Status::Idle => match setup.choice {
-                Choice::Chrome => "Chrome's built-in AI".to_owned(),
+                Choice::Chrome => "Not checked yet".to_owned(),
                 Choice::Local(server) => format!("{} on this computer", server.name),
-                Choice::Provider => "Bring a key".to_owned(),
-                Choice::Agent => "Set up an installed agent".to_owned(),
+                Choice::Provider => "Waiting for your key".to_owned(),
+                Choice::Agent => "Finish in the panel".to_owned(),
             },
             Status::Checking => "Checking".to_owned(),
             Status::Ready => "Connection ready".to_owned(),
@@ -187,5 +187,10 @@ pub fn render(document: &Document, setup: &Setup, downloading: bool) -> Result<(
     element(document, "theme-choice")?
         .dyn_into::<HtmlSelectElement>()?
         .set_value(&setup.theme);
+    // The page shows the chosen theme. Until the saved one is read, the loader's stays.
+    if !setup.loading {
+        let root = document.document_element().ok_or_else(|| JsValue::from_str("Page unavailable"))?;
+        root.set_attribute("data-theme", &setup.theme)?;
+    }
     Ok(())
 }

@@ -1,6 +1,8 @@
+//! metldr's interface sounds, made in the page: each theme has its own voices, so no audio file
+//! ships. The chat page and the welcome page play the same ones.
 use std::cell::RefCell;
 
-use js_sys::{Math, RegExp};
+use js_sys::Math;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
     AudioBuffer, AudioContext, AudioContextState, AudioNode, AudioScheduledSourceNode,
@@ -18,8 +20,6 @@ thread_local! {
             let _ = context.suspend();
         }
     }));
-    static RELEASE_LABEL: RegExp = RegExp::new("close|dismiss|remove|delete|collapse|cancel|clear", "i");
-    static PULSE_LABEL: RegExp = RegExp::new("send|save|submit|calculate|create|add|upgrade|replay", "i");
 }
 
 /// A running context costs CPU even in silence, so it is paused this long after the last sound.
@@ -39,7 +39,7 @@ struct AudioState {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Cue {
+pub enum Cue {
     Press,
     Tick,
     Release,
@@ -57,7 +57,7 @@ pub(super) enum Cue {
 
 /// The kind of key typed in a text field.
 #[derive(Clone, Copy)]
-pub(super) enum Typed {
+pub enum Typed {
     Key,
     Space,
     /// Enter, Backspace, Delete and Tab: bigger keys.
@@ -164,15 +164,9 @@ const PULSE: [Layer; 1] = [Layer {
     gain: 0.5,
 }];
 
-#[cfg(feature = "rune-ui")]
-pub(super) fn rune(
-    cue: Cue,
-    snapshot: Option<crate::preferences::UiPreferenceSnapshot>,
-) -> Result<(), JsValue> {
-    let Some(snapshot) = snapshot.filter(|snapshot| snapshot.sounds_enabled()) else {
-        return Ok(());
-    };
-    let kit = match snapshot.theme_key() {
+/// Plays `cue` in the voice of `theme`.
+pub fn play(cue: Cue, theme: &str) -> Result<(), JsValue> {
+    let kit = match theme {
         "hardware" => Some(Kit::Molded),
         "cyberpunk" => Some(Kit::Neon),
         "gruvbox" => Some(Kit::Retro),
@@ -187,7 +181,7 @@ pub(super) fn rune(
     let sound = move || {
         AUDIO.with(|audio| match kit {
             Some(kit) => play_voice(audio, cue, kit),
-            None => play(audio, cue),
+            None => play_flat(audio, cue),
         })
     };
     if AUDIO.with(|audio| audio.borrow().context.is_some()) {
@@ -202,7 +196,6 @@ pub(super) fn rune(
     })
 }
 
-#[cfg(feature = "rune-ui")]
 fn after_frame(run: impl FnOnce() + 'static) -> Result<(), JsValue> {
     let window = web_sys::window().ok_or("no window")?;
     let run = Closure::once_into_js(run);
@@ -238,7 +231,7 @@ fn ready(audio: &mut AudioState) -> Result<(AudioContext, AudioNode, AudioBuffer
     Ok((context, master.unchecked_into(), noise))
 }
 
-fn play(audio: &RefCell<AudioState>, cue: Cue) -> Result<(), JsValue> {
+fn play_flat(audio: &RefCell<AudioState>, cue: Cue) -> Result<(), JsValue> {
     let mut audio = audio.borrow_mut();
     let (context, destination, noise) = ready(&mut audio)?;
     let layers: &[Layer] = match cue {
@@ -256,8 +249,6 @@ fn play(audio: &RefCell<AudioState>, cue: Cue) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// A molded or neon theme's cue as a voice from its kit: a key sounds its down-stroke as the pointer lands and its
-/// return on activation (or the down-stroke, from the keyboard); text fields type.
 /// A theme's voice kit: a molded theme's switches and keyboard, a neon theme's synth blips, or a
 /// retro theme's wooden keys.
 #[derive(Clone, Copy)]
@@ -267,6 +258,9 @@ enum Kit {
     Retro,
 }
 
+/// A molded, neon or retro theme's cue as a voice from its kit: a key sounds its down-stroke as the
+/// pointer lands and its return on activation (or the down-stroke, from the keyboard); text fields
+/// type.
 fn play_voice(audio: &RefCell<AudioState>, cue: Cue, kit: Kit) -> Result<(), JsValue> {
     let mut audio = audio.borrow_mut();
     let now = js_sys::Date::now();

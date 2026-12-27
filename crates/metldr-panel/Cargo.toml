@@ -27,7 +27,7 @@ incremental = true
 crate-type = ["cdylib"]
 
 [features]
-rune-ui = ["dep:rune", "dep:wgpu", "dep:metldr-ui", "dep:rune-markdown"]
+rune-ui = ["dep:rune", "dep:wgpu", "dep:metldr-ui", "dep:metldr-sound", "dep:rune-markdown"]
 # The service worker's one module: the companion relay here and the core's gateway, store and
 # message handlers.
 worker = ["metldr-core/web"]
@@ -35,6 +35,7 @@ worker = ["metldr-core/web"]
 [dependencies]
 metldr-harness = { path = "../metldr-harness" }
 metldr-ui = { path = "../metldr-ui", optional = true }
+metldr-sound = { path = "../metldr-sound", optional = true }
 rune-markdown = { path = "../../vendor/rune/crates/rune-markdown", optional = true }
 rune = { path = "../../vendor/rune/crates/rune", optional = true, default-features = false, features = ["accessibility", "svg", "webgl"] }
 wgpu = { version = "~30.0.1", optional = true, default-features = false, features = ["wgsl"] }
@@ -49,16 +50,6 @@ wasm-bindgen = "=0.2.128"
 wasm-bindgen-futures = "=0.4.78"
 web-sys = { version = "=0.3.105", features = [
   "console",
-  "AudioBuffer",
-  "AudioBufferSourceNode",
-  "AudioContext",
-  "AudioContextState",
-  "AudioDestinationNode",
-  "AudioNode",
-  "AudioParam",
-  "AudioScheduledSourceNode",
-  "BiquadFilterNode",
-  "BiquadFilterType",
   "Crypto",
   "CssStyleDeclaration",
   "Document",
@@ -67,9 +58,6 @@ web-sys = { version = "=0.3.105", features = [
   "EventTarget",
   "HtmlElement",
   "KeyboardEvent",
-  "GainNode",
-  "OscillatorNode",
-  "OscillatorType",
   "ReadableStreamDefaultReader",
   "Headers",
   "Location",

@@ -3,11 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#121212">
+  <meta name="color-scheme" content="dark light">
   <title>Welcome to metldr</title>
   <link rel="preload" href="/fonts/AlloVariable.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/fonts/fonts.css">
   <link rel="stylesheet" href="/welcome/style.css">
   <script type="module" src="/welcome/loader.js"></script>
@@ -16,169 +14,104 @@
 <noscript>Enable JavaScript to use metldr setup.</noscript>
 <a class="skip" href="#setup">Skip to setup</a>
 <header class="top">
-  <a class="mark" href="#top" aria-label="metldr home"><img src="/assets/logo/metldr-mark-small.svg" width="22" height="22" alt="">metldr</a>
+  <span class="mark"><img src="/assets/logo/metldr-mark-small.svg" width="22" height="22" alt="">metldr</span>
+  <label class="theme-field" for="theme-choice">Theme<select id="theme-choice" disabled><option value="catppuccin">Dark</option><option value="light">Light</option><option value="hardware">Hardware</option><option value="gruvbox">Gruvbox</option><option value="cyberpunk">Cyberpunk</option></select></label>
   <a class="icon-link" href="https://github.com/eliteresearchlab/metldr" target="_blank" rel="noreferrer" aria-label="metldr on GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.52 2.34 1.08 2.91.83.09-.65.35-1.08.63-1.33-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.5 9.5 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg></a>
 </header>
-<nav class="index" aria-label="Sections">
-  <a href="#setup">[1] Get started</a>
-  <a href="#what">[2] What it does</a>
-  <a href="#models">[3] Models</a>
-  <a href="#open">[4] Open source</a>
-  <a href="#help">[5] Help</a>
-  <a href="https://github.com/eliteresearchlab/metldr" target="_blank" rel="noreferrer">[6] GitHub<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
-</nav>
-<main id="top">
+<main>
   <section class="hero" aria-labelledby="welcome-title">
-    <h1 id="welcome-title">The open source AI agent for your browser</h1>
-    <p class="lead">Start with Chrome's free built-in AI, or bring your own: Ollama, Claude Code, Codex or any key. metldr works in its own tab while you keep browsing, and asks before it changes anything.</p>
-    <section id="setup" class="console" aria-labelledby="setup-title">
-      <div class="console-head">
-        <h2 id="setup-title">Choose your AI</h2>
-        <p id="boot-status" role="status">Loading setup.</p>
-      </div>
+    <h1 id="welcome-title"><span>Welcome to metldr</span> <span>Choose your AI to start</span></h1>
+    <p class="lead">metldr reads pages with you and answers with sources. It is free and open source, and it asks before it changes a page.</p>
+    <section id="setup" class="setup" aria-label="Setup">
       <div class="choices" role="group" aria-label="AI connection">
-        <button disabled class="choice" id="choose-local" aria-pressed="false" type="button"><span class="choice-text"><span class="choice-title">Free in this browser</span><span class="choice-meta">Chrome's built-in AI. No key, no account, runs here.</span></span><span id="pick-local" class="choice-pick" hidden>Recommended</span><span class="radio" aria-hidden="true"></span></button>
-        <button disabled class="choice" id="choose-agent" aria-pressed="false" type="button"><span class="choice-text"><span class="choice-title">Use what you have</span><span class="choice-meta">Ollama, LM Studio, llama.cpp, Claude Code, Codex, OpenCode or Pi.</span></span><span id="pick-agent" class="choice-pick" hidden>Recommended</span><span class="radio" aria-hidden="true"></span></button>
-        <button disabled class="choice" id="choose-provider" aria-pressed="false" type="button"><span class="choice-text"><span class="choice-title">Bring a key</span><span class="choice-meta">OpenAI, Anthropic, Google or OpenRouter. No companion needed.</span></span><span id="pick-provider" class="choice-pick" hidden>Recommended</span><span class="radio" aria-hidden="true"></span></button>
+        <button disabled class="choice" id="choose-local" aria-pressed="false" type="button"><span class="radio" aria-hidden="true"></span><span class="choice-text"><span class="choice-title">Free in this browser</span><span class="choice-meta">Chrome's built-in AI. No key, no account, runs here.</span></span><span id="pick-local" class="choice-pick" hidden>Recommended</span></button>
+        <button disabled class="choice" id="choose-agent" aria-pressed="false" type="button"><span class="radio" aria-hidden="true"></span><span class="choice-text"><span class="choice-title">Use what you have</span><span class="choice-meta">Ollama, LM Studio, llama.cpp, Claude Code, Codex, OpenCode or Pi.</span></span><span id="pick-agent" class="choice-pick" hidden>Recommended</span></button>
+        <button disabled class="choice" id="choose-provider" aria-pressed="false" type="button"><span class="radio" aria-hidden="true"></span><span class="choice-text"><span class="choice-title">Bring a key</span><span class="choice-meta">OpenAI, Anthropic, Google, OpenRouter and more.</span></span><span id="pick-provider" class="choice-pick" hidden>Recommended</span></button>
+        <div class="status">
+          <div class="status-heading"><span id="status-indicator" data-status="idle" aria-hidden="true"></span><h3 id="status-text">Setup is loading</h3></div>
+          <button disabled id="check-button" hidden class="button" type="button">Check again</button>
+          <div id="connection-status" role="status" aria-live="polite"><p id="connection-detail">Checking what works on this computer.</p></div>
+          <div id="local-options" hidden class="segmented" role="group" aria-label="What you have"><button disabled id="choose-installed" type="button" aria-pressed="false">Installed agent</button></div>
+          <section id="panel-setup" class="controls" aria-label="Browser agent setup" hidden><button disabled id="open-agent-panel" class="button solid" type="button" aria-describedby="panel-setup-status panel-companion-note">Open metldr</button><p id="panel-setup-status" role="status">Preparing the panel.</p><p id="panel-companion-note" class="note">Installed agents use the free metldr companion. <a href="https://github.com/eliteresearchlab/metldr/tree/main/crates/metldr-companion#metldr-companion" target="_blank" rel="noreferrer">Set it up</a></p></section>
+          <section id="chrome-controls" class="controls" aria-label="Chrome AI controls" hidden><button disabled id="download-button" class="button" type="button">Download the model</button><button disabled id="cancel-button" class="button" type="button">Cancel</button><progress id="download-progress" hidden max="100" aria-label="Model download progress"></progress></section>
+          <section id="key-controls" class="controls" aria-label="API key" hidden><label class="field" for="key-service">Service<select id="key-service" disabled></select></label><label class="field" for="key-input">API key<input id="key-input" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" maxlength="4096" disabled></label><button disabled id="key-connect" class="button" type="button">Check key</button></section>
+          <section id="model-controls" class="controls" aria-label="Model" hidden><label class="field" for="model-choice">Model<select id="model-choice" disabled></select></label></section>
+          <a id="ollama-guide" href="#ollama-setup" hidden>Ollama setup guide</a>
+        </div>
       </div>
-      <div class="status">
-        <div class="status-heading"><span id="status-indicator" data-status="idle" aria-hidden="true"></span><h3 id="status-text">Setup is loading</h3></div>
-        <div id="connection-status" role="status" aria-live="polite"><p id="connection-detail">Checking what works on this computer.</p></div>
-        <div id="local-options" hidden class="segmented" role="group" aria-label="What you have"><button disabled id="choose-installed" type="button" aria-pressed="false">Installed agent</button></div>
-        <button disabled id="check-button" hidden class="button" type="button">Check again</button>
-        <section id="panel-setup" class="controls" aria-label="Browser agent setup" hidden><button disabled id="open-agent-panel" class="button solid" type="button" aria-describedby="panel-setup-status panel-companion-note">Open metldr</button><p id="panel-setup-status" role="status">Preparing the panel.</p><p id="panel-companion-note" class="note">Installed agents use the free metldr companion. <a href="https://github.com/eliteresearchlab/metldr/tree/main/crates/metldr-companion#metldr-companion" target="_blank" rel="noreferrer">Set it up</a></p></section>
-        <section id="chrome-controls" class="controls" aria-label="Chrome AI controls" hidden><button disabled id="download-button" class="button" type="button">Download the model</button><button disabled id="cancel-button" class="link" type="button">Cancel</button><progress id="download-progress" hidden max="100" aria-label="Model download progress"></progress></section>
-        <section id="key-controls" class="controls" aria-label="API key" hidden><label class="field" for="key-service">Service<select id="key-service" disabled></select></label><label class="field" for="key-input">API key<input id="key-input" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" maxlength="4096" disabled></label><button disabled id="key-connect" class="button" type="button">Check key</button></section>
-        <section id="model-controls" class="controls" aria-label="Model" hidden><label class="field" for="model-choice">Model<select id="model-choice" disabled></select></label></section>
-        <a id="ollama-guide" class="link" href="#ollama-setup" hidden>Ollama setup guide</a>
-      </div>
-      <div class="finish"><button disabled id="continue-button" hidden class="button solid" type="button">Save and close</button><button disabled id="explore-button" class="link" type="button">Skip for now</button><label class="theme-field" for="theme-choice">Panel theme<select id="theme-choice" disabled><option value="catppuccin">Dark</option><option value="gruvbox">Gruvbox</option><option value="cyberpunk">Cyberpunk</option><option value="light">Light</option><option value="hardware">Hardware</option></select></label></div>
+      <div class="finish"><p id="boot-status" role="status">Loading setup.</p><button disabled id="explore-button" class="button" type="button">Skip for now</button><button disabled id="continue-button" hidden class="button solid" type="button">Save and close</button></div>
     </section>
   </section>
 
-  <figure class="stage" aria-labelledby="stage-caption">
-    <canvas id="backdrop" aria-hidden="true"></canvas>
-    <div class="browser" aria-hidden="true">
-      <div class="browser-bar"><span class="dots"><i></i><i></i><i></i></span><span class="address">shop.example/laptops</span></div>
-      <div class="browser-body">
-        <div class="page">
-          <p class="page-title">Laptops</p>
-          <ul class="products">
-            <li><span class="thumb"></span><span><b>Aero 14</b><small>1.3 kg, 16 GB</small></span><span class="price">$899</span></li>
-            <li><span class="thumb"></span><span><b>Swift 16</b><small>1.8 kg, 32 GB</small></span><span class="price">$1,049</span></li>
-            <li><span class="thumb"></span><span><b>Zen 13</b><small>1.1 kg, 16 GB</small></span><span class="price">$1,129</span></li>
-          </ul>
-        </div>
-        <div class="panel">
-          <p class="panel-name">metldr</p>
-          <p class="ask">Find the cheapest laptop under 1.5 kg and add it to my cart.</p>
-          <ol class="steps-live">
-            <li data-state="done">Read 3 product pages</li>
-            <li data-state="done">Compared weight and price</li>
-            <li data-state="wait">Add the Aero 14 to your cart?</li>
-          </ol>
-          <div class="approve"><span>Approve</span><span>Stop</span></div>
+  <figure class="demo" aria-labelledby="demo-caption">
+    <div class="window" aria-hidden="true">
+      <div class="shop">
+        <p class="shop-title">Laptops <span class="swap"><span>Cart</span><span>Cart (1)</span></span></p>
+        <ul>
+          <li><span class="thumb"></span><span><b>Aero 14</b><small>1.3 kg, 16 GB</small></span><span class="price">$899</span><span class="cart swap"><span>Add to cart</span><span>Added</span></span></li>
+          <li><span class="thumb"></span><span><b>Swift 16</b><small>1.8 kg, 32 GB</small></span><span class="price">$1,049</span></li>
+          <li><span class="thumb"></span><span><b>Zen 13</b><small>1.1 kg, 16 GB</small></span><span class="price">$1,129</span></li>
+        </ul>
+      </div>
+      <div class="panel">
+        <p class="ask">Find the cheapest laptop under 1.5 kg and add it to my cart.</p>
+        <ul class="steps">
+          <li>Read 3 products</li>
+          <li>Compared weight and price</li>
+        </ul>
+        <div class="turn">
+          <div class="card">
+            <p class="card-title">Approve click</p>
+            <dl><dt>Page</dt><dd>shop.example/laptops</dd><dt>Element</dt><dd>button "Add to cart"</dd></dl>
+            <p class="card-actions"><span class="button">Decline</span><span class="button solid">Approve<svg class="pointer" viewBox="0 0 16 16"><path d="M2 1.5 13.5 7 8.6 8.6 6.8 13.5Z"/></svg></span></p>
+          </div>
+          <div class="after">
+            <ul class="steps"><li>Clicked "Add to cart"</li></ul>
+            <p>The Aero 14 is in your cart. At $899 it is the cheapest of the two under 1.5 kg.</p>
+          </div>
         </div>
       </div>
     </div>
-    <figcaption id="stage-caption">An illustrated example: metldr works in a shop tab and waits for your OK before it adds anything to the cart.</figcaption>
+    <figcaption id="demo-caption">An example. metldr asks before it clicks.</figcaption>
+    <button id="demo-play" class="button" type="button" hidden>Play with sound</button>
   </figure>
 
-  <section id="what" class="row" aria-labelledby="what-title">
-    <h2 id="what-title" class="label">What is metldr?</h2>
-    <div class="body">
-      <p class="intro">metldr is a free, open source agent that lives in your browser. It reads pages, pulls out data and does the clicking for you. Everything it changes waits for your approval.</p>
-      <ul class="features">
-        <li><h3>Works beside you</h3><p>Fills forms, clicks through pages and finishes tasks in its own tab.</p></li>
-        <li><h3>Asks first</h3><p>Nothing on a page changes until you approve it. Stop always works.</p></li>
-        <li><h3>Pulls out data</h3><p>Turns any page into a table or list you can sort, edit and copy.</p></li>
-        <li><h3>Answers you can use</h3><p>Charts, tables and checklists right in the chat.</p></li>
-        <li><h3>Reads with sources</h3><p>Summaries of pages, PDFs and Gmail threads, linked to where they came from.</p></li>
-        <li><h3>One shortcut</h3><p>Open it from the toolbar or with <span class="keys"><kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>M</kbd></span>.</p></li>
-      </ul>
-    </div>
+  <section aria-labelledby="what-title">
+    <h2 id="what-title">What it does</h2>
+    <ul class="features">
+          <li><h3>Reads with sources</h3><p>Summaries of pages, PDFs and Gmail threads, linked to where each point came from.</p></li>
+          <li><h3>Does the clicking</h3><p>With an agent installed on your computer, it fills forms and finishes tasks while you use another tab.</p></li>
+          <li><h3>Asks first</h3><p>You approve the plan and each action, unless you choose otherwise. Stop works at any time.</p></li>
+          <li><h3>Answers you can use</h3><p>Tables, charts and checklists in the chat, ready to sort and copy.</p></li>
+          <li><h3>Keeps to itself</h3><p>No account and no metldr server. What you ask goes to the AI you choose.</p></li>
+          <li><h3>One shortcut</h3><p>Open it from the toolbar or with <span class="keys"><kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>M</kbd></span>.</p></li>
+    </ul>
   </section>
 
-  <section id="start" class="row" aria-labelledby="start-title">
-    <h2 id="start-title" class="label">Get started</h2>
-    <div class="body">
-      <p class="intro">The easiest way is Chrome's free built-in AI. No account needed. Already use Ollama, Claude Code or Codex? metldr finds them.</p>
-      <ol class="steps">
-        <li><span class="n">01</span><div><h3>Choose your AI</h3><p>metldr checks this computer and recommends what works.</p></div><a class="button" href="#setup">Choose</a></li>
-        <li><span class="n">02</span><div><h3>Open metldr</h3><p>Toolbar button, or <span class="keys"><kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>M</kbd></span>.</p></div></li>
-        <li><span class="n">03</span><div><h3>Ask, or hand it a task</h3><p>Answers with sources, or tasks done in their own tab.</p></div></li>
-      </ol>
-    </div>
-  </section>
-
-  <section id="models" class="row" aria-labelledby="models-title">
-    <h2 id="models-title" class="label">Bring any AI</h2>
-    <div class="body">
-      <p class="intro">Use the free AI in Chrome, a model on your own computer, a key you already have, or the coding agent you already pay for.</p>
-      <ul class="grid" aria-label="Supported AI">
-        <li><b>Chrome AI</b><small>this computer</small></li>
-        <li><b>Ollama</b><small>this computer</small></li>
-        <li><b>Claude Code</b><small>your plan</small></li>
-        <li><b>Codex</b><small>your plan</small></li>
-        <li><b>OpenCode</b><small>your plan</small></li>
-        <li><b>Pi</b><small>your plan</small></li>
-        <li><b>OpenAI</b><small>your key</small></li>
-        <li><b>Anthropic</b><small>your key</small></li>
-        <li><b>Google</b><small>your key</small></li>
-        <li><b>OpenRouter</b><small>your key</small></li>
-      </ul>
-    </div>
-  </section>
-
-  <section id="open" class="row" aria-labelledby="open-title">
-    <h2 id="open-title" class="label">Open source</h2>
-    <div class="body">
-      <p class="intro">No subscription, no credits, no account and no card. The code is public, and contributions are welcome.</p>
-      <div class="actions">
-        <a class="button solid" href="https://github.com/eliteresearchlab/metldr" target="_blank" rel="noreferrer"><span>View on GitHub</span></a>
-        <a class="button" href="https://github.com/eliteresearchlab/metldr/issues" target="_blank" rel="noreferrer"><span>Contribute</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
-      </div>
-    </div>
-  </section>
-
-  <section id="help" class="row" aria-labelledby="help-title">
-    <h2 id="help-title" class="label">Help</h2>
-    <div class="body">
+  <section id="help" aria-labelledby="help-title">
+    <h2 id="help-title">Help</h2>
 <!--WELCOME_SETUP-->
-      <details class="fold">
-        <summary>Browse all answers<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></summary>
-        <section class="faq" aria-label="Help topics">
-          <div id="faq-filters" class="faq-filters" hidden>
-            <label class="field" for="faq-search">Search answers<input id="faq-search" type="search" maxlength="256" disabled></label>
-            <label class="field" for="faq-category">Topic<select id="faq-category" disabled></select></label>
-            <button id="faq-clear" class="button" type="button" disabled>Clear</button>
-          </div>
-          <div id="faq-results">
+    <details class="fold">
+      <summary>Questions and answers</summary>
+      <section class="faq" aria-label="Help topics">
+        <div id="faq-filters" class="faq-filters" hidden>
+          <label class="field" for="faq-search">Search answers<input id="faq-search" type="search" maxlength="256" disabled></label>
+          <label class="field" for="faq-category">Topic<select id="faq-category" disabled></select></label>
+          <button id="faq-clear" class="button" type="button" disabled>Clear</button>
+        </div>
+        <div id="faq-results">
 <!--WELCOME_FAQS-->
-          </div>
-          <p id="faq-empty" hidden>No answers match. Clear the search or try other words.</p>
-        </section>
-      </details>
-    </div>
+        </div>
+        <p id="faq-empty" hidden>No answers match. Clear the search or try other words.</p>
+      </section>
+    </details>
   </section>
 </main>
-<footer class="footer">
-  <div class="footer-links">
-    <ul aria-label="metldr">
-      <li><a href="#setup">[ ] Setup</a></li>
-      <li><a href="#what">[ ] What it does</a></li>
-      <li><a href="#help">[ ] Help</a></li>
-    </ul>
-    <ul aria-label="Project">
-      <li><a href="https://github.com/eliteresearchlab/metldr" target="_blank" rel="noreferrer">[ ] GitHub<svg class="ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a></li>
-      <li><a href="https://github.com/eliteresearchlab/metldr/issues" target="_blank" rel="noreferrer">[ ] Issues<svg class="ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a></li>
-      <li><a href="https://github.com/eliteresearchlab/metldr/pulls" target="_blank" rel="noreferrer">[ ] Contribute<svg class="ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a></li>
-      <li><a href="https://github.com/eliteresearchlab/metldr/blob/main/PRIVACY.md" target="_blank" rel="noreferrer">[ ] Privacy<svg class="ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a></li>
-    </ul>
-    <a class="status-link" href="https://github.com/eliteresearchlab/metldr/releases" target="_blank" rel="noreferrer"><span class="bars" aria-hidden="true"><i></i><i></i><i></i></span>Releases<svg class="ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
-  </div>
-  <a class="footer-mark" href="https://github.com/eliteresearchlab/metldr" target="_blank" rel="noreferrer" aria-label="metldr on GitHub"><svg viewBox="-6 -6 492 92" aria-hidden="true"><path d="M0 80V20H60V80M30 20V80M144 80H84V20H144V50H84M198 0V80H224M172 20H224M276 0V80H304M396 0V80H336V20H396M420 80V20H476V40"/><circle cx="0" cy="20" r="2.5"/><circle cx="0" cy="80" r="2.5"/><circle cx="30" cy="20" r="2.5"/><circle cx="30" cy="80" r="2.5"/><circle cx="60" cy="20" r="2.5"/><circle cx="60" cy="80" r="2.5"/><circle cx="84" cy="20" r="2.5"/><circle cx="84" cy="50" r="2.5"/><circle cx="84" cy="80" r="2.5"/><circle cx="144" cy="20" r="2.5"/><circle cx="144" cy="50" r="2.5"/><circle cx="144" cy="80" r="2.5"/><circle cx="172" cy="20" r="2.5"/><circle cx="198" cy="0" r="2.5"/><circle cx="198" cy="80" r="2.5"/><circle cx="224" cy="20" r="2.5"/><circle cx="224" cy="80" r="2.5"/><circle cx="276" cy="0" r="2.5"/><circle cx="276" cy="80" r="2.5"/><circle cx="304" cy="80" r="2.5"/><circle cx="336" cy="20" r="2.5"/><circle cx="336" cy="80" r="2.5"/><circle cx="396" cy="0" r="2.5"/><circle cx="396" cy="20" r="2.5"/><circle cx="396" cy="80" r="2.5"/><circle cx="420" cy="20" r="2.5"/><circle cx="420" cy="80" r="2.5"/><circle cx="476" cy="20" r="2.5"/><circle cx="476" cy="40" r="2.5"/></svg></a>
-  <p class="legal">Open source. Free for everyone.</p>
+<footer>
+  <a href="https://github.com/eliteresearchlab/metldr" target="_blank" rel="noreferrer">GitHub<svg class="ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
+  <a href="https://github.com/eliteresearchlab/metldr/issues" target="_blank" rel="noreferrer">Contribute<svg class="ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
+  <a href="https://github.com/eliteresearchlab/metldr/releases" target="_blank" rel="noreferrer">Releases<svg class="ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
+  <a href="https://github.com/eliteresearchlab/metldr/blob/main/PRIVACY.md" target="_blank" rel="noreferrer">Privacy<svg class="ext" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
 </footer>
 </body>
 </html>

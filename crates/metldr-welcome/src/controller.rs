@@ -5,7 +5,7 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{AbortController, Document, Element, Event, HtmlInputElement, HtmlSelectElement};
 
 use crate::{
-    backdrop, browser, dom, download,
+    browser, demo, dom, download,
     gateway::{self, Gateway},
     guide_view, setup_view,
     state::{self, Choice, Panel, Server, Setup, Status},
@@ -58,9 +58,8 @@ pub fn mount() -> Result<(), JsValue> {
     let preview = window.location().protocol()? != "chrome-extension:";
     dom::fill_routes(&document)?;
     guide_view::mount(&document)?;
+    demo::mount(&window, &document)?;
     setup_view::mount(&document, preview)?;
-    // The hero keeps its CSS gradient when WebGL2 is missing or the shader fails.
-    let _ = backdrop::mount(&document);
     let app = Rc::new(RefCell::new(App {
         document: document.clone(),
         setup: Setup {
@@ -85,10 +84,15 @@ pub fn mount() -> Result<(), JsValue> {
     }));
     let clicks = app.clone();
     let click = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
-        let button = event
-            .target()
-            .and_then(|v| v.dyn_into::<Element>().ok())
-            .and_then(|v| v.closest("button").ok().flatten());
+        let Some(target) = event.target().and_then(|v| v.dyn_into::<Element>().ok()) else {
+            return;
+        };
+        // The guide is a fold, so its link opens it as well as going there.
+        if target.id() == "ollama-guide" {
+            let _ = dom::element(&clicks.borrow().document, "ollama-setup")
+                .and_then(|guide| guide.set_attribute("open", ""));
+        }
+        let button = target.closest("button").ok().flatten();
         if let Some(button) = button.filter(|v| !v.has_attribute("disabled")) {
             if button.id() == "open-agent-panel" {
                 if event.is_trusted() {

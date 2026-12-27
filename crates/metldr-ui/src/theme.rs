@@ -570,6 +570,33 @@ impl Typography {
 mod tests {
     use super::*;
 
+    /// The welcome page is HTML, so it repeats the ramps as CSS; both must hold the same colours.
+    #[test]
+    fn the_welcome_page_wears_the_same_themes() {
+        let css = include_str!("../../../public/welcome/style.css");
+        for (selector, ramp) in [
+            (":root", &DARK),
+            ("[data-theme=\"light\"]", &LIGHT),
+            ("[data-theme=\"gruvbox\"]", &GRUVBOX),
+            ("[data-theme=\"hardware\"]", &HARDWARE),
+            ("[data-theme=\"cyberpunk\"]", &CYBERPUNK),
+        ] {
+            let start = css.find(&format!("\n{selector} {{")).expect(selector);
+            let block = &css[start..start + css[start..].find("\n}").unwrap()];
+            let roles = [
+                ("page", ramp.page), ("canvas", ramp.canvas), ("surface", ramp.surface), ("field", ramp.field),
+                ("hover", ramp.hover), ("hover-2", ramp.hover_2), ("ink", ramp.ink), ("ink-2", ramp.ink_2),
+                ("ink-3", ramp.ink_3), ("line", ramp.line), ("line-strong", ramp.line_strong), ("accent", ramp.accent),
+                ("green", ramp.green), ("orange", ramp.orange), ("red", ramp.red), ("lip", ramp.lip),
+            ];
+            for (role, (l, c, h)) in roles {
+                let hue = if c == 0.0 { "none".into() } else { h.to_string() };
+                let line = format!("  --{role}: oklch({l} {c} {hue});");
+                assert!(block.contains(&line), "{selector} in public/welcome/style.css needs{line}");
+            }
+        }
+    }
+
     /// WCAG AA for body text, 4.5 to 1, for every ink that carries words.
     #[test]
     fn every_ink_reads_on_every_ground() {

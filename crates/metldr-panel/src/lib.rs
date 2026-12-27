@@ -20,7 +20,7 @@ mod flow;
 #[cfg_attr(not(feature = "rune-ui"), allow(dead_code))]
 mod history;
 #[cfg(feature = "rune-ui")]
-mod interaction_audio;
+use metldr_sound as interaction_audio;
 #[cfg_attr(not(feature = "rune-ui"), allow(dead_code))]
 mod model;
 #[cfg(feature = "rune-ui")]
