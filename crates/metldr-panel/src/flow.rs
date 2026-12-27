@@ -480,177 +480,63 @@ impl FlowClient {
             .await
     }
 
-    pub(crate) async fn pi_prompt(
+    pub(crate) async fn harness_turn(
         &self,
         scope: metldr_history_pages::Scope,
+        harness: AgentKind,
+        session: Option<(RunId, u64)>,
         source: SourceId,
         text: UserText,
+        codex_mode: &str,
     ) -> Result<RunId> {
-        let latest = self.inner.protocol.borrow();
-        if latest.latest.as_ref().and_then(PageView::source) != Some(&source) {
-            return Err(FlowError::NoSource);
-        }
-        if latest
-            .latest
-            .as_ref()
-            .and_then(|view| view.pi_profile.as_ref())
-            .is_none()
-        {
-            return Err(FlowError::InvalidInput("Pi profile is unavailable.".into()));
-        }
-        drop(latest);
-        self.start(
-            scope,
-            json!({"op":"harness_prompt","harness":"pi","source":source,"text":text.as_str()}),
-        )
-        .await
-    }
-
-    pub(crate) async fn codex_prompt(
-        &self,
-        scope: metldr_history_pages::Scope,
-        source: SourceId,
-        text: UserText,
-        mode: &str,
-    ) -> Result<RunId> {
-        let latest = self.inner.protocol.borrow();
-        if latest.latest.as_ref().and_then(PageView::source) != Some(&source) {
-            return Err(FlowError::NoSource);
-        }
-        if latest
-            .latest
-            .as_ref()
-            .and_then(|view| view.codex_profile.as_ref())
-            .is_none()
-        {
-            return Err(FlowError::InvalidInput(
-                "Codex configuration is unavailable.".into(),
-            ));
-        }
-        drop(latest);
-        self.start(
-            scope,
-            json!({"op":"harness_prompt","harness":"codex","source":source,"text":text.as_str(),"mode":mode}),
-        )
-        .await
-    }
-
-    pub(crate) async fn pi_follow_up(
-        &self,
-        scope: metldr_history_pages::Scope,
-        workflow: RunId,
-        revision: u64,
-        source: &SourceId,
-        text: UserText,
-    ) -> Result<RunId> {
-        let available = self
-            .inner
-            .protocol
-            .borrow()
-            .latest
-            .as_ref()
-            .is_some_and(|view| {
-                view.pi_profile.as_ref().is_some_and(|profile| {
-                    view.pi_sessions.iter().any(|session| {
-                        session.workflow == workflow
-                            && session.revision == revision
-                            && session.ready
-                            && session.profile == profile.fingerprint
-                            && view.source() == Some(source)
-                    })
+        // The view may have changed since the composer selected this destination.
+        let protocol = self.inner.protocol.borrow();
+        let view = protocol.latest.as_ref().filter(|view| view.source() == Some(&source));
+        let mut request = if let Some((workflow, revision)) = session {
+            let selected = view.and_then(|view| Some(match harness {
+                AgentKind::Pi => (&view.pi_sessions, Some(&view.pi_profile.as_ref()?.fingerprint)),
+                AgentKind::Codex => (&view.codex_sessions, Some(&view.codex_profile.as_ref()?.fingerprint)),
+                AgentKind::Opencode => (&view.opencode_sessions, None),
+                AgentKind::Claude => (&view.claude_sessions, None),
+            }));
+            let available = selected.is_some_and(|(sessions, profile)| {
+                sessions.iter().any(|session| {
+                    session.workflow == workflow
+                        && session.revision == revision
+                        && session.ready
+                        && profile.is_none_or(|fingerprint| fingerprint == &session.profile)
                 })
             });
-        if !available {
-            return Err(FlowError::InvalidInput(
-                "The selected Pi session is unavailable.".into(),
-            ));
+            if !available {
+                let reason = match harness {
+                    AgentKind::Pi => "The selected Pi session is unavailable.",
+                    AgentKind::Codex => "The selected Codex session is unavailable.",
+                    _ => "The selected session is unavailable.",
+                };
+                return Err(FlowError::InvalidInput(reason.into()));
+            }
+            json!({"op":"harness_follow_up","workflow":workflow,"revision":revision})
+        } else {
+            let view = view.ok_or(FlowError::NoSource)?;
+            let missing = match harness {
+                AgentKind::Pi if view.pi_profile.is_none() => Some("Pi profile is unavailable."),
+                AgentKind::Codex if view.codex_profile.is_none() => Some("Codex configuration is unavailable."),
+                AgentKind::Opencode if view.opencode_profile.is_none() => Some("OpenCode configuration is unavailable."),
+                _ => None,
+            };
+            if let Some(reason) = missing {
+                return Err(FlowError::InvalidInput(reason.into()));
+            }
+            json!({"op":"harness_prompt"})
+        };
+        drop(protocol);
+        request["harness"] = json!(harness.name());
+        request["source"] = json!(source);
+        request["text"] = json!(text.as_str());
+        if harness == AgentKind::Codex {
+            request["mode"] = json!(codex_mode);
         }
-        self.start(scope, json!({"op":"harness_follow_up","harness":"pi","workflow":workflow,"revision":revision,"source":source,"text":text.as_str()}))
-            .await
-    }
-
-    pub(crate) async fn codex_follow_up(
-        &self,
-        scope: metldr_history_pages::Scope,
-        workflow: RunId,
-        revision: u64,
-        source: &SourceId,
-        text: UserText,
-        mode: &str,
-    ) -> Result<RunId> {
-        let available = self
-            .inner
-            .protocol
-            .borrow()
-            .latest
-            .as_ref()
-            .is_some_and(|view| {
-                view.codex_profile.as_ref().is_some_and(|profile| {
-                    view.codex_sessions.iter().any(|session| {
-                        session.workflow == workflow
-                            && session.revision == revision
-                            && session.ready
-                            && session.profile == profile.fingerprint
-                            && view.source() == Some(source)
-                    })
-                })
-            });
-        if !available {
-            return Err(FlowError::InvalidInput(
-                "The selected Codex session is unavailable.".into(),
-            ));
-        }
-        self.start(scope, json!({"op":"harness_follow_up","harness":"codex","workflow":workflow,"revision":revision,"source":source,"text":text.as_str(),"mode":mode})).await
-    }
-
-    /// A new turn for a harness on the generic path.
-    pub(crate) async fn harness_prompt(
-        &self,
-        scope: metldr_history_pages::Scope,
-        harness: &str,
-        source: SourceId,
-        text: UserText,
-    ) -> Result<RunId> {
-        let latest = self.inner.protocol.borrow();
-        let view = latest.latest.as_ref();
-        if view.and_then(PageView::source) != Some(&source) {
-            return Err(FlowError::NoSource);
-        }
-        if harness == "opencode" && view.is_none_or(|view| view.opencode_profile.is_none()) {
-            return Err(FlowError::InvalidInput("OpenCode configuration is unavailable.".into()));
-        }
-        drop(latest);
-        self.start(
-            scope,
-            json!({"op":"harness_prompt","harness":harness,"source":source,"text":text.as_str()}),
-        )
-        .await
-    }
-
-    pub(crate) async fn harness_follow_up(
-        &self,
-        scope: metldr_history_pages::Scope,
-        harness: &str,
-        workflow: RunId,
-        revision: u64,
-        source: &SourceId,
-        text: UserText,
-    ) -> Result<RunId> {
-        let available = self.inner.protocol.borrow().latest.as_ref().is_some_and(|view| {
-            let sessions = if harness == "opencode" { &view.opencode_sessions } else { &view.claude_sessions };
-            sessions.iter().any(|session| {
-                session.workflow == workflow
-                    && session.revision == revision
-                    && session.ready
-                    && view.source() == Some(source)
-            })
-        });
-        if !available {
-            return Err(FlowError::InvalidInput(
-                "The selected session is unavailable.".into(),
-            ));
-        }
-        self.start(scope, json!({"op":"harness_follow_up","harness":harness,"workflow":workflow,"revision":revision,"source":source,"text":text.as_str()})).await
+        self.start(scope, request).await
     }
 
     pub(crate) async fn native_permission(
