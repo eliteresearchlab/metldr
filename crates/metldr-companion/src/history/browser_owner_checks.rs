@@ -2,7 +2,7 @@ use super::{History, fixture::Directory};
 use crate::{
     agent::Outcome as AgentOutcome,
     agent_model::{Launch, digest},
-    browser_action::{Binding, Intent, Outcome, Phase, Proposal},
+    browser_action::{Action, Binding, Intent, Outcome, Phase, Proposal},
     browser_owner::Event,
     harness_model::{self, Workflow},
     flow::{Operation, Owner},
@@ -124,6 +124,22 @@ fn proposal(run: &str, tool: &str, binding: &Binding, url: &str, intent: Intent)
     }
 }
 
+fn page_binding() -> Binding {
+    Binding {
+        tab: 17,
+        document: "document-1".into(),
+        target: "target-1".into(),
+        frame: "frame-1".into(),
+        session: "session-1".into(),
+        unique_context: "context-1".into(),
+        grant_revision: 1,
+    }
+}
+
+fn field_proposal(run: &str, tool: &str) -> Proposal {
+    proposal(run, tool, &page_binding(), "http://127.0.0.1:4567/article", field())
+}
+
 fn field() -> Intent {
     Intent::act(
         "fill",
@@ -142,23 +158,10 @@ fn approve_dispatch_settle(
     owner: &mut Owner,
     proposal: Proposal,
     outcome: Outcome,
-) -> crate::Result<crate::browser_action::Action> {
-    let (ack, reply) = tokio::sync::oneshot::channel();
-    owner.browser_event(Event::Proposed {
-        proposal,
-        ack,
-        budget: None,
-    })?;
-    let action = owner.browser_approval.as_ref().unwrap().action.clone();
-    owner.browser_decide(&action, 1, true)?;
-    let approved = reply.blocking_recv()?.map_err(std::io::Error::other)?;
-    let (ack, reply) = tokio::sync::oneshot::channel();
-    owner.browser_event(Event::Dispatch {
-        action: action.clone(),
-        revision: approved.revision,
-        ack,
-    })?;
-    let dispatched = reply.blocking_recv()?.map_err(std::io::Error::other)?;
+) -> crate::Result<Action> {
+    let reply = propose_only(owner, proposal)?;
+    let dispatched = approve_dispatch(owner, reply)?;
+    let action = dispatched.id.clone();
     if let Intent::Navigate { destination } = &dispatched.proposal.intent {
         let (slot, _events) = crate::browser_io::Slot::new(dispatched.proposal.binding.tab);
         owner
@@ -204,7 +207,7 @@ fn approve_dispatch_settle(
     Ok(settled)
 }
 
-fn saved_action(owner: &mut Owner, id: &str) -> crate::Result<crate::browser_action::Action> {
+fn saved_action(owner: &mut Owner, id: &str) -> crate::Result<Action> {
     let history = &mut owner.record_history;
     let selection = history.selection()?;
     history.edit(|edit| {
@@ -217,15 +220,7 @@ fn saved_action(owner: &mut Owner, id: &str) -> crate::Result<crate::browser_act
 fn actual_owner_browser_lifecycle_is_record_durable_and_fails_closed() -> crate::Result<()> {
     let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner(&directory)?;
-    let mut binding = Binding {
-        tab: 17,
-        document: "document-1".into(),
-        target: "target-1".into(),
-        frame: "frame-1".into(),
-        session: "session-1".into(),
-        unique_context: "context-1".into(),
-        grant_revision: 1,
-    };
+    let mut binding = page_binding();
     let initial_binding = binding.clone();
     let source_url = "http://127.0.0.1:4567/article";
     let requested_destination = "https://example.test/redirect";
@@ -664,27 +659,7 @@ fn plan_survives_history_reopen() -> crate::Result<()> {
 fn effect_without_plan_is_refused() -> crate::Result<()> {
     let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner_without_plan(&directory)?;
-    let binding = Binding {
-        tab: 17,
-        document: "document-1".into(),
-        target: "target-1".into(),
-        frame: "frame-1".into(),
-        session: "session-1".into(),
-        unique_context: "context-1".into(),
-        grant_revision: 1,
-    };
-    let (ack, reply) = tokio::sync::oneshot::channel();
-    owner.browser_event(Event::Proposed {
-        proposal: proposal(
-            &run,
-            "without-plan",
-            &binding,
-            "http://127.0.0.1:4567/article",
-            field(),
-        ),
-        ack,
-        budget: None,
-    })?;
+    let reply = propose_only(&mut owner, field_proposal(&run, "without-plan"))?;
     assert!(
         reply
             .blocking_recv()?
@@ -708,46 +683,14 @@ fn effect_is_held_until_plan_approval() -> crate::Result<()> {
         ack,
     })?;
     let revision = plan_reply.blocking_recv()?.map_err(std::io::Error::other)?;
-    let binding = Binding {
-        tab: 17,
-        document: "document-1".into(),
-        target: "target-1".into(),
-        frame: "frame-1".into(),
-        session: "session-1".into(),
-        unique_context: "context-1".into(),
-        grant_revision: 1,
-    };
-    let (ack, mut reply) = tokio::sync::oneshot::channel();
-    owner.browser_event(Event::Proposed {
-        proposal: proposal(
-            &run,
-            "tool-plan",
-            &binding,
-            "http://127.0.0.1:4567/article",
-            field(),
-        ),
-        ack,
-        budget: None,
-    })?;
+    let mut reply = propose_only(&mut owner, field_proposal(&run, "tool-plan"))?;
     assert!(owner.browser_approval.is_none());
     assert!(matches!(
         reply.try_recv(),
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
     ));
     panel_plan_reply(&mut owner, &run, revision, "panel-1")?;
-    let action = owner.browser_approval.as_ref().unwrap().action.clone();
-    owner.browser_decide(&action, 1, true)?;
-    let approved = reply.blocking_recv()?.map_err(std::io::Error::other)?;
-    let (ack, reply) = tokio::sync::oneshot::channel();
-    owner.browser_event(Event::Dispatch {
-        action,
-        revision: approved.revision,
-        ack,
-    })?;
-    assert_eq!(
-        reply.blocking_recv()?.map_err(std::io::Error::other)?.state,
-        Phase::Dispatching
-    );
+    approve_dispatch(&mut owner, reply)?;
     Ok(())
 }
 
@@ -756,27 +699,7 @@ fn declining_plan_releases_held_action_and_allows_replanning() -> crate::Result<
     let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner_without_plan(&directory)?;
     let plan = propose_plan(&mut owner, &run)?;
-    let binding = Binding {
-        tab: 17,
-        document: "document-1".into(),
-        target: "target-1".into(),
-        frame: "frame-1".into(),
-        session: "session-1".into(),
-        unique_context: "context-1".into(),
-        grant_revision: 1,
-    };
-    let (ack, mut reply) = tokio::sync::oneshot::channel();
-    owner.browser_event(Event::Proposed {
-        proposal: proposal(
-            &run,
-            "declined-tool",
-            &binding,
-            "http://127.0.0.1:4567/article",
-            field(),
-        ),
-        ack,
-        budget: None,
-    })?;
+    let mut reply = propose_only(&mut owner, field_proposal(&run, "declined-tool"))?;
     assert!(owner.browser_approval.is_none());
     assert!(matches!(
         reply.try_recv(),
@@ -799,31 +722,8 @@ fn declining_plan_releases_held_action_and_allows_replanning() -> crate::Result<
     let next = propose_plan(&mut owner, &run)?;
     assert_eq!(next.revision, plan.revision + 1);
     panel_plan_reply(&mut owner, &run, next.revision, "panel-approve")?;
-    let (ack, reply) = tokio::sync::oneshot::channel();
-    owner.browser_event(Event::Proposed {
-        proposal: proposal(
-            &run,
-            "next-tool",
-            &binding,
-            "http://127.0.0.1:4567/article",
-            field(),
-        ),
-        ack,
-        budget: None,
-    })?;
-    let action = owner.browser_approval.as_ref().unwrap().action.clone();
-    owner.browser_decide(&action, 1, true)?;
-    let approved = reply.blocking_recv()?.map_err(std::io::Error::other)?;
-    let (ack, reply) = tokio::sync::oneshot::channel();
-    owner.browser_event(Event::Dispatch {
-        action,
-        revision: approved.revision,
-        ack,
-    })?;
-    assert_eq!(
-        reply.blocking_recv()?.map_err(std::io::Error::other)?.state,
-        Phase::Dispatching
-    );
+    let reply = propose_only(&mut owner, field_proposal(&run, "next-tool"))?;
+    approve_dispatch(&mut owner, reply)?;
     Ok(())
 }
 
@@ -836,12 +736,25 @@ fn session_command(
     owner.command(id, Command::Conversation { scope, action })
 }
 
-fn propose_only(
-    owner: &mut Owner,
-    proposal: Proposal,
-) -> crate::Result<
-    tokio::sync::oneshot::Receiver<std::result::Result<crate::browser_action::Action, String>>,
-> {
+type ProposalReply = tokio::sync::oneshot::Receiver<std::result::Result<Action, String>>;
+
+fn approve_dispatch(owner: &mut Owner, reply: ProposalReply) -> crate::Result<Action> {
+    let action = owner.browser_approval.as_ref().unwrap().action.clone();
+    owner.browser_decide(&action, 1, true)?;
+    let approved = reply.blocking_recv()?.map_err(std::io::Error::other)?;
+    let (ack, reply) = tokio::sync::oneshot::channel();
+    owner.browser_event(Event::Dispatch {
+        action: action.clone(),
+        revision: approved.revision,
+        ack,
+    })?;
+    let dispatched = reply.blocking_recv()?.map_err(std::io::Error::other)?;
+    assert_eq!(dispatched.id, action);
+    assert_eq!(dispatched.state, Phase::Dispatching);
+    Ok(dispatched)
+}
+
+fn propose_only(owner: &mut Owner, proposal: Proposal) -> crate::Result<ProposalReply> {
     let (ack, reply) = tokio::sync::oneshot::channel();
     owner.browser_event(Event::Proposed {
         proposal,
@@ -861,15 +774,7 @@ fn approval_mode_decides_what_asks() -> crate::Result<()> {
     let plan = propose_plan(&mut owner, &run)?;
     assert_eq!(plan.state, crate::history::PlanState::Proposed);
     panel_plan_reply(&mut owner, &run, plan.revision, "panel-approve")?;
-    let binding = Binding {
-        tab: 17,
-        document: "document-1".into(),
-        target: "target-1".into(),
-        frame: "frame-1".into(),
-        session: "session-1".into(),
-        unique_context: "context-1".into(),
-        grant_revision: 1,
-    };
+    let binding = page_binding();
     let url = "http://127.0.0.1:4567/article";
     // A step that cannot submit or delete runs without asking.
     let reply = propose_only(&mut owner, proposal(&run, "auto-1", &binding, url, field()))?;
@@ -942,15 +847,7 @@ fn secret_entry_needs_its_own_consent_and_reaches_only_the_page() -> crate::Resu
     panel_plan_reply(&mut owner, &run, plan.revision, "panel-approve")?;
     // Even Full access asks for a secret.
     session_command(&mut owner, "panel-full", SetApprovalMode { mode: ApprovalMode::Full })?;
-    let binding = Binding {
-        tab: 17,
-        document: "document-1".into(),
-        target: "target-1".into(),
-        frame: "frame-1".into(),
-        session: "session-1".into(),
-        unique_context: "context-1".into(),
-        grant_revision: 1,
-    };
+    let binding = page_binding();
     let url = "http://127.0.0.1:4567/article";
     let reference = "0123456789abcdef0123456789abcdef";
     let mut reply = propose_only(
@@ -1045,15 +942,7 @@ fn secret_entry_needs_its_own_consent_and_reaches_only_the_page() -> crate::Resu
 fn stop_prevents_a_pending_secret_entry_and_drops_a_held_secret() -> crate::Result<()> {
     let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner(&directory)?;
-    let binding = Binding {
-        tab: 17,
-        document: "document-1".into(),
-        target: "target-1".into(),
-        frame: "frame-1".into(),
-        session: "session-1".into(),
-        unique_context: "context-1".into(),
-        grant_revision: 1,
-    };
+    let binding = page_binding();
     let url = "http://127.0.0.1:4567/article";
     let (slot, _events) = crate::browser_io::Slot::new(17);
     owner.operations.get_mut(&run).unwrap().browser_io = Some(Box::new(slot));

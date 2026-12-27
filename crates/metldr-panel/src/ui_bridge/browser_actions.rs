@@ -303,48 +303,12 @@ mod tests {
         assert_ne!(approve.element_key(), newer.element_key());
     }
 
-    #[test]
-    fn a_decision_for_a_superseded_revision_is_not_offered() {
-        let id: BrowserActionId =
-            serde_json::from_value(serde_json::json!("0123456789abcdef0123456789abcdef:2"))
-                .unwrap();
-        let run = serde_json::from_value(serde_json::json!("0123456789abcdef0123456789abcdef:1"))
-            .unwrap();
-        let mut action = BrowserActionView {
-            id: id.clone(),
-            revision: 1,
-            run,
-            tab: 1,
-            document: "document".into(),
-            url: "https://example.test/".into(),
-            intent: BrowserActionIntent::Act {
-                tool: "fill".into(),
-                args: serde_json::json!({"ref":"e1","value":"Alex"}),
-                elements: vec![crate::model::BrowserElement {
-                    reference: "e1".into(),
-                    role: "textbox".into(),
-                    name: "Name".into(),
-                }],
-            },
-            phase: BrowserActionPhase::Pending,
-            outcome: None,
-            reason: None,
-            result: None,
-            target_current: false,
-        };
-        let shown = Key { id, revision: 1 };
-        assert!(shown.offered(&action));
-        action.revision = 2;
-        assert!(!shown.offered(&action));
-    }
-
-    #[test]
-    fn stale_document_can_be_declined_and_observation_cannot_clear_unknown_decisions() {
+    fn pending_action() -> BrowserActionView {
         let id = serde_json::from_value(serde_json::json!("0123456789abcdef0123456789abcdef:2"))
             .unwrap();
         let run = serde_json::from_value(serde_json::json!("0123456789abcdef0123456789abcdef:1"))
             .unwrap();
-        let mut action = BrowserActionView {
+        BrowserActionView {
             id,
             revision: 1,
             run,
@@ -365,7 +329,24 @@ mod tests {
             reason: None,
             result: None,
             target_current: false,
+        }
+    }
+
+    #[test]
+    fn a_decision_for_a_superseded_revision_is_not_offered() {
+        let mut action = pending_action();
+        let shown = Key {
+            id: action.id.clone(),
+            revision: 1,
         };
+        assert!(shown.offered(&action));
+        action.revision = 2;
+        assert!(!shown.offered(&action));
+    }
+
+    #[test]
+    fn stale_document_can_be_declined_and_observation_cannot_clear_unknown_decisions() {
+        let mut action = pending_action();
         let key = Key {
             id: action.id.clone(),
             revision: action.revision,

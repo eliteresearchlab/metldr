@@ -1,5 +1,5 @@
 use metldr_claude_session::{ClaudeSession, Event, Launch, Session, SessionId};
-use std::{io::{BufRead, BufReader, Read, Write}, net::TcpListener, path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::Duration};
+use std::{io::{BufRead, BufReader, Read, Write}, net::TcpListener, path::PathBuf, sync::{Arc, Mutex, mpsc}, time::Duration};
 
 fn executable() -> Option<PathBuf> {
     std::env::var_os("METLDR_CLAUDE").map(PathBuf::from).or_else(|| {
@@ -9,14 +9,13 @@ fn executable() -> Option<PathBuf> {
 
 /// A loopback Messages endpoint that asks to run `command` on each odd request and ends the turn
 /// on each even one. It records request bodies. A request whose last message says "hold this"
-/// streams one text delta and stays open until Claude Code drops it, which sets `dropped`.
-fn fixture(command: &'static str) -> (u16, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
+/// streams one text delta and stays open until Claude Code drops it, which signals `dropped`.
+fn fixture(command: &'static str) -> (u16, Arc<Mutex<Vec<String>>>, mpsc::Receiver<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let seen = bodies.clone();
-    let dropped = Arc::new(AtomicBool::new(false));
-    let held = dropped.clone();
+    let (gone, dropped) = mpsc::channel();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
@@ -41,7 +40,7 @@ fn fixture(command: &'static str) -> (u16, Arc<Mutex<Vec<String>>>, Arc<AtomicBo
                 let start = r#"{"type":"message_start","message":{"id":"msg_hold","type":"message","role":"assistant","model":"claude-fixture","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}"#;
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: message_start\ndata: {start}\n\nevent: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\nevent: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"Working\"}}}}\n\n");
                 let _ = stream.flush();
-                if matches!(reader.read(&mut [0]), Ok(0) | Err(_)) { held.store(true, Ordering::SeqCst); }
+                if matches!(reader.read(&mut [0]), Ok(0) | Err(_)) { let _ = gone.send(()); }
                 continue;
             }
             let count = { let mut b = seen.lock().unwrap(); b.push(String::from_utf8_lossy(&body).into_owned()); b.len() };
@@ -121,8 +120,8 @@ async fn claude_code_asks_metldr_resumes_and_stops() {
         }
     });
     stopped.await.expect("Stop ends the turn");
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(dropped.load(Ordering::SeqCst), "Stop drops the held model request");
+    dropped.recv_timeout(Duration::from_millis(200))
+        .expect("Stop left the model request open");
     let (asked, _) = turn(&mut session, "go on", false).await;
     let last = bodies.lock().unwrap().last().unwrap().clone();
     assert!(asked && last.contains("hold this") && last.contains("go on"), "the session continues after Stop");

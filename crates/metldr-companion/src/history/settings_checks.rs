@@ -68,18 +68,15 @@ fn record_settings_reload_admit_replay_and_reject_stale_aggregate() -> Result<()
         History::import_new(&history_path, &serde_json::to_vec(&state)?, disk.lease())?;
     let scope = history.selection()?;
     let viewed = history.edit(|edit| edit.project(&scope, Some(older)))?;
-    let viewed_runs: Vec<_> = viewed.view.runs.iter().map(|run| run.id.clone()).collect();
+    let run_ids = |state: &Store| {
+        state.view.runs.iter().map(|run| run.id.clone()).collect::<Vec<_>>()
+    };
+    let viewed_runs = run_ids(&viewed);
     assert_eq!(viewed_runs.len(), 2);
     let mut owner = owner(disk, viewed, history);
     owner.refresh_saved_settings()?;
     assert_eq!(
-        owner
-            .state
-            .view
-            .runs
-            .iter()
-            .map(|run| run.id.clone())
-            .collect::<Vec<_>>(),
+        run_ids(&owner.state),
         viewed_runs,
         "settings refresh dropped the viewed older native task"
     );
@@ -112,13 +109,7 @@ fn record_settings_reload_admit_replay_and_reject_stale_aggregate() -> Result<()
     fs::remove_file(&executable)?;
     owner.prepare_agent(Kind::Opencode)?;
     assert_eq!(
-        owner
-            .state
-            .view
-            .runs
-            .iter()
-            .map(|run| run.id.clone())
-            .collect::<Vec<_>>(),
+        run_ids(&owner.state),
         viewed_runs,
         "agent runtime refresh replaced the viewed older native task with the workflow head"
     );
@@ -168,16 +159,7 @@ fn record_settings_reload_admit_replay_and_reject_stale_aggregate() -> Result<()
         profile(&owner.record_history)?.sequence,
         after_remove.sequence
     );
-    assert_eq!(
-        owner
-            .state
-            .view
-            .runs
-            .iter()
-            .map(|run| run.id.clone())
-            .collect::<Vec<_>>(),
-        viewed_runs
-    );
+    assert_eq!(run_ids(&owner.state), viewed_runs);
 
     let current = profile(&owner.record_history)?;
     assert_ne!(
@@ -278,8 +260,9 @@ fn record_settings_reload_admit_replay_and_reject_stale_aggregate() -> Result<()
     assert!(stale_provider.is_err());
     assert_eq!(profile(&owner.record_history)?.sequence, completed.sequence);
 
+    let lease = owner.disk.lease();
     drop(owner);
-    let reopened = History::open(&history_path, Disk::lock(directory.0.clone())?.lease())?;
+    let reopened = History::open(&history_path, lease)?;
     let reopened_profile = profile(&reopened)?;
     assert_eq!(reopened_profile.sequence, completed.sequence);
     assert_eq!(

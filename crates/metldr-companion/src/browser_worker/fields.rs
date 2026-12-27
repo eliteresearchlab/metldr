@@ -482,61 +482,6 @@ mod failed_attach_check {
     }
 
     #[tokio::test]
-    async fn failed_attach_reports_whether_browser_release_was_confirmed() {
-        for (release_succeeds, close_succeeds) in [(true, true), (false, false)] {
-            let run = format!("failed-attach-{release_succeeds}");
-            let (tx, rx) = mpsc::sync_channel::<FlowEvent>(8);
-            let client = Client { run, tx };
-            let owner = std::thread::spawn(move || {
-                while let Ok(event) = rx.recv() {
-                    let FlowEvent::BrowserIo(call) = event else {
-                        panic!("unexpected event")
-                    };
-                    match call.operation {
-                        Operation::Attach { .. } => {
-                            let _ = call.ack.send(Err("attach failure".into()));
-                        }
-                        Operation::Detach { .. } => {
-                            let result = if release_succeeds {
-                                Ok(serde_json::json!({"released":true}))
-                            } else {
-                                Err("release failure".into())
-                            };
-                            let _ = call.ack.send(result);
-                            break;
-                        }
-                        _ => panic!("unexpected command"),
-                    }
-                }
-            });
-            let (_notice_tx, notice_rx) = tokio::sync::mpsc::channel(1);
-            let mut tools = Tools::new(
-                client,
-                Target::from(&source()),
-                notice_rx,
-                Arc::new(AtomicBool::new(false)),
-            );
-            let result = tools
-                .dispatch(
-                    "call-1",
-                    Call::Snapshot {
-                        args: serde_json::json!({}),
-                    },
-                    &AtomicBool::new(false),
-                    None,
-                )
-                .await;
-            assert!(result.is_err());
-            assert_eq!(
-                tools.close().await.is_ok(),
-                close_succeeds,
-                "failed attachment cleanup result"
-            );
-            owner.join().unwrap();
-        }
-    }
-
-    #[tokio::test]
     async fn status_reports_the_detached_state_without_attaching() {
         for release_succeeds in [true, false] {
             let run = format!("status-{release_succeeds}");

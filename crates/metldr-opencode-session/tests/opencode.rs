@@ -6,10 +6,7 @@ use std::{
     net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 
@@ -32,12 +29,12 @@ fn chunk(delta: Value, finish: Option<&str>) -> String {
 
 /// A loopback chat completions endpoint. A turn whose last message says "hold this" streams one
 /// word and then waits until OpenCode drops the request; every other turn ends at once.
-fn fixture() -> (u16, Arc<Mutex<Vec<Value>>>, Arc<AtomicBool>) {
+fn fixture() -> (u16, Arc<Mutex<Vec<Value>>>, mpsc::Receiver<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let bodies = Arc::new(Mutex::new(Vec::new()));
-    let dropped = Arc::new(AtomicBool::new(false));
-    let (seen, gone) = (bodies.clone(), dropped.clone());
+    let (gone, dropped) = mpsc::channel();
+    let seen = bodies.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
@@ -98,8 +95,9 @@ fn fixture() -> (u16, Arc<Mutex<Vec<Value>>>, Arc<AtomicBool>) {
                 );
                 let gone = gone.clone();
                 std::thread::spawn(move || {
-                    let _ = reader.read(&mut [0; 1]);
-                    gone.store(true, Ordering::SeqCst);
+                    if matches!(reader.read(&mut [0]), Ok(0) | Err(_)) {
+                        let _ = gone.send(());
+                    }
                 });
             } else {
                 let _ = stream.write_all(format!("{head}{}", reply("Done.")).as_bytes());
@@ -177,11 +175,8 @@ async fn opencode_stops_restarts_and_resumes() {
     }
     session.cancel().await.unwrap();
     assert_eq!(settle(&mut session).await.0, "cancelled");
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        dropped.load(Ordering::SeqCst),
-        "Stop left the model request open"
-    );
+    dropped.recv_timeout(Duration::from_millis(200))
+        .expect("Stop left the model request open");
 
     let id = session.id().clone();
     session.close().await.unwrap();

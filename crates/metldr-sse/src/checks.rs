@@ -91,25 +91,27 @@ fn every_chunk_size_yields_the_same_events() {
     }
 }
 
-#[test]
-fn a_slow_reply_finishes_and_a_silent_one_ends() {
-    use std::io::{Read, Write};
+#[tokio::test]
+async fn a_slow_reply_finishes_and_a_silent_one_ends() {
+    use std::{io::{Read, Write}, time::Duration};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for pieces in [4, 1] {
+    let server = std::thread::spawn(move || {
+        let start = || {
             let mut stream = listener.accept().unwrap().0;
-            let _ = stream.read(&mut [0; 4096]);
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n");
-            for _ in 0..pieces {
-                let _ = stream.write_all(b"data: piece\n\n");
-                std::thread::sleep(std::time::Duration::from_millis(400));
-            }
-            // The first reply ends here; the second stays open and says nothing more.
-            if pieces == 1 {
-                std::thread::sleep(std::time::Duration::from_secs(5));
-            }
+            assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+            stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: piece\n\n").unwrap();
+            stream
+        };
+        let mut slow = start();
+        let mut silent = start();
+        for _ in 1..4 {
+            std::thread::sleep(Duration::from_millis(400));
+            slow.write_all(b"data: piece\n\n").unwrap();
         }
+        drop(slow);
+        silent.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let _ = silent.read(&mut [0]);
     });
     let options = super::http::Options {
         provider: "Test",
@@ -122,19 +124,21 @@ fn a_slow_reply_finishes_and_a_silent_one_ends() {
     };
     let http = super::http::Http::new(options).unwrap();
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let ask = async || {
+    let read = async |events: super::http::Events| {
         let mut pieces = 0;
         let each = |_: &str, _: &str| -> Result<(), String> {
             pieces += 1;
             Ok(())
         };
-        let events = http.events(Vec::new(), 0, &stop).await?;
         events.frames(&stop, Sse::new("Test"), 4096, each).await?;
         Ok::<_, String>(pieces)
     };
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    assert_eq!(runtime.block_on(ask()), Ok(4));
-    assert_eq!(runtime.block_on(ask()), Err("Test endpoint stopped answering".into()));
+    let slow = http.events(Vec::new(), 0, &stop).await.unwrap();
+    let silent = http.events(Vec::new(), 0, &stop).await.unwrap();
+    let (slow, silent) = tokio::join!(read(slow), read(silent));
+    assert_eq!(slow, Ok(4));
+    assert_eq!(silent, Err("Test endpoint stopped answering".into()));
+    server.join().unwrap();
 }
 
 #[test]

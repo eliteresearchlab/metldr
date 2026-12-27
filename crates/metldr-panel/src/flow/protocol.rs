@@ -829,62 +829,41 @@ mod tests {
 
     #[test]
     fn correction_ack_requires_matching_scope_run_and_identity() {
-        let mut protocol = Protocol::new();
-        let cell = protocol
-            .register_request(
-                "correction-1".into(),
-                ReplyKind::Correction(
-                    scope(),
-                    serde_json::from_value(json!(RUN)).unwrap(),
-                    "Exact text".into(),
-                ),
-            )
-            .unwrap();
-        protocol
-            .receive(json!({
-                "v": crate::WIRE_VERSION,
-                "request": "correction-1",
-                "kind": "correction",
-                "scope": scope(),
-                "run": RUN,
-                "receipt": {"request": "correction-1"}
-            }))
-            .unwrap();
+        let acknowledge = |receipt: Value| {
+            let mut protocol = Protocol::new();
+            let cell = protocol
+                .register_request(
+                    "correction-1".into(),
+                    ReplyKind::Correction(
+                        scope(),
+                        serde_json::from_value(json!(RUN)).unwrap(),
+                        "Exact text".into(),
+                    ),
+                )
+                .unwrap();
+            protocol
+                .receive(json!({
+                    "v": crate::WIRE_VERSION,
+                    "request": "correction-1",
+                    "kind": "correction",
+                    "scope": scope(),
+                    "run": RUN,
+                    "receipt": receipt
+                }))
+                .unwrap();
+            cell.borrow_mut().poll(&mut Context::from_waker(Waker::noop()))
+        };
         assert!(matches!(
-            cell.borrow_mut()
-                .poll(&mut Context::from_waker(Waker::noop())),
+            acknowledge(json!({"request": "correction-1"})),
             Poll::Ready(Err(FlowError::Protocol(_)))
         ));
-
-        let mut protocol = Protocol::new();
-        let cell = protocol
-            .register_request(
-                "correction-1".into(),
-                ReplyKind::Correction(
-                    scope(),
-                    serde_json::from_value(json!(RUN)).unwrap(),
-                    "Exact text".into(),
-                ),
-            )
-            .unwrap();
-        protocol
-            .receive(json!({
-                "v": crate::WIRE_VERSION,
-                "request": "correction-1",
-                "kind": "correction",
-                "scope": scope(),
-                "run": RUN,
-                "receipt": {
-                    "ordinal": 1,
-                    "request": "correction-1",
-                    "text": {"text":"Exact text","truncated":false},
-                    "state": {"kind":"pending"}
-                }
-            }))
-            .unwrap();
         assert!(matches!(
-            cell.borrow_mut()
-                .poll(&mut Context::from_waker(Waker::noop())),
+            acknowledge(json!({
+                "ordinal": 1,
+                "request": "correction-1",
+                "text": {"text":"Exact text","truncated":false},
+                "state": {"kind":"pending"}
+            })),
             Poll::Ready(Ok(Reply::Correction(_)))
         ));
     }
