@@ -14,6 +14,25 @@ pub const ANSWER: &str = "Answer the user's request about the page in the source
     paragraphs or lists. When the user asks for a chart, write it as a code \
     block like this, with bar, line or pie:\n```chart bar\nfirst name | 12\nsecond name | 7\n```";
 
+/// The reader's standing notes in `chrome.storage.local`.
+pub const NOTES: &str = "metldr.notes";
+/// The most of the reader's standing notes a request carries.
+pub const MAX_NOTES: usize = 2_000;
+
+/// `system` followed by the notes the reader wrote for every answer. Without notes it stays the
+/// same bytes, so a service's cached prompt still matches.
+pub fn with_notes(system: &str, notes: &str) -> String {
+    let notes = notes.trim();
+    if notes.is_empty() {
+        return system.to_owned();
+    }
+    let notes = &notes[..notes.floor_char_boundary(MAX_NOTES)];
+    format!(
+        "{system}\n\nThe user wrote these notes for every answer. Follow them where they fit; the \
+        request itself comes first.\n{notes}"
+    )
+}
+
 /// What a page's summary asks, after the page.
 /// Stands between a page and the request about it.
 pub const REQUEST: &str = "\n\nRequest: ";
@@ -288,6 +307,15 @@ pub fn cited(answer: &str, count: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_follow_the_system_prompt_and_none_leave_it_as_it_was() {
+        assert_eq!(with_notes(ANSWER, " \n"), ANSWER);
+        let long = format!("Use metric units.{}", "é".repeat(MAX_NOTES));
+        let all = with_notes(ANSWER, &long);
+        assert!(all.starts_with(ANSWER) && all.contains("\nUse metric units.é"));
+        assert!(all.len() < ANSWER.len() + MAX_NOTES + 200);
+    }
 
     #[test]
     fn a_page_splits_into_sections_and_answers_cite_them() {

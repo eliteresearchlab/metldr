@@ -67,6 +67,7 @@ async fn write(store: &str, id: &str, value: Option<&Value>) {
 async fn answer(system: &str, prompt: String, schema: &Value) -> Result<(Value, String), Error> {
     let target = target(None, None).await?;
     let model = target.model.clone();
+    let system = &crate::page::with_notes(system, &notes().await);
     let messages = [Message { role: Role::User, content: prompt }];
     crate::gateway::check_conversation(system, &messages).map_err(str::to_owned)?;
     let stop = AtomicBool::new(false);
