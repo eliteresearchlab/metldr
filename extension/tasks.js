@@ -24,11 +24,11 @@ function taskPage({ listen, origin, action, label, role, apply, fields, key, app
     return rules.some(part => part.startsWith("=") ? words.includes(part.slice(1)) : compact.includes(part));
   }
   function describe(el, kind) {
-    const label = name(el);
     const field = el.matches("input,textarea,select");
-    const hint = [el.dataset.testid, el.name, el.id].find(s => s && /^[a-z][\w-]{0,63}$/i.test(s) && !/\d{3}/.test(s)) || "";
     // Classify before touching a field value, including when a password has been revealed.
-    if (el.type === "password") passwords.add(el);
+    if (field && (el.type === "password" || getComputedStyle(el).webkitTextSecurity !== "none")) passwords.add(el);
+    const label = name(el);
+    const hint = [el.dataset.testid, el.name, el.id].find(s => s && /^[a-z][\w-]{0,63}$/i.test(s) && !/\d{3}/.test(s)) || "";
     const secret = field && (passwords.has(el) || el.type === "file" || el.type === "hidden"
       || [el.autocomplete, el.name, el.id, el.placeholder, label, hint].some(s => s && sensitive(s)));
     const button = kind === "Enter" ? submitter(el.form) : el;
@@ -111,7 +111,8 @@ function taskPage({ listen, origin, action, label, role, apply, fields, key, app
     } else return false;
     el.dispatchEvent(new Event("input", {bubbles:true}));
     el.dispatchEvent(new Event("change", {bubbles:true}));
-    if (action === "Type" && el.value !== value) return {refused:true};
+    const lettersAndDigits = text => text.replace(/[^\p{L}\p{N}]/gu, "");
+    if (action === "Type" && lettersAndDigits(el.value) !== lettersAndDigits(value)) return {refused:true};
   }
   return true;
 }

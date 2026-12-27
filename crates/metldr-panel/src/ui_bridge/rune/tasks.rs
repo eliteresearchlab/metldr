@@ -76,7 +76,13 @@ async fn stored() -> Result<Vec<Saved>, &'static str> {
     if value.is_undefined() {
         return Ok(Vec::new());
     }
-    serde_json::from_str(&value.as_string().unwrap_or_default()).map_err(|_| "Could not read your tasks.")
+    let mut tasks: Vec<Saved> =
+        serde_json::from_str(&value.as_string().unwrap_or_default()).map_err(|_| "Could not read your tasks.")?;
+    // A field saved by an earlier version may now be recognised as private.
+    for step in tasks.iter_mut().flat_map(|s| &mut s.current.steps) {
+        step.clean();
+    }
+    Ok(tasks)
 }
 
 pub(super) fn load() {
