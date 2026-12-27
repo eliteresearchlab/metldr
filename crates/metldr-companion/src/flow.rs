@@ -12,6 +12,7 @@ use std::{
         mpsc::{Receiver, SyncSender},
     },
     thread::JoinHandle,
+    time::Instant,
 };
 
 mod view;
@@ -147,16 +148,20 @@ pub(super) enum Event {
     },
 }
 
-/// Collects the streamed deltas for `run` already queued behind `first`, so one owner iteration
-/// persists them in one intermediate edit. The first queued event that is not a delta for `run` is
-/// returned unprocessed, so the events keep their order.
+/// Collects the streamed deltas for `run` behind `first` until `until`, and those already queued
+/// after it, so one owner iteration persists them in one intermediate edit. The first event that
+/// is not a delta for `run` is returned unprocessed, so the events keep their order.
 pub(super) fn drain_texts(
     rx: &Receiver<Event>,
     run: &str,
     first: Change,
+    until: Instant,
 ) -> (Vec<Change>, Option<Event>) {
     let mut changes = vec![first];
-    while let Ok(event) = rx.try_recv() {
+    // A stream faster than the disk still lets the owner answer Stop between batches.
+    while changes.len() < 256
+        && let Ok(event) = rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+    {
         match event {
             Event::Text { run: next, change } if next == run => changes.push(change),
             other => return (changes, Some(other)),

@@ -208,7 +208,7 @@ fn stream_pieces(
         };
         match event {
             Event::Text { run, change } => {
-                let (changes, next) = drain_texts(rx, &run, change);
+                let (changes, next) = drain_texts(rx, &run, change, std::time::Instant::now());
                 pending = next;
                 owner.texts(&run, changes)?;
             }
