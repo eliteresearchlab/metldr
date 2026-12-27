@@ -1,6 +1,6 @@
 pub mod guide;
 pub mod setup_guide;
-// Plain Rust, so its checks run natively; only the wasm page uses it.
+#[cfg(any(test, target_arch = "wasm32"))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod state;
 
