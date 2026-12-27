@@ -1838,7 +1838,6 @@ dependencies = [
  "metldr-core",
  "metldr-harness",
  "metldr-history-pages",
- "metldr-retrieval",
  "metldr-ui",
  "rune",
  "rune-markdown",
