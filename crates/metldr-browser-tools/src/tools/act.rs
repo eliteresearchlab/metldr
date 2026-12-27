@@ -117,7 +117,7 @@ fn field(value: &Value) -> bool {
             || field.get("checked").is_some_and(Value::is_boolean))
 }
 
-pub(super) fn decode(tool: ActTool, object: &Map<String, Value>) -> Result<Call> {
+pub(super) fn decode(tool: ActTool, object: Map<String, Value>) -> Result<Call> {
     let valid = object
         .iter()
         .all(|(name, value)| match (tool, name.as_str()) {
@@ -183,7 +183,7 @@ pub(super) fn decode(tool: ActTool, object: &Map<String, Value>) -> Result<Call>
     }
     Ok(Call::Act {
         tool,
-        args: Value::Object(object.clone()),
+        args: Value::Object(object),
     })
 }
 
@@ -192,7 +192,7 @@ macro_rules! act_tools {
         pub fn $definition() -> Definition {
             definition(ActTool::$tool)
         }
-        pub fn $decode(object: &Map<String, Value>) -> Result<Call> {
+        pub fn $decode(object: Map<String, Value>) -> Result<Call> {
             decode(ActTool::$tool, object)
         }
     )*};

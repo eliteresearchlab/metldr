@@ -11,7 +11,7 @@ pub fn definition() -> Definition {
     }
 }
 
-pub fn decode(object: &Map<String, Value>) -> Result<Call> {
+pub fn decode(object: Map<String, Value>) -> Result<Call> {
     if object.len() != 1 {
         return Err("invalid navigate_page input".into());
     }

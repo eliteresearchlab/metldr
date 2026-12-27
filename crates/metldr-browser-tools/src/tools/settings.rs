@@ -11,7 +11,7 @@ pub fn definition() -> Definition {
     }
 }
 
-pub fn decode(object: &Map<String, Value>) -> Result<Call> {
+pub fn decode(object: Map<String, Value>) -> Result<Call> {
     // Any argument is a request to set a value, which agents never do.
     if object.is_empty() {
         Ok(Call::Settings)

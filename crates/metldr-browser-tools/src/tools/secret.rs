@@ -19,7 +19,7 @@ pub fn definition() -> Definition {
     }
 }
 
-pub fn decode(object: &Map<String, Value>) -> Result<Call> {
+pub fn decode(object: Map<String, Value>) -> Result<Call> {
     if object.len() != 2 || !object.contains_key("kind") {
         return Err("invalid enter_secret input".into());
     }

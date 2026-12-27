@@ -17,7 +17,7 @@ pub fn definition() -> Definition {
     }
 }
 
-pub fn decode(object: &Map<String, Value>) -> Result<Call> {
+pub fn decode(object: Map<String, Value>) -> Result<Call> {
     let valid = object.iter().all(|(name, value)| match name.as_str() {
         "within" => value.as_str().is_some_and(valid_ref),
         "interactive" | "delta" => value.is_boolean(),
@@ -32,6 +32,6 @@ pub fn decode(object: &Map<String, Value>) -> Result<Call> {
         return Err("invalid snapshot_page input".into());
     }
     Ok(Call::Snapshot {
-        args: Value::Object(object.clone()),
+        args: Value::Object(object),
     })
 }

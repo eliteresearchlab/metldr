@@ -44,12 +44,6 @@ export class SummaryFrame {
     header.insertAdjacentElement('afterend', frame)
     this.frame = frame
   }
-
-  hide(): void {
-    this.frame?.remove()
-    this.frame = null
-    this.job = null
-  }
 }
 
 export const summaryFrame = new SummaryFrame()
