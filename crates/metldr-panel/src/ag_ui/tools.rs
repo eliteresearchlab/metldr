@@ -3,7 +3,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use metldr_conversation::{EntryRef, MAX_REPORTS, MAX_TOOLS, ToolId};
+use metldr_conversation::{EntryRef, MAX_TOOLS, ToolId};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
@@ -18,7 +18,6 @@ pub(crate) struct ToolGroupReference {
     pub(crate) run_id: RunId,
     pub(crate) group_id: ToolId,
     pub(crate) tool_ids: Vec<ToolId>,
-    pub(crate) report_count: u32,
     pub(crate) revision: String,
     pub(crate) origin: RunOrigin,
 }
@@ -30,20 +29,13 @@ pub(crate) struct ToolRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
-pub(crate) struct RetainedTool<Name = String, Preview = ToolPreviewView, History = Vec<ToolReport>> {
+pub(crate) struct RetainedTool<Name = String, Preview = ToolPreviewView> {
     pub(crate) name: Name,
     pub(crate) phase: ActivityPhase,
     pub(crate) outcome: Option<ActivityOutcome>,
     pub(crate) title: Option<Preview>,
     pub(crate) input: Option<Preview>,
     pub(crate) output: Option<Preview>,
-    pub(crate) history: History,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-pub(crate) struct ToolReport {
-    pub(crate) phase: ActivityPhase,
-    pub(crate) outcome: Option<ActivityOutcome>,
 }
 
 impl ToolGroupReference {
@@ -53,7 +45,6 @@ impl ToolGroupReference {
             || self.tool_ids.len() > MAX_TOOLS
             || self.tool_ids.first() != Some(&self.group_id)
             || self.tool_ids.iter().any(|id| !ids.insert(id.as_str()))
-            || self.report_count > MAX_REPORTS as u32
             || self.revision.len() != 16
             || !self.revision.bytes().all(|byte| byte.is_ascii_hexdigit())
             || matches!(&self.origin, RunOrigin::Saved { reference } if reference.id != self.run_id)
@@ -91,24 +82,14 @@ fn group(run: &RunView, ids: Vec<ToolId>, origin: RunOrigin) -> ToolGroupReferen
     let mut revision = DefaultHasher::new();
     run.status.hash(&mut revision);
     revision.write_usize(ids.len());
-    let mut report_count = 0;
     for id in &ids {
         id.hash(&mut revision);
-        let details = retained(id, &run.activity);
-        details.hash(&mut revision);
-        if let Some(tool) = details {
-            // The borrowed summary ends with the history length, the prefix of a Vec hash.
-            report_count += tool.history as u32;
-            for report in history(id, &run.activity) {
-                report.hash(&mut revision);
-            }
-        }
+        retained(id, &run.activity).hash(&mut revision);
     }
     ToolGroupReference {
         run_id: run.id.clone(),
         group_id: ids[0].clone(),
         tool_ids: ids,
-        report_count,
         revision: format!("{:016x}", revision.finish()),
         origin,
     }
@@ -121,24 +102,18 @@ fn calls<'a>(id: &'a ToolId, reports: &'a [ActivityView]) -> impl Iterator<Item 
     })
 }
 
-fn history<'a>(id: &'a ToolId, reports: &'a [ActivityView]) -> impl Iterator<Item = ToolReport> {
-    calls(id, reports).map(|(r, _)| ToolReport { phase: r.phase, outcome: r.outcome })
-}
-
-fn retained<'a>(id: &'a ToolId, reports: &'a [ActivityView]) -> Option<RetainedTool<&'a str, &'a ToolPreviewView, usize>> {
-    let mut history = 0;
+fn retained<'a>(id: &'a ToolId, reports: &'a [ActivityView]) -> Option<RetainedTool<&'a str, &'a ToolPreviewView>> {
     let (mut title, mut input, mut output) = (None, None, None);
     let mut last = None;
     for (report, call) in calls(id, reports) {
         last = Some(report);
-        history += 1;
         title = call.title.as_ref().or(title);
         input = call.input.as_ref().or(input);
         output = call.output.as_ref().or(output);
     }
     let last = last?;
     Some(RetainedTool {
-        name: &last.tool, phase: last.phase, outcome: last.outcome, title, input, output, history,
+        name: &last.tool, phase: last.phase, outcome: last.outcome, title, input, output,
     })
 }
 
@@ -161,7 +136,6 @@ pub(crate) fn resolve(run: &RunView, reference: &ToolGroupReference) -> Result<V
             title: d.title.cloned(),
             input: d.input.cloned(),
             output: d.output.cloned(),
-            history: history(id, &run.activity).collect(),
         }),
     }).collect())
 }
@@ -222,26 +196,12 @@ pub(crate) mod checks {
             ["call-1", "call-2"]
         );
         assert_eq!(initial[1].tool_ids[0].as_str(), "call-3");
-        assert_eq!(initial[0].report_count, 2);
         let rows = resolve(&run, &initial[0]).unwrap();
         let mut revision = DefaultHasher::new();
         run.status.hash(&mut revision);
         rows.hash(&mut revision);
         assert_eq!(initial[0].revision, format!("{:016x}", revision.finish()));
         let retained = rows[0].details.as_ref().unwrap();
-        assert_eq!(
-            retained.history,
-            [
-                ToolReport {
-                    phase: ActivityPhase::Started,
-                    outcome: None
-                },
-                ToolReport {
-                    phase: ActivityPhase::Completed,
-                    outcome: Some(ActivityOutcome::Succeeded)
-                },
-            ]
-        );
         assert_eq!(retained.phase, ActivityPhase::Completed);
         assert_eq!(retained.outcome, Some(ActivityOutcome::Succeeded));
         assert_eq!(retained.input.as_ref().unwrap().text, "مرحبا 🌱");
@@ -263,15 +223,9 @@ pub(crate) mod checks {
         assert!(resolve(&run, &changed[0]).is_ok());
         assert_eq!(changed[1], initial[1]);
 
-        let original = run.activity[0].phase;
+        // A report the row does not show leaves the row as it was.
         run.activity[0].phase = ActivityPhase::Completed;
-        let earlier_report_changed = groups(&run, RunOrigin::Live);
-        assert_eq!(
-            earlier_report_changed[0].report_count,
-            changed[0].report_count
-        );
-        assert_ne!(earlier_report_changed[0].revision, changed[0].revision);
-        run.activity[0].phase = original;
+        assert_eq!(groups(&run, RunOrigin::Live)[0].revision, changed[0].revision);
     }
 
     #[test]

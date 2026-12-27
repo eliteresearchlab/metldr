@@ -2026,25 +2026,14 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let count = receipts.clone().count();
     if count > 0 {
         let toggle_label = format!("Browser action results ({count})");
-        let chevron = ::rune::el::icon(&composer::CHEVRON, 11.0)
-            .color(palette.ink_2)
-            .icon_rotation(if state.browser_receipts_open { std::f32::consts::PI } else { 0.0 });
-        let toggle = row()
-            .key("browser-receipts-toggle")
-            .w_full()
-            .min_h(44.0)
-            .items_center()
-            .child(typography.legend(toggle_label.as_str()).font(typography.font(13.0, 500.0)).grow(1.0))
-            .child(chevron)
-            .label(toggle_label)
-            .hover(palette.hover)
-            .press(palette.press);
-        thread = thread.child(collapsible::trigger(
-            toggle,
+        thread = thread.child(cards::fold(
+            palette,
+            "browser-receipts-toggle",
+            &toggle_label,
             Some("browser-receipts"),
-            Default::default(),
             state.browser_receipts_open,
-            |state: &mut State, open, _| state.browser_receipts_open = open,
+            [typography.legend(toggle_label.as_str()).font(typography.font(13.0, 500.0)).grow(1.0)],
+            |state, open| state.browser_receipts_open = open,
         ));
         if state.browser_receipts_open
             && let Some(panel) = collapsible::panel(

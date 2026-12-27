@@ -937,13 +937,7 @@ fn chat_row(
     action: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     // Only a chat whose last run did not finish says so.
-    let ended = status.and_then(|status| match status {
-        RunStatus::Complete => None,
-        RunStatus::Running | RunStatus::StopRequested => Some(("Running", p.orange)),
-        RunStatus::Cancelled => Some(("Stopped", p.ink_3)),
-        RunStatus::Failed => Some(("Failed", p.red)),
-        RunStatus::Interrupted => Some(("Interrupted", p.red)),
-    });
+    let ended = status.filter(|status| *status != RunStatus::Complete).map(|status| super::cards::run_state(p, status));
     let label = ended.map_or_else(|| title.to_owned(), |(words, _)| format!("{title}, {words}"));
     let words = col()
         .grow(1.0)

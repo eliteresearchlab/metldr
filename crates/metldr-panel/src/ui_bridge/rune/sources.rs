@@ -177,47 +177,24 @@ impl Sources {
             Some(UiSourceStatus::Saved) => "Saved capture",
             Some(UiSourceStatus::Unavailable) => "Page check unavailable",
         };
-        // The whole row is the disclosure, as a summary element: label, status, then the chevron at
-        // the far end. Rows highlight but never scale.
-        let mut result = col().key("saved-source").w_full().gap(8.0).child(metldr_ui::collapsible::trigger(
-            row()
-                .key("saved-source-toggle")
-                .w_full()
-                .min_h(44.0)
-                .gap(6.5)
-                .items_center()
-                .child(
-                    typography
-                        .text("Saved page")
-                        .font(typography.font(13.0, 500.0))
-                        .color(p.ink),
-                )
-                .child(
-                    typography
-                        .text(status)
-                        .font(typography.font(13.0, 400.0))
-                        .color(p.ink_2)
-                        .truncate()
-                        .min_w(0.0)
-                        .grow(1.0)
-                        .role("status"),
-                )
-                .child(
-                    ::rune::el::icon(&super::composer::CHEVRON, 11.0)
-                        .color(p.ink)
-                        .icon_rotation(if self.expanded { std::f32::consts::PI } else { 0.0 }),
-                )
-                .label(if self.expanded {
-                    "Hide saved page"
-                } else {
-                    "Show saved page"
-                })
-                .hover(p.hover)
-                .press(p.hover_2),
+        let mut result = col().key("saved-source").w_full().gap(8.0).child(cards::fold(
+            p,
+            "saved-source-toggle",
+            if self.expanded { "Hide saved page" } else { "Show saved page" },
             None,
-            Default::default(),
             self.expanded,
-            |state: &mut State, open, _| {
+            [
+                typography.text("Saved page").font(typography.font(13.0, 500.0)).color(p.ink),
+                typography
+                    .text(status)
+                    .font(typography.font(13.0, 400.0))
+                    .color(p.ink_2)
+                    .truncate()
+                    .min_w(0.0)
+                    .grow(1.0)
+                    .role("status"),
+            ],
+            |state, open| {
                 if open != state.sources.expanded {
                     Self::toggle(state);
                 }
