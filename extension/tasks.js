@@ -4,18 +4,21 @@ import { capturePage } from "./page-capture.js";
 function taskPage({ listen, origin, action, label, role, choice, apply, fields, key, approved }) {
   if (document.hidden || location.origin !== origin) return null;
   const controls = "button,a[href],input,textarea,select,[role=button],[role=link]";
-  const clean = text => text?.replace(/[\u202a-\u202e\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim().slice(0, 160) || "";
+  const clean = text => text?.replace(/[\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/\s+/g, " ").trim().slice(0, 160) || "";
+  const passwords = globalThis.metldrPasswordFields ??= new WeakSet();
+  const buttonValue = el => !passwords.has(el) && el.matches("input[type=submit],input[type=button]")
+    ? el.value : undefined;
   const name = el => clean(el.ariaLabel)
     || clean(el.ariaLabelledByElements?.map(n => n.innerText).join(" "))
     || clean(el.labels?.[0]?.innerText?.replace(el.innerText || "\0", "")) || clean(el.placeholder)
     || clean(el.matches("button,a,[role=button],[role=link]") ? el.innerText : "")
-    || clean(!passwords.has(el) && el.matches("input[type=submit],input[type=button]") ? el.value : "")
+    || clean(buttonValue(el))
     || clean(el.title || el.name || el.id);
   // Named controls can shadow any property of a form.
   const read = (form, prop) => Reflect.get(HTMLFormElement.prototype, prop, form);
   const elements = form => Array.from(read(form, "elements"));
   const submitter = form => form && elements(form).find(el => el.type === "submit");
-  const passwords = globalThis.metldrPasswordFields ??= new WeakSet();
   const masked = el => el.type === "password" || getComputedStyle(el).webkitTextSecurity !== "none";
   const english = () => /^en(?:-|$)/i.test(document.documentElement.lang);
   const choices = (el, value) => Array.from(el.options).filter(o => !o.disabled && clean(o.label) === value);
@@ -42,11 +45,20 @@ function taskPage({ listen, origin, action, label, role, choice, apply, fields, 
     const inputs = method === "get" && elements(form);
     const get = !!inputs && inputs.some(e => e.matches("input[type=search],input[name=q],input[name=search]"))
       && inputs.every(e => ["submit","hidden","search"].includes(e.type) || e.type === "text" && ["search","q"].includes(e.name));
-    const visible = clean(!passwords.has(button) && button?.matches("input[type=submit],input[type=button]") ? button.value : button?.innerText);
-    const control = button && (submit || kind === "Click") ? [name(button), visible].filter((s,i,a) => s && a.indexOf(s) === i).join(" / ") : "";
+    let control = "";
+    if (button && (submit || kind === "Click")) {
+      const caption = button === el ? label : name(button);
+      const visible = clean(buttonValue(button) ?? button.innerText);
+      control = caption && visible && caption !== visible ? caption + " / " + visible : caption || visible;
+    }
     const url = dest && URL.parse(dest, location.href);
-    const target = { role: field ? el.type : el.localName === "button" ? "button" : el.getAttribute("role") || el.localName, label: label || el.type || el.localName,
-      hint, private: secret, submit, get, control, destination: dest ? url?.origin ?? "null" : "" };
+    let role = field ? el.type : el.localName;
+    if (!field && role !== "button") role = el.getAttribute("role") || role;
+    const target = {
+      role, label: label || el.type || el.localName,
+      hint, private: secret, submit, get, control,
+      destination: dest ? url?.origin ?? "null" : "",
+    };
     if (el.matches("a[href],[role=link]")) {
       target.navigates = !!url && url.href.split("#")[0] !== location.href.split("#")[0];
       target.english = english();
@@ -93,16 +105,22 @@ function taskPage({ listen, origin, action, label, role, choice, apply, fields, 
   if (!same && settling) return {pending:true};
   if (same) same.target.repeat = true;
   if (action !== "Click") delete state.last;
-  const candidates = found.map(item => item.target);
-  if (approved || apply) {
+  // Approval and execution must both refer to the controls from the original scan.
+  if (!approved && !apply) {
+    state.match = {
+      href: location.href,
+      controls: found.map(({el, target}) => ({node: new WeakRef(el), option: target.option})),
+    };
+  } else {
     const match = state.match;
-    if (!match || match.href !== location.href || found.length !== match.nodes.length ||
-        found.some(({el, target}, i) => el !== match.nodes[i].deref() || target.option !== match.options[i])) return {changed:true};
+    if (!match || match.href !== location.href || found.length !== match.controls.length) return {changed:true};
+    for (let i = 0; i < found.length; i++) {
+      const {node, option} = match.controls[i];
+      if (node.deref() !== found[i].el || option !== found[i].target.option) return {changed:true};
+    }
   }
-  if (!apply) {
-    if (!approved) state.match = {href:location.href, nodes:found.map(({el}) => new WeakRef(el)), options:candidates.map(c => c.option)};
-    return {candidates};
-  }
+  const candidates = found.map(item => item.target);
+  if (!apply) return {candidates};
   delete state.match;
   if (candidates.length !== apply.candidates.length ||
       candidates.some((c, i) => Object.keys(c).some(k => c[k] !== apply.candidates[i][k]))) return false;
@@ -148,12 +166,14 @@ function taskPage({ listen, origin, action, label, role, choice, apply, fields, 
 
   function amount(text) {
     // Keep the sign and decimal point. Compare digits directly, without rounding large amounts.
-    const s = text.replace(/[\p{Sc}%]/gu, "").trim().replace(/^−/, "-").replace(/^([+-])\s+/, "$1").replace(/\s/g, " ").replace(/^[+-]?(?=[.,]\d)/, "$&0");
-    const n = /^([+-]?)([1-9]\d{0,2}([.,' ])\d{3}(?:\3\d{3})*|\d+)(?:([.,])(\d+))?$/.exec(s);
-    if (n && (!n[3] || n[3] !== n[4])) {
-      const whole = n[2].replace(/\D/g, "");
-      return (n[1] === "-" ? "-" : "") + whole + "." + (n[5] || "").replace(/0+$/, "");
-    }
+    const number = text.replace(/[\p{Sc}%]/gu, "").trim()
+      .replace(/^−/, "-").replace(/^([+-])\s+/, "$1")
+      .replace(/\s/g, " ").replace(/^[+-]?(?=[.,]\d)/, "$&0");
+    const parts = /^([+-]?)([1-9]\d{0,2}([.,' ])\d{3}(?:\3\d{3})*|\d+)(?:([.,])(\d+))?$/.exec(number);
+    if (!parts) return;
+    const [, sign, whole, group, decimal, fraction = ""] = parts;
+    if (group && group === decimal) return;
+    return (sign === "-" ? "-" : "") + whole.replace(/\D/g, "") + "." + fraction.replace(/0+$/, "");
   }
 }
 
