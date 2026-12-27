@@ -374,7 +374,7 @@ impl State {
         self.open_settings(tx);
         self.destination = Some(Destination::Prompts);
         if save_draft {
-            self.page_tools.prompts.edit(None, "", self.draft.text.trim());
+            self.page_tools.prompts.edit(None, Some(prompts::Prompt { name: String::new(), text: self.draft.text.trim().into() }));
             tx.focus("prompt-name");
         }
     }

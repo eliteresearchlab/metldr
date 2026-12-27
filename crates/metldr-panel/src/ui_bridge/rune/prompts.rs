@@ -15,7 +15,7 @@ pub(super) const USAGE: &str = "usage";
 const MOST: usize = 100;
 const LONGEST_NAME: usize = 40;
 
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize)]
 pub(super) struct Prompt {
     pub(super) name: String,
     pub(super) text: String,
@@ -116,9 +116,9 @@ async fn stored() -> Result<Vec<Prompt>, String> {
 pub(super) struct Prompts {
     inbox: Rc<RefCell<Inbox>>,
     pub(super) list: Vec<Prompt>,
-    /// The form is open, for the prompt of this name or a new one.
-    editing: Option<Option<String>>,
-    drafts: BTreeMap<Option<String>, Prompt>,
+    /// A draft belongs to the exact saved prompt it started from, or to New prompt.
+    editing: Option<Option<Prompt>>,
+    drafts: BTreeMap<Option<Prompt>, Prompt>,
     busy: bool,
     imported: bool,
     load: Option<Result<(), String>>,
@@ -140,7 +140,10 @@ impl Prompts {
         let Inbox { list, changed, file } = std::mem::take(&mut *self.inbox.borrow_mut());
         let any = list.is_some() || changed.is_some() || file.is_some();
         if let Some(result) = list {
-            self.load = Some(result.map(|list| self.list = list));
+            self.load = Some(result.map(|list| {
+                self.drafts.retain(|saved, _| saved.as_ref().is_none_or(|p| list.contains(p)));
+                self.list = list;
+            }));
         }
         if let Some(result) = changed {
             self.busy = false;
@@ -162,7 +165,7 @@ impl Prompts {
         }
         match file {
             Some(Ok(prompt)) => {
-                self.edit(None, &prompt.name, &prompt.text);
+                self.edit(None, Some(prompt));
                 self.imported = true;
                 if visible { tx.focus("prompt-name"); }
             }
@@ -185,12 +188,22 @@ impl Prompts {
         self.list.iter().find(|prompt| prompt.name == name)
     }
 
-    /// Opens the form with `name` and `text`, for the prompt `was` or a new one.
-    pub(super) fn edit(&mut self, was: Option<String>, name: &str, text: &str) {
-        let draft = if was.is_none() && (!name.is_empty() || !text.is_empty()) { None } else { self.drafts.remove(&was) };
-        self.name.replace_text(draft.as_ref().map_or(name, |p| &p.name));
-        self.text.replace_text(draft.as_ref().map_or(text, |p| &p.text));
-        self.editing = Some(was);
+    fn keep(&mut self) {
+        let Some(saved) = &self.editing else { return; };
+        if saved.is_none() && self.name.text.is_empty() && self.text.text.is_empty() { return; }
+        let draft = Prompt { name: self.name.text.clone(), text: self.text.text.clone() };
+        if saved.as_ref() != Some(&draft) {
+            self.drafts.entry(saved.clone()).or_insert(draft);
+        }
+    }
+
+    pub(super) fn edit(&mut self, saved: Option<Prompt>, new: Option<Prompt>) {
+        self.keep();
+        let draft = new.or_else(|| self.drafts.remove(&saved));
+        let prompt = draft.as_ref().or(saved.as_ref());
+        self.name.replace_text(prompt.map_or("", |p| &p.name));
+        self.text.replace_text(prompt.map_or("", |p| &p.text));
+        self.editing = Some(saved);
         self.imported = false;
         self.error = None;
         self.deleted = None;
@@ -223,7 +236,8 @@ impl Prompts {
     }
 
     fn save(&mut self, wake: Option<::rune::Waker>, tx: &mut Tx) {
-        let Some(was) = self.editing.clone() else { return };
+        let Some(saved) = &self.editing else { return };
+        let was = saved.as_ref().map(|p| p.name.clone());
         let text = self.text.text.trim();
         match slug(&self.name.text) {
             Err(why) => { self.error = Some(why.into()); tx.focus("prompt-name"); }
@@ -251,14 +265,9 @@ impl Prompts {
 
     pub(super) fn leave(&mut self, tx: &mut Tx, cancel: bool) {
         if self.busy { return; }
+        if !cancel { self.keep(); }
         let Some(was) = self.editing.take() else { return; };
-        if !cancel {
-            let draft = Prompt { name: self.name.text.clone(), text: self.text.text.clone() };
-            if was.as_deref().and_then(|name| self.get(name)) != Some(&draft) {
-                self.drafts.insert(was.clone(), draft);
-            }
-        }
-        if let Some(name) = was { tx.focus(format!("prompt-edit-{name}")); }
+        if let Some(p) = was { tx.focus(format!("prompt-edit-{}", p.name)); }
         else { tx.focus(if self.imported { "prompt-import" } else { "prompt-new" }); }
         self.error = None;
         self.name.clear();
@@ -280,7 +289,7 @@ impl Prompts {
     pub(super) fn view(&self, s: &State) -> El {
         if self.editing.is_some() { return self.form(s); }
         let add = rows::action(s, "prompt-new", "New prompt", true, !self.busy, Cue::Press, |s, tx| {
-            s.page_tools.prompts.edit(None, "", "");
+            s.page_tools.prompts.edit(None, None);
             tx.focus("prompt-name");
         });
         let import = rows::action(s, "prompt-import", "Import file", false, !self.busy, Cue::Press, |s, _| {
@@ -318,7 +327,7 @@ impl Prompts {
             let edit = rows::button(s, words, !self.busy, Cue::Press, move |s, tx| {
                 let prompts = &mut s.page_tools.prompts;
                 if let Some(p) = prompts.get(&name).cloned() {
-                    prompts.edit(Some(name.clone()), &name, &p.text);
+                    prompts.edit(Some(p), None);
                     tx.focus("prompt-name");
                 }
             });
@@ -404,6 +413,28 @@ mod tests {
         apply(&mut list, put(Some("brief"), "brief")).unwrap();
         apply(&mut list, Change::Remove("alpha".into())).unwrap();
         assert_eq!(list, [prompt("brief", "new")]);
+
+        let mut tx = Tx::default();
+        let mut s = State::default();
+        let saved = list.pop().unwrap();
+        s.page_tools.prompts.edit(Some(saved.clone()), None);
+        s.page_tools.prompts.text.replace_text("unfinished");
+        s.close_settings(&mut tx);
+        s.draft.replace_text("from chat");
+        s.open_prompts(true, &mut tx);
+        let p = &mut s.page_tools.prompts;
+        assert_eq!(p.text.text, "from chat");
+        p.leave(&mut tx, true);
+        p.edit(Some(saved.clone()), None);
+        assert_eq!(p.text.text, "unfinished");
+        p.leave(&mut tx, false);
+        p.edit(Some(prompt("brief", "changed")), None);
+        assert_eq!(p.text.text, "changed");
+        p.leave(&mut tx, false);
+        p.inbox.borrow_mut().list = Some(Ok(Vec::new()));
+        p.poll(&mut tx, true);
+        p.edit(Some(saved), None);
+        assert_eq!(p.text.text, "new");
     }
 
     #[test]

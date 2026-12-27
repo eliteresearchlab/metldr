@@ -844,7 +844,9 @@ mod tests {
         }
         rt.update(|s, tx| {
             s.destination = Some(Target::Prompts);
-            s.page_tools.prompts.edit(None, "brief", "unsaved draft");
+            s.page_tools.prompts.edit(None, Some(prompts::Prompt { name: "brief".into(), text: "unsaved draft".into() }));
+            s.settings_back(tx);
+            s.page_tools.prompts.edit(None, Some(prompts::Prompt { name: "import".into(), text: "from file".into() }));
             s.settings_back(tx);
         });
         rt.frame(0.0);
