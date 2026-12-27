@@ -131,13 +131,7 @@ impl Messages {
                         activity,
                     }]);
                 }
-                let existing = existing.filter(|index| *index >= self.boundary());
-                if existing.is_none()
-                    && self
-                        .messages
-                        .iter()
-                        .any(|message| message.id() == message_id)
-                {
+                if existing.is_some_and(|index| index < self.boundary()) {
                     return Err(protocol("activity snapshot conflicts with earlier history"));
                 }
                 match (replace, existing) {
