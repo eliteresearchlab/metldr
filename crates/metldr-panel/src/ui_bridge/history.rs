@@ -96,10 +96,11 @@ async fn pack(
         let run = flow.history_run(&state.context, &reference).await?;
         let messages = run_messages(&run, reference.clone());
         let already = reverse.len();
-        if !append_reverse(&mut reverse, &mut bytes, &messages, MESSAGE_BUDGET) {
+        let count = messages.len();
+        if !append_reverse(&mut reverse, &mut bytes, messages, MESSAGE_BUDGET) {
             state.pending = Some(Pending {
                 run: reference.clone(),
-                remaining_messages: messages.len() - (reverse.len() - already),
+                remaining_messages: count - (reverse.len() - already),
             });
             state.older = Some(before_run(&state.context, anchor, &reference)?);
             return finish(reverse, Some(state));
@@ -119,15 +120,14 @@ async fn pack_pending(
     anchor: metldr_history_pages::Counter,
 ) -> Result<Page, FlowError> {
     let run = flow.history_run(&state.context, &pending.run).await?;
-    let messages = run_messages(&run, pending.run.clone());
+    let mut messages = run_messages(&run, pending.run.clone());
     if pending.remaining_messages > messages.len() {
         return Err(protocol("invalid pending history run"));
     }
-    let prefix = &messages[..pending.remaining_messages];
+    messages.truncate(pending.remaining_messages);
     let mut reverse = Vec::new();
     let mut bytes = 0;
-    let complete = append_reverse(&mut reverse, &mut bytes, prefix, MESSAGE_BUDGET);
-    if !complete {
+    if !append_reverse(&mut reverse, &mut bytes, messages, MESSAGE_BUDGET) {
         let emitted = reverse.len();
         state.pending = Some(Pending {
             run: pending.run.clone(),
@@ -142,15 +142,15 @@ async fn pack_pending(
 fn append_reverse(
     reverse: &mut Vec<AgUiMessage>,
     bytes: &mut usize,
-    messages: &[AgUiMessage],
+    messages: Vec<AgUiMessage>,
     budget: usize,
 ) -> bool {
-    for message in messages.iter().rev() {
+    for message in messages.into_iter().rev() {
         *bytes += message.text().map_or(0, str::len) + 128;
         if !reverse.is_empty() && (*bytes > budget || reverse.len() == MAX_HISTORY_MESSAGES) {
             return false;
         }
-        reverse.push(message.clone());
+        reverse.push(message);
     }
     true
 }
@@ -325,7 +325,7 @@ mod tests {
         let budget = messages[1].text().unwrap().len() + 128;
         let mut packed = Vec::new();
         let mut bytes = 0;
-        assert!(!append_reverse(&mut packed, &mut bytes, &messages, budget));
+        assert!(!append_reverse(&mut packed, &mut bytes, messages.clone(), budget));
         assert_eq!(packed, vec![messages[1].clone()]);
         assert_eq!(packed[0].text(), messages[1].text());
 
@@ -344,7 +344,7 @@ mod tests {
         }
         let mut newest = Vec::new();
         let mut bytes = 0;
-        assert!(!append_reverse(&mut newest, &mut bytes, &messages, MESSAGE_BUDGET));
+        assert!(!append_reverse(&mut newest, &mut bytes, messages.clone(), MESSAGE_BUDGET));
         let remaining = messages.len() - newest.len();
         let newest = finish(newest, None).unwrap();
         let mut older = Vec::new();
@@ -353,7 +353,7 @@ mod tests {
             append_reverse(
                 &mut older,
                 &mut bytes,
-                &messages[..remaining],
+                messages[..remaining].to_vec(),
                 MESSAGE_BUDGET
             )
         );
@@ -413,7 +413,7 @@ mod tests {
         let suffix_bytes = "after".len() + 2 * 128;
         let mut newest = Vec::new();
         let mut bytes = 0;
-        assert!(!append_reverse(&mut newest, &mut bytes, &messages, suffix_bytes));
+        assert!(!append_reverse(&mut newest, &mut bytes, messages.clone(), suffix_bytes));
         let remaining = messages.len() - newest.len();
         let mut older = Vec::new();
         let mut bytes = 0;
@@ -421,7 +421,7 @@ mod tests {
             append_reverse(
                 &mut older,
                 &mut bytes,
-                &messages[..remaining],
+                messages[..remaining].to_vec(),
                 MESSAGE_BUDGET
             )
         );
