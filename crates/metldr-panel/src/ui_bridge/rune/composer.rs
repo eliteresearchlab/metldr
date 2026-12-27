@@ -27,7 +27,7 @@ use super::tasks;
 use super::{Menu, Mode, State};
 use ::rune::{Cx, El, Icon, Key, KeyEvent, Side, TextStyle, Tx, col, row};
 
-const CONTROL: f32 = 28.0;
+const CONTROL: f32 = 44.0;
 const BORDER: f32 = 1.0;
 // Rune's border takes no layout space. Include it in the inset from the outer curve.
 const INSET: f32 = 14.0 + BORDER;
@@ -739,9 +739,12 @@ fn menu(state: &State, running: bool) -> Option<El> {
                 for (index, name) in commands(state, query).into_iter().enumerate() {
                     let (title, said) = match name {
                         MANAGE => (MANAGE.to_owned(), "Add, edit or import"),
-                        tasks::LIST => (tasks::LIST.to_owned(), ""),
+                        tasks::LIST => (name.to_owned(), ""),
                         USAGE => ("/usage".to_owned(), "Tokens and time saved"),
-                        name => (format!("/{name}"), state.page_tools.prompts.get(name).map_or("Run task", |prompt| prompt.opening())),
+                        name => {
+                            let hint = state.page_tools.prompts.get(name).map_or("Run task", |prompt| prompt.opening());
+                            (format!("/{name}"), hint)
+                        }
                     };
                     let row = menu_line(typography, p, format!("rune-command-{index}"), None, &title, said, at == Some(index));
                     let name = name.to_owned();

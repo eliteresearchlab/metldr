@@ -2210,7 +2210,7 @@ fn setup_view(state: &State) -> El {
         .child(hero(typography, "metldr needs a model to answer").color(p.ink).role("heading").level(1))
         .child(typography.text("Use a model on this device, an AI provider key, or the metldr companion.").wrap().color(p.ink_2))
         .children(error.map(|error| typography.text(error).role("status").wrap()))
-        .child(row().gap(8.0).child(set_up).child(retry))
+        .child(row().gap(8.0).child(set_up.min_h(44.0)).child(retry.min_h(44.0)))
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {

@@ -467,8 +467,7 @@ impl View<'_> {
             .radius(6.0)
             .key(id)
             .label(title)
-            .child(label)
-            .focus_highlight(p.line_strong);
+            .child(label);
         let el = if primary {
             el.fill(p.ink).press(p.press_solid)
         } else {
