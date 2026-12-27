@@ -1,5 +1,5 @@
-//! Save the text the grid drew, without reading the page or parsing the answer again.
-use super::super::{FlowError, Menu, activities, composer, theme};
+//! Save a table from its cells, including any rows beyond the visible preview.
+use super::super::{FlowError, Menu, activities, collect, composer, theme};
 use super::{El, Inline, Palette, State, Tables, Typography, row};
 use metldr_ui::menu;
 use serde::Serializer;
@@ -9,6 +9,7 @@ const LIMIT: usize = 1_048_576;
 
 #[derive(Clone, Copy)]
 enum Format {
+    Copy,
     Csv,
     Json,
 }
@@ -33,7 +34,7 @@ pub(super) fn actions(tables: Tables<'_>, index: usize, rows: &[Vec<Inline>], t:
         button,
         "table-formats",
         open,
-        |_| ("table-csv".into(), "table-json".into()),
+        |_| ("table-csv".into(), "table-copy".into()),
         move |state: &mut State, open, tx| {
             state.sound(crate::interaction_audio::Cue::Press);
             state.source_engaged = false;
@@ -47,31 +48,44 @@ pub(super) fn actions(tables: Tables<'_>, index: usize, rows: &[Vec<Inline>], t:
     if !open {
         return actions;
     }
-    // Only the open menu keeps a copy, shared by both choices.
-    let text = rows.iter().map(|row| row.iter().map(|cell| cell.text.clone()).collect());
-    let cells = Rc::new(text.collect::<Vec<Vec<String>>>());
+    // A collection already holds the full text. Only copy cells drawn from Markdown.
+    let cells = (tables.id != collect::KEY).then(|| {
+        let text = rows.iter().map(|row| row.iter().map(|cell| cell.text.clone()).collect());
+        text.collect::<Rc<[Vec<String>]>>()
+    });
     let item = |key: &str, label: &str, format| {
-        let cells = Rc::clone(&cells);
+        let cells = cells.clone();
         let option = composer::menu_row(t, p, key.into(), label.into(), "", false)
             .h(44.0)
             .label(label)
             .press(p.hover_2);
-        menu::item(option, false, move |state: &mut State, _| save(state, &cells, format), composer::close_menu)
+        menu::item(option, false, move |state: &mut State, _| save(state, cells.as_deref(), format), composer::close_menu)
     };
     let options = composer::menu_panel(p)
         .key("table-formats")
         .w(132.0)
         .child(item("table-csv", "CSV", Format::Csv))
-        .child(item("table-json", "JSON", Format::Json));
+        .child(item("table-json", "JSON", Format::Json))
+        .child(item("table-copy", "Copy", Format::Copy));
     actions.child(menu::popup(options, "Save table as", &key, ::rune::Side::Top, theme::pop_in(p), composer::close_menu))
 }
 
-fn save(state: &State, rows: &[Vec<String>], format: Format) {
+fn save(state: &State, cells: Option<&[Vec<String>]>, format: Format) {
     let (extension, mime) = match format {
-        Format::Csv => ("csv", "text/csv"),
+        Format::Copy | Format::Csv => ("csv", "text/csv"),
         Format::Json => ("json", "application/json"),
     };
-    let Some(text) = encode(rows, format) else {
+    let text = if let Some(rows) = cells {
+        let Some((columns, rows)) = rows.split_first() else { return };
+        encode(columns, rows, format, LIMIT)
+    } else {
+        let Some(updates) = &state.updates else { return };
+        let saved = updates.collection.borrow();
+        let Some(collection) = saved.as_ref() else { return };
+        // Both the text and the number and length of the repeated JSON headings are bounded.
+        encode(&collection.columns, &collection.rows, format, usize::MAX)
+    };
+    let Some(text) = text else {
         state.fail(FlowError::Host("This table is too large to save. The file limit is 1 MiB.".into()));
         return;
     };
@@ -79,6 +93,12 @@ fn save(state: &State, rows: &[Vec<String>], format: Format) {
     let gateway = state.gateway().cloned();
     let updates = state.updates.clone();
     wasm_bindgen_futures::spawn_local(async move {
+        if matches!(format, Format::Copy) {
+            if activities::copy_text(&text).await.is_err() && let Some(updates) = updates {
+                updates.finish(Err(FlowError::Host("The table could not be copied.".into())));
+            }
+            return;
+        }
         let title = match gateway {
             Some(chat) => chat.file_title().await,
             None => title,
@@ -90,21 +110,21 @@ fn save(state: &State, rows: &[Vec<String>], format: Format) {
     });
 }
 
-fn encode(rows: &[Vec<String>], format: Format) -> Option<String> {
-    let mut out = Output(Vec::with_capacity(256));
+fn encode(columns: &[String], rows: &[Vec<String>], format: Format, limit: usize) -> Option<String> {
+    let mut out = Output(Vec::with_capacity(256), limit);
     match format {
-        Format::Csv => csv(&mut out, rows).ok()?,
-        Format::Json => json(&mut out, rows).ok()?,
+        Format::Copy | Format::Csv => delimited(&mut out, columns, rows, matches!(format, Format::Copy)).ok()?,
+        Format::Json => json(&mut out, columns, rows).ok()?,
     }
     String::from_utf8(out.0).ok()
 }
 
 /// Bound the file as it grows, including JSON that repeats a long heading for every row.
-struct Output(Vec<u8>);
+struct Output(Vec<u8>, usize);
 
 impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > LIMIT - self.0.len() {
+        if bytes.len() > self.1 - self.0.len() {
             return Err(std::io::ErrorKind::FileTooLarge.into());
         }
         self.0.write(bytes)
@@ -115,16 +135,27 @@ impl Write for Output {
     }
 }
 
-fn csv(out: &mut impl Write, rows: &[Vec<String>]) -> std::io::Result<()> {
-    out.write_all(b"\xef\xbb\xbf")?;
-    for row in rows {
+fn delimited(out: &mut impl Write, columns: &[String], rows: &[Vec<String>], copy: bool) -> std::io::Result<()> {
+    if !copy {
+        out.write_all(b"\xef\xbb\xbf")?;
+    }
+    for (i, row) in std::iter::once(columns).chain(rows.iter().map(Vec::as_slice)).enumerate() {
+        if i != 0 {
+            out.write_all(if copy { b"\n" } else { b"\r\n" })?;
+        }
         for (n, cell) in row.iter().enumerate() {
             if n > 0 {
-                out.write_all(b",")?;
+                out.write_all(if copy { b"\t" } else { b"," })?;
             }
-            out.write_all(b"\"")?;
+            if !copy {
+                out.write_all(b"\"")?;
+            }
             if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) && !cell.parse::<f64>().is_ok_and(f64::is_finite) {
                 out.write_all(b"'")?;
+            }
+            if copy {
+                out.write_all(cell.replace(['\t', '\r', '\n'], " ").as_bytes())?;
+                continue;
             }
             for part in cell.split_inclusive('"') {
                 out.write_all(part.as_bytes())?;
@@ -134,6 +165,8 @@ fn csv(out: &mut impl Write, rows: &[Vec<String>]) -> std::io::Result<()> {
             }
             out.write_all(b"\"")?;
         }
+    }
+    if !copy {
         out.write_all(b"\r\n")?;
     }
     Ok(())
@@ -159,16 +192,14 @@ fn headings(columns: &[String]) -> Vec<String> {
     }).collect()
 }
 
-fn json(out: &mut impl Write, rows: &[Vec<String>]) -> std::io::Result<()> {
+fn json(out: &mut impl Write, columns: &[String], rows: &[Vec<String>]) -> std::io::Result<()> {
     out.write_all(b"[")?;
-    if let Some((columns, data)) = rows.split_first() {
-        let keys = headings(columns);
-        for (n, row) in data.iter().enumerate() {
-            if n > 0 {
-                out.write_all(b",")?;
-            }
-            serde_json::Serializer::new(&mut *out).collect_map(keys.iter().zip(row))?;
+    let keys = headings(columns);
+    for (n, row) in rows.iter().enumerate() {
+        if n > 0 {
+            out.write_all(b",")?;
         }
+        serde_json::Serializer::new(&mut *out).collect_map(keys.iter().zip(row))?;
     }
     out.write_all(b"]")
 }
@@ -180,12 +211,13 @@ mod tests {
     #[test]
     fn csv_quotes_cells_and_guards_formulas_but_keeps_numbers() {
         let rows = [vec!["=1+2".into(), "Café, \"A\"\nB".into()], vec!["-2.5".into(), "+3-1".into()]];
-        assert_eq!(encode(&rows, Format::Csv).unwrap(), "\u{feff}\"'=1+2\",\"Café, \"\"A\"\"\nB\"\r\n\"-2.5\",\"'+3-1\"\r\n");
+        assert_eq!(encode(&rows[0], &rows[1..], Format::Copy, LIMIT).unwrap(), "'=1+2\tCafé, \"A\" B\n-2.5\t'+3-1");
+        assert_eq!(encode(&rows[0], &rows[1..], Format::Csv, LIMIT).unwrap(), "\u{feff}\"'=1+2\",\"Café, \"\"A\"\"\nB\"\r\n\"-2.5\",\"'+3-1\"\r\n");
     }
 
     #[test]
     fn json_preserves_repeated_and_blank_columns_as_text() {
         let rows = [vec!["x".into(), "x".into(), "x (2)".into(), "".into()], vec!["01".into(), "2".into(), "3".into(), "4".into()]];
-        assert_eq!(encode(&rows, Format::Json).unwrap(), r#"[{"x":"01","x (3)":"2","x (2)":"3","Column 1":"4"}]"#);
+        assert_eq!(encode(&rows[0], &rows[1..], Format::Json, LIMIT).unwrap(), r#"[{"x":"01","x (3)":"2","x (2)":"3","Column 1":"4"}]"#);
     }
 }

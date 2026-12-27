@@ -7,7 +7,7 @@ const MAX_COLUMN_UTF16: usize = 200;
 const MAX_CELL_UTF16: usize = 2_000;
 const MAX_SOURCE_UTF16: usize = 1_000;
 const MAX_COLUMNS: usize = 12;
-const MAX_ROWS: usize = 200;
+pub const MAX_TABLE_ROWS: usize = 200;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Table {
@@ -36,7 +36,7 @@ impl Table {
         {
             return Err("table column exceeds its UTF-16 limit".into());
         }
-        if rows.len() > MAX_ROWS {
+        if rows.len() > MAX_TABLE_ROWS {
             return Err("table exceeds its row limit".into());
         }
         if rows.iter().any(|row| row.len() != columns.len()) {

@@ -274,11 +274,12 @@ fn text(mut inline: Inline, font: ::rune::TextStyle, typography: Typography, pal
 }
 
 /// A table of plain text, drawn as an answer's own.
-pub(super) fn table(table: &metldr_conversation::Table, typography: Typography, palette: &Palette, tables: Tables<'_>) -> El {
-    let (columns, rows) = (table.columns(), table.rows());
+pub(super) fn table(
+    name: &str, columns: &[String], rows: &[Vec<String>], typography: Typography, palette: &Palette, tables: Tables<'_>,
+) -> El {
     let line = |cells: &[String]| cells.iter().map(|text| Inline { text: text.clone(), ..Inline::default() }).collect();
     let rows = std::iter::once(line(columns)).chain(rows.iter().map(|row| line(row))).collect();
-    grid(table.title(), rows, &vec![Alignment::None; columns.len()], typography, palette, tables, 0)
+    grid(name, rows, &vec![Alignment::None; columns.len()], typography, palette, tables, 0)
 }
 
 /// Whether a cell holds a number, with a sign, a currency or a short unit.
@@ -302,7 +303,10 @@ fn grid(
 ) -> El {
     let actions = export::actions(tables, index, &rows, typography, palette);
     let right: Vec<bool> = align.iter().enumerate().map(|(n, align)| match align {
-        Alignment::None => rows.len() > 1 && rows[1..].iter().all(|row| row.get(n).is_some_and(numeric)),
+        Alignment::None => {
+            let mut values = rows.iter().skip(1).filter_map(|row| row.get(n)).filter(|cell| !cell.text.trim().is_empty());
+            values.next().is_some_and(numeric) && values.all(numeric)
+        }
         align => *align == Alignment::Right,
     }).collect();
     let font = |at| {
@@ -342,6 +346,12 @@ fn grid(
         table = table.child(line);
     }
     let table = if scrolls { row().w_full().scroll_x().child(table.min_w(least)) } else { table };
+    // Keep the count, Continue and Save table together even when the chat follows its end.
+    let table = if tables.id == super::collect::KEY {
+        metldr_ui::scroll_area::viewport(col().w_full().max_h(320.0).child(table), name, false)
+    } else {
+        table
+    };
     col().w_full().child(table).child(actions)
 }
 

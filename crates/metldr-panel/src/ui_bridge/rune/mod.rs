@@ -9,6 +9,7 @@ mod activities;
 mod answers;
 mod cards;
 mod chart;
+mod collect;
 mod composer;
 mod conversations;
 mod corrections;
@@ -85,6 +86,8 @@ struct Presentation {
 }
 
 struct Updates {
+    collection: RefCell<Option<collect::Collection>>,
+    web_page: Cell<bool>,
     presentation: RefCell<Presentation>,
     dirty: Cell<bool>,
     closed: Cell<bool>,
@@ -101,6 +104,8 @@ struct Updates {
 impl Updates {
     fn new(wake: ::rune::Waker, archive_epoch: Rc<Cell<u64>>) -> Rc<Self> {
         Rc::new(Self {
+            collection: RefCell::default(),
+            web_page: Cell::default(),
             presentation: RefCell::new(Presentation {
                 messages: Messages::new(),
                 older_cursor: None,
@@ -631,6 +636,7 @@ impl State {
     }
 
     fn running(&self) -> bool {
+        if self.updates.as_ref().is_some_and(|u| u.collecting()) { return true }
         if let Some(gateway) = self.gateway() {
             return gateway.streaming();
         }
@@ -807,7 +813,7 @@ impl State {
             self.clear_draft();
             return self.open_stats(tx);
         }
-        if !self.can_send() {
+        if !self.can_send() || self.collect_rows(tx) {
             return;
         }
         let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else {
@@ -906,10 +912,14 @@ impl State {
         }
     }
 
-    fn stop(&mut self, _: &mut Tx) {
+    fn stop(&mut self, tx: &mut Tx) {
         let Some(updates) = self.updates.clone() else {
             return;
         };
+        if updates.stop_rows() {
+            tx.focus("collect-resume");
+            return;
+        }
         if let Some(gateway) = self.gateway() {
             self.sound(crate::interaction_audio::Cue::Release);
             updates.finish(gateway.stop());
@@ -1124,6 +1134,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
                     .iter()
                     .find(|run| !run.status.is_terminal())
                     .map(|run| Rc::new(active::Active::new(Rc::clone(&core), run)));
+                updates.restore_rows(&format!("{}:{}", core.scope.store, core.scope.conversation));
                 state.session = Session::Ready(core);
                 if let Some(core) = state.core().cloned() {
                     state.conversations.refresh_titles(&core, &updates);
@@ -1176,6 +1187,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     // A tab switch that came while an answer was on its way brings its page's chat now.
     if let Some(gateway) = state.gateway().cloned()
+        && !updates.collecting()
         && let Some(url) = gateway.idle_pending()
     {
         let updates = Rc::clone(&updates);
@@ -1854,6 +1866,10 @@ fn bar(state: &State, status: &str, lamp: ::rune::Color, problem: Option<&str>, 
 /// The chat under its card's header: `bar`, then `head` and the thread scrolling in one centred
 /// 720 px column, then `composer`.
 fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<El>, thread: El) -> El {
+    let composer = match &state.updates {
+        Some(updates) if composer.is_some() && updates.collecting() => Some(collect::stop(state)),
+        _ => composer,
+    };
     // A scroll area does not count its own bottom padding, so the space below the last message is here.
     let body = col().w_full().max_w(COLUMN).pb(16.0).gap(32.0).children(head).child(thread);
     // An empty chat starts from the top, not the centre: a row that arrives late lands under the
@@ -1922,7 +1938,7 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
     let (empty, error) = state.updates.as_ref().map_or((true, None), |updates| {
         let presentation = updates.presentation.borrow();
-        (presentation.messages.messages.is_empty(), presentation.error.clone())
+        (presentation.messages.messages.is_empty() && updates.collection.borrow().is_none(), presentation.error.clone())
     });
     let lamp = if error.is_some() { p.red } else if running || gateway.summarizing() { p.orange } else { p.green };
     let status = match (&error, running, gateway.everywhere()) {
@@ -2021,7 +2037,12 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             (look.theme_key(), look.size_key(), look.key_color().key())
         });
         let mut budget = super::history::MESSAGE_BUDGET;
-        for message in &presentation.messages.messages {
+        let saved = updates.collection.borrow();
+        let mut collection = saved.as_ref();
+        for (index, message) in presentation.messages.messages.iter().enumerate() {
+            if let Some(answer) = collection.take_if(|c| c.after == index) {
+                thread = thread.child(answer.view(state));
+            }
             let id = message.id();
             let open = match &state.menu {
                 Some(Menu::Table(message, index)) if message == id => Some(*index),
@@ -2099,6 +2120,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 );
             }
         }
+        thread = thread.children(collection.map(|c| c.view(state)));
         if running && presentation.messages.waiting() {
             thread = thread.child(typography.text("Working").key("working").role("status"));
         }
@@ -2158,7 +2180,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let empty = state
         .updates
         .as_ref()
-        .is_none_or(|updates| updates.presentation.borrow().messages.messages.is_empty());
+        .is_none_or(|updates| updates.presentation.borrow().messages.messages.is_empty() && updates.collection.borrow().is_none());
     if let Some(followup) = &state.proposed_followup {
         thread = thread.child(
             theme::card(palette)

@@ -71,6 +71,11 @@ const PAPERCLIP: Icon = Icon {
     view: 24.0,
     body: "<path d=\"m21.4 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
 };
+const TABLE: Icon = Icon {
+    name: "metldr-table",
+    view: 24.0,
+    body: "<path d=\"M4 5h16v14H4zM4 10h16M4 14.5h16M10 5v14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/>",
+};
 const GLOBE: Icon = Icon {
     name: "metldr-globe",
     view: 24.0,
@@ -166,6 +171,7 @@ fn sources(state: &mut State, _: &mut Tx) {
     state.menu = if state.menu == Some(Menu::Sources) {
         None
     } else {
+        state.check_collection_page();
         Some(Menu::Sources)
     };
 }
@@ -564,10 +570,13 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
     .on_press_tx(sources)
     .on_key(|state: &mut State, key, tx| {
         if matches!(&key.key, Key::Down | Key::Up) {
+            state.check_collection_page();
             state.menu = Some(Menu::Sources);
             state.source_engaged = false;
             if page_matches(&state.draft.text) && !state.capture_disabled() {
                 tx.focus("rune-current-page");
+            } else if state.gateway().is_some() {
+                tx.focus("rune-attach-document");
             }
             true
         } else {
@@ -744,6 +753,14 @@ fn menu(state: &State, running: bool) -> Option<El> {
                     if marker.is_none() && !state.draft.text.trim().is_empty() {
                         let save = menu_line(typography, p, "rune-save-prompt".into(), Some((&PLUS, 15.0)), "Save as a prompt", "", false);
                         rows = rows.child(metldr_ui::combobox::option(save, false, false, |state: &mut State, tx| state.open_prompts(true, tx)));
+                    } else if state.draft.text.is_empty() && state.updates.as_ref().is_some_and(|u| u.web_page.get()) {
+                        let label = "Collect rows from every page";
+                        let collect = menu_line(typography, p, "rune-collect-rows".into(), Some((&TABLE, 15.0)), label, "", false);
+                        rows = rows.child(metldr_ui::combobox::option(collect, false, false, move |state: &mut State, tx| {
+                            close_menu(state);
+                            state.replace_draft(label.to_lowercase());
+                            tx.focus("rune-composer-field");
+                        }));
                     }
                 }
                 if !show_page {

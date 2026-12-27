@@ -618,10 +618,7 @@ impl Activities {
                     if !copy {
                         return download(&chart.filename(), "text/html", &html);
                     }
-                    let navigator = crate::get(&js_sys::global(), "navigator")?;
-                    let clipboard = crate::get(&navigator, "clipboard")?;
-                    crate::promise(crate::call(&clipboard, "writeText", &[html.into()])?)?.await?;
-                    Ok(())
+                    copy_text(&html).await
                 }
                 .await;
                 if result.is_ok()
@@ -871,7 +868,7 @@ fn table_view(table: &Table, typography: super::preferences::Typography, palette
     col()
         .gap(6.0)
         .child(typography.text(table.title()).role("heading").wrap())
-        .child(markdown::table(table, typography, palette, tables))
+        .child(markdown::table(table.title(), table.columns(), table.rows(), typography, palette, tables))
         .children(empty)
         .child(typography.text(table.source()).color(palette.ink_2).wrap())
 }
@@ -895,6 +892,13 @@ fn chart_view(chart: &Chart, typography: super::preferences::Typography, palette
         .child(typography.text(chart.description()).color(palette.ink_2).wrap())
         .child(drawn)
         .child(typography.text(chart.source()).color(palette.ink_2).wrap())
+}
+
+pub(super) async fn copy_text(text: &str) -> Result<(), JsValue> {
+    let navigator = crate::get(&js_sys::global(), "navigator")?;
+    let clipboard = crate::get(&navigator, "clipboard")?;
+    crate::promise(crate::call(&clipboard, "writeText", &[text.into()])?)?.await?;
+    Ok(())
 }
 
 pub(super) fn download(filename: &str, kind: &str, text: &str) -> Result<(), JsValue> {
