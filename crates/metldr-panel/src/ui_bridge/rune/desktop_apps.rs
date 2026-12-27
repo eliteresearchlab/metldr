@@ -1,0 +1,147 @@
+//! Desktop apps that use metldr's browser tools: their rows under Agents, and the card in the
+//! chat when one asks to be let in or for a tab.
+use super::cards::{fact, facts, note, pill, press, title};
+use super::theme::settings as d;
+use super::*;
+use crate::flow::AppChange;
+use crate::interaction_audio::Cue;
+use crate::model::{AppState, ApprovalMode, DesktopAppView, PageView};
+
+/// A pressable text of full touch height.
+const TARGET: f32 = 44.0;
+
+/// The row in the settings index; none before the companion has looked for apps.
+pub(super) fn index(s: &State, selected: Option<Destination>, apps: &[DesktopAppView]) -> Option<El> {
+    let n = apps.iter().filter(|app| matches!(app.state, Some(AppState::Connected | AppState::Allowed))).count();
+    let value = if n == 0 { "None".into() } else { format!("{n} connected") };
+    (!apps.is_empty()).then(|| Destination::Apps.row(s, selected, &value))
+}
+
+fn row_key(app: &DesktopAppView) -> String {
+    format!("settings-app-{}", app.app)
+}
+
+/// Moves to the first app that can be connected here.
+pub(super) fn focus(s: &State, tx: &mut Tx) {
+    if let Some(core) = s.core()
+        && let Some(app) = core.page.view.borrow().agent_settings.apps.iter().find(|app| app.state.is_some())
+    {
+        tx.focus(row_key(app));
+    }
+}
+
+/// Every desktop app metldr knows, each with its one action.
+pub(super) fn page(s: &State) -> El {
+    let core = s.core().filter(|core| core.ensure_current().is_ok() && core.flow().is_connected());
+    let mut out = col().w_full().gap(d::FIELD_GAP);
+    if core.is_none() {
+        out = out.child(rows::status(s, "Reload the panel to reconnect.", true));
+    }
+    let Some(page) = s.core() else { return out };
+    list(s, out, &page.page.view.borrow().agent_settings.apps, core.is_some())
+}
+
+fn list(s: &State, out: El, apps: &[DesktopAppView], enabled: bool) -> El {
+    out.child(rows::hint(s, "A connected app can ask for a tab. You lend one at a time."))
+        .child(rows::list(s, apps.iter().map(|app| app_row(s, app, enabled))))
+}
+
+fn app_row(s: &State, app: &DesktopAppView, enabled: bool) -> El {
+    let words = match (app.state, &app.config) {
+        (Some(AppState::Connected), _) => "Connected. Restart the app, then ask it to use metldr.",
+        (Some(AppState::Allowed), _) => "Connected",
+        (Some(AppState::Elsewhere), _) => "Connected in another browser profile",
+        (Some(AppState::Revoked), _) => "Access is off, but its settings still name metldr.",
+        (_, Some(path)) => path.as_str(),
+        (Some(AppState::Off), None) => "Has no settings file yet",
+        (None, None) if app.local_config => "Not found",
+        (None, None) => "Add metldr in the app’s settings.",
+    };
+    let line = match &app.notice {
+        Some(notice) => rows::status(s, notice, true),
+        None => rows::hint(s, words),
+    };
+    let action = app.state.map(|state| match state {
+        AppState::Off => (AppChange::Connect, "Connect"),
+        AppState::Elsewhere => (AppChange::Connect, "Connect here"),
+        AppState::Connected | AppState::Allowed => (AppChange::Disconnect, "Disconnect"),
+        AppState::Revoked => (AppChange::Disconnect, "Try again"),
+    });
+    let t = s.preferences.typography();
+    let label = t.text(&app.label).font(d::label(t)).wrap_anywhere();
+    row()
+        .w_full()
+        .min_h(d::LIST_ROW)
+        .py(d::PAD)
+        .gap(d::GAP)
+        .items_center()
+        .child(col().grow(1.0).shrink().min_w(0.0).child(label).child(line))
+        .children(action.map(|(change, verb)| {
+            let name = app.app.clone();
+            rows::action(s, row_key(app), verb, false, enabled, Cue::Press, move |s, _| s.change_app(change, &name))
+                .label(format!("{verb} {}", app.label))
+                .mr(-d::GAP)
+        }))
+}
+
+/// The card of the app that asks, if one does.
+pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
+    let app = view.agent_settings.apps.iter().find(|app| app.asking)?;
+    let (p, typography) = (state.preferences.palette(), state.preferences.typography());
+    let source = view.source.as_ref();
+    let idle = enabled && view.active_run().is_none();
+    let key = |name: &str| format!("app-ask-{name}:{}", app.app);
+    let (app_key, label) = (app.app.clone(), app.label.clone());
+    let card = theme::card(p).key(key("card")).role("group").label(format!("Request from {label}"));
+    let (card, main) = match app.state? {
+        AppState::Connected => {
+            let card = card
+                .child(title(typography, format!("{label} wants to use metldr")))
+                .child(note(p, typography, "It can then ask for a tab, and sends what it reads there to its own service. It sees nothing until you lend one."));
+            let main = pill(p, typography, "Allow", key("allow"), enabled, true).min_h(TARGET).radius(TARGET / 2.0);
+            (card, press(main, typography, enabled, move |state: &mut State, _| state.change_app(AppChange::Allow, &app_key)))
+        }
+        AppState::Allowed => {
+            let steps = match view.approval_mode {
+                ApprovalMode::Ask => "It reads this tab. Its plan and each action ask you first.",
+                ApprovalMode::Auto => "It reads this tab. This chat is set to Auto, so only its plan and risky actions ask you.",
+                ApprovalMode::Full => "It reads this tab. This chat has Full access, so nothing but a secret asks you.",
+            };
+            let card = card
+                .child(title(typography, format!("{label} asks for a tab")))
+                .children(source.map(|source| {
+                    let name = if source.title.is_empty() { &source.url } else { &source.title };
+                    facts(p, [fact(p, typography, "Tab", name), fact(p, typography, "Address", &source.url)])
+                }))
+                .child(note(p, typography, steps));
+            let main = if source.is_some() { "Lend this tab" } else { "Use this page" };
+            let main = pill(p, typography, main, key("lend"), idle, true).min_h(TARGET).radius(TARGET / 2.0);
+            let lend = source.is_some();
+            (card, press(main, typography, idle, move |state: &mut State, tx| {
+                if lend { state.lend_tab(&app_key, &label) } else { state.capture(tx) }
+            }))
+        }
+        _ => return None,
+    };
+    let app_key = app.app.clone();
+    let later = pill(p, typography, "Not now", key("later"), enabled, false).min_h(TARGET).radius(TARGET / 2.0);
+    let later = press(later, typography, enabled, move |state: &mut State, _| state.change_app(AppChange::Dismiss, &app_key));
+    Some(card.child(cards::choices([later, main])))
+}
+
+impl State {
+    fn change_app(&mut self, change: AppChange, app: &str) {
+        let (Some(core), Some(updates)) = (self.core().cloned(), self.updates.clone()) else {
+            return;
+        };
+        if core.ensure_current().is_err() || !core.flow().is_connected() {
+            return;
+        }
+        self.sound(crate::interaction_audio::Cue::Press);
+        let app = app.to_owned();
+        spawn_local(async move {
+            let result = core.flow().app_change(change, &app).await.and_then(|view| core.accept(view, |_| ()));
+            updates.finish(result);
+        });
+    }
+}

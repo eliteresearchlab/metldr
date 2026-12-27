@@ -132,7 +132,9 @@ impl WireRun {
                         | RunRoute::HttpsChatCompletions { .. }
                         | RunRoute::HttpsResponses { .. }
                         | RunRoute::HttpsGoogleInteractions { .. }
+                        | RunRoute::App { .. }
                 ))
+            || matches!(&self.route, RunRoute::App { app, label } if !valid_ascii_label(app, 32) || !valid_label(label, 64))
             || matches!(&self.route, RunRoute::Messages { model } if model != "fixture-browser-model")
             || matches!(&self.route, RunRoute::HttpsMessages { endpoint, model, revision, fingerprint }
                 if !valid_https_endpoint(endpoint) || !valid_ascii_label(model, 128) || *revision == 0 || !valid_fingerprint(fingerprint))

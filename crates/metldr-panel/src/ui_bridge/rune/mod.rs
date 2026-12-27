@@ -14,6 +14,7 @@ mod composer;
 mod conversations;
 mod corrections;
 mod data_use;
+mod desktop_apps;
 mod dictation;
 mod draft;
 use metldr_ui::fonts;
@@ -883,6 +884,16 @@ impl State {
     }
 
     fn start_run(&mut self, text: String, summary: bool) {
+        self.start_run_at(self.selection.clone(), text, summary, !summary);
+    }
+
+    /// Lends the chat's page to a desktop app that asked for it; the draft stays.
+    fn lend_tab(&mut self, app: &str, label: &str) {
+        self.start_run_at(format!("app:{app}"), format!("Lend this tab to {label}"), false, false);
+    }
+
+    /// Starts a run at `destination`; `drafted` says its text came from the composer.
+    fn start_run_at(&mut self, destination: String, text: String, summary: bool, drafted: bool) {
         let Some(core) = self.core().cloned() else {
             return;
         };
@@ -894,9 +905,9 @@ impl State {
                 thread: core.scope.conversation.clone(),
                 id: identity()?,
                 message: identity()?,
-                destination: self.selection.clone(),
+                destination,
                 text: UserText::try_from(text.as_str())?,
-                task_tab: if !summary && self.supports_task_tab() {
+                task_tab: if drafted && self.supports_task_tab() {
                     self.task_tab.take_address(&text)
                 } else {
                     None
@@ -911,7 +922,7 @@ impl State {
             let events = Rc::clone(&updates);
             core.run(request, move |event| {
                 // A sent draft leaves the composer once its run starts; a summary never took it.
-                if !summary && matches!(event, Event::RunStarted { .. }) {
+                if drafted && matches!(event, Event::RunStarted { .. }) {
                     events.presentation.borrow_mut().accepted_draft = Some(text.clone());
                 }
                 events.event(event)
@@ -1750,6 +1761,7 @@ enum Destination {
     OpenRouter,
     Providers,
     Agents,
+    Apps,
     Provider(usize),
     Agent(usize),
 }
@@ -1773,6 +1785,7 @@ impl Destination {
             Self::OpenRouter => "OpenRouter",
             Self::Providers => "Providers",
             Self::Agents => "Agents",
+            Self::Apps => "Desktop apps",
             Self::Provider(i) => crate::model::Protocol::KEYED[i].label(),
             Self::Agent(i) => crate::model::AgentKind::ALL[i].label(),
         }
@@ -1788,6 +1801,7 @@ impl Destination {
             Self::OpenRouter => "settings-openrouter",
             Self::Providers => "settings-section-providers",
             Self::Agents => "settings-section-agents",
+            Self::Apps => "settings-desktop-apps",
             Self::Provider(i) => return format!("settings-provider-{i}"),
             Self::Agent(i) => return format!("settings-agent-{i}"),
         }.into()
@@ -1809,6 +1823,7 @@ impl Destination {
                 Self::Notes => tx.focus("notes-text"),
                 Self::Providers => tx.focus(Self::Provider(0).key()),
                 Self::Agents => tx.focus(Self::Agent(0).key()),
+                Self::Apps => desktop_apps::focus(s, tx),
                 Self::OpenRouter if matches!(s.openrouter, OpenRouter::Connected) => tx.focus("openrouter-paste"),
                 _ => tx.focus("openrouter-connect"),
             }
@@ -1864,6 +1879,7 @@ fn settings_index(s: &State, selected: Option<Destination>, popup: &mut Option<E
             let n = view.agent_settings.agents.iter().filter(|a| a.profile.is_some()).count();
             chat.push(Providers.row(s, selected, &format!("{ready} ready")));
             chat.push(Agents.row(s, selected, &format!("{n} profile{}", if n == 1 { "" } else { "s" })));
+            chat.extend(desktop_apps::index(s, selected, &view.agent_settings.apps));
         }
         Session::Gateway(_) | Session::Failed => {
             let connected = matches!(s.openrouter, self::OpenRouter::Connected);
@@ -1934,7 +1950,8 @@ fn settings_view(s: &State, cx: &mut Cx<State>) -> El {
             Prompts => s.page_tools.prompts.view(s),
             Notes => s.page_tools.notes.view(s),
             OpenRouter => openrouter_controls(s),
-            _ => s.settings.view(s, page, wide, &mut popup),
+            Apps => desktop_apps::page(s),
+            _ => s.settings.view(s, page, &mut popup),
         };
         let pane = settings_pane(s, title, body, wide, false, !wide || page != page.parent() || editor.is_some());
         root = root.child(if wide { pane.grow(1.0).max_w(d::DETAIL) } else { pane.max_w(d::SINGLE) });
@@ -2388,6 +2405,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             State::decide_plan,
         ));
     }
+    let answers = core.ensure_current().is_ok() && core.flow().is_connected();
+    thread = thread.children(desktop_apps::ask(state, &core.page.view.borrow(), answers));
     // Layout follows whether the chat has messages, so it does not jump when history finishes
     // loading; the welcome holds its space and only its reveal waits for the load.
     let empty = state

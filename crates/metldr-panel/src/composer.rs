@@ -25,6 +25,10 @@ pub(crate) enum Destination {
         protocol: Protocol,
         fingerprint: String,
     },
+    /// A desktop app that works on the chat's page itself.
+    App {
+        app: String,
+    },
     Pi,
     Codex,
     OpenCode,
@@ -171,6 +175,13 @@ pub(crate) fn resolve(view: &PageView, value: &str) -> Result<Destination, Strin
             }
             None => Err("Google Interactions is unavailable.".into()),
         },
+        value if value.starts_with("app:") => {
+            let apps = &view.agent_settings.apps;
+            apps.iter()
+                .find(|app| value.strip_prefix("app:") == Some(&app.app) && app.state == Some(crate::model::AppState::Allowed))
+                .map(|app| Destination::App { app: app.app.clone() })
+                .ok_or_else(|| "This app is not connected.".into())
+        }
         value if value.starts_with("page:") => {
             let protocol = match value {
                 "page:messages" => Protocol::Messages,
@@ -272,6 +283,7 @@ pub(crate) async fn dispatch(
         Destination::Google { fingerprint } => {
             return flow.google_task(scope, source, text, fingerprint).await;
         }
+        Destination::App { app } => return flow.app_lend(scope, source, &app).await,
         Destination::PageText {
             protocol,
             fingerprint,
