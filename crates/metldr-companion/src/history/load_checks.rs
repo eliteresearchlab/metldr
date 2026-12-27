@@ -222,6 +222,7 @@ fn history_load_real_relationships() -> Result<()> {
     let mut latest_native = Vec::new();
     let mut latest_fixtures = Vec::new();
     let mut latest_text = Vec::new();
+    let mut source_ids = Vec::with_capacity(scale);
     let seed_start = Instant::now();
     for group in 0..scale {
         let scope = if layout == "spread" && group != 0 {
@@ -250,6 +251,7 @@ fn history_load_real_relationships() -> Result<()> {
                 },
             )
         })?;
+        source_ids.push(source.id.clone());
         history.edit(|edit| {
             latest_fixtures.clear();
             latest_text.clear();
@@ -514,12 +516,23 @@ fn history_load_real_relationships() -> Result<()> {
             assert_eq!(selected, scope);
             let mut view = json!({});
             choices.apply(&mut view)?;
-            let count = ["pi_sessions", "codex_sessions", "opencode_sessions"]
-                .iter()
-                .map(|key| view[*key].as_array().map_or(0, Vec::len))
-                .sum::<usize>();
-            if count != 3 {
-                return Err("native choices work differs".into());
+            // Each harness keeps the newest 16 sessions in the selected chat across pages.
+            let limit = if layout == "fanout" { 16 } else { 1 };
+            let mut count = 0;
+            for (key, template) in ["pi_sessions", "codex_sessions", "opencode_sessions"]
+                .into_iter()
+                .zip(&native_templates)
+            {
+                let sessions = view[key].as_array().ok_or("missing native sessions")?;
+                let expected = source_ids.iter().rev().take(limit);
+                if sessions.len() != expected.len()
+                    || sessions.iter().zip(expected).any(|(session, id)| {
+                        session["source"] != *id || session["profile"] != template.fingerprint
+                    })
+                {
+                    return Err(format!("{key} differs from the newest sessions in this chat").into());
+                }
+                count += sessions.len();
             }
             Ok(count)
         }),
