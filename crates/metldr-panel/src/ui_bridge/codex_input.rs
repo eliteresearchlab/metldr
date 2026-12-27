@@ -4,11 +4,8 @@ use serde_json::{Map, Value, json};
 
 mod answer;
 mod display;
-mod observe;
 pub use answer::{UiCodexAnswer, UiCodexFieldAnswer, UiCodexQuestionAnswer};
 pub use display::UiCodexSnapshot;
-pub(super) use observe::Observer;
-pub use observe::UiCodexSubscription;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Key {
@@ -16,30 +13,14 @@ pub(super) struct Key {
     request: RunId,
 }
 impl Key {
-    fn offered(&self, ui: Option<&CodexInputView>) -> bool {
+    pub(super) fn offered(&self, ui: Option<&CodexInputView>) -> bool {
         ui.is_some_and(|ui| {
             ui.run == self.run && ui.pending.iter().any(|p| p.request == self.request)
         })
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(super) enum Operation {
-    #[default]
-    Idle,
-    Sending(Key),
-    Waiting(Key),
-    Uncertain(Key),
-}
-impl Operation {
-    fn observe(&mut self, ui: Option<&CodexInputView>) {
-        if let Self::Waiting(key) = self
-            && !key.offered(ui)
-        {
-            *self = Self::Idle;
-        }
-    }
-}
+pub(super) type Operation = reply::Operation<Key>;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct State {
@@ -89,58 +70,7 @@ impl State {
     }
 }
 
-#[wasm_bindgen]
-pub struct UiCodexInput {
-    core: Rc<Core>,
-    activation: super::activation::Activation,
-}
-#[wasm_bindgen]
-impl UiBridge {
-    pub fn codex_input(&self) -> Result<UiCodexInput, JsValue> {
-        Ok(UiCodexInput {
-            core: Rc::clone(&self.core),
-            activation: super::activation::Activation::new().map_err(js_error)?,
-        })
-    }
-}
-#[wasm_bindgen]
-impl UiCodexInput {
-    pub fn subscribe(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "(snapshot: UiCodexSnapshot) => void")]
-        callback: Function,
-    ) -> Result<UiCodexSubscription, JsValue> {
-        Observer::subscribe(Rc::clone(&self.core), callback)
-    }
-    #[wasm_bindgen(unchecked_return_type = "Promise<undefined>")]
-    pub fn send(
-        &self,
-        run: String,
-        request: String,
-        answer: UiCodexAnswer,
-        #[wasm_bindgen(unchecked_param_type = "Event")] event: JsValue,
-    ) -> Result<Promise, JsValue> {
-        self.activation.require(&event).map_err(js_error)?;
-        let parse = |id| {
-            serde_json::from_value(Value::String(id))
-                .map_err(|_| crate::err("Invalid Codex request identity."))
-        };
-        let key = Key {
-            run: parse(run)?,
-            request: parse(request)?,
-        };
-        let work = self
-            .core
-            .reserve_codex_reply(key, answer)
-            .map_err(js_error)?;
-        Ok(future_to_promise(async move {
-            work.await.map(|()| JsValue::UNDEFINED).map_err(js_error)
-        }))
-    }
-}
-
 impl Core {
-    #[cfg(feature = "rune-ui")]
     pub(super) fn rune_codex_requests(
         &self,
     ) -> (
@@ -165,7 +95,6 @@ impl Core {
         (rows, notice)
     }
 
-    #[cfg(feature = "rune-ui")]
     pub(super) fn rune_codex_reply(
         self: &Rc<Self>,
         run: RunId,
@@ -214,7 +143,7 @@ impl Core {
             .and_then(ValidatedReply::bounded)
             .map_err(FlowError::InvalidInput)?;
         *self.codex_operation.borrow_mut() = Operation::Sending(key.clone());
-        self.notify_codex_input();
+        self.page.notify();
         let core = Rc::clone(self);
         Ok(async move {
             let result = core
@@ -226,52 +155,8 @@ impl Core {
                     reply,
                 )
                 .await;
-            let result = match result {
-                Ok(view) => match core.accept(view) {
-                    Ok(_) => {
-                        *core.codex_operation.borrow_mut() = Operation::Waiting(key);
-                        Ok(())
-                    }
-                    Err(error) => {
-                        *core.codex_operation.borrow_mut() = Operation::Uncertain(key);
-                        Err(error)
-                    }
-                },
-                Err(error) => {
-                    *core.codex_operation.borrow_mut() = Operation::Uncertain(key);
-                    Err(error)
-                }
-            };
-            core.notify_codex_input();
-            result
+            core.settle(&core.codex_operation, key, result)
         })
-    }
-
-    pub(super) fn notify_codex_input(&self) {
-        self.page.notify_connection();
-        {
-            let view = self.page.view.borrow();
-            if view.selection == self.scope {
-                self.codex_operation
-                    .borrow_mut()
-                    .observe(view.codex_input.as_ref());
-            }
-        }
-        let observers: Vec<_> = {
-            let mut list = self.codex_subscriptions.borrow_mut();
-            list.retain(|weak| weak.upgrade().is_some_and(|o| !o.closed()));
-            list.iter().filter_map(std::rc::Weak::upgrade).collect()
-        };
-        for observer in observers {
-            if observer.emit().is_err() {
-                observer.close();
-            }
-            observer.wake();
-        }
-        let changed = self.page.changed.borrow().clone();
-        if let Some(changed) = changed {
-            changed();
-        }
     }
 }
 
@@ -398,7 +283,6 @@ mod tests {
     use super::*;
     use crate::model::{CodexQuestion, CodexQuestionOption};
     use answer::{Field, Kind, Question};
-    #[cfg(feature = "rune-ui")]
     #[test]
     fn activation_keys_bind_operation_and_request() {
         let id = |n| {
@@ -532,15 +416,7 @@ mod tests {
             run: id(1),
             request: id(2),
         };
-        let mut waiting = Operation::Waiting(key.clone());
-        waiting.observe(None);
-        assert!(matches!(waiting, Operation::Idle));
-        let mut sending = Operation::Sending(key.clone());
-        sending.observe(None);
-        assert!(matches!(sending, Operation::Sending(_)));
-        let mut uncertain = Operation::Uncertain(key);
-        uncertain.observe(None);
-        assert!(matches!(uncertain, Operation::Uncertain(_)));
+        assert!(!key.offered(None));
         let fields = ["a", "b", "c", "d"].map(|name| CodexFormField {
             name: name.into(),
             title: String::new(),
@@ -572,7 +448,6 @@ mod tests {
     }
 }
 
-#[cfg(feature = "rune-ui")]
 pub(super) fn rune_reply_key(kind: &str, run: &RunId, request: &RunId, action: &str) -> String {
     // The kind is fixed and run ids are hex, a colon and digits, so a newline join is unambiguous.
     let parts = [kind, run.as_str(), request.as_str(), action];

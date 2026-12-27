@@ -4,7 +4,7 @@ mod sound;
 mod storage;
 
 use crate::{await_call, call, chrome_api, err, get};
-use js_sys::{Function, Promise};
+use js_sys::Promise;
 use model::{Appearance, Change, Phase, TextSize, Theme};
 pub(crate) use model::KeyColor;
 pub use observe::UiPreferenceSubscription;
@@ -16,7 +16,6 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 use web_sys::Window;
 
-#[wasm_bindgen]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiPreferenceStatus {
     Loading,
@@ -81,12 +80,10 @@ impl Core {
     }
 }
 
-#[wasm_bindgen]
 pub struct UiPreferences {
     core: Rc<Core>,
 }
 
-#[wasm_bindgen]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UiPreferenceSnapshot {
     theme: Theme,
@@ -110,37 +107,19 @@ impl UiPreferenceSnapshot {
     }
 }
 
-#[wasm_bindgen]
 impl UiPreferenceSnapshot {
-    #[wasm_bindgen(getter)]
-    pub fn theme(&self) -> String {
-        self.theme.key().into()
-    }
-    #[wasm_bindgen(getter)]
-    pub fn font_size(&self) -> String {
-        self.size.key().into()
-    }
-    #[wasm_bindgen(getter)]
     pub fn appearance_status(&self) -> UiPreferenceStatus {
         self.appearance
     }
-    #[wasm_bindgen(getter)]
     pub fn sounds_enabled(&self) -> bool {
         self.sound.enabled
     }
-    #[wasm_bindgen(getter)]
     pub fn sound_status(&self) -> UiPreferenceStatus {
         self.sound.status
     }
-    #[wasm_bindgen(getter, js_name = keyColor)]
-    pub fn key_color_name(&self) -> String {
-        self.key.key().into()
-    }
 }
 
-#[wasm_bindgen]
 impl UiPreferences {
-    #[wasm_bindgen(constructor)]
     pub fn new() -> Result<UiPreferences, JsValue> {
         let window = web_sys::window().ok_or_else(|| err("Preferences need a browser window."))?;
         let chrome = chrome_api("storage")
@@ -171,37 +150,16 @@ impl UiPreferences {
         Ok(Self { core })
     }
 
-    pub fn snapshot(&self) -> Result<UiPreferenceSnapshot, JsValue> {
-        self.core.ensure_open()?;
-        Ok(self.core.snapshot())
-    }
-
-    pub fn themes(&self) -> Vec<String> {
-        Theme::ALL
-            .into_iter()
-            .map(|theme| theme.key().into())
-            .collect()
-    }
-    pub fn font_sizes(&self) -> Vec<String> {
-        TextSize::ALL
-            .into_iter()
-            .map(|size| size.key().into())
-            .collect()
-    }
-
-    #[wasm_bindgen(unchecked_return_type = "Promise<undefined>")]
     pub fn set_theme(&self, value: String) -> Result<Promise, JsValue> {
         let value = Theme::parse(&value).ok_or_else(|| err("Choose a supported theme."))?;
         self.change(Change::Theme(value))
     }
 
-    #[wasm_bindgen(unchecked_return_type = "Promise<undefined>")]
     pub fn set_font_size(&self, value: String) -> Result<Promise, JsValue> {
         let value = TextSize::parse(&value).ok_or_else(|| err("Choose a supported text size."))?;
         self.change(Change::Size(value))
     }
 
-    #[wasm_bindgen(unchecked_return_type = "Promise<undefined>")]
     pub fn retry_appearance(&self) -> Result<Promise, JsValue> {
         self.core.ensure_open()?;
         let pending = self.core.appearance.borrow_mut().retry().map_err(err)?;
@@ -221,10 +179,6 @@ impl UiPreferences {
         self.core.save_sound(enabled)
     }
 
-    pub fn key_colors(&self) -> Vec<String> {
-        KeyColor::ALL.into_iter().map(|color| color.key().into()).collect()
-    }
-
     pub fn set_key_color(&self, value: String) -> Result<(), JsValue> {
         self.core.ensure_open()?;
         let color = KeyColor::parse(&value).ok_or_else(|| err("Choose a supported key colour."))?;
@@ -240,10 +194,6 @@ impl UiPreferences {
             self.core.read_sound();
             Ok(())
         }
-    }
-
-    pub fn close(&self) {
-        self.core.close();
     }
 }
 

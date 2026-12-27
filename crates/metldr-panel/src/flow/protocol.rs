@@ -778,6 +778,7 @@ fn decode_snapshot(
     Ok(view)
 }
 
+#[cfg(any(feature = "worker", test))]
 pub(super) fn validate_snapshot_frame(value: &Value, kind: &str) -> Result<(), FlowError> {
     let object = value
         .as_object()

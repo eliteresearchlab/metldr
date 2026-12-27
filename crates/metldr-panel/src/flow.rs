@@ -44,6 +44,7 @@ pub(crate) enum PageTextPrompt {
     Answer(UserText),
 }
 
+#[cfg(any(feature = "worker", test))]
 pub(crate) fn is_snapshot_frame(value: JsValue, kind: &str) -> bool {
     decode_frame(value).is_ok_and(|value| protocol::validate_snapshot_frame(&value, kind).is_ok())
 }

@@ -110,7 +110,7 @@ impl Work {
             return Err(FlowError::HistoryBusy);
         }
         page.settings.borrow_mut().begin(family, refresh)?;
-        page.notify_settings();
+        page.notify();
         Ok(Self {
             page,
             family,
@@ -153,7 +153,7 @@ impl Work {
                 Err(error) => {
                     *self.page.settings.borrow_mut() = Operation::Unknown(self.family);
                     self.finished = true;
-                    self.page.notify_settings();
+                    self.page.notify();
                     return Err(error);
                 }
             },
@@ -164,7 +164,7 @@ impl Work {
             Err(error) => self.page.settings.borrow_mut().failed(error),
         }
         self.finished = true;
-        self.page.notify_settings();
+        self.page.notify();
         result.map(|_| js_sys::Undefined::UNDEFINED)
     }
 }
@@ -176,7 +176,7 @@ impl Drop for Work {
                 .settings
                 .borrow_mut()
                 .failed(&FlowError::Disconnected);
-            self.page.notify_settings();
+            self.page.notify();
         }
     }
 }

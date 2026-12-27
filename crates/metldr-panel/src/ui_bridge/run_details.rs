@@ -11,28 +11,14 @@ use crate::{
 mod display;
 pub use display::UiRunReportPage;
 
-#[wasm_bindgen]
 pub struct UiRunDetails {
     core: Rc<Core>,
     reference: RunDetailsReference,
     reports: Vec<RunReport>,
     route: String,
     status: RunStatus,
-    run_id: String,
     ledger: Option<String>,
     corrections: Vec<corrections::UiCorrectionReceipt>,
-}
-
-pub(super) async fn open(core: Rc<Core>, encoded: String) -> Result<UiRunDetails, FlowError> {
-    core.ensure_current()?;
-    if encoded.len() > crate::MAX_FRAME {
-        return Err(FlowError::InvalidInput(
-            "Run details reference exceeds its limit.".into(),
-        ));
-    }
-    let reference: RunDetailsReference = serde_json::from_str(&encoded)
-        .map_err(|_| FlowError::InvalidInput("Invalid run details reference.".into()))?;
-    open_reference(core, reference).await
 }
 
 /// Opens a reference the panel already holds, without a JSON round trip.
@@ -53,7 +39,6 @@ pub(super) async fn open_reference(
         reports,
         route: run_display::route(&run.route),
         status: run.status,
-        run_id: run.id.as_str().into(),
         ledger: run
             .ledger
             .as_ref()
@@ -62,35 +47,25 @@ pub(super) async fn open_reference(
     })
 }
 
-#[wasm_bindgen]
 impl UiRunDetails {
     pub fn corrections(&self) -> Result<Vec<corrections::UiCorrectionReceipt>, JsValue> {
         self.core.ensure_current().map_err(js_error)?;
         Ok(self.corrections.clone())
     }
 
-    #[wasm_bindgen(getter)]
-    pub fn run_id(&self) -> String {
-        self.run_id.clone()
-    }
-
     /// Tokens and timings of the run, when it recorded them.
-    #[wasm_bindgen(getter)]
     pub fn ledger(&self) -> Option<String> {
         self.ledger.clone()
     }
 
-    #[wasm_bindgen(getter)]
     pub fn route(&self) -> String {
         self.route.clone()
     }
 
-    #[wasm_bindgen(getter)]
     pub fn status(&self) -> String {
         self.status.to_string()
     }
 
-    #[wasm_bindgen(getter)]
     pub fn report_count(&self) -> u32 {
         self.reports.len() as u32
     }

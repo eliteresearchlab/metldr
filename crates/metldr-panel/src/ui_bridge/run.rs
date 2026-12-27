@@ -9,7 +9,7 @@ impl Drop for PendingRun {
     fn drop(&mut self) {
         let changed = self.core.owner.borrow_mut().abandon(&self.ui);
         if changed {
-            self.core.page.notify_settings();
+            self.core.page.notify();
         }
     }
 }
@@ -34,7 +34,7 @@ impl Core {
             core: Rc::clone(self),
             ui: request.id.clone(),
         };
-        self.page.notify_settings();
+        self.page.notify();
         Ok(async move {
             let pending = pending;
             let core = &pending.core;
@@ -61,12 +61,12 @@ impl Core {
                 Ok(Some(value)) => value,
                 Ok(None) => {
                     core.owner.borrow_mut().not_sent();
-                    core.page.notify_settings();
+                    core.page.notify();
                     return Ok(());
                 }
                 Err(error) => {
                     core.owner.borrow_mut().not_sent();
-                    core.page.notify_settings();
+                    core.page.notify();
                     return Err(error);
                 }
             };
@@ -87,7 +87,7 @@ impl Core {
                 Ok(native) => native,
                 Err(error) => {
                     core.owner.borrow_mut().start_failed(&error);
-                    core.page.notify_settings();
+                    core.page.notify();
                     return Err(error);
                 }
             };
@@ -96,7 +96,7 @@ impl Core {
                 return Err(FlowError::HistoryStale);
             }
             let stop = core.owner.borrow_mut().accepted(native.clone());
-            core.page.notify_settings();
+            core.page.notify();
             let result = async {
                 let events = stream
                     .accept_question(&native)
@@ -123,11 +123,11 @@ impl Core {
                     if core.ensure_current().is_ok() {
                         core.owner.borrow_mut().run_uncertain(&request.id, &native);
                     }
-                    core.page.notify_settings();
+                    core.page.notify();
                     return Err(error);
                 }
             }
-            core.page.notify_settings();
+            core.page.notify();
             Ok(())
         })
     }

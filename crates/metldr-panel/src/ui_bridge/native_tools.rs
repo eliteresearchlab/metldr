@@ -3,29 +3,14 @@ use crate::ag_ui::{
     RunOrigin,
     tools::{self, ToolGroupReference, ToolRow},
 };
-use crate::model::RunStatus;
 
 mod display;
 pub use display::UiNativeToolPage;
 
-#[wasm_bindgen]
 pub struct UiNativeTools {
     core: Rc<Core>,
     reference: ToolGroupReference,
     rows: Vec<ToolRow>,
-    status: RunStatus,
-}
-
-pub(super) async fn open(core: Rc<Core>, encoded: String) -> Result<UiNativeTools, FlowError> {
-    core.ensure_current()?;
-    if encoded.len() > crate::MAX_FRAME {
-        return Err(FlowError::InvalidInput(
-            "Native tool reference exceeds its limit.".into(),
-        ));
-    }
-    let reference: ToolGroupReference = serde_json::from_str(&encoded)
-        .map_err(|_| FlowError::InvalidInput("Invalid native tool reference.".into()))?;
-    open_reference(core, reference).await
 }
 
 /// Opens a reference the panel already holds, without a JSON round trip.
@@ -43,35 +28,17 @@ pub(super) async fn open_reference(
         core,
         reference,
         rows,
-        status: run.status,
     })
 }
 
-#[wasm_bindgen]
 impl UiNativeTools {
-    #[wasm_bindgen(getter)]
-    pub fn run_id(&self) -> String {
-        self.reference.run_id.as_str().into()
-    }
 
-    #[wasm_bindgen(getter)]
-    pub fn group_id(&self) -> String {
-        self.reference.group_id.as_str().into()
-    }
-
-    #[wasm_bindgen(getter)]
     pub fn tool_count(&self) -> u32 {
         self.rows.len() as u32
     }
 
-    #[wasm_bindgen(getter)]
     pub fn report_count(&self) -> u32 {
         self.reference.report_count
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn run_status(&self) -> String {
-        self.status.to_string()
     }
 
     pub fn page(&self, offset: u32) -> Result<UiNativeToolPage, JsValue> {

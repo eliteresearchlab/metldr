@@ -6,7 +6,7 @@ impl Drop for Capturing {
     fn drop(&mut self) {
         let changed = self.0.owner.borrow_mut().capture_finished();
         if changed {
-            self.0.page.notify_settings();
+            self.0.page.notify();
         }
     }
 }
@@ -24,7 +24,7 @@ impl Core {
         let pending = Capturing(Rc::clone(self));
         // Chrome must receive the permission request before the trusted input handler yields.
         let capture = self.flow().capture_selected(&view);
-        self.page.notify_settings();
+        self.page.notify();
         Ok(async move {
             capture
                 .await

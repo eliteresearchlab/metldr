@@ -1,25 +1,10 @@
 use super::*;
 
-pub(super) enum Stopped {
-    Pending,
-    Native(StopReceipt),
-}
-
-impl Stopped {
-    pub(super) fn name(&self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Native(StopReceipt::Requested) => "requested",
-            Self::Native(StopReceipt::AlreadyTerminal) => "already_terminal",
-        }
-    }
-}
-
 impl Core {
     pub(super) fn stop(
         self: &Rc<Self>,
         id: &str,
-    ) -> Result<impl Future<Output = Result<Stopped, FlowError>> + 'static, FlowError> {
+    ) -> Result<impl Future<Output = Result<(), FlowError>> + 'static, FlowError> {
         self.ensure_current()?;
         if self.page.recovery.borrow().active() {
             return Err(FlowError::HistoryBusy);
@@ -34,12 +19,12 @@ impl Core {
         let core = Rc::clone(self);
         Ok(async move {
             match stop {
-                Stop::Pending => Ok(Stopped::Pending),
+                Stop::Pending => Ok(()),
                 Stop::Native(native) => core
                     .flow()
                     .request_stop(core.scope.clone(), native)
                     .await
-                    .map(Stopped::Native),
+                    .map(|_| ()),
             }
         })
     }

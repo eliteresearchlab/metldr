@@ -8,7 +8,6 @@ struct Page {
     next_offset: Option<u32>,
 }
 
-#[wasm_bindgen]
 pub struct UiRunReportPage {
     data: Page,
 }
@@ -42,9 +41,7 @@ pub(super) fn page(reports: &[RunReport], offset: u32) -> Result<UiRunReportPage
     Ok(UiRunReportPage { data })
 }
 
-#[wasm_bindgen]
 impl UiRunReportPage {
-    #[wasm_bindgen(getter)]
     pub fn next_offset(&self) -> Option<u32> {
         self.data.next_offset
     }
@@ -59,31 +56,21 @@ impl UiRunReportPage {
     }
 }
 
-#[wasm_bindgen]
 pub struct UiRunReport {
     report: RunReport,
 }
 
-#[wasm_bindgen]
 impl UiRunReport {
-    #[wasm_bindgen(getter)]
     pub fn tool(&self) -> String {
         self.report.tool.clone()
     }
 
-    #[wasm_bindgen(getter)]
     pub fn phase(&self) -> String {
         self.report.phase.to_string()
     }
 
-    #[wasm_bindgen(getter)]
     pub fn outcome(&self) -> Option<String> {
         self.report.outcome.map(|outcome| outcome.to_string())
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn call_id(&self) -> Option<String> {
-        self.report.call_id.clone()
     }
 }
 

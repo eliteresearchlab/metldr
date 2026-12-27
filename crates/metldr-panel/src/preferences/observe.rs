@@ -2,22 +2,15 @@ use super::*;
 
 pub(super) struct Observer {
     core: Rc<Core>,
-    callback: Callback,
+    callback: Box<dyn Fn(UiPreferenceSnapshot)>,
     closed: Cell<bool>,
     last: Cell<Option<UiPreferenceSnapshot>>,
 }
 
-enum Callback {
-    Js(Function),
-    Rust(Box<dyn Fn(UiPreferenceSnapshot)>),
-}
-
-#[wasm_bindgen]
 pub struct UiPreferenceSubscription {
     observer: Rc<Observer>,
 }
 
-#[wasm_bindgen]
 impl UiPreferenceSubscription {
     pub fn close(&self) {
         self.observer.closed.set(true);
@@ -31,51 +24,28 @@ impl Drop for UiPreferenceSubscription {
 }
 
 impl Observer {
-    fn emit(&self) -> Result<(), JsValue> {
+    fn emit(&self) {
         if self.closed.get() || self.core.closed.get() {
-            return Ok(());
+            return;
         }
         let snapshot = self.core.snapshot();
         if self.last.get() == Some(snapshot) {
-            return Ok(());
+            return;
         }
         self.last.set(Some(snapshot));
-        match &self.callback {
-            Callback::Js(callback) => callback
-                .call1(&JsValue::UNDEFINED, &snapshot.into())
-                .map(|_| ()),
-            Callback::Rust(callback) => {
-                callback(snapshot);
-                Ok(())
-            }
-        }
-    }
-}
-
-#[wasm_bindgen]
-impl UiPreferences {
-    pub fn subscribe(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "(snapshot: UiPreferenceSnapshot) => void")]
-        callback: Function,
-    ) -> Result<UiPreferenceSubscription, JsValue> {
-        self.subscribe_callback(Callback::Js(callback))
+        (self.callback)(snapshot);
     }
 }
 
 impl UiPreferences {
-    pub(crate) fn subscribe_rust(
+    pub(crate) fn subscribe(
         &self,
         callback: impl Fn(UiPreferenceSnapshot) + 'static,
     ) -> Result<UiPreferenceSubscription, JsValue> {
-        self.subscribe_callback(Callback::Rust(Box::new(callback)))
-    }
-
-    fn subscribe_callback(&self, callback: Callback) -> Result<UiPreferenceSubscription, JsValue> {
         self.core.ensure_open()?;
         let observer = Rc::new(Observer {
             core: Rc::clone(&self.core),
-            callback,
+            callback: Box::new(callback),
             closed: Cell::new(false),
             last: Cell::new(None),
         });
@@ -90,7 +60,7 @@ impl UiPreferences {
             }
             list.push(Rc::downgrade(&observer));
         }
-        observer.emit()?;
+        observer.emit();
         Ok(UiPreferenceSubscription { observer })
     }
 }
@@ -109,9 +79,7 @@ impl Core {
             list.iter().filter_map(std::rc::Weak::upgrade).collect()
         };
         for observer in observers {
-            if observer.emit().is_err() {
-                observer.closed.set(true);
-            }
+            observer.emit();
         }
     }
 }
