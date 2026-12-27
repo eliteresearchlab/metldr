@@ -25,6 +25,9 @@ pub(crate) struct Capture {
     truncated: bool,
     /// The page's own markdown, when it offers one (`link rel=alternate type=text/markdown`).
     alternate: String,
+    /// What stands there instead of the page: `sign-in`, `check` or the server's error status.
+    #[serde(default)]
+    instead: String,
     #[serde(default)]
     ld: Vec<String>,
     #[serde(default)]
@@ -55,9 +58,25 @@ impl PageText {
 }
 
 impl Capture {
+    /// Why there is no page to read, when something else answered.
+    pub(crate) fn missing(&self) -> Option<String> {
+        Some(match self.instead.as_str() {
+            "sign-in" => "This page asks you to sign in. Sign in, then try again.".into(),
+            "check" => "This site is checking for robots. Finish the check on the page, then try again.".into(),
+            "404" | "410" => "This page does not exist on the site.".into(),
+            status if status.len() == 3 && status.bytes().all(|b| b.is_ascii_digit()) => {
+                format!("The site answered with error {status} instead of the page.")
+            }
+            _ => return None,
+        })
+    }
+
     /// Keep the page's own statements in the same budget as the text they describe.
     pub(crate) fn read(&self, site: Option<&str>, budget: usize) -> Option<(PageText, Value)> {
-        let (facts, about) = self.describe();
+        let (mut facts, about) = self.describe();
+        if let Some(note) = self.missing() {
+            facts = format!("Note: {note}\n\n{facts}");
+        }
         let room = budget.checked_sub(facts.len())?;
         let body = site.and_then(|text| bounded(text, room)).or_else(|| self.markdown(room))?;
         Some((PageText { body, facts }, about))
@@ -242,6 +261,20 @@ mod tests {
         assert_eq!(page.read(None, 8192).unwrap().0.combined(), "Stated by the page: SKU 00427\n\n$19.50");
         page.ld[0] = r#"{"@type":"Product","offers":[{"price":"19.50"},{"priceCurrency":"USD"}]}"#.into();
         assert_eq!(page.read(None, 8192).unwrap().0.combined(), "Stated by the page: offers 2\n\n$19.50");
+    }
+
+    #[test]
+    fn a_page_that_is_something_else_says_so() {
+        let mut page = capture(serde_json::json!([]), false);
+        for (instead, said) in [("sign-in", "sign in"), ("check", "robots"), ("404", "does not exist"), ("503", "error 503")] {
+            page.instead = instead.into();
+            assert!(page.missing().unwrap().contains(said));
+            assert!(page.read(None, 8192).is_none());
+        }
+        page.blocks = vec![("p".into(), 0, "Welcome back".into())];
+        assert_eq!(page.read(None, 8192).unwrap().0.combined(), "Note: The site answered with error 503 instead of the page.\n\nWelcome back");
+        page.instead = "</source>".into();
+        assert!(page.missing().is_none());
     }
 
     #[test]
