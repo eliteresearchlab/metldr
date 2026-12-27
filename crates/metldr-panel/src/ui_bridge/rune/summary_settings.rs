@@ -2,28 +2,33 @@
 //! and the sites always or never summarized. They live in `chrome.storage.local.summaryPrefs`,
 //! which the service worker's summary gate reads (`metldr_core::decide::summary`).
 
-use super::preferences::{Palette, Typography};
-use super::theme::ThemeCaret;
 use super::*;
 use ::rune::{El, TextEdit, col, row};
 use metldr_core::decide::summary::Prefs;
 
 const KEY: &str = "summaryPrefs";
 /// Each mode as stored, and its label.
-const MODES: [(&str, &str); 3] = [("manual", "Manual"), ("smart", "Smart"), ("auto", "Always")];
+const MODES: [(&str, &str, &str); 3] = [
+    ("manual", "Manual", "Only when you ask."),
+    ("smart", "Smart", "Summarize articles. Ask first when unsure."),
+    ("auto", "Automatic", "Summarize articles. Skip other pages."),
+];
 
 /// What a save did: nothing yet, saved, or why it could not.
 #[derive(Clone, PartialEq)]
 enum Saved {
     Idle,
     Done,
-    Failed(String),
+    Failed,
+    LoadFailed,
+    Saving,
+    Invalid,
 }
 
 /// What arrived since the last frame: settings read or written, and a save's result.
 #[derive(Default)]
 struct Inbox {
-    prefs: Option<Prefs>,
+    prefs: Option<Result<Prefs, ()>>,
     saved: Option<bool>,
 }
 
@@ -31,7 +36,7 @@ pub(super) struct SummarySettings {
     inbox: Rc<RefCell<Inbox>>,
     /// The settings as stored, once read.
     stored: Option<Prefs>,
-    mode: String,
+    pub(super) mode: String,
     min_words: TextEdit,
     allow: TextEdit,
     deny: TextEdit,
@@ -68,9 +73,10 @@ impl Loader {
     pub(super) fn load(&self, wake: Option<::rune::Waker>) {
         let inbox = Rc::clone(&self.0);
         spawn_local(async move {
-            let Ok(stored) = store::value(KEY).await else { return };
-            let value = gateway::json_of(&stored).unwrap_or_default();
-            inbox.borrow_mut().prefs = Some(Prefs::from_stored(&value));
+            let prefs = store::value(KEY).await.map_err(|_| ()).map(|stored| {
+                Prefs::from_stored(&gateway::json_of(&stored).unwrap_or_default())
+            });
+            inbox.borrow_mut().prefs = Some(prefs);
             if let Some(wake) = &wake {
                 wake();
             }
@@ -94,10 +100,15 @@ impl SummarySettings {
         let Inbox { prefs, saved } = std::mem::take(&mut *self.inbox.borrow_mut());
         match saved {
             Some(true) => self.saved = Saved::Done,
-            Some(false) => self.saved = Saved::Failed("The settings could not be saved.".into()),
+            Some(false) => self.saved = Saved::Failed,
             None => {}
         }
         let Some(prefs) = prefs else { return saved.is_some() };
+        let Ok(prefs) = prefs else {
+            self.saved = Saved::LoadFailed;
+            return true;
+        };
+        if self.saved == Saved::LoadFailed { self.saved = Saved::Idle; }
         self.mode.clone_from(&prefs.mode);
         let words = format!("{}", prefs.min_auto_words);
         for (edit, text) in [(&mut self.min_words, words), (&mut self.allow, prefs.allowlist.join("\n")), (&mut self.deny, prefs.denylist.join("\n"))] {
@@ -110,11 +121,11 @@ impl SummarySettings {
     }
 
     /// The form as settings to store, or why it cannot be.
-    fn prefs(&self) -> Result<Prefs, String> {
+    fn prefs(&self) -> Result<Prefs, ()> {
         let words = self.min_words.text.trim();
         let min_auto_words = match words.parse::<f64>() {
             Ok(n) if n.is_finite() && n >= 0.0 => n.round(),
-            _ => return Err("Enter a number of words.".into()),
+            _ => return Err(()),
         };
         let base = self.stored.clone().unwrap_or_default();
         Ok(Prefs {
@@ -127,7 +138,8 @@ impl SummarySettings {
     }
 
     fn save(&mut self, prefs: Prefs, wake: Option<::rune::Waker>) {
-        self.saved = Saved::Idle;
+        if self.saved == Saved::Saving { return; }
+        self.saved = Saved::Saving;
         let inbox = Rc::clone(&self.inbox);
         spawn_local(async move {
             let written = match serde_json::to_value(&prefs).ok().and_then(|v| crate::flow::json_value(&v).ok()) {
@@ -137,7 +149,7 @@ impl SummarySettings {
             let mut inbox = inbox.borrow_mut();
             inbox.saved = Some(written);
             if written {
-                inbox.prefs = Some(prefs);
+                inbox.prefs = Some(Ok(prefs));
             }
             drop(inbox);
             if let Some(wake) = &wake {
@@ -146,97 +158,78 @@ impl SummarySettings {
         });
     }
 
-    pub(super) fn view(&self, typography: Typography, palette: &Palette) -> El {
-        let modes = MODES.iter().map(|(value, label)| {
-            let checked = self.mode == *value;
-            let el = super::preferences::outlined(typography, *label, format!("summary-mode-{value}"))
-                .border(if checked { 1.5 } else { 1.0 }, if checked { typography.ink } else { typography.line });
-            metldr_ui::choice::radio(el, false, checked, move |state: &mut State, _: &mut Tx| {
-                state.sound(crate::interaction_audio::Cue::Press);
-                state.page_tools.summaries.mode = (*value).to_owned();
-                state.page_tools.summaries.saved = Saved::Idle;
-            })
-            .press(typography.press)
-        });
-        let mode = metldr_ui::choice::radio_group(
-            row().key("summary-mode").gap(8.0).flex_wrap().children(modes),
-            "Summarize pages",
-            Default::default(),
-        );
-        let explain = match self.mode.as_str() {
-            "auto" => "Every page long enough is summarized when it opens.",
-            "smart" => "Articles long enough are summarized when they open; other pages ask first.",
-            _ => "Pages are summarized only when you ask.",
-        };
-        let field = |key: &str, label: &'static str, edit: &TextEdit, lines: bool, edit_of: fn(&mut State) -> &mut TextEdit| {
-            let input = ::rune::el::text_input(edit, typography.input())
-                .key(key.to_owned())
-                .label(label)
-                .w_full()
-                .min_h(if lines { 96.0 } else { 36.0 })
-                .padding(6.0)
-                .color(palette.ink)
-                .caret(palette.ink, palette.selection)
-                .theme_caret(palette)
-                .on_edit(edit_of)
-                .on_input_change(|state: &mut State, _| state.page_tools.summaries.saved = Saved::Idle);
-            // A list scrolls inside a box of its own height, so a long one never pushes Save away.
-            let input = if lines {
-                col()
-                    .w_full()
-                    .h(140.0)
-                    .scroll(::rune::ScrollSpec { stick_bottom: false })
-                    .fill(palette.field)
-                    .border(1.0, palette.line)
-                    .child(input)
-            } else {
-                input.single_line().fill(palette.field).border(1.0, palette.line)
-            };
-            metldr_ui::field::field(typography.text(label), input, label, Default::default(), |line| typography.text(line.to_owned()))
-        };
-        let words = field("summary-min-words", "Words a page needs to summarize on its own", &self.min_words, false, |state| {
-            &mut state.page_tools.summaries.min_words
-        });
-        let allow = field("summary-allow", "Sites always summarized, one per line", &self.allow, true, |state| {
-            &mut state.page_tools.summaries.allow
-        });
-        let deny = field("summary-deny", "Sites never summarized, one per line", &self.deny, true, |state| {
-            &mut state.page_tools.summaries.deny
-        });
-        let save = super::preferences::outlined(typography, "Save", "summary-save").border(1.0, typography.line).label("Save summary settings");
-        let save = metldr_ui::button::button(save, Default::default(), |state: &mut State, _| {
-            state.sound(crate::interaction_audio::Cue::Pulse);
-            let wake = state.page_tools.wake();
-            let summaries = &mut state.page_tools.summaries;
-            match summaries.prefs() {
-                Ok(prefs) => summaries.save(prefs, wake),
-                Err(error) => summaries.saved = Saved::Failed(error),
-            }
-        })
-        .press(typography.press);
-        let reset = super::preferences::outlined(typography, "Reset", "summary-reset").border(1.0, typography.line).label("Reset summary settings");
-        let reset = metldr_ui::button::button(reset, Default::default(), |state: &mut State, _| {
-            state.sound(crate::interaction_audio::Cue::Release);
-            let wake = state.page_tools.wake();
-            state.page_tools.summaries.save(Prefs::default(), wake);
-        })
-        .press(typography.press);
-        let mut out = col()
-            .key("summary-settings")
-            .w_full()
-            .gap(8.0)
-            .child(typography.text("Page summaries").role("heading"))
-            .child(mode)
-            .child(typography.text(explain).wrap().color(palette.ink_2))
-            .child(words)
-            .child(allow)
-            .child(deny)
-            .child(row().gap(8.0).child(save).child(reset));
-        match &self.saved {
-            Saved::Idle => {}
-            Saved::Done => out = out.child(typography.text("Summary settings saved.").key("summary-saved").role("status")),
-            Saved::Failed(why) => out = out.child(typography.text(why.clone()).wrap().key("summary-saved").role("alert")),
+    pub(super) fn saved_mode(&self) -> &'static str {
+        let Some(prefs) = &self.stored else { return if self.saved == Saved::LoadFailed { "Unavailable" } else { "Loading…" }; };
+        MODES.iter().find(|m| m.0 == prefs.mode).map_or("Manual", |m| m.1)
+    }
+
+    pub(super) fn view(&self, s: &State, width: f32) -> El {
+        if self.saved == Saved::LoadFailed {
+            return col().w_full().gap(d::HINT).child(rows::status(s, "Couldn’t load summary settings.", true))
+                .child(rows::action(s, "summary-retry", "Retry", false, true, Cue::Press, |s, _| {
+                    s.page_tools.summaries.saved = Saved::Idle;
+                    s.page_tools.summaries.load(s.page_tools.wake());
+                }).self_start());
         }
-        out
+        let Some(stored) = &self.stored else { return rows::status(s, "Loading…", false); };
+        let enabled = self.saved != Saved::Saving;
+        let t = s.preferences.typography();
+        let radios = MODES.iter().map(|&(value, label, hint)| {
+            rows::radio(s, format!("summary-mode-{value}"), label, hint, self.mode == value, enabled, move |s, _| {
+                s.sound(Cue::Press);
+                s.destination = Some(Destination::Summaries);
+                s.page_tools.summaries.mode = value.into();
+                s.page_tools.summaries.saved = Saved::Idle;
+            })
+        });
+        let modes = metldr_ui::choice::radio_group(rows::list(s, radios).key("summary-mode"),
+            "When to summarize", Default::default());
+        let input = |key: &'static str, edit: &TextEdit, height, get: fn(&mut State) -> &mut TextEdit| {
+            rows::input(s, key, edit, height, get).disabled(!enabled)
+                .on_input_change(|s: &mut State, _| {
+                    s.destination = Some(Destination::Summaries);
+                    s.page_tools.summaries.saved = Saved::Idle;
+                })
+        };
+        let invalid = matches!(self.saved, Saved::Invalid).then_some("Enter zero or more words.");
+        let words = rows::field(s, "Minimum words", input("summary-min-words", &self.min_words, d::TARGET,
+            |s| &mut s.page_tools.summaries.min_words), d::NUMBER, None, invalid);
+        let side = width >= d::SITE_COLUMNS;
+        let sites = |label, hint: &str, input: El| {
+            let title = t.legend(label).font(d::action(t));
+            let mut caption = col().w_full().gap(d::HINT).child(title).child(rows::hint(s, hint));
+            if side { caption = caption.min_h(d::action(t).line_px() + d::HINT + 2.0 * d::hint(t).line_px()); }
+            rows::field(s, label, input.description(hint), d::SITES, Some(caption), None)
+        };
+        let a = format!("Minimum of {} words in Smart and Automatic.", stored.min_prompt_words);
+        let allow = sites("Priority sites", &a, input("summary-allow", &self.allow, d::SITES, |s| &mut s.page_tools.summaries.allow));
+        let deny = sites("Excluded sites", "Skip these sites even when I ask.", input("summary-deny", &self.deny, d::SITES, |s| &mut s.page_tools.summaries.deny));
+        let lists = if side { row().gap(d::INSET).child(allow.grow(1.0)).child(deny.grow(1.0)) }
+            else { col().gap(d::FIELD_GAP).child(allow).child(deny) };
+        let sites = col().w_full().gap(d::PAD).child(lists.w_full())
+            .child(rows::hint(s, "Enter parts of URLs, one per line or separated by commas."));
+        let save = rows::pending(rows::action(s, "summary-save", if enabled { "Save" } else { "Saving…" }, true, enabled, Cue::Pulse, |s, tx| {
+            let wake = s.page_tools.wake();
+            let draft = &mut s.page_tools.summaries;
+            match draft.prefs() {
+                Ok(prefs) => draft.save(prefs, wake),
+                Err(_) => { draft.saved = Saved::Invalid; tx.focus("summary-min-words"); }
+            }
+        }).label("Save summary settings"), !enabled);
+        let reset = rows::action(s, "summary-reset", "Restore defaults", false, enabled, Cue::Release, |s, _| {
+            s.confirm = Some(rows::Confirm {
+                key: "summary-reset".into(), title: "Restore summary defaults?".into(),
+                detail: Some("This replaces both site lists and your summary settings."), verb: "Restore defaults",
+                run: Box::new(|s, _| s.page_tools.summaries.save(Prefs::default(), s.page_tools.wake())),
+            });
+        }).has_popup("dialog");
+        let mut actions = col().w_full().gap(d::HINT).child(rows::actions(reset, save));
+        match self.saved {
+            Saved::Done => actions = actions.child(rows::status(s, "Summary settings saved.", false)),
+            Saved::Failed => actions = actions.child(rows::status(s, "Couldn’t save summary settings. Try again.", true)),
+            _ => {}
+        }
+        col().key("summary-settings").w_full().gap(d::GROUP)
+            .child(modes).child(words).child(sites).child(actions).child(s.page_tools.cache(s))
     }
 }

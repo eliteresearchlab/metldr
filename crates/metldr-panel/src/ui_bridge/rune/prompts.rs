@@ -2,8 +2,6 @@
 //! text: choosing one fills the draft and the reader still sends it. An imported file is shown in
 //! the form first, and gives metldr no instruction, setting or approval.
 
-use super::preferences::{Palette, Typography};
-use super::theme::ThemeCaret;
 use super::*;
 use ::rune::{El, TextEdit, col, row};
 use metldr_conversation::MAX_QUESTION_BYTES;
@@ -31,7 +29,6 @@ impl Prompt {
 }
 
 /// One change to the stored list, made to the list as stored at that moment.
-#[derive(Clone)]
 enum Change {
     /// Saves a prompt, in place of the one named `was`.
     Put { was: Option<String>, prompt: Prompt },
@@ -47,7 +44,7 @@ fn apply(list: &mut Vec<Prompt>, change: Change) -> Result<(), &'static str> {
             }
             list.retain(|kept| Some(&kept.name) != was.as_ref());
             if list.len() == MOST {
-                return Err("You have 100 saved prompts. Delete one first.");
+                return Err("You have 100 prompts. Delete one first.");
             }
             let at = list.partition_point(|kept| kept.name < prompt.name);
             list.insert(at, prompt);
@@ -62,10 +59,10 @@ fn slug(name: &str) -> Result<String, &'static str> {
     let name = name.split_whitespace().collect::<Vec<_>>().join("-").to_ascii_lowercase();
     match name.as_str() {
         "" => Err("Enter a name."),
-        USAGE => Err("/usage already opens your totals. Choose another name."),
-        name if name.len() > LONGEST_NAME => Err("Use at most 40 characters for the name."),
+        USAGE => Err("/usage opens your totals. Choose another name."),
+        name if name.len() > LONGEST_NAME => Err("Use up to 40 characters."),
         name if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) => {
-            Err("Use letters, numbers and hyphens for the name.")
+            Err("Use English letters, numbers, hyphens or underscores.")
         }
         _ => Ok(name),
     }
@@ -85,9 +82,9 @@ fn from_file(file: &str, text: &str) -> Prompt {
 
 #[derive(Default)]
 struct Inbox {
-    list: Option<Vec<Prompt>>,
+    list: Option<Result<Vec<Prompt>, String>>,
     /// What the last change came to.
-    changed: Option<Result<(), String>>,
+    changed: Option<Result<Option<String>, String>>,
     file: Option<Result<Prompt, String>>,
 }
 
@@ -107,9 +104,11 @@ impl Loader {
     }
 }
 
-async fn stored() -> Vec<Prompt> {
-    let raw = store::text(KEY).await.unwrap_or_default();
-    serde_json::from_str(&raw).unwrap_or_default()
+async fn stored() -> Result<Vec<Prompt>, String> {
+    let error = "Couldn’t load your prompts. Try again.";
+    let raw = store::value(KEY).await.map_err(|_| error)?;
+    if raw.is_undefined() { return Ok(Vec::new()); }
+    serde_json::from_str(&raw.as_string().ok_or(error)?).map_err(|_| error.into())
 }
 
 #[derive(Default)]
@@ -118,6 +117,9 @@ pub(super) struct Prompts {
     pub(super) list: Vec<Prompt>,
     /// The form is open, for the prompt of this name or a new one.
     editing: Option<Option<String>>,
+    busy: bool,
+    imported: bool,
+    loaded: bool,
     name: TextEdit,
     text: TextEdit,
     error: Option<String>,
@@ -132,17 +134,36 @@ impl Prompts {
         Loader(Rc::clone(&self.inbox))
     }
 
-    pub(super) fn poll(&mut self) -> bool {
+    pub(super) fn poll(&mut self, tx: &mut Tx, visible: bool) -> bool {
         let Inbox { list, changed, file } = std::mem::take(&mut *self.inbox.borrow_mut());
         let any = list.is_some() || changed.is_some() || file.is_some();
-        self.list = list.unwrap_or_else(|| std::mem::take(&mut self.list));
-        match changed {
-            Some(Ok(())) => self.editing = None,
+        match list {
+            Some(Ok(list)) => { self.list = list; self.loaded = true; }
             Some(Err(why)) => self.error = Some(why),
             None => {}
         }
+        if let Some(result) = changed {
+            self.busy = false;
+            match result {
+                Ok(Some(name)) => {
+                    self.editing = None;
+                    self.deleted = None;
+                    if visible { tx.focus(format!("prompt-edit-{name}")); }
+                }
+                Ok(None) => if visible { tx.focus("prompt-undo"); },
+                Err(why) => {
+                    if self.editing.is_none() && self.deleted.as_ref().is_some_and(|p| self.get(&p.name).is_some()) { self.deleted = None; }
+                    if visible && self.editing.is_some() { tx.focus("prompt-name"); }
+                    self.error = Some(why);
+                }
+            }
+        }
         match file {
-            Some(Ok(prompt)) => self.edit(None, &prompt.name, &prompt.text),
+            Some(Ok(prompt)) => {
+                self.edit(None, &prompt.name, &prompt.text);
+                self.imported = true;
+                if visible { tx.focus("prompt-name"); }
+            }
             Some(Err(why)) => self.error = Some(why),
             None => {}
         }
@@ -167,186 +188,155 @@ impl Prompts {
         self.name.replace_text(name);
         self.text.replace_text(text);
         self.editing = Some(was);
+        self.imported = false;
         self.error = None;
         self.deleted = None;
     }
 
     fn change(&mut self, change: Change, wake: Option<::rune::Waker>) {
+        if self.busy { return; }
+        self.busy = true;
         self.error = None;
         let inbox = Rc::clone(&self.inbox);
         spawn_local(async move {
-            let mut list = stored().await;
-            let changed = match apply(&mut list, change) {
-                Ok(()) => {
-                    let raw = serde_json::to_string(&list).unwrap_or_default();
-                    let kept = store::keep(&[(KEY, raw.into())]).await;
-                    kept.map_err(|_| "The prompt could not be saved.".to_owned())
-                }
-                Err(why) => Err(why.to_owned()),
-            };
-            let mut inbox = inbox.borrow_mut();
-            if changed.is_ok() {
-                inbox.list = Some(list);
-            }
-            inbox.changed = Some(changed);
-            drop(inbox);
+            let changed = async {
+                let mut list = stored().await?;
+                let name = match &change {
+                    Change::Put { prompt, .. } => Some(prompt.name.clone()),
+                    Change::Remove(_) => None,
+                };
+                apply(&mut list, change)?;
+                let error = "Couldn’t save changes to your prompts. Try again.";
+                let raw = serde_json::to_string(&list).map_err(|_| error)?;
+                store::keep(&[(KEY, raw.into())]).await.map_err(|_| error)?;
+                inbox.borrow_mut().list = Some(Ok(list));
+                Ok(name)
+            }.await;
+            inbox.borrow_mut().changed = Some(changed);
             if let Some(wake) = wake {
                 wake();
             }
         });
     }
 
-    fn save(&mut self, wake: Option<::rune::Waker>) {
+    fn save(&mut self, wake: Option<::rune::Waker>, tx: &mut Tx) {
         let Some(was) = self.editing.clone() else { return };
         let text = self.text.text.trim();
-        let name = match slug(&self.name.text) {
-            _ if text.is_empty() => Err("Write the prompt."),
-            _ if text.len() > MAX_QUESTION_BYTES => Err("This prompt is longer than a message can be."),
-            name => name,
-        };
-        match name {
-            Ok(name) => {
-                let prompt = Prompt { name, text: text.to_owned() };
-                self.change(Change::Put { was, prompt }, wake);
+        match slug(&self.name.text) {
+            Err(why) => { self.error = Some(why.into()); tx.focus("prompt-name"); }
+            Ok(_) if text.is_empty() || text.len() > MAX_QUESTION_BYTES => {
+                self.error = Some(if text.is_empty() { "Write the prompt." } else { "Keep the prompt within 16,384 bytes." }.into());
+                tx.focus("prompt-text");
             }
-            Err(why) => self.error = Some(why.into()),
+            Ok(name) => self.change(Change::Put { was, prompt: Prompt { name, text: text.to_owned() } }, wake),
         }
     }
 
-    /// Asks for a text file and opens the form with what it holds.
     fn import(&mut self, wake: Option<::rune::Waker>) {
         self.error = None;
         let inbox = Rc::clone(&self.inbox);
-        let opened = pick(move |name, text| {
-            let long = "That file is longer than a message can be.".to_owned();
-            inbox.borrow_mut().file = Some(text.map(|text| from_file(&name, &text)).ok_or(long));
-            if let Some(wake) = &wake {
-                wake();
-            }
+        let opened = pick(move |file| {
+            inbox.borrow_mut().file = Some(file);
+            if let Some(wake) = &wake { wake(); }
         });
-        if opened.is_err() {
-            self.error = Some("The file picker could not open.".into());
-        }
+        if opened.is_err() { self.error = Some("Couldn’t open the file picker.".into()); }
     }
 
-    pub(super) fn view(&self, typography: Typography, palette: &Palette) -> El {
-        let mut out = col().key("prompts").w_full().gap(8.0);
-        if self.editing.is_some() {
-            out = out.child(self.form(typography, palette));
-        } else {
-            if self.list.is_empty() {
-                out = out.child(typography.text("Save a prompt once, then type / to use it.").wrap().color(palette.ink_2));
-            }
-            out = out.children(self.list.iter().map(|prompt| line(typography, palette, prompt)));
-            let add = key(typography, "New prompt", "New prompt", "prompt-new", |state, tx| {
-                state.page_tools.prompts.edit(None, "", "");
-                tx.focus("prompt-name");
-            });
-            let import = key(typography, "Import a file", "Import a file", "prompt-import", |state, _| {
-                let wake = state.page_tools.wake();
-                state.page_tools.prompts.import(wake);
-            });
-            out = out.child(row().gap(8.0).flex_wrap().child(add).child(import));
-        }
-        if let Some(gone) = &self.deleted {
-            let undo = key(typography, "Undo", "Undo", "prompt-undo", |state, tx| {
-                let wake = state.page_tools.wake();
-                let prompts = &mut state.page_tools.prompts;
-                if let Some(prompt) = prompts.deleted.take() {
-                    prompts.change(Change::Put { was: None, prompt }, wake);
-                }
-                tx.focus("prompt-new");
-            });
-            let said = typography.text(format!("Deleted /{}.", gone.name)).role("status").grow(1.0);
-            out = out.child(row().w_full().gap(8.0).items_center().child(said).child(undo));
-        }
-        out.children(self.error.as_ref().map(|why| typography.text(why.as_str()).wrap().key("prompt-error").role("alert")))
+    pub(super) fn editor(&self) -> Option<&'static str> {
+        self.editing.as_ref().map(|was| if was.is_some() { "Edit prompt" } else { "New prompt" })
     }
 
-    fn form(&self, typography: Typography, palette: &Palette) -> El {
-        let field = |key: &'static str, label: &'static str, edit: &TextEdit, tall: bool, edit_of: fn(&mut State) -> &mut TextEdit| {
-            let input = ::rune::el::text_input(edit, typography.input())
-                .key(key)
-                .label(label)
-                .w_full()
-                .min_h(44.0)
-                .padding(10.0)
-                .color(palette.ink)
-                .caret(palette.ink, palette.selection)
-                .theme_caret(palette)
-                .on_edit(edit_of)
-                .on_input_change(|state: &mut State, _| state.page_tools.prompts.error = None);
-            // A long prompt scrolls in a box of its own height, so Save stays near.
-            let input = if tall {
-                let scroll = ::rune::ScrollSpec { stick_bottom: false };
-                col().w_full().h(180.0).scroll(scroll).fill(palette.field).border(1.0, palette.line).child(input)
-            } else {
-                input.single_line().fill(palette.field).border(1.0, palette.line)
-            };
-            metldr_ui::field::field(typography.text(label), input, label, Default::default(), |line| typography.text(line.to_owned()))
+    pub(super) fn cancel(&mut self, tx: &mut Tx) {
+        if let Some(Some(name)) = self.editing.take() { tx.focus(format!("prompt-edit-{name}")); }
+        else { tx.focus(if self.imported { "prompt-import" } else { "prompt-new" }); }
+        self.error = None;
+        self.name.clear();
+        self.text.clear();
+    }
+
+    pub(super) fn index(&self, s: &State, selected: Option<Destination>) -> El {
+        let page = Destination::Prompts;
+        let Some(first) = self.list.first() else {
+            return page.row(s, selected, if self.loaded { "None" } else { "Loading…" });
         };
-        let name = field("prompt-name", "Name", &self.name, false, |state| &mut state.page_tools.prompts.name);
-        let text = field("prompt-text", "Prompt to save", &self.text, true, |state| &mut state.page_tools.prompts.text);
-        let save = key(typography, "Save", "Save prompt", "prompt-save", |state, _| {
-            let wake = state.page_tools.wake();
-            state.page_tools.prompts.save(wake);
+        let n = self.list.len();
+        let mut value = format!("/{}", first.name);
+        if n > 1 { value.push_str(&format!(" +{}", n - 1)); }
+        page.row(s, selected, &value).label(format!("Saved prompts, {n} saved, first /{}", first.name))
+    }
+
+    pub(super) fn view(&self, s: &State) -> El {
+        if self.editing.is_some() { return self.form(s); }
+        let add = rows::action(s, "prompt-new", "New prompt", true, !self.busy, Cue::Press, |s, tx| {
+            s.page_tools.prompts.edit(None, "", "");
+            tx.focus("prompt-name");
         });
-        let cancel = key(typography, "Cancel", "Cancel prompt", "prompt-cancel", |state, tx| {
-            state.page_tools.prompts.editing = None;
-            state.page_tools.prompts.error = None;
-            tx.focus("prompt-new");
+        let import = rows::action(s, "prompt-import", "Import file", false, !self.busy, Cue::Press, |s, _| {
+            s.page_tools.prompts.import(s.page_tools.wake());
         });
-        col().w_full().gap(8.0).child(name).child(text).child(row().gap(8.0).child(save).child(cancel))
+        let mut out = col().key("prompts").role("region").label("Saved prompts").w_full().gap(d::GROUP)
+            .child(rows::actions(import, add));
+        if let Some(gone) = &self.deleted && self.get(&gone.name).is_none() {
+            let undo = rows::action(s, "prompt-undo", "Undo", false, !self.busy, Cue::Press, |s, _| {
+                let wake = s.page_tools.wake();
+                let prompts = &mut s.page_tools.prompts;
+                if let Some(prompt) = prompts.deleted.clone() { prompts.change(Change::Put { was: None, prompt }, wake); }
+            });
+            out = out.child(rows::actions(rows::status(s, format!("Deleted /{}.", gone.name), false).shrink(), undo));
+        }
+        out = out.children(self.error.as_ref().map(|e| rows::status(s, e, true)));
+        if self.list.is_empty() && self.error.is_none() {
+            return out.child(rows::hint(s, if self.loaded { "Type / in chat to use a saved prompt." } else { "Loading…" }));
+        }
+        let t = s.preferences.typography();
+        out.child(rows::list(s, self.list.iter().map(|prompt| {
+            let name = prompt.name.clone();
+            let words = col().key(format!("prompt-edit-{name}")).label(format!("Edit /{name}"))
+                .grow(1.0).min_w(0.0).min_h(d::LIST_ROW).justify_center()
+                .child(t.text(format!("/{name}")).font(d::code(t)).color(s.preferences.palette().ink_2).truncate())
+                .child(t.text(prompt.opening()).font(d::hint(t)).color(s.preferences.palette().ink_2).truncate());
+            let edit = rows::button(s, words, !self.busy, Cue::Press, move |s, tx| {
+                let prompts = &mut s.page_tools.prompts;
+                if let Some(p) = prompts.get(&name).cloned() {
+                    prompts.edit(Some(name.clone()), &name, &p.text);
+                    tx.focus("prompt-name");
+                }
+            });
+            let name = prompt.name.clone();
+            let delete = rows::danger(s, format!("prompt-delete-{name}"), "Delete", !self.busy, move |s, _| {
+                let wake = s.page_tools.wake();
+                let prompts = &mut s.page_tools.prompts;
+                prompts.deleted = prompts.get(&name).cloned();
+                prompts.change(Change::Remove(name.clone()), wake);
+            }).label(format!("Delete /{}", prompt.name));
+            row().w_full().gap(d::EDGE).items_center().child(edit).child(delete)
+        })))
+    }
+
+    fn form(&self, s: &State) -> El {
+        let t = s.preferences.typography();
+        let title = row().w_full().items_center().gap(d::GAP).child(t.legend("Name").font(d::action(t)))
+            .children(slug(&self.name.text).ok().map(|name| t.text(format!("/{name}")).font(d::code(t))
+                .color(s.preferences.palette().ink_2).align(::rune::Align::End).grow(1.0).truncate()));
+        let input = |key: &'static str, edit: &TextEdit, height, get: fn(&mut State) -> &mut TextEdit| {
+            rows::input(s, key, edit, height, get).disabled(self.busy)
+                .on_input_change(|s: &mut State, _| s.page_tools.prompts.error = None)
+        };
+        let error = self.error.as_deref();
+        let body = error.is_some() && (self.text.text.trim().is_empty() || self.text.text.trim().len() > MAX_QUESTION_BYTES)
+            && slug(&self.name.text).is_ok();
+        let name = rows::field(s, "Name", input("prompt-name", &self.name, d::TARGET, |s| &mut s.page_tools.prompts.name),
+            d::TARGET, Some(title), error.filter(|_| !body));
+        let text = rows::field(s, "Prompt", input("prompt-text", &self.text, d::PROMPT, |s| &mut s.page_tools.prompts.text),
+            d::PROMPT, None, error.filter(|_| body));
+        let save = rows::pending(rows::action(s, "prompt-save", if self.busy { "Saving…" } else { "Save" }, true, !self.busy,
+            Cue::Press, |s, tx| s.page_tools.prompts.save(s.page_tools.wake(), tx)).label("Save prompt"), self.busy);
+        let cancel = rows::action(s, "prompt-cancel", "Cancel", false, !self.busy, Cue::Press, |s, tx| s.page_tools.prompts.cancel(tx));
+        col().w_full().gap(d::GROUP).child(col().w_full().gap(d::FIELD_GAP).child(name).child(text)).child(rows::actions(cancel, save))
     }
 }
 
-/// One saved prompt: its name, how it starts, Edit and Delete.
-fn line(typography: Typography, palette: &Palette, prompt: &Prompt) -> El {
-    let name = prompt.name.clone();
-    let edit = key(typography, "Edit", format!("Edit {name}"), format!("prompt-edit-{name}"), {
-        let name = name.clone();
-        move |state, tx| {
-            let prompts = &mut state.page_tools.prompts;
-            if let Some(Prompt { text, .. }) = prompts.get(&name).cloned() {
-                prompts.edit(Some(name.clone()), &name, &text);
-                tx.focus("prompt-name");
-            }
-        }
-    });
-    let delete = key(typography, "Delete", format!("Delete {name}"), format!("prompt-delete-{name}"), move |state, tx| {
-        let wake = state.page_tools.wake();
-        let prompts = &mut state.page_tools.prompts;
-        prompts.deleted = prompts.get(&name).cloned();
-        prompts.change(Change::Remove(name.clone()), wake);
-        tx.focus("prompt-undo");
-    });
-    let words = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .child(typography.text(format!("/{}", prompt.name)).truncate())
-        .child(typography.text(prompt.opening().to_owned()).color(palette.ink_2).truncate());
-    row().w_full().gap(8.0).items_center().child(words).child(edit).child(delete)
-}
-
-fn key(
-    typography: Typography,
-    text: &str,
-    label: impl Into<String>,
-    key: impl Into<String>,
-    action: impl Fn(&mut State, &mut Tx) + 'static,
-) -> El {
-    let el = super::preferences::outlined(typography, text, key).border(1.0, typography.line).label(label).min_h(44.0);
-    let press = move |state: &mut State, tx: &mut Tx| {
-        state.sound(crate::interaction_audio::Cue::Press);
-        action(state, tx);
-    };
-    metldr_ui::button::button(el, Default::default(), press).press(typography.press)
-}
-
-/// Opens Chrome's file picker for one text file; `done` gets its name and text, or no text when it
-/// is longer than a message.
-fn pick(done: impl Fn(String, Option<String>) + 'static) -> Result<(), JsValue> {
+fn pick(done: impl Fn(Result<Prompt, String>) + 'static) -> Result<(), JsValue> {
     let document = crate::get(&js_sys::global(), "document")?;
     let input = crate::call(&document, "createElement", &["input".into()])?;
     for (name, value) in [("type", "file"), ("accept", ".md,.txt,text/markdown,text/plain")] {
@@ -359,16 +349,15 @@ fn pick(done: impl Fn(String, Option<String>) + 'static) -> Result<(), JsValue> 
                 let file = crate::get(&crate::get(&from, "files")?, "0")?;
                 let name = crate::string_property(&file, "name")?;
                 let size = crate::get(&file, "size")?.as_f64().unwrap_or(f64::MAX);
-                let text = if size > 2.0 * MAX_QUESTION_BYTES as f64 {
-                    None
-                } else {
-                    crate::await_call(&file, "text", &[]).await?.as_string()
-                };
-                Ok::<_, JsValue>((name, text))
+                if size > 2.0 * MAX_QUESTION_BYTES as f64 { return Ok(None); }
+                let text = crate::await_call(&file, "text", &[]).await?.as_string().ok_or(JsValue::UNDEFINED)?;
+                Ok::<_, JsValue>(Some(from_file(&name, &text)))
             };
-            if let Ok((name, text)) = read.await {
-                done(name, text);
-            }
+            done(match read.await {
+                Ok(Some(prompt)) => Ok(prompt),
+                Ok(None) => Err("That file is too large.".into()),
+                Err(_) => Err("Couldn’t read the file.".into()),
+            });
         });
     });
     js_sys::Reflect::set(&input, &"onchange".into(), &chosen)?;
