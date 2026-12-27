@@ -29,6 +29,7 @@ use ::rune::{Cx, El, Icon, Key, KeyEvent, Side, TextStyle, Tx, col, row};
 
 const CONTROL: f32 = 28.0;
 const TARGET: f32 = 44.0;
+const MODEL_WIDTH: f32 = 160.0;
 const SIDE: f32 = (TARGET - CONTROL) / 2.0;
 // The target starts at the bottom of the field. Take the remaining space from the frame.
 const GAP: f32 = 6.0;
@@ -296,15 +297,18 @@ pub(super) fn correction(state: &State, cx: &Cx<State>, key: String, enabled: bo
     let p = palette(state);
     let typography = state.preferences.typography();
     let label = "Send correction";
-    let room = cx.layout_size("rune-composer").map_or(0.0, |[w, _]| w) - 2.0 * (INSET - SIDE) - 5.0 * TARGET;
-    if room >= 32.0 + 116.0 * typography.scale {
-        return super::cards::pill(p, typography, label, key, enabled, true);
+    // Reserve the full model label and the four fixed keys before spelling out the action.
+    let room = cx.layout_size("rune-composer").map_or(0.0, |[w, _]| w)
+        - 2.0 * (INSET - SIDE) - 4.0 * TARGET - MODEL_WIDTH;
+    let send = control(key, p).center().fill(p.ink).role("button")
+        .focusable(enabled).disabled(!enabled).opacity(if enabled { 1.0 } else { 0.5 });
+    if room >= 28.0 + 120.0 * typography.scale {
+        let legend = typography.legend(label).font(typography.font(12.5, 500.0)).color(p.page).mx(14.0);
+        return send.pt(GAP - 2.0).pb(BELOW - 2.0).radius(16.0).child(legend).label(label);
     }
     let anchor = "rune-correction-icon";
-    let send = control(key, p).w(TARGET).px(SIDE).center().fill(p.ink)
-        .child(::rune::el::icon(&SEND, 16.0).key(anchor).color(p.page))
-        .role("button").focusable(enabled).disabled(!enabled).opacity(if enabled { 1.0 } else { 0.5 });
-    super::theme::tip(send, anchor, label, state)
+    let face = row().key(anchor).size(CONTROL, CONTROL).center().child(::rune::el::icon(&SEND, 16.0).color(p.page));
+    super::theme::tip(send.w(TARGET).px(SIDE).child(face), anchor, label, state)
 }
 
 /// The prompt is the sources list's combobox: while the list is open it names it and, once the
@@ -645,7 +649,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
     let model = control("rune-model-trigger", p)
         .center_y()
         .gap(4.0)
-        .max_w(160.0)
+        .max_w(MODEL_WIDTH)
         .shrink()
         .min_w(TARGET)
         .child(
@@ -1058,8 +1062,9 @@ mod tests {
             col().w_full().px(26.0).items_center().child(composer)
         }
 
-        for theme in ["dark", "hardware", "gruvbox"] {
-            for width in [320.0, 390.0, 1280.0] {
+        for theme in ["light", "dark", "hardware", "gruvbox"] {
+            for width in [320.0, 390.0, 434.0, 440.0, 1280.0] {
+                let mut model_width = 0.0;
                 for running in [false, true] {
                     let mut state = State::default();
                     state.preferences.set_theme(theme);
@@ -1074,12 +1079,23 @@ mod tests {
                     assert_eq!(h, 132.0);
                     let face = [left + w - INSET - CONTROL, top + h - INSET - CONTROL, CONTROL, CONTROL];
                     assert!(rt.instances.iter().any(|item| item.rect == face), "{theme} {width} {face:?}");
+                    if !running {
+                        model_width = rect("rune-model-trigger")[2];
+                    } else if width >= 434.0 {
+                        assert_eq!(rect("rune-model-trigger")[2], model_width);
+                        let [x, y, bw, _] = rect("correction");
+                        if width == 1280.0 {
+                            assert!(bw > TARGET);
+                        } else {
+                            assert_eq!(rect("rune-correction-icon"), [x + SIDE, y + GAP, CONTROL, CONTROL]);
+                        }
+                    }
                     let mut edge = left;
                     let keys = ["rune-source-trigger", "rune-task-tab", "rune-model-trigger", "rune-dictate"];
                     let end = if running { &["correction", "rune-stop"][..] } else { &["rune-send"][..] };
                     for key in keys.into_iter().chain(end.iter().copied()) {
                         let [x, y, bw, bh] = rect(key);
-                        assert!((key == "correction" || (bw >= 44.0 && bh >= 44.0)) && x >= edge && x + bw <= left + w
+                        assert!(bw >= 44.0 && bh >= 44.0 && x >= edge && x + bw <= left + w
                             && y >= field + height && y + bh <= top + h, "{theme} {width} {key} {:?}", rect(key));
                         edge = x + bw;
                     }
