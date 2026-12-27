@@ -99,6 +99,7 @@ export function capturePage(find, about) {
     return size < 1200 && linked * 3 < size && aside.closest("article,main") !== null;
   };
   let detached = false;
+  const detachedSkip = SKIP.replace("form,fieldset,", "") + ",[contenteditable]";
   // Fetched pages have no computed styles. Reuse hidden classes in the same column or list.
   let hidden;
   const position = node => [node.closest("th,td")?.cellIndex ?? "list", node.parentElement?.tagName, node.tagName].join("/");
@@ -107,7 +108,7 @@ export function capturePage(find, about) {
     return false;
   };
   const skipped = (element) => {
-    if (detached) return !!element.closest(SKIP + ",[contenteditable]") || hiddenClass(element)
+    if (detached) return !!element.closest(detachedSkip) || hiddenClass(element)
       || element.style.display === "none" || element.style.visibility === "hidden" || element.style.opacity === "0";
     if (element.matches(lenient ? NEVER : SKIP) || element.isContentEditable) return true;
     // A site header or footer is chrome; a header that holds the page's h1 is its title.
@@ -241,7 +242,7 @@ export function capturePage(find, about) {
         ? !skipped(cell)
         : cell.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
       // Invisible cells that still occupy space leave a blank column.
-      if (!visible && (detached || !cell.checkVisibility())) continue;
+      if (!visible && !detached && !cell.checkVisibility()) continue;
       covered();
       const end = index + (cell.rowSpan || Infinity);
       for (let wide = 0; wide < cell.colSpan && line.length < 100; wide++) {
@@ -269,16 +270,18 @@ export function capturePage(find, about) {
   if (find?.collect) {
     // A pager supplies an address, never a command. Never follow a redirect or insert fetched
     // content into a live document. A template also keeps images and frames from loading.
-    const { url, fields, limit, bytes, source } = find.collect;
-    const path = p => p.replace(/\/(?:page|p)[/_-]?\d+\/?$/i, "").replace(/\/$/, "");
-    const allowed = target => target && target.origin === location.origin && !target.username && !target.password
-      && target.href.length <= 2048 && (path(target.pathname) === path(location.pathname)
-        || target.pathname.replace(/\d+(\/?)$/, "#$1") === location.pathname.replace(/\d+(\/?)$/, "#$1"));
-    if (location.href !== source || !allowed(URL.parse(url))) return null;
+    const { url, fields, limit, bytes, source, pager, from = source } = find.collect;
+    const path = p => p.replace(/\/$/, "").replace(/\/(?:(?:page|p)[/_:-]?)?\d+$/i, "")
+      .replace(/[-_]?\d+(?=\.\w+$)/, "").replace(/\d+$/, "#");
+    const allowed = target => target && /^https?:$/.test(target.protocol) && target.origin === location.origin
+      && !target.username && !target.password && target.href.length <= 2048;
+    const current = URL.parse(url);
+    if (location.href !== source || !allowed(current) || (!pager && path(current.pathname) !== path(URL.parse(from)?.pathname ?? ""))) return null;
     const empty = { columns: [], rows: [], table: false, full: false, next: "", instead: "" };
     if (fields.length > 12 || fields.some(f => f.length > 200)) return { ...empty, full: true };
     const next = root => {
-      const usable = a => !a.closest("article,[role=article],[role=comment],[class*='comment' i],[id*='comment' i],[rel~=ugc],[aria-disabled=true],.disabled,[download],[hidden]");
+      const usable = a => !a.closest("[aria-disabled=true],.disabled,[download],[hidden]");
+      const loose = a => usable(a) && !a.closest(":not(body):is(article,[role=article],[role=comment],[class*='comment' i],[id*='comment' i],[rel~=ugc])");
       const named = a => /^(?:(?:go to )?next(?: page)?\s*[›»>→]?|[›»>→])$/i.test(clean(a.getAttribute("aria-label") || a.textContent));
       let link;
       for (const pager of root.querySelectorAll("nav,[role=navigation],.pagination,.pager,[aria-label*='pagination' i]")) {
@@ -292,17 +295,24 @@ export function capturePage(find, about) {
         if (Number.isInteger(number) && number > 0) link = links.find(a => Number(a.textContent) === number + 1);
         if (link) break;
       }
-      link ??= Array.from(root.querySelectorAll("link[rel~=next][href],a[rel~=next][href]")).find(usable)
-        ?? Array.from(root.querySelectorAll("a[href]")).find(a => usable(a) && named(a));
-      if (!link) return "";
+      const pager = !!link;
+      link ??= Array.from(root.querySelectorAll("link[rel~=next][href],a[rel~=next][href]")).find(loose)
+        ?? Array.from(root.querySelectorAll("a[href]")).find(a => named(a) && loose(a));
+      if (!link) return { next: "" };
       const target = URL.parse(link.getAttribute("href"), url);
-      if (!target || target.origin !== location.origin) return null;
-      if (!allowed(target)) return "";
+      if (!allowed(target)) return { next: null };
+      if (!pager && path(target.pathname) !== path(current.pathname)) return { next: "", off_path: true };
       target.hash = "";
-      return target.href;
+      return { next: target.href, pager };
     };
     const extract = (root, code) => {
       const text = cell => cell ? clean(inline(cell)) : "";
+      // Include the unrequested columns too. Keep only the checksum of their text.
+      let digest = 2166136261;
+      const include = value => {
+        digest = Math.imul(digest ^ value.length, 16777619);
+        for (let i = 0; i < value.length; i++) digest = Math.imul(digest ^ value.charCodeAt(i), 16777619);
+      };
       let columns = fields, rows = [], length = 0, full = false;
       const add = row => {
         if (!row.some(Boolean)) return;
@@ -332,6 +342,7 @@ export function capturePage(find, about) {
       }
       if (chosen) {
         const { table, names, indices, header } = chosen;
+        names.forEach(include);
         columns = indices.map((i, n) => names[i] || fields[n]);
         if (columns.length > 12 || columns.some(name => name.length > 200)) return { ...empty, full: true };
         let group, spans;
@@ -339,8 +350,9 @@ export function capturePage(find, about) {
           if (full) break;
           if ((header && row === table.rows[0]) || row.closest("thead,tfoot") || skipped(row)) continue;
           if (group !== row.parentNode) { group = row.parentNode; spans = []; }
-          const cells = placed(row, spans, row.rowIndex);
-          add(indices.map(i => text(cells[i])));
+          const cells = placed(row, spans, row.rowIndex).map(text);
+          cells.forEach(include);
+          add(indices.map(i => cells[i] ?? ""));
         }
       } else {
         const instead = replacement(root, code, 0);
@@ -349,7 +361,9 @@ export function capturePage(find, about) {
         for (const item of main.querySelectorAll("li,article,[role=listitem]")) {
           if (full) break;
           if (item.closest("nav,[role=navigation],.pager,.pagination,li li") || skipped(item)) continue;
-          if (!fields.length || fields.length === 1 && fields[0].toLowerCase() === "item") add([text(item)]);
+          const value = text(item);
+          include(value);
+          if (!fields.length || fields.length === 1 && fields[0].toLowerCase() === "item") add([value]);
           else {
             const parts = item.querySelectorAll("[itemprop],[data-label]");
             add(requested.map(key => {
@@ -363,7 +377,7 @@ export function capturePage(find, about) {
         if (!detached && fields.some((_, i) => !rows.some(row => row[i]))) return empty;
       }
       const instead = rows.length ? (code >= 400 ? String(code) : "") : replacement(root, code, 0);
-      return { columns, rows, table: !!chosen, full, next: next(root), instead };
+      return { columns, rows, table: !!chosen, digest: digest >>> 0, full, ...next(root), instead };
     };
     if (url === source) return extract(document, status);
     return (async () => {
@@ -380,11 +394,14 @@ export function capturePage(find, about) {
       const template = document.createElement("template");
       template.innerHTML = html + decoder.decode();
       hidden = new Set();
+      const visible = new Set();
       for (const node of document.querySelectorAll(":is(table,li,article,[role=listitem]) [class]")) {
-        if (!node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && getComputedStyle(node).display !== "contents") {
-          for (const name of node.classList) hidden.add(position(node) + "/" + name);
-        }
+        const shown = node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+        if (!shown && !node.parentElement?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+        const classes = shown || getComputedStyle(node).display === "contents" ? visible : hidden;
+        for (const name of node.classList) classes.add(position(node) + "/" + name);
       }
+      for (const key of visible) hidden.delete(key);
       detached = true;
       return extract(template.content, response.status);
     })();

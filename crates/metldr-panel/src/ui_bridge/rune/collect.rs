@@ -33,7 +33,12 @@ fn fields(question: &str) -> Option<Vec<String>> {
 struct Page {
     columns: Vec<String>,
     rows: Vec<Vec<String>>,
+    digest: Option<u32>,
     table: bool,
+    #[serde(default)]
+    pager: bool,
+    #[serde(default)]
+    off_path: bool,
     instead: String,
     full: bool,
     next: Option<String>,
@@ -50,8 +55,10 @@ fn pdf(url: &str) -> bool {
     url.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase().ends_with(".pdf")
 }
 
-async fn read_page(tab: f64, source: &str, url: &str, fields: &[String], table: bool) -> Option<Page> {
-    let args = json!([{"collect":{"source":source,"url":url,"fields":fields,"table":table,"limit":MAX_ROWS,"bytes":MAX_BYTES}}]);
+async fn read_page(tab: f64, mut collect: serde_json::Value) -> Option<Page> {
+    collect["limit"] = MAX_ROWS.into();
+    collect["bytes"] = MAX_BYTES.into();
+    let args = json!([{"collect":collect}]);
     let (_, result) = gateway::inject(tab, args).await.ok()?;
     serde_json::from_str(&js_sys::JSON::stringify(&result).ok()?.as_string()?).ok()
 }
@@ -68,8 +75,9 @@ pub(super) struct Collection {
     next: Option<String>,
     pub(super) columns: Vec<String>,
     pub(super) rows: Vec<Vec<String>>,
+    digest: Option<u32>,
     #[serde(default)]
-    last_rows: usize,
+    pager: bool,
     #[serde(default)]
     table: bool,
     reason: String,
@@ -90,12 +98,14 @@ impl Collection {
             self.reason = reason;
             return;
         }
-        if !page.full && self.last_rows != 0 && self.last_rows == page.rows.len() && self.rows.ends_with(&page.rows) {
+        if !page.full && page.digest.is_some() && page.digest == self.digest && self.rows.ends_with(&page.rows) {
             self.reason = "This page repeats the previous page.".into();
             self.next = None;
             return;
         }
-        self.last_rows = page.rows.len();
+        let empty = page.rows.is_empty();
+        self.digest = page.digest;
+        self.pager = page.pager;
         self.table |= page.table;
         if self.columns.is_empty() {
             self.columns = page.columns;
@@ -117,7 +127,8 @@ impl Collection {
             _ if self.rows.len() == MAX_ROWS => "Reached the limit of 5,000 rows.".into(),
             _ if bytes > MAX_BYTES => "Reached the 2 MB text limit.".into(),
             _ if page.full => "Reached the table size limit.".into(),
-            _ if self.last_rows == 0 => "No matching rows were found on this page.".into(),
+            _ if empty => "No matching rows were found on this page.".into(),
+            _ if page.off_path => "The next link leads to another part of this site.".into(),
             None => "The next link leaves this site or is invalid.".into(),
             Some(next) if next.is_empty() => "No next page link was found.".into(),
             Some(next) if self.visited.contains(&next) => "The next link returns to a page already read.".into(),
@@ -215,16 +226,18 @@ impl Updates {
                 let read = if let Some(page) = first.take() {
                     Ok(page)
                 } else {
-                    let (url, names, table) = {
+                    let (url, request) = {
                         let slot = updates.collection.borrow();
                         let Some(c) = slot.as_ref() else { return };
                         let Some(url) = c.next.clone() else { return };
-                        (url, c.columns.clone(), c.table)
+                        let request = json!({"source":source,"url":url,"fields":c.columns,"table":c.table,
+                            "pager":c.pager,"from":c.visited.last().unwrap_or(&source)});
+                        (url, request)
                     };
                     let failed = "The page could not load. Check site access and try again.";
                     if let Ok((tab, active)) = gateway::active_tab().await && active == source {
                         if crate::flow::check_access(&url, false).await.is_ok() && current() {
-                            read_page(tab, &source, &url, &names, table).await.ok_or(failed)
+                            read_page(tab, request).await.ok_or(failed)
                         } else { Err(failed) }
                     } else {
                         Err("Return to the original page to continue.")
@@ -288,7 +301,7 @@ impl State {
                 let (tab, url) = gateway::active_tab().await.ok()?;
                 if pdf(&url) || (chat.starts_with("http") && chat != gateway::page_key(&url)) { return None }
                 crate::flow::check_access(&url, true).await.ok()?;
-                let page = read_page(tab, &url, &url, &names, false).await?;
+                let page = read_page(tab, json!({"source":url,"url":url,"fields":names})).await?;
                 page.matches(&names).then_some((url, page))
             }.await;
             HOST.with_borrow(|host| {
@@ -303,7 +316,7 @@ impl State {
                     state.clear_draft();
                     updates.start_rows(Collection {
                         chat, after, question, next: Some(source.clone()), source, visited: vec![], columns: vec![], rows: vec![],
-                        reason: String::new(), running: None, last_rows: 0, table: false,
+                        reason: String::new(), running: None, digest: None, pager: false, table: false,
                     }, Some(page));
                     tx.focus("collect-stop");
                 });
@@ -361,13 +374,13 @@ mod tests {
         Collection {
             question: "collect ID and price from every page".into(), source: "one".into(),
             next: Some("one".into()), chat: "chat".into(), after: 0, visited: vec![],
-            columns: vec![], rows: vec![], reason: String::new(), running: None, last_rows: 0, table: false,
+            columns: vec![], rows: vec![], reason: String::new(), running: None, digest: None, pager: false, table: false,
         }
     }
 
     fn page(id: &str, next: &str) -> Page {
         Page { table: true, columns: vec!["ID".into(), "Price".into()], rows: vec![vec![id.into(), String::new()]],
-            instead: String::new(), full: false, next: Some(next.into()) }
+            digest: id.parse().ok(), pager: false, off_path: false, instead: String::new(), full: false, next: Some(next.into()) }
     }
 
     #[test]
@@ -403,12 +416,13 @@ mod tests {
     #[test]
     fn repeated_prices_are_rows_until_the_whole_page_repeats() {
         let mut saved = start();
-        for (prices, next) in [("5559", "two"), ("9595", "three"), ("9595", "four")] {
+        for (prices, digest, next) in [("5559", 1, "two"), ("9595", 2, "three"), ("9595", 3, "four"), ("9595", 3, "five")] {
             let mut p = page("", next);
+            p.digest = Some(digest);
             p.rows = prices.chars().map(|n| vec![String::new(), n.to_string()]).collect();
             saved.accept(p);
         }
-        assert_eq!(saved.rows.iter().map(|row| row[1].as_str()).collect::<String>(), "55599595");
+        assert_eq!(saved.rows.iter().map(|row| row[1].as_str()).collect::<String>(), "555995959595");
         assert!(saved.next.is_none() && saved.reason.contains("repeats"));
     }
 
@@ -437,5 +451,8 @@ mod tests {
         let mut last = start();
         last.accept(page("001", ""));
         assert!(last.reason.contains("No next page link"));
+        let mut refused = start();
+        refused.accept(Page { off_path: true, ..page("001", "") });
+        assert!(refused.next.is_none() && refused.reason.contains("another part"));
     }
 }
