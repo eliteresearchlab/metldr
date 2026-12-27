@@ -37,7 +37,8 @@ struct Mounted {
     container: web_sys::Element,
     mount: AnswerMount,
     rect: ::rune::Live<[f32; 4]>,
-    appearance: Option<(String, String, u32)>,
+    appearance: Option<(::rune::Color, ::rune::Color, u32)>,
+    geometry: Option<([f32; 4], [f32; 4])>,
 }
 
 impl Drop for Mounted {
@@ -143,6 +144,7 @@ impl Answers {
                             mount,
                             rect,
                             appearance: None,
+                            geometry: None,
                         },
                     );
                 }
@@ -199,26 +201,27 @@ impl Answers {
         typography: super::preferences::Typography,
     ) {
         for (id, mounted) in self.mounts.borrow_mut().iter_mut() {
-            let appearance = (
-                palette.surface.hex(),
-                palette.ink.hex(),
-                typography.scale.to_bits(),
-            );
+            let appearance = (palette.surface, palette.ink, typography.scale.to_bits());
             let result = (|| {
-                if mounted.appearance.as_ref() != Some(&appearance) {
+                if mounted.appearance != Some(appearance) {
                     let host = mounted
                         .container
                         .dyn_ref::<web_sys::HtmlElement>()
                         .ok_or_else(|| crate::err("Answer host unavailable."))?;
                     let style = host.style();
-                    style.set_property("background-color", &appearance.0)?;
-                    style.set_property("color", &appearance.1)?;
+                    style.set_property("background-color", &palette.surface.hex())?;
+                    style.set_property("color", &palette.ink.hex())?;
                     style.set_property("font-family", "Inter, sans-serif")?;
                     style.set_property("font-size", &format!("{}px", 14.0 * typography.scale))?;
                     style.set_property("--chat-text-scale", &typography.scale.to_string())?;
                     mounted.appearance = Some(appearance);
                 }
-                mounted.mount.position(mounted.rect.get(), clip)
+                let bounds = mounted.rect.get();
+                if mounted.geometry != Some((bounds, clip)) {
+                    mounted.mount.position(bounds, clip)?;
+                    mounted.geometry = Some((bounds, clip));
+                }
+                Ok::<_, JsValue>(())
             })();
             if result.is_err() {
                 activities.answer_failure(id, updates)();
