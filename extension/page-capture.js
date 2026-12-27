@@ -98,7 +98,9 @@ export function capturePage(find, about) {
     for (const link of aside.getElementsByTagName("a")) linked += link.textContent.length;
     return size < 1200 && linked * 3 < size && aside.closest("article,main") !== null;
   };
+  let detached = false;
   const skipped = (element) => {
+    if (detached) return !!element.closest(SKIP + ",[contenteditable]") || element.style.display === "none" || element.style.visibility === "hidden";
     if (element.matches(lenient ? NEVER : SKIP) || element.isContentEditable) return true;
     // A site header or footer is chrome; a header that holds the page's h1 is its title.
     if (element.tagName === "FOOTER" && !element.closest("article")) return true;
@@ -227,11 +229,11 @@ export function capturePage(find, about) {
       while (spans[line.length] > index) line.push(null);
     };
     for (const cell of row.cells) {
-      const visible = cell.hasAttributes()
+      const visible = detached || cell.hasAttributes()
         ? !skipped(cell)
         : cell.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
       // Invisible cells that still occupy space leave a blank column.
-      if (!visible && !cell.checkVisibility()) continue;
+      if (!visible && (detached || !cell.checkVisibility())) continue;
       covered();
       const end = index + (cell.rowSpan || Infinity);
       for (let wide = 0; wide < cell.colSpan && line.length < 100; wide++) {
@@ -242,6 +244,107 @@ export function capturePage(find, about) {
     covered();
     return line;
   };
+  const replacement = (root, status, words) => {
+    if (words >= 1200) return "";
+    if (root.querySelector("#challenge-form,#px-captcha,iframe[src*='captcha-delivery.com']")
+        || status >= 400 && root.querySelector("script[src*='/cdn-cgi/challenge-platform/']")) return "check";
+    if (status >= 400) return String(status);
+    const passwords = root.querySelectorAll("form input[type='password']");
+    return Array.from(passwords).some(node => detached ? !node.closest("[hidden]") : node.checkVisibility()) ? "sign-in" : "";
+  };
+  const entry = performance.getEntriesByType("navigation")[0];
+  const status = entry?.name === location.href.split("#")[0] ? entry.responseStatus : 0;
+  if (find?.collect) {
+    // A pager supplies an address, never a command. Never follow a redirect or insert fetched
+    // content into a live document. A template also keeps images and frames from loading.
+    const { url, fields, limit, source } = find.collect;
+    if (location.href !== source || new URL(url).origin !== location.origin) return null;
+    if (fields.length > 12 || fields.some(f => f.length > 200)) return { full: true, columns: [], rows: [], next: "", instead: "" };
+    const next = root => {
+      let link = root.querySelector("link[rel~=next][href],a[rel~=next][href]");
+      for (const pager of root.querySelectorAll("nav,[role=navigation],.pagination,.pager,[aria-label*='pagination' i]")) {
+        if (link) break;
+        const links = Array.from(pager.querySelectorAll("a[href]:not([aria-disabled=true],.disabled,[download])"));
+        link = links.find(a => /^(?:next(?: page)?\s*[›»>→]?|[›»>→])$/i.test(clean(a.getAttribute("aria-label") || a.textContent)));
+        const current = pager.querySelector("[aria-current=page],.active,.current,strong,b");
+        const number = Number(current?.textContent);
+        if (!link && Number.isInteger(number) && number > 0) link = links.find(a => Number(a.textContent) === number + 1);
+      }
+      if (!link || link.closest("[aria-disabled=true],.disabled,[download]")) return "";
+      const target = URL.parse(link.getAttribute("href"), url);
+      if (!target || target.origin !== location.origin || target.username || target.password || target.href.length > 2048) return null;
+      target.hash = "";
+      return target.href;
+    };
+    const extract = (root, code) => {
+      const text = cell => cell ? clean(inline(cell)) : "";
+      let columns = fields, rows = [], length = 0, full = false;
+      const add = row => {
+        if (!row.some(Boolean)) return;
+        for (const value of row) length += value.length;
+        if (rows.length >= limit || length > 262144 || row.some(value => value.length > 2000)) full = true;
+        else rows.push(row);
+      };
+      const main = root.querySelector("main,[role=main]") ?? root;
+      let best = 0, chosen;
+      for (const table of main.querySelectorAll("table")) {
+        if (skipped(table) || !table.rows.length || table.querySelector("table")) continue;
+        const head = table.rows[0];
+        const names = placed(head, [], 1).map(text);
+        const score = fields.length ? fields.filter(f => names.some(n => n.toLowerCase() === f.toLowerCase())).length : names.length;
+        if (score > best) { best = score; chosen = { table, names }; }
+      }
+      if (chosen) {
+        const { table, names } = chosen;
+        const indices = fields.length ? fields.map(f => names.findIndex(n => n.toLowerCase() === f.toLowerCase())) : names.map((_, i) => i);
+        columns = indices.map((i, n) => names[i] || fields[n] || `Column ${n + 1}`);
+        if (columns.length > 12) return { full: true, columns: [], rows, next: "", instead: "" };
+        let group, spans;
+        for (const row of table.rows) {
+          if (full) break;
+          if (row === table.rows[0] || row.closest("thead,tfoot") || skipped(row)) continue;
+          if (group !== row.parentNode) { group = row.parentNode; spans = []; }
+          const cells = placed(row, spans, row.rowIndex);
+          add(indices.map(i => text(cells[i])));
+        }
+      } else {
+        if (!fields.length) columns = ["Item"];
+        for (const item of main.querySelectorAll("li,article,[role=listitem]")) {
+          if (full) break;
+          if (item.closest("nav,[role=navigation],.pager,.pagination,li li") || skipped(item)) continue;
+          if (!fields.length || fields.length === 1 && fields[0].toLowerCase() === "item") add([text(item)]);
+          else {
+            const parts = item.querySelectorAll("[itemprop],[data-label],[class],h1,h2,h3,h4,a");
+            add(fields.map(field => {
+              const key = field.toLowerCase();
+              for (const part of parts) {
+                if ([part.getAttribute("itemprop"), part.getAttribute("data-label"), ...part.classList].some(n => n?.toLowerCase() === key) && !skipped(part)) return text(part);
+              }
+              return key === "name" ? text(item.querySelector("h1,h2,h3,h4,a")) : "";
+            }));
+          }
+        }
+      }
+      return { columns, rows, full, next: next(root), instead: replacement(root, code, length) };
+    };
+    if (url === source) return extract(document, status);
+    return (async () => {
+      const response = await fetch(url, { mode: "same-origin", redirect: "error", signal: AbortSignal.timeout(10000) });
+      if (!response.body || !response.headers.get("Content-Type")?.startsWith("text/html")) {
+        return response.ok ? null : { columns: [], rows: [], next: "", full: false, instead: String(response.status) };
+      }
+      let html = "", bytes = 0;
+      const decoder = new TextDecoder();
+      for await (const chunk of response.body) {
+        if ((bytes += chunk.length) > 2 * 1024 * 1024) return null;
+        html += decoder.decode(chunk, { stream: true });
+      }
+      const template = document.createElement("template");
+      template.innerHTML = html + decoder.decode();
+      detached = true;
+      return extract(template.content, response.status);
+    })();
+  }
   const walk = (element, depth) => {
     // Spans end at the row group boundary. Keep only the columns this walk reaches.
     let spans, row = 0;
@@ -330,16 +433,7 @@ export function capturePage(find, about) {
   if (notes && !root.contains(notes) && !notes.contains(root) && !skipped(notes)) { walk(notes, 0); flush(); }
   // What answered in place of the page that was asked for: the server's error status, a check for
   // robots or a sign-in form. A page with enough text stands as itself, whatever its status.
-  const shown = (selector) => Array.from(document.querySelectorAll(selector)).some((node) => node.checkVisibility());
-  const entry = performance.getEntriesByType("navigation")[0];
-  const status = entry?.name === location.href.split("#")[0] ? entry.responseStatus : 0;
-  let words = 0;
-  for (const [, , text] of blocks) words += text.length;
-  const instead = words >= 1200 ? ""
-    : document.querySelector("#challenge-form,#px-captcha,iframe[src*='captcha-delivery.com']")
-      || status >= 400 && document.querySelector("script[src*='/cdn-cgi/challenge-platform/']") ? "check"
-    : status >= 400 ? `${status}`
-    : shown("form input[type='password']") ? "sign-in" : "";
+  const instead = replacement(document, status, size);
   if (!blocks.length && !instead) throw new Error("Page content is unavailable.");
   // A page may offer its own markdown; the extension checks and fetches it.
   const offered = document.querySelector("link[rel~='alternate'][type='text/markdown']")?.href ?? "";

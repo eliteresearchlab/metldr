@@ -60,7 +60,11 @@ impl PageText {
 impl Capture {
     /// Why there is no page to read, when something else answered.
     pub(crate) fn missing(&self) -> Option<String> {
-        Some(match self.instead.as_str() {
+        Self::missing_reason(&self.instead)
+    }
+
+    pub(crate) fn missing_reason(instead: &str) -> Option<String> {
+        Some(match instead {
             "sign-in" => "This page asks you to sign in. Sign in, then try again.".into(),
             "check" => "This site is checking for robots. Finish the check on the page, then try again.".into(),
             "404" | "410" => "This page does not exist on the site.".into(),
