@@ -224,7 +224,36 @@ pub(super) fn uniform(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-pub(super) fn pipeline(
+pub(super) fn surface_pipeline<'a>(
+    pipelines: &'a mut Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+) -> &'a wgpu::RenderPipeline {
+    if let Some(index) = pipelines.iter().position(|(key, _)| *key == format) {
+        return &pipelines[index].1;
+    }
+    let blend = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+    let next = pipeline(device, layout, shader, format, Some(blend));
+    if pipelines.len() == 2 {
+        pipelines.remove(0);
+    }
+    pipelines.push((format, next));
+    &pipelines[pipelines.len() - 1].1
+}
+
+pub(super) fn geometry<const N: usize>(site: &EffectSite<'_>) -> [u32; N] {
+    let mut words = [0; N];
+    words[0..4].copy_from_slice(&site.instance.rect.map(f32::to_bits));
+    words[4..8].copy_from_slice(&site.instance.clip.map(f32::to_bits));
+    words[8..12].copy_from_slice(&site.instance.fade);
+    let [x, y] = site.origin;
+    words[12..16].copy_from_slice(&[x, y, site.size[0] as f32, site.size[1] as f32].map(f32::to_bits));
+    words
+}
+
+fn pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
@@ -410,41 +439,14 @@ impl Gpu {
         pass: &mut wgpu::RenderPass<'_>,
         site: &EffectSite<'_>,
     ) {
-        let index = self
-            .pipelines
-            .iter()
-            .position(|(format, _)| *format == site.format)
-            .unwrap_or_else(|| {
-                let pipeline = pipeline(
-                    device,
-                    &self.pipeline_layout,
-                    &self.shader,
-                    site.format,
-                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                );
-                if self.pipelines.len() == 2 {
-                    self.pipelines.remove(0);
-                }
-                self.pipelines.push((site.format, pipeline));
-                self.pipelines.len() - 1
-            });
-        let mut words = [0u32; GEOMETRY_WORDS];
-        words[0..4].copy_from_slice(&site.instance.rect.map(f32::to_bits));
-        words[4..8].copy_from_slice(&site.instance.clip.map(f32::to_bits));
-        words[8..12].copy_from_slice(&site.instance.fade);
-        words[12..16].copy_from_slice(
-            &[
-                site.origin[0],
-                site.origin[1],
-                site.size[0] as f32,
-                site.size[1] as f32,
-            ]
-            .map(f32::to_bits),
+        let pipeline = surface_pipeline(
+            &mut self.pipelines, device, &self.pipeline_layout, &self.shader, site.format,
         );
+        let mut words = geometry::<GEOMETRY_WORDS>(site);
         words[16] = (if site.srgb_blend { 1.0f32 } else { 0.0 }).to_bits();
         let bytes = words.map(u32::to_le_bytes);
         queue.write_buffer(&self.geometry, 0, bytes.as_flattened());
-        pass.set_pipeline(&self.pipelines[index].1);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.image.as_ref().unwrap().bind, &[]);
         pass.draw(0..6, 0..1);
     }
