@@ -228,18 +228,19 @@ impl Reader<'_> {
 }
 
 impl History {
-    pub(crate) fn native_choices(
+    pub(crate) fn current_choices(
         &self,
-        scope: &Selection,
         source: Option<&Source>,
         profiles: &BTreeMap<Kind, String>,
-    ) -> Result<NativeChoices> {
+    ) -> Result<(Selection, NativeChoices)> {
         storage(|| {
             let read = self.db.begin_read()?;
             let reader = Reader::Committed(&read);
             let profile: Profile = reader.value(META, "profile")?;
             profile.validate()?;
-            reader.choices(&profile, scope, source, profiles)
+            let scope = selection(&profile);
+            let choices = reader.choices(&profile, &scope, source, profiles)?;
+            Ok((scope, choices))
         })
     }
 }

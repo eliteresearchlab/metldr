@@ -383,13 +383,10 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
             let profiles = BTreeMap::from([(Kind::Pi, pi.fingerprint)]);
             let ready = |owner: &Owner| -> crate::Result<bool> {
                 let mut view = serde_json::json!({});
-                owner.record_history
-                    .native_choices(
-                        &owner.record_history.selection()?,
-                        owner.state.view.source.as_ref(),
-                        &profiles,
-                    )?
-                    .apply(&mut view)?;
+                let (selected, choices) = owner.record_history
+                    .current_choices(owner.state.view.source.as_ref(), &profiles)?;
+                assert_eq!(selected, owner.record_history.selection()?);
+                choices.apply(&mut view)?;
                 view["pi_sessions"][0]["ready"]
                     .as_bool()
                     .ok_or("missing Pi choice".into())

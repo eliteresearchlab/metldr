@@ -510,7 +510,8 @@ fn history_load_real_relationships() -> Result<()> {
     queries.insert(
         "native_choices".into(),
         record_query(&mut history, "native_choices", |history| {
-            let choices = history.native_choices(&scope, Some(&source), &native_profiles)?;
+            let (selected, choices) = history.current_choices(Some(&source), &native_profiles)?;
+            assert_eq!(selected, scope);
             let mut view = json!({});
             choices.apply(&mut view)?;
             let count = ["pi_sessions", "codex_sessions", "opencode_sessions"]
