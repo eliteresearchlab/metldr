@@ -12,49 +12,15 @@ impl Tools {
             return Err("invalid browser navigation URL".into());
         }
         let proposal = self
-            .engine
-            .as_ref()
-            .ok_or("browser is not attached")?
+            .attached()?
             .prepare_navigation(tool_use_id, destination)
             .await?;
-        let approved = action(&self.client, Some(stop), |ack| {
-            browser_owner::Event::Proposed {
-                proposal,
-                ack,
-                budget: budget.cloned(),
-            }
-        })
-        .await?;
-        let settled = match &approved.state {
-            Phase::Approved => {
-                let dispatched = action(&self.client, Some(stop), |ack| {
-                    browser_owner::Event::Dispatch {
-                        action: approved.id.clone(),
-                        revision: approved.revision,
-                        ack,
-                    }
-                })
-                .await?;
-                let outcome = self
-                    .engine
-                    .as_ref()
-                    .ok_or("browser is not attached")?
-                    .navigate(&dispatched)
-                    .await;
-                action_observed(&self.client, &dispatched, outcome).await?
-            }
-            Phase::Settled { .. } => approved,
-            _ => return Err("browser navigation was not approved or settled".into()),
-        };
-        match settled.state {
-            Phase::Settled {
-                outcome:
-                    Outcome::Navigated {
-                        binding,
-                        url,
-                        evidence,
-                        ..
-                    },
+        match self.settle(proposal, stop, budget).await? {
+            Outcome::Navigated {
+                binding,
+                url,
+                evidence,
+                ..
             } => {
                 self.current.document = binding.document;
                 self.current.url = url;
@@ -75,9 +41,7 @@ impl Tools {
                 }
                 Ok(observation)
             }
-            Phase::Settled {
-                outcome: outcome @ Outcome::Prevented { .. },
-            } => Ok(serde_json::to_value(outcome)?),
+            outcome @ Outcome::Prevented { .. } => Ok(serde_json::to_value(outcome)?),
             _ => Err("navigation effect is uncertain; automatic continuation stopped".into()),
         }
     }

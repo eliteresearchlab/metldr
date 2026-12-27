@@ -239,6 +239,20 @@ impl Tools {
         stop: &AtomicBool,
         budget: Option<&browser_owner::Budget>,
     ) -> Result<Value> {
+        let outcome = self.settle(proposal, stop, budget).await?;
+        if matches!(outcome, Outcome::Uncertain { .. }) {
+            return Err("browser effect is uncertain; automatic continuation stopped".into());
+        }
+        Ok(serde_json::to_value(outcome)?)
+    }
+
+    /// Asks for approval, then carries out exactly what was approved, once.
+    async fn settle(
+        &self,
+        proposal: Proposal,
+        stop: &AtomicBool,
+        budget: Option<&browser_owner::Budget>,
+    ) -> Result<Outcome> {
         let approved = action(&self.client, Some(stop), |ack| {
             browser_owner::Event::Proposed {
                 proposal,
@@ -261,22 +275,17 @@ impl Tools {
                 let outcome = match &dispatched.proposal.intent {
                     Intent::Act { .. } => engine.act(&dispatched).await,
                     Intent::Secret { .. } => engine.enter_secret(&dispatched).await,
-                    Intent::Navigate { .. } => {
-                        return Err("navigation requires its own result owner".into());
-                    }
+                    Intent::Navigate { .. } => engine.navigate(&dispatched).await,
                 };
                 action_observed(&self.client, &dispatched, outcome).await?
             }
             Phase::Settled { .. } => approved,
             _ => return Err("cached browser action is not settled or approved".into()),
         };
-        let Phase::Settled { outcome } = settled.state else {
-            return Err("browser result not settled".into());
-        };
-        if matches!(outcome, Outcome::Uncertain { .. }) {
-            return Err("browser effect is uncertain; automatic continuation stopped".into());
+        match settled.state {
+            Phase::Settled { outcome } => Ok(outcome),
+            _ => Err("browser result not settled".into()),
         }
-        Ok(serde_json::to_value(outcome)?)
     }
 
     pub(crate) async fn close(mut self) -> Result<()> {

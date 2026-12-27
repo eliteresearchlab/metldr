@@ -1,10 +1,9 @@
-use crate::{CONFIG_MAX, Result, WIRE_VERSION, wire};
+use crate::{Result, WIRE_VERSION, wire};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File},
-    io::Read,
+    fs,
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
@@ -93,14 +92,7 @@ impl Installation {
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             return Err("invalid installed companion configuration".into());
         }
-        let mut bytes = Vec::new();
-        File::open(path)?
-            .take((CONFIG_MAX + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > CONFIG_MAX {
-            return Err("installed companion configuration exceeds bound".into());
-        }
-        let config: Self = serde_json::from_slice(&bytes)
+        let config: Self = serde_json::from_slice(&super::config::read_bounded(&path)?)
             .map_err(|_| "invalid installed companion configuration")?;
         if config.schema != 1
             || config.extension_origin != actual

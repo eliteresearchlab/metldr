@@ -645,20 +645,18 @@ impl Edit<'_> {
             let mut artifact: Record<super::Artifact> = record(self.write, ARTIFACTS, id.as_str())?
                 .ok_or("run artifact reference is absent")?;
             let super::artifacts::ArtifactContent::Generated {
-                source,
-                completion: metldr_conversation::ArtifactCompletion::Streaming,
-            } = &artifact.value.content
+                completion:
+                    completion @ metldr_conversation::ArtifactCompletion::Streaming,
+                ..
+            } = &mut artifact.value.content
             else {
                 continue;
             };
+            *completion = metldr_conversation::ArtifactCompletion::Interrupted;
             let next_revision = artifact
                 .revision
                 .checked_add(1)
                 .ok_or("artifact revision capacity reached")?;
-            artifact.value.content = super::artifacts::ArtifactContent::Generated {
-                source: source.clone(),
-                completion: metldr_conversation::ArtifactCompletion::Interrupted,
-            };
             run.output.change(metldr_conversation::Change::Generated {
                 id: id.clone(),
                 revision: next_revision,
@@ -691,25 +689,29 @@ impl Edit<'_> {
                     id,
                     run,
                 )?;
-                let number = id
-                    .rsplit(':')
-                    .next()
-                    .ok_or("invalid saved run identity")?
-                    .parse::<u64>()?;
-                let order = self.write.open_table(RUN_ORDER)?;
-                if order
-                    .get((run.conversation.as_str(), number))?
-                    .is_none_or(|saved| saved.value() != id)
-                {
-                    return Err("saved run order differs".into());
-                }
-                let active = self.write.open_table(ACTIVE_RUNS)?;
-                if active.get(id)?.is_some() == run.value.status.terminal() {
-                    return Err("saved active run index differs".into());
-                }
+                self.check_run_index(id, &run.conversation, run.value.status)?;
             }
             Ok(run)
         })
+    }
+
+    fn check_run_index(&self, id: &str, conversation: &str, status: Status) -> Result<()> {
+        let number = id
+            .rsplit(':')
+            .next()
+            .ok_or("invalid saved run identity")?
+            .parse::<u64>()?;
+        let order = self.write.open_table(RUN_ORDER)?;
+        if order
+            .get((conversation, number))?
+            .is_none_or(|saved| saved.value() != id)
+        {
+            return Err("saved run order differs".into());
+        }
+        if self.write.open_table(ACTIVE_RUNS)?.get(id)?.is_some() == status.terminal() {
+            return Err("saved active run index differs".into());
+        }
+        Ok(())
     }
 
     fn valid_id(&self, id: &str) -> bool {

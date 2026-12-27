@@ -61,86 +61,94 @@ impl Edit<'_> {
         surface_id: &str,
         content: ArtifactContent,
     ) -> Result<ArtifactId> {
-        self.require_execution(execution, run_id)?;
-        valid_call(call)?;
-        valid_surface(surface_id)?;
-        let before = self.saved_run(run_id)?.ok_or("unknown history run")?;
-        if before.conversation != execution.conversation() || before.value.id != run_id {
-            return Err("run belongs to a different execution".into());
+        let (run, saved) = self.artifact_call(execution, run_id, call, surface_id)?;
+        if let Some(saved) = saved {
+            return if saved.value.content == content {
+                Ok(saved.value.id)
+            } else {
+                Err("artifact call identity already has different content".into())
+            };
         }
-        self.validate_artifacts(execution, &before.value)?;
-        let launch: Record<Launch> =
-            record(self.write, LAUNCHES, run_id)?.ok_or("run has no launch")?;
-        if launch.conversation != execution.conversation() || !eligible(&launch.value) {
-            return Err("static artifacts require a Responses text run".into());
-        }
-        let refs = artifact_refs(&before.value);
-        if refs.len() > MAX_ARTIFACTS {
-            return Err("run exceeds artifact reference limit".into());
-        }
-        let mut calls = Vec::with_capacity(refs.len());
-        for id in &refs {
-            valid_id(&self.profile, id.as_str())?;
-            let saved: Record<Artifact> = record(self.write, ARTIFACTS, id.as_str())?
-                .ok_or("run artifact reference is absent")?;
-            valid_call(&saved.value.call)?;
-            valid_surface(&saved.value.surface_id)?;
-            if saved.conversation != execution.conversation()
-                || saved.value.id != *id
-                || saved.value.run != run_id
-                || calls.contains(&saved.value.call)
-            {
-                return Err("run artifact ownership differs".into());
-            }
-            calls.push(saved.value.call.clone());
-            if saved.value.call == call {
-                if saved.value.surface_id == surface_id && saved.value.content == content {
-                    return Ok(id.clone());
-                }
-                return Err("artifact call identity already has different content".into());
-            }
-        }
-        if before.value.status != Status::Running {
-            return Err("new artifacts require a running response".into());
-        }
-        if refs.len() == MAX_ARTIFACTS {
-            return Err("run artifact reference limit reached".into());
-        }
-
-        let id = ArtifactId::new(self.id()?)?;
         let change = match &content {
-            ArtifactContent::Table { .. } => Change::Artifact(id.clone()),
-            ArtifactContent::Chart { .. } => Change::Chart(id.clone()),
+            ArtifactContent::Table { .. } => Change::Artifact,
+            ArtifactContent::Chart { .. } => Change::Chart,
             ArtifactContent::Generated { .. } => {
                 return Err("generated content requires a streaming artifact".into());
             }
         };
-        let artifact = Artifact {
-            id: id.clone(),
-            run: run_id.to_owned(),
-            call: call.to_owned(),
-            surface_id: surface_id.to_owned(),
-            content,
+        self.add_artifact(execution, run, call, surface_id, content, change)
+    }
+
+    /// The run that may show artifacts, with the one this call already made.
+    fn artifact_call(
+        &self,
+        execution: &Execution,
+        run_id: &str,
+        call: &str,
+        surface_id: &str,
+    ) -> Result<(Run, Option<Record<Artifact>>)> {
+        valid_call(call)?;
+        valid_surface(surface_id)?;
+        // Reading the run also checks every artifact it refers to.
+        let run = self.run(execution, run_id)?;
+        let launch: Record<Launch> =
+            record(self.write, LAUNCHES, run_id)?.ok_or("run has no launch")?;
+        if launch.conversation != execution.conversation() || !eligible(&launch.value) {
+            return Err("artifacts require a Responses text run".into());
+        }
+        for id in artifact_refs(&run) {
+            let saved: Record<Artifact> = record(self.write, ARTIFACTS, id.as_str())?
+                .ok_or("run artifact reference is absent")?;
+            if saved.value.call == call {
+                if saved.value.surface_id != surface_id {
+                    return Err("artifact call identity already has different content".into());
+                }
+                return Ok((run, Some(saved)));
+            }
+        }
+        Ok((run, None))
+    }
+
+    fn add_artifact(
+        &mut self,
+        execution: &Execution,
+        mut run: Run,
+        call: &str,
+        surface_id: &str,
+        content: ArtifactContent,
+        change: impl FnOnce(ArtifactId) -> Change,
+    ) -> Result<ArtifactId> {
+        if run.status != Status::Running {
+            return Err("new artifacts require a running response".into());
+        }
+        if artifact_refs(&run).len() == MAX_ARTIFACTS {
+            return Err("run artifact reference limit reached".into());
+        }
+        let id = ArtifactId::new(self.id()?)?;
+        let artifact = Record {
+            conversation: execution.conversation().to_owned(),
+            revision: 1,
+            value: Artifact {
+                id: id.clone(),
+                run: run.id.clone(),
+                call: call.to_owned(),
+                surface_id: surface_id.to_owned(),
+                content,
+            },
         };
         storage(|| {
-            let value = Record {
-                conversation: execution.conversation().to_owned(),
-                revision: 1,
-                value: artifact,
-            };
             if self
                 .write
                 .open_table(ARTIFACTS)?
-                .insert(id.as_str(), encode(&value)?.as_slice())?
+                .insert(id.as_str(), encode(&artifact)?.as_slice())?
                 .is_some()
             {
                 return Err("artifact identity already exists".into());
             }
             Ok(())
         })?;
-        let mut next = before.value;
-        next.output.change(change)?;
-        self.put_run(execution, next)?;
+        run.output.change(change(id.clone()))?;
+        self.put_run(execution, run)?;
         Ok(id)
     }
 
@@ -184,138 +192,64 @@ impl Edit<'_> {
         source: GeneratedAnswer,
         complete: bool,
     ) -> Result<ArtifactId> {
-        self.require_execution(execution, run_id)?;
-        valid_call(call)?;
-        valid_surface(surface_id)?;
-        let before = self.saved_run(run_id)?.ok_or("unknown history run")?;
-        if before.conversation != execution.conversation() || before.value.id != run_id {
-            return Err("run belongs to a different execution".into());
-        }
-        self.validate_artifacts(execution, &before.value)?;
-        let launch: Record<Launch> =
-            record(self.write, LAUNCHES, run_id)?.ok_or("run has no launch")?;
-        if launch.conversation != execution.conversation() || !eligible(&launch.value) {
-            return Err("generated artifacts require a Responses text run".into());
-        }
-        let refs = artifact_refs(&before.value);
-        if refs.len() > MAX_ARTIFACTS {
-            return Err("run exceeds artifact reference limit".into());
-        }
-        for id in &refs {
-            let mut saved: Record<Artifact> = record(self.write, ARTIFACTS, id.as_str())?
-                .ok_or("run artifact reference is absent")?;
-            valid_id(&self.profile, id.as_str())?;
-            if saved.conversation != execution.conversation()
-                || saved.value.id != *id
-                || saved.value.run != run_id
-            {
-                return Err("run artifact ownership differs".into());
+        let (mut run, saved) = self.artifact_call(execution, run_id, call, surface_id)?;
+        let Some(mut saved) = saved else {
+            if complete {
+                return Err("generated artifact has no preview".into());
             }
-            if saved.value.call != call {
-                continue;
-            }
-            if saved.value.surface_id != surface_id {
-                return Err("artifact call identity already has different content".into());
-            }
-            let ArtifactContent::Generated {
-                source: old,
-                completion,
-            } = &saved.value.content
-            else {
-                return Err("artifact call identity already has different content".into());
-            };
-            if *completion == ArtifactCompletion::Completed && *old == source {
-                return Ok(id.clone());
-            }
-            if *completion != ArtifactCompletion::Streaming {
-                return Err("generated artifact is already complete".into());
-            }
-            if !source.extends(old) {
-                return Err("generated artifact source regressed".into());
-            }
-            if old == &source && !complete {
-                return Ok(id.clone());
-            }
-            if before.value.status != Status::Running {
-                return Err("generated artifact updates require a running response".into());
-            }
-            saved.value.content = ArtifactContent::Generated {
-                source: source.clone(),
-                completion: if complete {
-                    ArtifactCompletion::Completed
-                } else {
-                    ArtifactCompletion::Streaming
-                },
-            };
-            saved.revision = saved
-                .revision
-                .checked_add(1)
-                .ok_or("artifact revision capacity reached")?;
-            let presentation = saved.value.presentation(saved.revision)?;
-            let mut next = before.value;
-            next.output.change(Change::Generated {
-                id: id.clone(),
-                revision: saved.revision,
-                completion: match presentation {
-                    metldr_conversation::ArtifactPresentation::Generated { completion, .. } => {
-                        completion
-                    }
-                    metldr_conversation::ArtifactPresentation::Table
-                    | metldr_conversation::ArtifactPresentation::Chart => unreachable!(),
-                },
-            })?;
-            storage(|| {
-                self.write
-                    .open_table(ARTIFACTS)?
-                    .insert(id.as_str(), encode(&saved)?.as_slice())?;
-                Ok(())
-            })?;
-            self.put_run(execution, next)?;
-            return Ok(id.clone());
-        }
-        if complete {
-            return Err("generated artifact has no preview".into());
-        }
-        if before.value.status != Status::Running {
-            return Err("new artifacts require a running response".into());
-        }
-        if refs.len() == MAX_ARTIFACTS {
-            return Err("run artifact reference limit reached".into());
-        }
-        let id = ArtifactId::new(self.id()?)?;
-        let artifact = Artifact {
-            id: id.clone(),
-            run: run_id.to_owned(),
-            call: call.to_owned(),
-            surface_id: surface_id.to_owned(),
-            content: ArtifactContent::Generated {
-                source,
-                completion: ArtifactCompletion::Streaming,
-            },
+            let completion = ArtifactCompletion::Streaming;
+            let content = ArtifactContent::Generated { source, completion };
+            return self.add_artifact(execution, run, call, surface_id, content, |id| {
+                Change::Generated {
+                    id,
+                    revision: 1,
+                    completion,
+                }
+            });
         };
-        let mut next = before.value;
-        next.output.change(Change::Generated {
+        let ArtifactContent::Generated {
+            source: old,
+            completion,
+        } = &mut saved.value.content
+        else {
+            return Err("artifact call identity already has different content".into());
+        };
+        let id = saved.value.id.clone();
+        if *completion == ArtifactCompletion::Completed && *old == source {
+            return Ok(id);
+        }
+        if *completion != ArtifactCompletion::Streaming {
+            return Err("generated artifact is already complete".into());
+        }
+        if !source.extends(old) {
+            return Err("generated artifact source regressed".into());
+        }
+        if *old == source && !complete {
+            return Ok(id);
+        }
+        if run.status != Status::Running {
+            return Err("generated artifact updates require a running response".into());
+        }
+        *old = source;
+        if complete {
+            *completion = ArtifactCompletion::Completed;
+        }
+        saved.revision = saved
+            .revision
+            .checked_add(1)
+            .ok_or("artifact revision capacity reached")?;
+        run.output.change(Change::Generated {
             id: id.clone(),
-            revision: 1,
-            completion: ArtifactCompletion::Streaming,
+            revision: saved.revision,
+            completion: *completion,
         })?;
         storage(|| {
-            let value = Record {
-                conversation: execution.conversation().to_owned(),
-                revision: 1,
-                value: artifact,
-            };
-            if self
-                .write
+            self.write
                 .open_table(ARTIFACTS)?
-                .insert(id.as_str(), encode(&value)?.as_slice())?
-                .is_some()
-            {
-                return Err("artifact identity already exists".into());
-            }
+                .insert(id.as_str(), encode(&saved)?.as_slice())?;
             Ok(())
         })?;
-        self.put_run(execution, next)?;
+        self.put_run(execution, run)?;
         Ok(id)
     }
 
