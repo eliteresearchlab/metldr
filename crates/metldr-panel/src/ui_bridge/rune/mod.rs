@@ -263,7 +263,7 @@ impl State {
         self.draft.replace_text(text);
     }
 
-    fn address_bar_draft(&mut self, question: &str, tx: &mut Tx) {
+    fn address_bar_draft(&mut self, question: String, tx: &mut Tx) {
         let (suffix, clipped) = crate::prompt_suffix(&self.draft.text, question);
         if clipped {
             self.fail(FlowError::Host("The full question did not fit in the draft.".into()));
@@ -1257,9 +1257,9 @@ mod followup_tests {
         let draft = "a".repeat(metldr_conversation::MAX_QUESTION_BYTES - 5);
         state.replace_draft(&draft);
         state.draft.anchor = 0;
-        state.address_bar_draft("é🦀", &mut Tx::default());
+        state.address_bar_draft("é🦀".into(), &mut Tx::default());
         assert_eq!(state.draft.text, format!("{draft}\n\né"));
-        state.address_bar_draft("more", &mut Tx::default());
+        state.address_bar_draft("more".into(), &mut Tx::default());
         assert_eq!(state.draft.text, format!("{draft}\n\né"));
     }
 
@@ -2394,7 +2394,7 @@ pub fn start_rune_chat(
 pub fn rune_chat_draft(question: String) {
     HOST.with(|host| {
         if let Some(host) = host.borrow().as_ref() {
-            host.update(move |state, tx| state.address_bar_draft(&question, tx));
+            host.update(move |state, tx| state.address_bar_draft(question, tx));
         }
     });
 }

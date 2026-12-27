@@ -42,21 +42,22 @@ const MAX_PAGE: usize = 8_192;
 
 /// Fit only the incoming question to the space left in the prompt, including the paragraph break.
 #[cfg(any(feature = "rune-ui", feature = "worker", test))]
-fn prompt_suffix(draft: &str, question: &str) -> (String, bool) {
+fn prompt_suffix(draft: &str, mut question: String) -> (String, bool) {
     let separator = if draft.is_empty() { "" } else { "\n\n" };
     let room = metldr_conversation::MAX_QUESTION_BYTES.saturating_sub(draft.len() + separator.len());
-    let text = &question[..question.floor_char_boundary(room)];
-    let suffix = if text.trim().is_empty() {
-        String::new()
-    } else {
-        format!("{separator}{text}")
-    };
-    (suffix, text.len() < question.len())
+    let clipped = question.len() > room;
+    question.truncate(question.floor_char_boundary(room));
+    if question.trim().is_empty() {
+        question.clear();
+    } else if !separator.is_empty() {
+        question.insert_str(0, separator);
+    }
+    (question, clipped)
 }
 
 #[cfg(feature = "worker")]
 #[wasm_bindgen::prelude::wasm_bindgen]
-pub fn append_prompt(mut draft: String, question: &str) -> String {
+pub fn append_prompt(mut draft: String, question: String) -> String {
     let (suffix, _) = prompt_suffix(&draft, question);
     if draft.is_empty() {
         return suffix;
