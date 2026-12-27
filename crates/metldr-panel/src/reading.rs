@@ -182,7 +182,7 @@ fn site(host: &str) -> String {
 
 /// Whether `href` is an https address on the same site as `page`: never an IP address, a
 /// loopback or single-label name, so a page cannot point the extension at a local service.
-fn same_site(page: &str, href: &str) -> bool {
+pub(crate) fn same_site(page: &str, href: &str) -> bool {
     let page_host = page.strip_prefix("http://").map(|rest| format!("https://{rest}"));
     let page_host = https_host(page_host.as_deref().unwrap_or(page));
     match (page_host, https_host(href)) {

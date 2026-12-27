@@ -89,7 +89,9 @@ async fn document(tab: i32, url: &str) -> Result<String> {
     string_property(&frame, "documentId").map_err(|_| failed())
 }
 
-async fn loaded(tab: i32, url: &str) -> Result<String> {
+/// The address and document of the new tab once it has loaded. A site may move the reader to
+/// its own address (`www`, https), never to another site.
+async fn loaded(tab: i32, url: &str) -> Result<(String, String)> {
     let tabs = chrome_api("tabs").map_err(js_error)?;
     for _ in 0..200 {
         let current = await_call(&tabs, "get", &[tab.into()])
@@ -100,12 +102,13 @@ async fn loaded(tab: i32, url: &str) -> Result<String> {
         {
             let at = string_property(&current, "url").unwrap_or_default();
             if !at.is_empty() && at != "about:blank" {
-                if at != url {
+                if at != url && !crate::reading::same_site(url, &at) {
                     return Err(FlowError::Host(
-                        "The address changed while the new tab loaded.".into(),
+                        "The address opened another site. Nothing was sent.".into(),
                     ));
                 }
-                return document(tab, url).await;
+                let document = document(tab, &at).await?;
+                return Ok((at, document));
             }
         }
         crate::pause(100).await;
@@ -129,7 +132,7 @@ impl FlowClient {
             .map_err(|_| failed())?;
         let created = opened.await.map_err(|_| failed())?;
         let tab = capture::tab_id(&created).ok_or_else(failed)?;
-        let pinned = loaded(tab, &url).await?;
+        let (url, pinned) = loaded(tab, &url).await?;
         let page = self.inner.capture_tab(tab, &url, Some(&pinned)).await.map_err(|error| match error {
             FlowError::Host(_) => FlowError::Host("metldr could not read the new tab. Check site access.".into()),
             other => other,
