@@ -51,6 +51,7 @@ pub(super) struct Preferences {
     pending: Option<Rc<Cell<Option<UiPreferenceSnapshot>>>>,
     snapshot: Option<UiPreferenceSnapshot>,
     failed: bool,
+    key_failed: bool,
     parking: Option<Control>,
     last_appearance: Control,
     /// Palette and text scale of `snapshot`, computed once per change and lent by reference
@@ -184,7 +185,7 @@ impl Preferences {
     pub(super) fn apply(&mut self, action: Action, tx: &mut Tx) {
         if let Action::KeyColor(color) = action {
             if let Some(preferences) = &self.preferences {
-                let _ = preferences.set_key_color(color.key().into());
+                self.key_failed = preferences.set_key_color(color.key().into()).is_err();
             }
             return;
         }
@@ -230,7 +231,6 @@ impl Preferences {
         &self.look.palette
     }
 
-
     pub(super) fn typography(&self) -> Typography {
         Typography::new(self.look.scale, &self.look.palette)
     }
@@ -250,7 +250,11 @@ impl Preferences {
             .role(if failed(phase) { "alert" } else { "status" })
             .wrap();
         // Only a failure is worth reading; the rest is for screen readers and takes no room.
-        let notice = if failed(phase) { notice } else { notice.h(1.0).color(self.palette().surface.alpha(0.0)) };
+        let notice = if failed(phase) {
+            notice.color(self.palette().red)
+        } else {
+            notice.absolute(0.0, 0.0).h(1.0).color(self.palette().surface.alpha(0.0))
+        };
         if parked {
             // Removing this scope restores focus only while focus still belongs to it.
             notice
@@ -267,313 +271,85 @@ impl Preferences {
         }
     }
 
-    pub(super) fn view(&self, action: impl Fn(&mut State, Action, &mut Tx) + 'static) -> El {
-        let action = Rc::new(action);
-        let typography = self.typography();
-        let mut result = col().w_full().gap(6.0);
+    pub(super) fn view(&self, s: &State, popup: &mut Option<El>) -> El {
+        use crate::preferences::KeyColor;
+        use metldr_ui::select::Item;
+        const THEMES: [(&str, &str); 5] = [
+            ("catppuccin", "Dark"), ("gruvbox", "Gruvbox"), ("cyberpunk", "Cyberpunk"),
+            ("light", "Light"), ("hardware", "Hardware"),
+        ];
+        const SIZES: [(&str, &str); 3] = [("small", "Small"), ("medium", "Medium"), ("large", "Large")];
+        fn items(prefix: &str, values: &[(&str, &str)]) -> Rc<[Item]> {
+            values.iter().map(|(key, name)| Item {
+                key: format!("preferences-{prefix}-{key}"), label: (*name).into(), disabled: false
+            }).collect()
+        }
+        thread_local! {
+            static THEMES_MENU: Rc<[Item]> = items("theme", &THEMES);
+            static SIZES_MENU: Rc<[Item]> = items("size", &SIZES);
+            static COLORS_MENU: Rc<[Item]> = items("key", &KeyColor::ALL.map(|c| (c.key(), c.label())));
+        }
+        let retry = |label, key: &'static str, action| rows::action(s, key, label, false, true, Cue::Press,
+            move |s, tx| s.preference(action, tx)).self_start();
         if self.failed {
-            return result
-                .child(
-                    typography
-                        .text("Preferences could not be initialized.")
-                        .wrap(),
-                )
-                .child(button(
-                    typography,
-                    "Retry preferences",
-                    "preferences-retry",
-                    true,
-                    Action::RetrySetup,
-                    &action,
-                ));
+            return col().child(rows::status(s, "Couldn’t load preferences.", true))
+                .child(retry("Retry preferences", "preferences-retry", Action::RetrySetup));
         }
-        let Some(snapshot) = self.snapshot else {
-            return result.child(self.notice(
-                Control::Theme,
-                UiPreferenceStatus::Loading,
-                "Loading preferences.",
-            ));
-        };
+        let Some(snapshot) = self.snapshot else { return rows::status(s, "Loading preferences…", false); };
         let appearance = snapshot.appearance_status();
-        let enabled = !busy(appearance);
-        result = result.child(typography.text("Theme").role("heading"));
-        let palette = self.palette();
-        let group = |axis| metldr_ui::choice::GroupProps {
-            axis,
-            disabled: !enabled,
-            ..Default::default()
-        };
-        let themes = [
-            ("catppuccin", "Dark", "preferences-theme-catppuccin"),
-            ("gruvbox", "Gruvbox", "preferences-theme-gruvbox"),
-            ("cyberpunk", "Cyberpunk", "preferences-theme-cyberpunk"),
-            ("light", "Light", "preferences-theme-light"),
-            ("hardware", "Hardware", "preferences-theme-hardware"),
-        ]
-        .into_iter()
-        .map(|(key, label, id)| option(typography, label, id, snapshot.theme_key() == key, enabled, Action::Theme(key), &action));
-        result = result.child(
-            metldr_ui::choice::radio_group(col().key("preferences-theme").w_full().gap(6.0), "Theme", group(::rune::FocusAxis::Vertical))
-                .children(themes),
-        );
-        if palette.molded() {
-            result = result.child(typography.text("Key colour").role("heading"));
-            let current = snapshot.key_color();
-            let keys = crate::preferences::KeyColor::ALL
-                .into_iter()
-                .map(|color| swatch(palette, color, color == current, enabled, &action));
-            result = result.child(
-                metldr_ui::choice::radio_group(row().key("preferences-key-colour").w_full().gap(8.0).flex_wrap(), "Key colour", group(::rune::FocusAxis::Horizontal))
-                    .children(keys),
-            );
-        }
-        result = result.child(typography.text("Text size").role("heading"));
-        let sizes = [
-            ("small", "Small", "preferences-size-small"),
-            ("medium", "Medium", "preferences-size-medium"),
-            ("large", "Large", "preferences-size-large"),
-        ]
-        .into_iter()
-        .map(|(key, label, id)| segment(typography, palette, label, id, snapshot.size_key() == key, enabled, Action::Size(key), &action));
-        let sizes = metldr_ui::choice::radio_group(
-            ::rune::row().key("preferences-text-size").w_full().padding(2.0).gap(2.0).radius(10.0).fill(typography.field),
-            "Text size",
-            group(::rune::FocusAxis::Both),
-        )
-        .children(sizes);
-        result = result.child(sizes).child(self.notice(
-            Control::Theme,
-            appearance,
-            status(true, appearance),
-        ));
-        if failed(appearance) {
-            result = result.child(button(
-                typography,
-                "Retry appearance settings",
-                "preferences-retry-appearance",
-                true,
-                Action::RetryAppearance,
-                &action,
-            ));
-        }
         let sound = snapshot.sound_status();
-        result = result
-            .child(sound_switch(typography, palette, snapshot.sounds_enabled(), !busy(sound), &action))
-            .child(self.notice(Control::Sound, sound, status(false, sound)));
+        let enabled = !busy(appearance);
+        let mut controls = vec![rows::select(s, popup, Control::Theme.return_key(), "Theme", THEMES_MENU.with(Rc::clone),
+            THEMES.iter().position(|v| v.0 == snapshot.theme_key()), enabled, |s, i, tx| s.preference(Action::Theme(THEMES[i].0), tx))];
+        if self.palette().molded() {
+            controls.push(rows::select(s, popup, "preferences-key-colour", "Key colour", COLORS_MENU.with(Rc::clone),
+                KeyColor::ALL.iter().position(|v| *v == snapshot.key_color()), enabled,
+                |s, i, tx| s.preference(Action::KeyColor(KeyColor::ALL[i]), tx)));
+        }
+        controls.push(rows::select(s, popup, Control::Size.return_key(), "Text size", SIZES_MENU.with(Rc::clone),
+            SIZES.iter().position(|v| v.0 == snapshot.size_key()), enabled, |s, i, tx| s.preference(Action::Size(SIZES[i].0), tx)));
+        controls.push(rows::switch(s, Control::Sound.return_key(), "Interaction sounds", snapshot.sounds_enabled(),
+            !busy(sound), |s, on, tx| s.preference(Action::Sound(on), tx)));
+        let mut result = rows::list(s, controls).child(self.notice(Control::Theme, appearance, status(true, appearance)));
+        if failed(appearance) {
+            result = result.child(retry("Retry appearance", "preferences-retry-appearance", Action::RetryAppearance));
+        }
+        if self.key_failed {
+            result = result.child(rows::status(s, "Couldn’t save the key colour. Your choice still applies here.", true))
+                .child(retry("Retry key colour", "preferences-retry-key", Action::KeyColor(snapshot.key_color())));
+        }
+        result = result.child(self.notice(Control::Sound, sound, status(false, sound)));
         if failed(sound) {
-            result = result.child(button(
-                typography,
-                "Retry sound settings",
-                "preferences-retry-sound",
-                true,
-                Action::RetrySound,
-                &action,
-            ));
+            result = result.child(retry("Retry sound", "preferences-retry-sound", Action::RetrySound));
         }
         result
     }
 }
 
 fn busy(status: UiPreferenceStatus) -> bool {
-    matches!(
-        status,
-        UiPreferenceStatus::Loading | UiPreferenceStatus::Saving
-    )
+    matches!(status, UiPreferenceStatus::Loading | UiPreferenceStatus::Saving)
 }
+
 fn failed(status: UiPreferenceStatus) -> bool {
-    matches!(
-        status,
-        UiPreferenceStatus::LoadFailed | UiPreferenceStatus::SaveFailed
-    )
+    matches!(status, UiPreferenceStatus::LoadFailed | UiPreferenceStatus::SaveFailed)
 }
-/// A preference domain's status line, spelled out so a frame formats nothing.
+
 fn status(appearance: bool, status: UiPreferenceStatus) -> &'static str {
+    use UiPreferenceStatus::*;
     match (appearance, status) {
-        (true, UiPreferenceStatus::Loading) => "Loading Appearance preferences.",
-        (true, UiPreferenceStatus::Saving) => "Saving Appearance preferences.",
-        (true, UiPreferenceStatus::Saved) => "Appearance preferences saved.",
-        (true, UiPreferenceStatus::LoadFailed) => {
-            "Appearance preferences could not be loaded. Choose a setting or retry."
-        }
-        (true, UiPreferenceStatus::SaveFailed) => {
-            "Appearance preferences could not be saved. The current setting remains active. Retry to save it."
-        }
-        (false, UiPreferenceStatus::Loading) => "Loading Sound preferences.",
-        (false, UiPreferenceStatus::Saving) => "Saving Sound preferences.",
-        (false, UiPreferenceStatus::Saved) => "Sound preferences saved.",
-        (false, UiPreferenceStatus::LoadFailed) => {
-            "Sound preferences could not be loaded. Choose a setting or retry."
-        }
-        (false, UiPreferenceStatus::SaveFailed) => {
-            "Sound preferences could not be saved. The current setting remains active. Retry to save it."
-        }
+        (true, Loading) => "Loading appearance…",
+        (true, Saving) => "Saving appearance…",
+        (true, Saved) => "Appearance saved.",
+        (true, LoadFailed) => "Couldn’t load appearance. Choose a setting or retry.",
+        (true, SaveFailed) => "Couldn’t save appearance. Your choice still applies here.",
+        (false, Loading) => "Loading sound…",
+        (false, Saving) => "Saving sound…",
+        (false, Saved) => "Sound saved.",
+        (false, LoadFailed) => "Couldn’t load sound. Choose a setting or retry.",
+        (false, SaveFailed) => "Couldn’t save sound. Your choice still applies here.",
     }
 }
 
-pub(super) fn outlined(typography: Typography, label: impl Into<String>, key: impl Into<String>) -> El {
-    let label = label.into();
-    keyed(typography, ::rune::row().items_center().child(typography.legend(&label)).label(label).key(key.into()))
-}
-
-/// `el` as an outlined control on the theme's material: a key on its lip, a neon key, or a field.
-pub(super) fn keyed(typography: Typography, el: El) -> El {
-    let el = el.px(10.0).py(6.0).radius(8.0).fill(typography.field);
-    match (typography.lip, typography.neon) {
-        (Some(lip), _) => super::theme::on_lip(el, lip, false),
-        (None, Some(accent)) => super::theme::neon_key(el, accent),
-        (None, None) => el,
-    }
-}
-
-fn button(
-    typography: Typography,
-    label: impl Into<String>,
-    key: impl Into<String>,
-    enabled: bool,
-    value: Action,
-    action: &Rc<impl Fn(&mut State, Action, &mut Tx) + 'static>,
-) -> El {
-    let press = Rc::clone(action);
-    let el = metldr_ui::button::button(
-        outlined(typography, label, key).border(1.0, typography.line),
-        metldr_ui::button::Props {
-            disabled: !enabled,
-            ..Default::default()
-        },
-        move |state: &mut State, tx| {
-            if matches!(value, Action::RetrySetup) {
-                state.sound(crate::interaction_audio::Cue::Press);
-            }
-            press(state, value, tx)
-        },
-    );
-    if !enabled {
-        el.opacity(0.5)
-    } else if typography.lip.is_some() {
-        el.press(typography.press)
-    } else {
-        el.press(typography.press).press_scale(super::theme::PRESS_SCALE)
-    }
-}
-
-/// One option of a setting's radio group, outlined more strongly while checked.
-fn option(
-    typography: Typography,
-    label: impl Into<String>,
-    key: impl Into<String>,
-    checked: bool,
-    enabled: bool,
-    value: Action,
-    action: &Rc<impl Fn(&mut State, Action, &mut Tx) + 'static>,
-) -> El {
-    let press = Rc::clone(action);
-    let el = outlined(typography, label, key).border(if checked { 1.5 } else { 1.0 }, if checked { typography.ink } else { typography.line });
-    let el = metldr_ui::choice::radio(el, !enabled, checked, move |state: &mut State, tx| press(state, value, tx));
-    if enabled { el.press(typography.press) } else { el.opacity(0.5) }
-}
-
-/// One key colour: a key cap in that colour, ringed in ink while chosen.
-fn swatch(
-    palette: &Palette,
-    color: crate::preferences::KeyColor,
-    checked: bool,
-    enabled: bool,
-    action: &Rc<impl Fn(&mut State, Action, &mut Tx) + 'static>,
-) -> El {
-    let press = Rc::clone(action);
-    let swatch = super::theme::swatch(color.lch());
-    let key = ::rune::el()
-        .key(format!("preferences-key-{}", color.key()))
-        .label(color.label())
-        .size(28.0, 28.0)
-        .radius(6.0)
-        .fill(swatch)
-        .border(if checked { 2.0 } else { 1.0 }, if checked { palette.ink } else { palette.line });
-    let key = super::theme::on_lip(key, super::theme::key_lip(swatch), false);
-    let key = metldr_ui::choice::radio(key, !enabled, checked, move |state: &mut State, tx| press(state, Action::KeyColor(color), tx));
-    if enabled { key } else { key.opacity(0.5) }
-}
-
-/// One segment of a segmented setting: its label over the indicator while checked.
-#[allow(clippy::too_many_arguments)]
-fn segment(
-    typography: Typography,
-    palette: &Palette,
-    label: &'static str,
-    key: &'static str,
-    checked: bool,
-    enabled: bool,
-    value: Action,
-    action: &Rc<impl Fn(&mut State, Action, &mut Tx) + 'static>,
-) -> El {
-    let press = Rc::clone(action);
-    let mut el = ::rune::row().key(key).grow(1.0).min_h(28.0).items_center().justify_center().radius(8.0).label(label);
-    if checked {
-        let indicator = metldr_ui::choice::indicator("preferences-text-size")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .radius(8.0)
-            .fill(palette.surface)
-            .border(1.0, palette.line);
-        // A molded indicator slides to its segment in 260 ms, as the theme's detents do.
-        el = el.child(if palette.molded() { indicator.motion(::rune::Spring::from_motion(0.26, 0.0)) } else { indicator });
-    }
-    let el = el.child(typography.legend(label).color(if checked { palette.ink } else { palette.ink_2 }));
-    let el = metldr_ui::choice::radio(el, !enabled, checked, move |state: &mut State, tx| press(state, value, tx));
-    if enabled { el.press(typography.press) } else { el.opacity(0.5) }
-}
-
-/// The interaction sounds setting as a switch.
-fn sound_switch(
-    typography: Typography,
-    palette: &Palette,
-    on: bool,
-    enabled: bool,
-    action: &Rc<impl Fn(&mut State, Action, &mut Tx) + 'static>,
-) -> El {
-    let press = Rc::clone(action);
-    switch(typography, palette, "preferences-sound", "Interaction sounds", on, enabled, move |state: &mut State, on, tx| {
-        press(state, Action::Sound(on), tx)
-    })
-}
-
-/// A setting as a switch: its label, then a track whose thumb sits right while on.
-pub(super) fn switch(
-    typography: Typography,
-    palette: &Palette,
-    key: &str,
-    label: &str,
-    on: bool,
-    enabled: bool,
-    on_change: impl Fn(&mut State, bool, &mut Tx) + 'static,
-) -> El {
-    // The thumb slides by an offset, so a toggle repaints the switch without laying out its row.
-    // A molded switch is a slide switch: a key on its lip that snaps across on a detent.
-    let (track_w, thumb_w, thumb_h, travel) = if palette.molded() { (44.0, 20.0, 16.0, 20.0) } else { (28.0, 12.0, 12.0, 12.0) };
-    let thumb = ::rune::el()
-        .size(thumb_w, thumb_h)
-        .radius(if palette.molded() { 2.0 } else { 6.0 })
-        .fill(if on || palette.molded() { palette.surface } else { palette.ink_3 })
-        .offset(if on { travel } else { 0.0 }, 0.0);
-    let thumb = if palette.molded() { super::theme::detent(thumb.shadow(2.0, 0.0, palette.lip)) } else { thumb };
-    let track = ::rune::row()
-        .size(track_w, thumb_h + 4.0)
-        .padding(2.0)
-        .radius(if palette.molded() { 3.0 } else { 8.0 })
-        .fill(if on { palette.accent } else { palette.field })
-        .border(1.0, if on { palette.accent } else { palette.line })
-        .child(thumb);
-    let el = ::rune::row()
-        .key(key.to_owned())
-        .label(label.to_owned())
-        .w_full()
-        .min_h(32.0)
-        .gap(8.0)
-        .items_center()
-        .child(typography.legend(label).grow(1.0))
-        .child(track);
-    let el = metldr_ui::choice::switch(el, !enabled, on, on_change);
-    if enabled { el } else { el.opacity(0.5) }
-}
 
 fn scale(font_size: &str) -> f32 {
     match font_size {

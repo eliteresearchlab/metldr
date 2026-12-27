@@ -2,9 +2,8 @@
 //! page summaries and the guide. The dictionaries belong to the service worker, which downloads
 //! them; this shows what it reports and asks it for changes.
 
-use super::preferences::{Palette, Typography, switch};
 use super::*;
-use ::rune::{El, col, row};
+use ::rune::{El, col};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use wasm_bindgen::closure::Closure;
@@ -41,6 +40,8 @@ struct Inbox {
     /// The model routes' settings changed (the setup page saved one).
     routes: Option<Value>,
     popup: Option<bool>,
+    popup_result: Option<Result<bool, bool>>,
+    reply: Option<(Value, bool)>,
     dictionaries: Option<Dictionaries>,
     cleared: Option<bool>,
 }
@@ -50,7 +51,13 @@ pub(super) struct PageTools {
     inbox: Rc<RefCell<Inbox>>,
     wake: Option<::rune::Waker>,
     listener: Option<(JsValue, Closure<dyn FnMut(JsValue, JsValue)>)>,
-    popup: bool,
+    popup: Option<bool>,
+    saving: bool,
+    retry_popup: Option<bool>,
+    changing: bool,
+    download_notice: Option<String>,
+    failed: Option<Value>,
+    clearing: bool,
     dictionaries: Option<Dictionaries>,
     /// The last clear of the cached summaries: whether it worked.
     cleared: Option<bool>,
@@ -120,14 +127,7 @@ impl PageTools {
         if crate::call(&event, "addListener", &[callback.as_ref().clone()]).is_ok() {
             self.listener = Some((event, callback));
         }
-        let (inbox, wake) = (Rc::clone(&self.inbox), self.wake.clone());
-        spawn_local(async move {
-            let on = store::value(POPUP).await.ok().and_then(|v| v.as_bool());
-            inbox.borrow_mut().popup = Some(on != Some(false));
-            if let Some(wake) = &wake {
-                wake();
-            }
-        });
+        self.update_popup(None);
         ask(
             &self.inbox,
             self.wake.clone(),
@@ -145,195 +145,180 @@ impl PageTools {
         self.wake.clone()
     }
 
-    pub(super) fn poll(&mut self) -> bool {
-        let forms = self.summaries.poll() | self.prompts.poll();
+    pub(super) fn poll(&mut self, tx: &mut Tx, page: Option<Destination>) -> bool {
+        let forms = self.summaries.poll() | self.prompts.poll(tx, page == Some(Destination::Prompts));
         let mut inbox = self.inbox.borrow_mut();
-        let changed =
-            inbox.popup.is_some() || inbox.dictionaries.is_some() || inbox.cleared.is_some();
-        self.popup = inbox.popup.take().unwrap_or(self.popup);
+        let changed = inbox.popup.is_some() || inbox.dictionaries.is_some() || inbox.cleared.is_some()
+            || inbox.popup_result.is_some() || inbox.reply.is_some();
+        self.popup = inbox.popup.take().or(self.popup);
+        if let Some(result) = inbox.popup_result.take() {
+            self.saving = false;
+            self.retry_popup = result.err();
+            self.popup = result.ok().or(self.popup);
+        }
+        if let Some((request, ok)) = inbox.reply.take() {
+            self.changing = false;
+            if request["action"] == "delete" && page == Some(Destination::Dictionaries) {
+                let found = inbox.dictionaries.as_ref().or(self.dictionaries.as_ref());
+                if let Some(lang) = found.and_then(|d| d.languages.iter().find(|l| request["code"] == l.code)) {
+                    tx.focus(format!("page-tools-language-{}", lang.code));
+                } else { tx.focus("settings-up"); }
+            }
+            self.failed = (!ok).then_some(request);
+        }
         if let Some(dictionaries) = inbox.dictionaries.take() {
+            if let Some(old) = &self.dictionaries {
+                self.download_notice = dictionaries.languages.iter().find_map(|l| {
+                    if dictionaries.downloaded.contains(&l.code) && !old.downloaded.contains(&l.code) {
+                        Some(format!("{}, Ready", l.name))
+                    } else if dictionaries.progress.contains_key(&l.code) && !old.progress.contains_key(&l.code) {
+                        Some(format!("Downloading {}…", l.name))
+                    } else { None }
+                });
+            }
             self.dictionaries = Some(dictionaries);
+            if self.failed.as_ref().is_some_and(|r| r["action"] == "state") { self.failed = None; }
         }
         if let Some(cleared) = inbox.cleared.take() {
+            self.clearing = false;
             self.cleared = Some(cleared);
         }
         changed || forms
     }
 
-    fn set_popup(&mut self, on: bool) {
-        self.popup = on;
+    fn update_popup(&mut self, choice: Option<bool>) {
+        self.saving = true;
+        let (inbox, wake) = (Rc::clone(&self.inbox), self.wake());
         spawn_local(async move {
-            let _ = store::keep(&[(POPUP, on.into())]).await;
+            let result = match choice {
+                Some(on) => store::keep(&[(POPUP, on.into())]).await.map(|_| on),
+                None => store::value(POPUP).await.map(|v| v.as_bool() != Some(false)),
+            };
+            inbox.borrow_mut().popup_result = Some(result.map_err(|_| choice.unwrap_or(true)));
+            if let Some(wake) = wake { wake(); }
         });
     }
 
-    fn dictionary(&self, action: &str, code: &str, on: bool) {
-        ask(
-            &self.inbox,
-            self.wake.clone(),
-            json!({"type": "DICTIONARY", "action": action, "code": code, "on": on}),
-        );
+    pub(super) fn lookup(&self, s: &State) -> El {
+        let toggle = rows::switch(s, "page-tools-popup", "Look up selected words", self.popup.unwrap_or(true),
+            !self.saving && self.popup.is_some(), |s, on, _| {
+                s.sound(Cue::Press);
+                s.page_tools.update_popup(Some(on));
+            }).busy(self.saving);
+        let Some(on) = self.retry_popup else { return toggle; };
+        col().w_full().child(toggle).child(rows::status(s, "Couldn’t change word lookup.", true))
+            .child(rows::action(s, "lookup-retry", "Retry", false, !self.saving, Cue::Press,
+                move |s, _| s.page_tools.update_popup(s.page_tools.popup.map(|_| on))).self_start())
+    }
+
+    pub(super) fn first_language(&self) -> String {
+        self.dictionaries.as_ref().and_then(|d| d.languages.first())
+            .map_or_else(|| "settings-back".into(), |l| format!("page-tools-language-{}", l.code))
+    }
+
+    pub(super) fn selection(&self) -> String {
+        let Some(found) = &self.dictionaries else { return "Loading…".into(); };
+        match found.selected.as_slice() {
+            [] => "None".into(),
+            [code] => found.languages.iter().find(|l| l.code == *code).map_or(code, |l| &l.name).clone(),
+            codes => format!("{} selected", codes.len()),
+        }
+    }
+
+    fn dictionary(&mut self, request: Value) {
+        if self.changing { return; }
+        self.changing = request["action"] != "state";
+        self.failed = None;
+        ask(&self.inbox, self.wake(), request);
     }
 
     fn clear_summaries(&mut self) {
+        self.clearing = true;
         self.cleared = None;
-        let (inbox, wake) = (Rc::clone(&self.inbox), self.wake.clone());
+        let (inbox, wake) = (Rc::clone(&self.inbox), self.wake());
         spawn_local(async move {
             let reply = gateway::ask_extension(&json!({"type": "CLEAR_SUMMARY_CACHE"})).await;
             inbox.borrow_mut().cleared = Some(reply.is_some_and(|r| r["ok"] == true));
-            if let Some(wake) = &wake {
-                wake();
-            }
+            if let Some(wake) = wake { wake(); }
         });
     }
 
-    pub(super) fn view(&self, typography: Typography, palette: &Palette) -> El {
-        let popup = switch(
-            typography,
-            palette,
-            "page-tools-popup",
-            "Word lookup on selection",
-            self.popup,
-            true,
-            |state: &mut State, on, _| {
-                state.sound(crate::interaction_audio::Cue::Press);
-                state.page_tools.set_popup(on);
-            },
-        );
-        let clear =
-            super::preferences::outlined(typography, "Clear cached summaries", "page-tools-clear")
-                .border(1.0, typography.line);
-        let clear = metldr_ui::button::button(clear, Default::default(), |state: &mut State, _| {
-            state.sound(crate::interaction_audio::Cue::Release);
-            state.page_tools.clear_summaries();
-        })
-        .press(typography.press);
-        let guide = super::preferences::outlined(typography, "Open the guide", "page-tools-guide")
-            .border(1.0, typography.line);
-        let guide = metldr_ui::button::button(guide, Default::default(), |state: &mut State, _| {
-            state.sound(crate::interaction_audio::Cue::Press);
-            state.open_setup();
-        })
-        .press(typography.press);
-        let mut out = col().w_full().gap(8.0).child(popup).child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .flex_wrap()
-                .child(clear)
-                .child(guide),
-        );
-        if let Some(cleared) = self.cleared {
-            let notice = if cleared {
-                "Cached summaries cleared."
-            } else {
-                "The cached summaries could not be cleared."
-            };
-            out = out.child(
-                typography
-                    .text(notice)
-                    .wrap()
-                    .key("page-tools-clear-status")
-                    .role(if cleared { "status" } else { "alert" }),
-            );
-        }
-        out = out.child(self.summaries.view(typography, palette));
-        out = out.child(typography.text("Dictionaries").role("heading"));
-        match &self.dictionaries {
-            None => {
-                out = out.child(
-                    typography
-                        .text("Loading dictionaries.")
-                        .key("page-tools-dictionaries-status"),
-                )
-            }
-            Some(found) => {
-                let rows = found
-                    .languages
-                    .iter()
-                    .map(|language| self.language(typography, palette, found, language));
-                out = out.child(
-                    col()
-                        .key("page-tools-dictionaries")
-                        .label("Dictionaries")
-                        .w_full()
-                        .gap(2.0)
-                        .children(rows),
-                );
-            }
-        }
-        out
+    pub(super) fn cache(&self, s: &State) -> El {
+        let key = "page-tools-clear";
+        let label = if self.clearing { "Clearing…" } else { "Clear cached summaries" };
+        let clear = rows::pending(rows::danger(s, key, label, !self.clearing, move |s, _| {
+            s.confirm = Some(rows::Confirm {
+                key: key.into(), title: "Clear cached summaries?".into(), detail: None, verb: "Clear",
+                run: Box::new(|s, _| s.page_tools.clear_summaries()),
+            });
+        }).has_popup("dialog"), self.clearing);
+        col().w_full().gap(d::HINT).child(clear).children(self.cleared.map(|ok| {
+            rows::status(s, if ok { "Cached summaries cleared." } else { "Couldn’t clear cached summaries. Try again." }, !ok)
+        }))
     }
 
-    /// One language: a switch that downloads and uses it, its download percent or Ready, and
-    /// Delete once it is downloaded.
-    fn language(
-        &self,
-        typography: Typography,
-        palette: &Palette,
-        found: &Dictionaries,
-        language: &Language,
-    ) -> El {
-        let code = language.code.clone();
-        let on = found.selected.contains(&code);
-        let ready = found.downloaded.contains(&code);
-        let status = match found.progress.get(&code) {
-            Some(percent) => format!("{percent}%"),
-            None if ready => "Ready".into(),
-            None => String::new(),
-        };
-        let key = format!("page-tools-language-{code}");
-        let toggle = {
-            let code = code.clone();
-            move |state: &mut State, on, _: &mut Tx| {
-                state.sound(crate::interaction_audio::Cue::Press);
-                state.page_tools.dictionary("select", &code, on);
-            }
-        };
-        let label = if status.is_empty() {
-            language.name.clone()
-        } else {
-            format!("{}, {status}", language.name)
-        };
-        let mut line = row()
-            .w_full()
-            .gap(8.0)
-            .items_center()
-            .child(switch(typography, palette, &key, &label, on, true, toggle).grow(1.0));
-        if ready {
-            let delete = super::preferences::outlined(
-                typography,
-                "Delete",
-                format!("page-tools-delete-{code}"),
-            )
-            .label(format!("Delete {}", language.name))
-            .border(1.0, typography.line);
-            line = line.child(
-                metldr_ui::button::button(
-                    delete,
-                    Default::default(),
-                    move |state: &mut State, _| {
-                        state.sound(crate::interaction_audio::Cue::Release);
-                        state.page_tools.dictionary("delete", &code, false);
-                    },
-                )
-                .press(typography.press),
-            );
+    pub(super) fn dictionaries(&self, s: &State) -> El {
+        let mut out = col().w_full().gap(d::HINT).child(rows::hint(s, "Turning on a language downloads its dictionary."));
+        if let Some(request) = &self.failed {
+            let language = self.dictionaries.as_ref().and_then(|f| f.languages.iter().find(|l| request["code"] == l.code));
+            let error = language.map_or_else(|| "Couldn’t load dictionaries.".into(), |l| format!("Couldn’t update {}.", l.name));
+            let request = request.clone();
+            out = out.child(rows::status(s, error, true)).child(rows::action(s, "dictionary-retry", "Retry", false, true,
+                Cue::Press, move |s, _| s.page_tools.dictionary(request.clone())).self_start());
         }
-        line
+        let Some(found) = &self.dictionaries else {
+            return out.children(self.failed.is_none().then(|| rows::status(s, "Loading dictionaries…", false)));
+        };
+        if found.languages.is_empty() { return out.child(rows::status(s, "No dictionaries available.", false)); }
+        if let Some(notice) = &self.download_notice {
+            out = out.child(rows::status(s, notice, false).absolute(0.0, 0.0).size(1.0, 1.0)
+                .color(s.preferences.palette().surface.alpha(0.0)));
+        }
+        let languages = found.languages.iter().map(|l| {
+            let code = l.code.clone();
+            let ready = found.downloaded.contains(&code);
+            let label = match found.progress.get(&code) {
+                Some(n) => format!("{}, {n}%", l.name),
+                None if ready => format!("{}, Ready", l.name),
+                None => l.name.clone(),
+            };
+            let switch = rows::switch(s, format!("page-tools-language-{code}"), &label, found.selected.contains(&code),
+                !self.changing, move |s, on, _| {
+                    s.sound(Cue::Press);
+                    s.page_tools.dictionary(json!({"type":"DICTIONARY", "action":"select", "code":code, "on":on}));
+                }).busy(self.changing);
+            if !ready { return ::rune::row().w_full().child(switch.grow(1.0)); }
+            let key = format!("page-tools-delete-{}", l.code);
+            let title = format!("Delete the {} dictionary?", l.name);
+            let code = l.code.clone();
+            let delete = rows::danger(s, key.clone(), "Delete", !self.changing, move |s, _| {
+                let code = code.clone();
+                s.confirm = Some(rows::Confirm {
+                    key: key.clone(), title: title.clone(), detail: None, verb: "Delete",
+                    run: Box::new(move |s, tx| {
+                        tx.focus(format!("page-tools-language-{code}"));
+                        s.page_tools.dictionary(json!({"type":"DICTIONARY", "action":"delete", "code":code, "on":false}));
+                    }),
+                });
+            }).label(format!("Delete {} dictionary", l.name)).has_popup("dialog");
+            rows::entry(switch, delete)
+        });
+        out.child(rows::list(s, languages).key("page-tools-dictionaries").role("region").label("Dictionaries"))
     }
 }
 
-/// Sends `request` to the service worker and puts its dictionary state in `inbox`.
 fn ask(inbox: &Rc<RefCell<Inbox>>, wake: Option<::rune::Waker>, request: Value) {
     let inbox = Rc::clone(inbox);
     spawn_local(async move {
-        let reply = gateway::ask_extension(&request).await;
-        if let Some(found) = reply.and_then(|r| serde_json::from_value::<Dictionaries>(r).ok()) {
-            inbox.borrow_mut().dictionaries = Some(found);
-            if let Some(wake) = &wake {
-                wake();
-            }
+        let reply = gateway::ask_extension(&request).await.and_then(|r| serde_json::from_value::<Dictionaries>(r).ok());
+        let mut inbox = inbox.borrow_mut();
+        if let Some(found) = reply {
+            inbox.dictionaries = Some(found);
+            if request["action"] != "state" { inbox.reply = Some((request, true)); }
+        } else {
+            inbox.reply = Some((request, false));
         }
+        drop(inbox);
+        if let Some(wake) = wake { wake(); }
     });
 }

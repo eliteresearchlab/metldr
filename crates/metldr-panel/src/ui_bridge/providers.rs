@@ -76,20 +76,18 @@ impl UiProviderConnection {
     }
 }
 
-impl UiProviderConnection {
-
-    pub fn state(&self) -> String {
-        match self.connection.state {
-            ProviderConnectionState::Unmanaged => "unmanaged",
-            ProviderConnectionState::Removed => "removed",
-            ProviderConnectionState::Loading => "loading",
-            ProviderConnectionState::Ready => "ready",
-            ProviderConnectionState::Missing => "missing",
-            ProviderConnectionState::Locked => "locked",
-            ProviderConnectionState::Corrupt => "corrupt",
-            ProviderConnectionState::Unavailable => "unavailable",
+impl ProviderConnectionState {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            ProviderConnectionState::Unmanaged => "Not set up",
+            ProviderConnectionState::Removed => "Removed",
+            ProviderConnectionState::Loading => "Loading…",
+            ProviderConnectionState::Ready => "Ready",
+            ProviderConnectionState::Missing => "Missing",
+            ProviderConnectionState::Locked => "Locked",
+            ProviderConnectionState::Corrupt => "Damaged",
+            ProviderConnectionState::Unavailable => "Unavailable",
         }
-        .into()
     }
 }
 

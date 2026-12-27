@@ -1,6 +1,7 @@
-use super::theme::ThemeCaret;
+use crate::ui_bridge::settings::Family;
 use super::*;
-use crate::model::{AgentKind, AgentProfile, Protocol};
+use Destination as Target;
+use crate::model::{AgentKind, AgentProfile, AgentSettingView, Protocol, ProviderConnectionView, ProviderConnectionState};
 use std::{
     cell::RefCell,
     future::Future,
@@ -36,13 +37,6 @@ struct AgentDraft {
     version: u64,
 }
 
-#[derive(Clone, Copy)]
-enum Target {
-    Provider(usize),
-    Agent(usize),
-    Refresh,
-}
-
 struct Completed {
     target: Target,
     version: u64,
@@ -56,8 +50,8 @@ pub(super) struct Settings {
     agents: Vec<AgentDraft>,
     completed: Rc<RefCell<Option<Completed>>>,
     message: Option<&'static str>,
-    /// The provider whose endpoint preset list is open.
-    preset_open: Option<usize>,
+    pending: Option<(Target, bool)>,
+    message_for: Option<Target>,
 }
 
 const PRESET_TRIGGER: &str = "settings-preset-trigger";
@@ -103,14 +97,15 @@ impl Default for Settings {
                 .collect(),
             completed: Rc::new(RefCell::new(None)),
             message: None,
-            preset_open: None,
+            pending: None,
+            message_for: None,
         }
     }
 }
 
 impl Settings {
     /// Call from the shared poll after accepting page updates.
-    pub(super) fn sync(&mut self, core: &Rc<Core>) {
+    pub(super) fn sync(&mut self, core: &Rc<Core>) -> Option<Target> {
         if self.owner.as_ptr() != Rc::as_ptr(core) {
             *self = Self::default();
             self.owner = Rc::downgrade(core);
@@ -126,32 +121,21 @@ impl Settings {
             self.clear_keys();
         }
         self.flow = Some(flow);
+        let mut removed = None;
         let completed = self.completed.borrow_mut().take();
         if let Some(completed) = completed {
-            self.message = if completed.success {
-                None
-            } else {
-                Some(
-                    "Settings could not be updated. Refresh before retrying if the result is uncertain.",
-                )
-            };
+            let target = completed.target;
+            if completed.success && target != target.parent() && self.pending == Some((target, false)) {
+                removed = Some(target);
+            }
+            self.pending = None;
+            self.message_for = Some(completed.target);
+            self.message = (!completed.success).then_some("Couldn’t update settings. Refresh before trying again.");
             if completed.success {
                 match completed.target {
-                    Target::Provider(i) => {
-                        if let Some(d) = self.providers.get_mut(i)
-                            && d.version == completed.version
-                        {
-                            d.dirty = false;
-                        }
-                    }
-                    Target::Agent(i) => {
-                        if let Some(d) = self.agents.get_mut(i)
-                            && d.version == completed.version
-                        {
-                            d.dirty = false;
-                        }
-                    }
-                    Target::Refresh => {}
+                    Target::Provider(i) if self.providers[i].version == completed.version => self.providers[i].dirty = false,
+                    Target::Agent(i) if self.agents[i].version == completed.version => self.agents[i].dirty = false,
+                    _ => {}
                 }
             }
         }
@@ -194,10 +178,20 @@ impl Settings {
                 draft.load(row.profile.as_ref());
             }
         }
+        removed
     }
 
     pub(super) fn clear_keys(&mut self) {
-        for draft in &mut self.providers {
+        for (i, draft) in self.providers.iter_mut().enumerate() {
+            if !draft.key.text.is_empty() || draft.key.preedit.is_some() {
+                draft.dirty = false;
+                draft.version = draft.version.wrapping_add(1);
+                draft.endpoint.clear();
+                draft.model.clear();
+                draft.timeout.clear();
+                draft.keyless = false;
+                if self.message_for == Some(Target::Provider(i)) { self.message = None; }
+            }
             draft.key.clear();
         }
     }
@@ -206,11 +200,14 @@ impl Settings {
         &mut self,
         target: Target,
         version: u64,
+        save: bool,
         work: Result<WorkFuture, FlowError>,
         updates: &Rc<Updates>,
     ) {
+        self.message_for = Some(target);
         match work {
             Ok(work) => {
+                self.pending = Some((target, save));
                 self.message = None;
                 let completed = Rc::downgrade(&self.completed);
                 let updates = Rc::downgrade(updates);
@@ -229,13 +226,13 @@ impl Settings {
                 });
             }
             Err(_) => {
-                self.message =
-                    Some("Settings changed or are busy. Review and refresh before retrying.")
+                self.message = Some("Settings changed or are busy. Refresh and try again.")
             }
         }
     }
 
-    fn provider_action(state: &mut State, index: usize, expected_version: u64, save: bool) {
+    fn provider_action(state: &mut State, index: usize, expected_version: u64, save: bool, tx: &mut Tx) {
+        state.settings.message_for = Some(Target::Provider(index));
         let (Some(core), Some(updates)) = (state.core().cloned(), state.updates.clone()) else {
             return;
         };
@@ -250,6 +247,7 @@ impl Settings {
                 .iter()
                 .any(|edit| edit.preedit.is_some())
         {
+            draft.key.clear();
             state.settings.message = Some("Finish composing text before saving.");
             return;
         }
@@ -261,7 +259,9 @@ impl Settings {
                     Some(secs)
                 }
                 _ if save => {
-                    state.settings.message = Some("Response timeout must be 5 to 600 seconds.");
+                    draft.key.clear();
+                    state.settings.message = Some(TIMEOUT_ERROR);
+                    tx.focus(format!("settings-provider-{index}-Response timeout (seconds)"));
                     return;
                 }
                 _ => None,
@@ -276,13 +276,10 @@ impl Settings {
             .iter()
             .find(|row| row.protocol == draft.protocol && row.revision == draft.revision)
             .cloned();
-        if save
-            && chat
-            && !draft.keyless
-            && draft.key.text.is_empty()
-            && row.as_ref().is_some_and(|row| row.keyless)
-        {
-            state.settings.message = Some("Enter an API key.");
+        if save && !draft.keyless && draft.key.text.trim().is_empty() && !saved_key(row.as_ref(), draft) {
+            draft.key.clear();
+            state.settings.message = Some(KEY_ERROR);
+            tx.focus(format!("settings-provider-{index}-API key"));
             return;
         }
         // Send the timeout only when it changed, so an older companion still accepts other saves.
@@ -323,17 +320,12 @@ impl Settings {
         };
         state
             .settings
-            .launch(Target::Provider(index), version, work, &updates);
+            .launch(Target::Provider(index), version, save, work, &updates);
     }
 
     /// Fills the Chat Completions endpoint from a known provider; the user still saves.
     fn chat_preset(state: &mut State, index: usize, expected_version: u64, preset: usize) {
-        let Some(core) = state.core().cloned() else {
-            return;
-        };
-        if !core.page.controls_ready() || core.page.settings_blocked() {
-            return;
-        }
+        if !editable(state) { return; }
         let (Some(draft), Some(route)) = (
             state.settings.providers.get_mut(index),
             metldr_core::gateway::chat_routes().nth(preset),
@@ -344,6 +336,7 @@ impl Settings {
             return;
         }
         replace_if_changed(&mut draft.endpoint, &route.endpoint());
+        state.settings.message = None;
         draft.keyless = route.keyless();
         draft.key.clear();
         draft.dirty = true;
@@ -352,12 +345,7 @@ impl Settings {
 
     /// Fills the executable with the one the companion found; the user still saves.
     fn use_found(state: &mut State, index: usize, expected_version: u64, path: &str) {
-        let Some(core) = state.core().cloned() else {
-            return;
-        };
-        if !core.page.controls_ready() || core.page.settings_blocked() {
-            return;
-        }
+        if !editable(state) { return; }
         let Some(draft) = state.settings.agents.get_mut(index) else {
             return;
         };
@@ -370,6 +358,7 @@ impl Settings {
     }
 
     fn agent_action(state: &mut State, index: usize, expected_version: u64, save: bool) {
+        state.settings.message_for = Some(Target::Agent(index));
         let (Some(core), Some(updates)) = (state.core().cloned(), state.updates.clone()) else {
             return;
         };
@@ -420,26 +409,27 @@ impl Settings {
         };
         state
             .settings
-            .launch(Target::Agent(index), version, work, &updates);
+            .launch(Target::Agent(index), version, save, work, &updates);
     }
 
-    fn refresh(state: &mut State, family: crate::ui_bridge::settings::Family) {
+    fn refresh(state: &mut State, family: Family) {
         let (Some(core), Some(updates)) = (state.core().cloned(), state.updates.clone()) else {
             return;
         };
         let work: Result<WorkFuture, FlowError> = match family {
-            crate::ui_bridge::settings::Family::Providers => {
+            Family::Providers => {
                 UiProviderSettings::new(Rc::clone(&core.page))
                     .refresh_work()
                     .map(|work| Box::pin(work) as WorkFuture)
             }
-            crate::ui_bridge::settings::Family::Agents => {
+            Family::Agents => {
                 UiAgentSettings::new(Rc::clone(&core.page))
                     .refresh_work()
                     .map(|work| Box::pin(work) as WorkFuture)
             }
         };
-        state.settings.launch(Target::Refresh, 0, work, &updates);
+        let target = if family == Family::Providers { Target::Providers } else { Target::Agents };
+        state.settings.launch(target, 0, false, work, &updates);
     }
 }
 
@@ -516,786 +506,401 @@ fn replace_if_changed(edit: &mut TextEdit, value: &str) {
     }
 }
 
-fn saved_profile(profile: Option<&AgentProfile>) -> String {
-    match profile {
-        Some(
-            AgentProfile::Codex {
-                executable,
-                workspace,
-            }
-            | AgentProfile::Opencode {
-                executable,
-                workspace,
-            }
-            | AgentProfile::Claude {
-                executable,
-                workspace,
-            },
-        ) => format!("Saved executable: {executable}. Saved workspace: {workspace}."),
-        Some(AgentProfile::Pi {
-            executable,
-            workspace,
-            session_dir,
-            provider,
-            model,
-            offline,
-        }) => format!(
-            "Saved executable: {executable}. Saved workspace: {workspace}. Saved session directory: {session_dir}. Saved provider: {provider}. Saved model: {model}. Offline: {}.",
-            if *offline { "on" } else { "off" }
-        ),
-        None => "No saved profile.".into(),
-    }
-}
+const TIMEOUT_ERROR: &str = "Enter a whole number from 5 to 600.";
+const KEY_ERROR: &str = "Enter an API key.";
 
-#[derive(Clone, Copy)]
-enum ProviderField {
-    Endpoint,
-    Model,
-    Key,
-    Timeout,
-}
-#[derive(Clone, Copy)]
-enum AgentField {
-    Executable,
-    Workspace,
-    Session,
-    Provider,
-    Model,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn provider_input(
-    index: usize,
-    field: ProviderField,
-    label: &'static str,
-    context: &str,
-    edit: &TextEdit,
-    enabled: bool,
-    typography: super::preferences::Typography,
-    palette: &super::preferences::Palette,
-) -> El {
-    let ink = palette.ink;
-    let input = |input: El| match field {
-        ProviderField::Key => input.secure().placeholder("Leave blank to keep the saved key", ink.alpha(0.55)),
-        ProviderField::Timeout => input.placeholder("45", ink.alpha(0.55)),
-        _ => input,
-    };
-    text_field(
-        format!("settings-provider-{index}-{label}"),
-        label,
-        context,
-        edit,
-        enabled,
-        typography,
-        palette,
-        move |state: &mut State| match field {
-            ProviderField::Endpoint => &mut state.settings.providers[index].endpoint,
-            ProviderField::Model => &mut state.settings.providers[index].model,
-            ProviderField::Key => &mut state.settings.providers[index].key,
-            ProviderField::Timeout => &mut state.settings.providers[index].timeout,
-        },
-        move |state: &mut State| {
-            let draft = &mut state.settings.providers[index];
-            draft.dirty = true;
-            draft.version = draft.version.wrapping_add(1);
-        },
-        input,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn agent_input(
-    index: usize,
-    field: AgentField,
-    label: &'static str,
-    context: &str,
-    edit: &TextEdit,
-    enabled: bool,
-    typography: super::preferences::Typography,
-    palette: &super::preferences::Palette,
-) -> El {
-    text_field(
-        format!("settings-agent-{index}-{label}"),
-        label,
-        context,
-        edit,
-        enabled,
-        typography,
-        palette,
-        move |state: &mut State| match field {
-            AgentField::Executable => &mut state.settings.agents[index].executable,
-            AgentField::Workspace => &mut state.settings.agents[index].workspace,
-            AgentField::Session => &mut state.settings.agents[index].session_dir,
-            AgentField::Provider => &mut state.settings.agents[index].provider,
-            AgentField::Model => &mut state.settings.agents[index].model,
-        },
-        move |state: &mut State| {
-            let draft = &mut state.settings.agents[index];
-            draft.dirty = true;
-            draft.version = draft.version.wrapping_add(1);
-        },
-        |input| input,
-    )
-}
-
-/// One settings text field: its label over a single line input named "`context` `label`" that
-/// edits through `edit_of`, marks its draft changed through `changed`, and takes `extra` (a
-/// secret, a placeholder).
-#[allow(clippy::too_many_arguments)]
-fn text_field(
-    key: String,
-    label: &'static str,
-    context: &str,
-    edit: &TextEdit,
-    enabled: bool,
-    typography: super::preferences::Typography,
-    palette: &super::preferences::Palette,
-    edit_of: impl Fn(&mut State) -> &mut TextEdit + 'static,
-    changed: impl Fn(&mut State) + 'static,
-    extra: impl FnOnce(El) -> El,
-) -> El {
-    let ink = palette.ink;
-    let input = ::rune::el::text_input(edit, typography.input())
-        .key(key)
-        .w_full()
-        .min_h(36.0)
-        .padding(6.0)
-        .single_line()
-        .fill(palette.field)
-        .border(1.0, palette.line)
-        .color(ink)
-        .caret(ink, palette.selection)
-        .theme_caret(palette)
-        .disabled(!enabled)
-        .on_edit(edit_of)
-        .on_input_change(move |state: &mut State, _| changed(state));
-    metldr_ui::field::field(
-        typography.text(label),
-        extra(input),
-        format!("{context} {label}"),
-        Default::default(),
-        |line| typography.text(line.to_owned()),
-    )
-}
-
-/// A settings action: an outlined key on the theme's material, read by `accessible_name`, that
-/// sounds `label`'s cue and runs `action` when pressed or activated from the keyboard.
-fn button(
-    typography: super::preferences::Typography,
-    label: &'static str,
-    accessible_name: String,
-    key: String,
-    enabled: bool,
-    action: impl Fn(&mut State) + 'static,
-) -> El {
-    let cue = match label {
-        "Save" => crate::interaction_audio::Cue::Pulse,
-        "Remove" => crate::interaction_audio::Cue::Release,
-        "Offline: on" | "Offline: off" => crate::interaction_audio::Cue::Tick,
-        _ => crate::interaction_audio::Cue::Press,
-    };
-    let el = super::preferences::outlined(typography, label, key).border(1.0, typography.line).label(accessible_name);
-    let props = metldr_ui::button::Props { disabled: !enabled, ..Default::default() };
-    let el = metldr_ui::button::button(el, props, move |state: &mut State, _| {
-        state.sound(cue);
-        action(state)
-    });
-    if !enabled {
-        el.opacity(0.5)
-    } else if typography.lip.is_some() {
-        el.press(typography.press)
-    } else {
-        el.press(typography.press).press_scale(super::theme::PRESS_SCALE)
-    }
+fn saved_key(row: Option<&ProviderConnectionView>, draft: &ProviderDraft) -> bool {
+    row.is_some_and(|r| !r.keyless && r.state == ProviderConnectionState::Ready
+        && r.endpoint.as_deref() == Some(draft.endpoint.text.trim()))
 }
 
 impl Settings {
-    /// The select that fills provider `i`'s endpoint from a known provider.
-    fn preset_trigger(&self, i: usize, label: &str, enabled: bool, typography: super::preferences::Typography, palette: &super::preferences::Palette) -> El {
-        let draft = &self.providers[i];
-        let (version, chosen) = (draft.version, chosen_preset(draft));
-        let preset = chosen.and_then(|n| metldr_core::gateway::chat_routes().nth(n));
-        let shown = preset.map_or("Custom endpoint", |route| route.name);
-        let trigger = row()
-            .key(PRESET_TRIGGER)
-            .gap(6.0)
-            .center_y()
-            .child(typography.legend(shown))
-            .child(::rune::el::icon(&super::composer::CHEVRON, 11.0).color(palette.ink_2))
-            .label(format!("{label} endpoint preset, {shown}"));
-        let trigger = super::preferences::keyed(typography, trigger).border(1.0, typography.line);
-        if !enabled {
-            return trigger.role("combobox").disabled(true).opacity(0.5);
+    pub(super) fn view(&self, s: &State, page: Destination, wide: bool, popup: &mut Option<El>) -> El {
+        let Some(core) = s.core() else { return rows::status(s, "Refresh to reconnect, or reload the panel.", true); };
+        let session = &core.page;
+        let connected = session.flow.borrow().is_connected();
+        let enabled = connected && session.controls_ready() && !session.settings_blocked();
+        let view = session.view.borrow();
+        let providers = &view.provider_settings;
+        let agents = &view.agent_settings;
+        let provider = |i: usize| providers.connections.iter().find(|r| r.protocol == self.providers[i].protocol);
+        let agent = |i: usize| agents.agents.iter().find(|r| r.agent == self.agents[i].agent);
+        let is_provider = page.parent() == Target::Providers;
+        let family = if is_provider { Family::Providers } else { Family::Agents };
+        let mut out = col().w_full().gap(d::FIELD_GAP);
+        let refresh = || {
+            let refreshing = self.pending == Some((page, false));
+            let label = if refreshing { "Refreshing…" } else if is_provider { "Refresh providers" } else { "Refresh agents" };
+            let key = if is_provider { "settings-provider-refresh" } else { "settings-agent-refresh" };
+            let allowed = session.controls_ready() && session.settings.borrow().can_refresh(family);
+            let button = row().key(key).label(label).min_h(d::TARGET).items_center().child(rows::hint(s, label));
+            rows::pending(rows::button(s, button, allowed, Cue::Press, move |s, _| Self::refresh(s, family)), refreshing).self_start()
+        };
+        if !connected { out = out.child(rows::status(s, "Refresh to reconnect, or reload the panel.", true)); }
+        if session.settings.borrow().uncertain(family) {
+            let error = if is_provider { "Couldn’t confirm the last provider change. Refresh before trying again." }
+                else { "Couldn’t confirm the last agent change. Refresh before trying again." };
+            out = out.child(rows::status(s, error, true));
         }
-        let items: Rc<[metldr_ui::select::Item]> = metldr_core::gateway::chat_routes()
-            .enumerate()
-            .map(|(n, route)| metldr_ui::select::Item {
-                key: format!("settings-preset-{n}"),
-                label: route.name.into(),
-                disabled: false,
-            })
-            .collect();
-        let open = self.preset_open == Some(i);
-        let trigger = metldr_ui::select::trigger(
-            trigger,
-            "settings-preset-list",
-            open,
-            items,
-            chosen,
-            move |state: &mut State, open, _| {
-                state.sound(crate::interaction_audio::Cue::Press);
-                state.settings.preset_open = open.then_some(i);
-            },
-            move |state: &mut State, n, _| Settings::chat_preset(state, i, version, n),
-        );
-        if typography.lip.is_some() { trigger.press(typography.press) } else { trigger.press(typography.press).press_scale(super::theme::PRESS_SCALE) }
+        if is_provider {
+            if providers.cleanup_pending { out = out.child(rows::status(s, "A provider is waiting for removal.", false)); }
+            out = out.children(providers.notice.as_ref().map(|text| rows::status(s, text, false)));
+        }
+        if let Some(msg) = self.error(page).filter(|m| !matches!(*m, KEY_ERROR | TIMEOUT_ERROR)) {
+            out = out.child(rows::status(s, msg, true));
+        }
+        match page {
+            Target::Providers => out.child(rows::list(s, (0..self.providers.len()).map(|i| {
+                let row = provider(i);
+                let status = row.map_or("Loading…", |r| r.state.label());
+                let item = Target::Provider(i).row(s, None, status);
+                match row.and_then(|r| r.model.as_deref()) {
+                    Some(model) => col().w_full().child(item).child(rows::hint(s, model).pb(d::PAD)),
+                    None => item,
+                }
+            }))).child(refresh()),
+            Target::Agents => {
+                out = out.child(rows::list(s, (0..self.agents.len()).map(|i|
+                    Target::Agent(i).row(s, None, agent(i).map_or("Loading…", |r| r.state.label()))))).child(refresh());
+                if !agents.apps.is_empty() {
+                    let apps = rows::list(s, agents.apps.iter().map(|app| {
+                        let status = match (&app.config, app.local_config) {
+                            (Some(path), _) => format!("Config at {path}"),
+                            (None, true) => "Not found".into(),
+                            (None, false) => "Add metldr in the app’s settings.".into(),
+                        };
+                        let t = s.preferences.typography();
+                        col().w_full().py(d::PAD).child(t.text(&app.label).font(d::label(t)).wrap_anywhere()).child(rows::hint(s, status))
+                    }));
+                    out = out.child(rows::group(s, "Desktop apps", if wide { 3 } else { 2 }, apps).key("settings-desktop-apps"));
+                }
+                out
+            }
+            Target::Provider(i) => out.child(self.provider(s, i, provider(i), enabled, popup)),
+            Target::Agent(i) => out.child(self.agent(s, i, agent(i), enabled)),
+            _ => unreachable!(),
+        }
     }
 
-    /// The open endpoint preset list, drawn over the settings so their scroll never clips it.
-    pub(super) fn preset_list(&self, typography: super::preferences::Typography, p: &super::preferences::Palette) -> Option<El> {
-        let i = self.preset_open?;
-        let draft = self.providers.get(i)?;
-        let (version, chosen) = (draft.version, chosen_preset(draft));
-        let close = |state: &mut State, _: &mut Tx| state.settings.preset_open = None;
-        let options = metldr_core::gateway::chat_routes().enumerate().map(|(n, route)| {
-            let name = route.name;
-            let row = super::composer::menu_row(typography, p, format!("settings-preset-{n}"), name.into(), "", chosen == Some(n)).label(name).press(p.line_strong);
-            metldr_ui::select::option(row, false, chosen == Some(n), move |state: &mut State, _| {
-                state.sound(crate::interaction_audio::Cue::Press);
-                Settings::chat_preset(state, i, version, n);
-            }, close)
+    fn error(&self, page: Target) -> Option<&'static str> {
+        self.message.filter(|_| self.message_for == Some(page))
+    }
+
+    fn provider(&self, s: &State, i: usize, saved: Option<&ProviderConnectionView>, enabled: bool, popup: &mut Option<El>) -> El {
+        let draft = &self.providers[i];
+        let page = Target::Provider(i);
+        let enabled = enabled && saved.is_some();
+        let version = draft.version;
+        let chat = draft.protocol == Protocol::ChatCompletions;
+        let mut fields = col().w_full().gap(d::FIELD_GAP)
+            .children(saved.is_none_or(|r| r.state != ProviderConnectionState::Unmanaged)
+                .then(|| rows::status(s, saved.map_or("Loading…", |r| r.state.label()), false)));
+        if chat {
+            thread_local! {
+                static ROUTES: Rc<[metldr_ui::select::Item]> = metldr_core::gateway::chat_routes()
+                    .enumerate().map(|(n, route)| metldr_ui::select::Item {
+                        key: format!("settings-preset-{n}"), label: route.name.into(), disabled: false,
+                    }).collect();
+            }
+            fields = fields.child(rows::select(s, popup, PRESET_TRIGGER, "Endpoint preset", ROUTES.with(Rc::clone),
+                chosen_preset(draft), enabled, move |s, n, _| Self::chat_preset(s, i, version, n)));
+        }
+        let field = |label: &'static str, get: fn(&mut ProviderDraft) -> &mut TextEdit, edit: &TextEdit| {
+            let timeout = label == "Timeout in seconds";
+            let key = if timeout { "Response timeout (seconds)" } else { label };
+            let mut control = rows::input(s, format!("settings-provider-{i}-{key}"), edit, d::TARGET,
+                move |s| get(&mut s.settings.providers[i])).disabled(!enabled).on_input_change(move |s: &mut State, _| {
+                    let draft = &mut s.settings.providers[i];
+                    draft.dirty = true;
+                    draft.version = draft.version.wrapping_add(1);
+                    s.settings.message = None;
+                });
+            let error = if timeout {
+                control = control.placeholder("45", s.preferences.palette().ink_2);
+                self.error(page).filter(|e| *e == TIMEOUT_ERROR)
+            } else if edit.is_secure() {
+                if saved_key(saved, draft) { control = control.description("Leave blank to keep the saved key."); }
+                self.error(page).filter(|e| *e == KEY_ERROR)
+            } else { None };
+            rows::field(s, label, control, if timeout { d::NUMBER } else { d::TARGET }, None, error)
+        };
+        fields = fields.child(field("Endpoint", |d| &mut d.endpoint, &draft.endpoint))
+            .child(field("Model", |d| &mut d.model, &draft.model));
+        if chat {
+            fields = fields.child(rows::switch(s, format!("settings-provider-{i}-keyless"), "No API key", draft.keyless,
+                enabled, move |s, on, _| {
+                    if !editable(s) || s.settings.providers[i].version != version { return; }
+                    s.sound(Cue::Press);
+                    let draft = &mut s.settings.providers[i];
+                    draft.keyless = on;
+                    draft.key.clear();
+                    draft.dirty = true;
+                    draft.version = draft.version.wrapping_add(1);
+                    s.settings.message = None;
+                }));
+        }
+        if !chat || !draft.keyless {
+            let key = field("API key", |d| &mut d.key, &draft.key);
+            fields = fields.child(col().w_full().gap(d::HINT).child(key)
+                .children(saved_key(saved, draft).then(|| rows::hint(s, "Leave blank to keep the saved key."))));
+        }
+        if chat { fields = fields.child(field("Timeout in seconds", |d| &mut d.timeout, &draft.timeout)); }
+        let revision = saved.map(|r| r.revision);
+        if let Some(r) = saved.filter(|r| draft.dirty && r.revision != draft.revision) {
+            let values = format!("Endpoint: {}\nModel: {}", r.endpoint.as_deref().unwrap_or("None"), r.model.as_deref().unwrap_or("None"));
+            fields = fields.child(self.review(s, page, enabled, version, r.revision, values));
+        }
+        let conflict = draft.dirty && revision != Some(draft.revision);
+        fields.child(self.commands(s, page, version, revision, enabled, conflict, saved.is_some_and(|r| r.endpoint.is_some())))
+    }
+
+    fn agent(&self, s: &State, i: usize, saved: Option<&AgentSettingView>, enabled: bool) -> El {
+        let draft = &self.agents[i];
+        let page = Target::Agent(i);
+        let version = draft.version;
+        let enabled = enabled && saved.is_some();
+        let mut fields = col().w_full().gap(d::FIELD_GAP)
+            .children(saved.is_none_or(|r| r.state != crate::model::AgentSettingState::Unmanaged)
+                .then(|| rows::status(s, saved.map_or("Loading…", |r| r.state.label()), false)));
+        if let Some(r) = saved {
+            if let Some(path) = &r.found {
+                fields = fields.child(rows::hint(s, format!("Found at {path}")));
+                if &draft.executable.text != path {
+                    let path = path.clone();
+                    fields = fields.child(rows::action(s, format!("settings-agent-{i}-found"), "Use this path", false,
+                        enabled, Cue::Press, move |s, _| Self::use_found(s, i, version, &path)).self_start());
+                }
+            } else { fields = fields.child(rows::hint(s, "Not found on this computer")); }
+        }
+        let field = |label: &'static str, get: fn(&mut AgentDraft) -> &mut TextEdit, edit: &TextEdit| {
+            let input = rows::input(s, format!("settings-agent-{i}-{label}"), edit, d::TARGET,
+                move |s| get(&mut s.settings.agents[i])).disabled(!enabled).on_input_change(move |s: &mut State, _| {
+                    let draft = &mut s.settings.agents[i];
+                    draft.dirty = true;
+                    draft.version = draft.version.wrapping_add(1);
+                });
+            rows::field(s, label, input, d::TARGET, None, None)
+        };
+        fields = fields.child(field("Executable", |d| &mut d.executable, &draft.executable))
+            .child(field("Workspace", |d| &mut d.workspace, &draft.workspace));
+        if draft.agent == AgentKind::Pi {
+            fields = fields.child(field("Session directory", |d| &mut d.session_dir, &draft.session_dir))
+                .child(field("Provider", |d| &mut d.provider, &draft.provider))
+                .child(field("Model", |d| &mut d.model, &draft.model))
+                .child(rows::switch(s, format!("settings-agent-{i}-offline"), "Offline", draft.offline,
+                    enabled, move |s, on, _| {
+                        if !editable(s) || s.settings.agents[i].version != version { return; }
+                        s.sound(Cue::Tick);
+                        let draft = &mut s.settings.agents[i];
+                        draft.offline = on;
+                        draft.dirty = true;
+                        draft.version = draft.version.wrapping_add(1);
+                    }));
+        }
+        let revision = saved.map(|r| r.revision);
+        if let Some(r) = saved.filter(|r| draft.dirty && r.revision != draft.revision) {
+            fields = fields.child(self.review(s, page, enabled, version, r.revision, saved_profile(r.profile.as_ref())));
+        }
+        let conflict = draft.dirty && revision != Some(draft.revision);
+        fields.child(self.commands(s, page, version, revision, enabled, conflict, saved.is_some_and(|r| r.profile.is_some())))
+    }
+
+    fn review(&self, s: &State, page: Target, enabled: bool, version: u64, revision: u64, values: String) -> El {
+        let keep = rows::action(s, format!("{}-keep", page.key()), "Keep my edits", false, enabled,
+            Cue::Press, move |s, _| reconcile(s, page, version, Some(revision), true))
+            .label(format!("Keep my edits for {}", context(page))).self_start();
+        col().w_full().gap(d::HINT).child(rows::status(s, "Saved settings changed.", false))
+            .child(rows::hint(s, values)).child(keep)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commands(&self, s: &State, page: Target, version: u64, revision: Option<u64>, enabled: bool, conflict: bool, removable: bool) -> El {
+        let key = page.key();
+        let name = context(page);
+        let reset = rows::action(s, format!("{key}-reset"), "Use saved values", false, enabled, Cue::Press,
+            move |s, _| reconcile(s, page, version, revision, false)).label(format!("Use saved values for {name}"));
+        let saving = self.pending == Some((page, true));
+        let save = rows::pending(rows::action(s, format!("{key}-save"), if saving { "Saving…" } else { "Save" },
+            true, enabled && !conflict, Cue::Pulse, move |s, tx| submit(s, page, version, revision, true, tx))
+            .label(format!("Save {name}")), saving);
+        let mut out = col().w_full().gap(d::GROUP).child(rows::actions(reset, save));
+        if removable {
+            let key = format!("{key}-remove");
+            let removing = self.pending == Some((page, false));
+            let thing = if matches!(page, Target::Provider(_)) { "connection" } else { "profile" };
+            let label = if removing { "Removing…".into() } else { format!("Remove {thing}") };
+            let remove = rows::pending(rows::danger(s, key.clone(), &label, enabled && !conflict, move |s, _| {
+                s.confirm = Some(rows::Confirm {
+                    key: key.clone(), title: format!("Remove the {} {thing}?", page.title()), detail: None, verb: "Remove",
+                    run: Box::new(move |s, tx| submit(s, page, version, revision, false, tx)),
+                });
+            }).label(format!("Remove {name}")), removing).has_popup("dialog");
+            out = out.child(remove);
+        }
+        out
+    }
+}
+
+fn context(page: Target) -> String {
+    let kind = if matches!(page, Target::Provider(_)) { "provider connection" } else { "profile" };
+    format!("{} {kind}", page.title())
+}
+
+fn editable(s: &State) -> bool {
+    s.core().is_some_and(|core| core.page.controls_ready() && !core.page.settings_blocked())
+}
+
+/// A confirmation can stay open across a refresh. Only act on the row the reader saw.
+fn current(s: &State, page: Target, version: u64, revision: Option<u64>) -> bool {
+    let Some(core) = s.core().filter(|_| editable(s)) else { return false };
+    let view = core.page.view.borrow();
+    match page {
+        Target::Provider(i) => {
+            let d = &s.settings.providers[i];
+            d.version == version && view.provider_settings.connections.iter().any(|r| r.protocol == d.protocol && Some(r.revision) == revision)
+        }
+        Target::Agent(i) => {
+            let d = &s.settings.agents[i];
+            d.version == version && view.agent_settings.agents.iter().any(|r| r.agent == d.agent && Some(r.revision) == revision)
+        }
+        _ => false,
+    }
+}
+
+fn submit(s: &mut State, page: Target, version: u64, revision: Option<u64>, save: bool, tx: &mut Tx) {
+    if !save { tx.focus("settings-up"); }
+    if !current(s, page, version, revision) {
+        s.settings.clear_keys();
+        s.settings.message_for = Some(page);
+        s.settings.message = Some("Settings changed or are busy. Refresh and try again.");
+        return;
+    }
+    match page {
+        Target::Provider(i) => Settings::provider_action(s, i, version, save, tx),
+        Target::Agent(i) => Settings::agent_action(s, i, version, save),
+        _ => {}
+    }
+}
+
+fn reconcile(s: &mut State, page: Target, version: u64, revision: Option<u64>, keep: bool) {
+    if !current(s, page, version, revision) { return; }
+    let Some(revision) = revision else { return; };
+    match page {
+        Target::Provider(i) => {
+            let d = &mut s.settings.providers[i];
+            if !keep { d.key.clear(); d.dirty = false; }
+            d.revision = revision;
+            d.version = d.version.wrapping_add(1);
+        }
+        Target::Agent(i) => {
+            let d = &mut s.settings.agents[i];
+            if !keep { d.dirty = false; }
+            d.revision = revision;
+            d.version = d.version.wrapping_add(1);
+        }
+        _ => return,
+    }
+    s.settings.message = None;
+    if let Some(core) = s.core().cloned() { s.settings.sync(&core); }
+}
+
+fn saved_profile(profile: Option<&AgentProfile>) -> String {
+    let Some(profile) = profile else { return "No saved profile.".into(); };
+    let (exe, dir) = match profile {
+        AgentProfile::Pi { executable, workspace, .. } | AgentProfile::Claude { executable, workspace }
+        | AgentProfile::Opencode { executable, workspace } | AgentProfile::Codex { executable, workspace } => (executable, workspace),
+    };
+    fn value(text: &str) -> &str { if text.is_empty() { "None" } else { text } }
+    let mut text = format!("Executable: {}\nWorkspace: {}", value(exe), value(dir));
+    if let AgentProfile::Pi { session_dir, provider, model, offline, .. } = profile {
+        text.push_str(&format!("\nSession directory: {}\nProvider: {}\nModel: {}\nOffline: {}",
+            value(session_dir), value(provider), value(model), if *offline { "On" } else { "Off" }));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::rune::{Env, Key, KeyEvent, Runtime};
+
+    #[test]
+    fn back_returns_to_the_destination_row() {
+        let mut state = State::default();
+        state.session = Session::Failed;
+        let mut rt = Runtime::new(state, settings_view, (195.0, 820.0), Env::default());
+        rt.frame(0.0);
+        for page in [Target::Summaries, Target::Dictionaries, Target::Prompts, Target::OpenRouter] {
+            rt.update(|_, tx| tx.focus(page.key()));
+            rt.frame(0.0);
+            rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            rt.frame(0.0);
+            assert!(rt.state.destination == Some(page), "{}", page.title());
+            let [x, _, w, _] = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-back")).unwrap().rect;
+            assert!(x + w <= 195.0, "{}", page.title());
+            rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            rt.frame(0.0);
+            assert!(rt.elements().iter().any(|el| el.focused && el.key.as_ref() == Some(&page.key())), "{}", page.title());
+        }
+        rt.update(|s, tx| {
+            s.destination = Some(Target::Prompts);
+            s.page_tools.prompts.edit(None, Some(prompts::Prompt { name: "brief".into(), text: "unsaved draft".into() }));
+            s.settings_back(tx);
+            s.page_tools.prompts.edit(None, Some(prompts::Prompt { name: "import".into(), text: "from file".into() }));
+            s.settings_back(tx);
         });
-        let list = col()
-            .key("settings-preset-list")
-            .min_w(176.0)
-            .padding(4.0)
-            .fill(p.surface)
-            .border(1.0, p.line)
-            .radius(10.0)
-            .shadow(0.0, 8.0, p.line.alpha(0.28))
-            .children(options);
-        Some(metldr_ui::select::popup(list, "Endpoint presets", PRESET_TRIGGER, super::theme::pop_in(p), close))
+        rt.frame(0.0);
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        rt.frame(0.0);
+        assert!(rt.a11y_json().contains("unsaved draft"));
+        rt.update(|s, tx| s.page_tools.prompts.leave(tx, true));
+        rt.frame(0.0);
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        rt.frame(0.0);
+        assert!(!rt.a11y_json().contains("unsaved draft"));
     }
 
-    /// Display inside the caller's settings route, after `sync`.
-    pub(super) fn view(
-        &self,
-        core: &Rc<Core>,
-        _cx: &mut Cx<State>,
-        typography: super::preferences::Typography,
-        palette: &super::preferences::Palette,
-        open: (bool, bool),
-    ) -> (Option<El>, Option<El>) {
-        use crate::ui_bridge::settings::Family;
-        let page = &core.page;
-        let connected = page.flow.borrow().is_connected();
-        let busy = !connected || !page.controls_ready() || page.settings_blocked();
-        let provider_refresh =
-            page.controls_ready() && page.settings.borrow().can_refresh(Family::Providers);
-        let agent_refresh =
-            page.controls_ready() && page.settings.borrow().can_refresh(Family::Agents);
-        let provider_uncertain = page.settings.borrow().uncertain(Family::Providers);
-        let agent_uncertain = page.settings.borrow().uncertain(Family::Agents);
-        let view = page.view.borrow();
-        let providers = if open.0 {
-            let mut out = col().w_full().gap(12.0).color(palette.ink);
-            out = out.child(button(
-                typography,
-                "Refresh providers",
-                "Refresh providers".into(),
-                "settings-provider-refresh".into(),
-                provider_refresh,
-                |state| Settings::refresh(state, Family::Providers),
-            ));
-            if provider_uncertain {
-                out = out.child(
-                    typography
-                        .text("The last provider change is uncertain. Refresh before trying again.")
-                        .wrap(),
-                );
+    #[test]
+    fn a_changed_connection_blocks_writes_and_never_exposes_the_key() {
+        fn editor(s: &State, _: &mut Cx<State>) -> El {
+            let row = ProviderConnectionView { protocol: Protocol::ChatCompletions, revision: 2,
+                state: ProviderConnectionState::Ready, endpoint: Some("https://example.org".into()), model: Some("demo".into()),
+                keyless: false, timeout_secs: None };
+            s.settings.provider(s, 1, Some(&row), true, &mut None)
+        }
+        let mut s = State::default();
+        s.settings.providers[1].endpoint.replace_text("https://new.example.org");
+        s.settings.providers[1].key.replace_text("private fixture");
+        s.settings.providers[1].dirty = true;
+        let mut rt = Runtime::new(s, editor, (390.0, 1200.0), Env::default());
+        rt.frame(0.0);
+        assert!(!rt.a11y_json().contains("private fixture"));
+        for key in ["settings-provider-1-save", "settings-provider-1-remove"] {
+            assert!(!rt.elements().iter().find(|el| el.key.as_deref() == Some(key)).unwrap().focusable);
+        }
+        rt.update(State::close_settings);
+        let draft = &rt.state.settings.providers[1];
+        assert!(draft.key.text.is_empty() && draft.endpoint.text.is_empty() && !draft.dirty);
+    }
+
+    #[test]
+    fn companion_editors_show_only_the_selected_form() {
+        fn editor(s: &State, _: &mut Cx<State>) -> El {
+            match s.destination.unwrap() {
+                Target::Provider(i) => s.settings.provider(s, i, None, false, &mut None),
+                Target::Agent(i) => s.settings.agent(s, i, None, false),
+                _ => unreachable!(),
             }
-            if view.provider_settings.cleanup_pending {
-                out = out.child(
-                    typography
-                        .text("A saved provider entry is waiting to be removed.")
-                        .wrap(),
-                );
-            }
-            if let Some(notice) = &view.provider_settings.notice {
-                out = out.child(typography.text(notice).wrap());
-            }
-            for (i, draft) in self.providers.iter().enumerate() {
-                let row = view
-                    .provider_settings
-                    .connections
-                    .iter()
-                    .find(|row| row.protocol == draft.protocol);
-                let conflict = row.is_some_and(|row| draft.dirty && row.revision != draft.revision);
-                let enabled = !busy && row.is_some();
-                let version = draft.version;
-                let seen_revision = row.map(|row| row.revision);
-                let label = draft.protocol.label();
-                let mut section = col()
-                    .key(format!("settings-provider-{i}"))
-                    .w_full()
-                    .gap(6.0)
-                    .child(typography.text(label).role("heading"));
-                if let Some(row) = row {
-                    let wrapper = UiProviderConnection::new(Rc::clone(page), row.clone());
-                    section = section.child(typography.text(wrapper.state()));
-                }
-                section = section
-                    .child(provider_input(
-                        i,
-                        ProviderField::Endpoint,
-                        "Endpoint",
-                        label,
-                        &draft.endpoint,
-                        enabled,
-                        typography,
-                        palette,
-                    ))
-                    .child(provider_input(
-                        i,
-                        ProviderField::Model,
-                        "Model",
-                        label,
-                        &draft.model,
-                        enabled,
-                        typography,
-                        palette,
-                    ));
-                if draft.protocol == Protocol::ChatCompletions {
-                    section = section.child(self.preset_trigger(i, label, enabled, typography, palette));
-                    let keyless = draft.keyless;
-                    section = section
-                        .child(button(
-                            typography,
-                            if keyless {
-                                "No API key: on"
-                            } else {
-                                "No API key: off"
-                            },
-                            format!("{label} No API key: {}", if keyless { "on" } else { "off" }),
-                            format!("settings-provider-{i}-keyless"),
-                            enabled,
-                            move |state| {
-                                let Some(core) = state.core().cloned() else {
-                                    return;
-                                };
-                                if !core.page.controls_ready() || core.page.settings_blocked() {
-                                    return;
-                                }
-                                if let Some(draft) = state.settings.providers.get_mut(i)
-                                    && draft.version == version
-                                {
-                                    draft.keyless = !draft.keyless;
-                                    draft.key.clear();
-                                    draft.dirty = true;
-                                    draft.version = draft.version.wrapping_add(1);
-                                }
-                            },
-                        ))
-                        .child(provider_input(
-                            i,
-                            ProviderField::Timeout,
-                            "Response timeout (seconds)",
-                            label,
-                            &draft.timeout,
-                            enabled,
-                            typography,
-                            palette,
-                        ));
-                }
-                if !(draft.protocol == Protocol::ChatCompletions && draft.keyless) {
-                    section = section.child(provider_input(
-                        i,
-                        ProviderField::Key,
-                        "API key",
-                        label,
-                        &draft.key,
-                        enabled,
-                        typography,
-                        palette,
-                    ));
-                }
-                if conflict {
-                    let saved = row.unwrap();
-                    section = section
-                        .child(
-                            typography
-                                .text(format!(
-                                    "Saved settings changed. Endpoint: {}. Model: {}.",
-                                    saved.endpoint.as_deref().unwrap_or("None"),
-                                    saved.model.as_deref().unwrap_or("None")
-                                ))
-                                .wrap(),
-                        )
-                        .child(button(
-                            typography,
-                            "Keep my edits",
-                            format!("Keep my edits for {label} provider connection"),
-                            format!("settings-provider-{i}-keep"),
-                            enabled,
-                            move |state| {
-                                let Some(core) = state.core().cloned() else {
-                                    return;
-                                };
-                                if !core.page.controls_ready() || core.page.settings_blocked() {
-                                    return;
-                                }
-                                let Some(draft) = state.settings.providers.get_mut(i) else {
-                                    return;
-                                };
-                                if draft.version != version {
-                                    return;
-                                }
-                                let revision = core
-                                    .page
-                                    .view
-                                    .borrow()
-                                    .provider_settings
-                                    .connections
-                                    .iter()
-                                    .find(|row| row.protocol == draft.protocol)
-                                    .map(|row| row.revision);
-                                if revision == seen_revision
-                                    && let Some(revision) = revision
-                                {
-                                    draft.revision = revision;
-                                    draft.version = draft.version.wrapping_add(1);
-                                }
-                            },
-                        ));
-                }
-                section = section
-                    .child(button(
-                        typography,
-                        "Save",
-                        format!("Save {label} provider connection"),
-                        format!("settings-provider-{i}-save"),
-                        enabled && !conflict,
-                        move |state| Settings::provider_action(state, i, version, true),
-                    ))
-                    .child(button(
-                        typography,
-                        "Remove",
-                        format!("Remove {label} provider connection"),
-                        format!("settings-provider-{i}-remove"),
-                        enabled && !conflict,
-                        move |state| Settings::provider_action(state, i, version, false),
-                    ))
-                    .child(button(
-                        typography,
-                        "Use saved values",
-                        format!("Use saved values for {label} provider connection"),
-                        format!("settings-provider-{i}-reset"),
-                        enabled,
-                        move |state| {
-                            let Some(core) = state.core().cloned() else {
-                                return;
-                            };
-                            if !core.page.controls_ready() || core.page.settings_blocked() {
-                                return;
-                            }
-                            if let Some(draft) = state.settings.providers.get_mut(i) {
-                                if draft.version != version
-                                    || !core
-                                        .page
-                                        .view
-                                        .borrow()
-                                        .provider_settings
-                                        .connections
-                                        .iter()
-                                        .any(|row| {
-                                            row.protocol == draft.protocol
-                                                && Some(row.revision) == seen_revision
-                                        })
-                                {
-                                    return;
-                                }
-                                draft.key.clear();
-                                draft.dirty = false;
-                                draft.version = draft.version.wrapping_add(1);
-                            }
-                            state.settings.sync(&core);
-                        },
-                    ));
-                out = out.child(section);
-            }
-            Some(out)
-        } else {
-            None
-        };
-        let agents = if open.1 {
-            let mut out = col()
-                .w_full()
-                .gap(12.0)
-                .color(palette.ink)
-                .child(button(
-                    typography,
-                    "Refresh agents",
-                    "Refresh agents".into(),
-                    "settings-agent-refresh".into(),
-                    agent_refresh,
-                    |state| Settings::refresh(state, Family::Agents),
-                ));
-            if agent_uncertain {
-                out = out.child(
-                    typography
-                        .text("The last agent change is uncertain. Refresh before trying again.")
-                        .wrap(),
-                );
-            }
-            for (i, draft) in self.agents.iter().enumerate() {
-                let row = view
-                    .agent_settings
-                    .agents
-                    .iter()
-                    .find(|row| row.agent == draft.agent);
-                let conflict = row.is_some_and(|row| draft.dirty && row.revision != draft.revision);
-                let enabled = !busy && row.is_some();
-                let version = draft.version;
-                let seen_revision = row.map(|row| row.revision);
-                let label = draft.agent.label();
-                let mut section = col()
-                    .key(format!("settings-agent-{i}"))
-                    .w_full()
-                    .gap(6.0)
-                    .child(typography.text(label).role("heading"));
-                if let Some(row) = row {
-                    let wrapper = UiAgentConfiguration::new(Rc::clone(page), row.clone());
-                    section = section.child(typography.text(wrapper.state()));
-                    match &row.found {
-                        Some(path) => {
-                            section = section.child(typography.text(format!("Found at {path}")).wrap());
-                            if draft.executable.text != *path {
-                                let path = path.clone();
-                                section = section.child(button(
-                                    typography,
-                                    "Use found",
-                                    format!("Use the {label} found at {path}"),
-                                    format!("settings-agent-{i}-found"),
-                                    enabled,
-                                    move |state| Settings::use_found(state, i, version, &path),
-                                ));
-                            }
-                        }
-                        None => section = section.child(typography.text("Not found on this computer").wrap()),
-                    }
-                }
-                section = section
-                    .child(agent_input(
-                        i,
-                        AgentField::Executable,
-                        "Executable",
-                        label,
-                        &draft.executable,
-                        enabled,
-                        typography,
-                        palette,
-                    ))
-                    .child(agent_input(
-                        i,
-                        AgentField::Workspace,
-                        "Workspace",
-                        label,
-                        &draft.workspace,
-                        enabled,
-                        typography,
-                        palette,
-                    ));
-                if draft.agent == AgentKind::Pi {
-                    section = section
-                        .child(agent_input(
-                            i,
-                            AgentField::Session,
-                            "Session directory",
-                            label,
-                            &draft.session_dir,
-                            enabled,
-                            typography,
-                            palette,
-                        ))
-                        .child(agent_input(
-                            i,
-                            AgentField::Provider,
-                            "Provider",
-                            label,
-                            &draft.provider,
-                            enabled,
-                            typography,
-                            palette,
-                        ))
-                        .child(agent_input(
-                            i,
-                            AgentField::Model,
-                            "Model",
-                            label,
-                            &draft.model,
-                            enabled,
-                            typography,
-                            palette,
-                        ))
-                        .child(button(
-                            typography,
-                            if draft.offline {
-                                "Offline: on"
-                            } else {
-                                "Offline: off"
-                            },
-                            format!(
-                                "{label} Offline: {}",
-                                if draft.offline { "on" } else { "off" }
-                            ),
-                            format!("settings-agent-{i}-offline"),
-                            enabled,
-                            move |state| {
-                                let Some(core) = state.core().cloned() else {
-                                    return;
-                                };
-                                if !core.page.controls_ready() || core.page.settings_blocked() {
-                                    return;
-                                }
-                                if let Some(draft) = state.settings.agents.get_mut(i) {
-                                    if draft.version != version {
-                                        return;
-                                    }
-                                    draft.offline = !draft.offline;
-                                    draft.dirty = true;
-                                    draft.version = draft.version.wrapping_add(1);
-                                }
-                            },
-                        ));
-                }
-                if conflict {
-                    section = section
-                        .child(
-                            typography
-                                .text("Saved settings changed. Review them before keeping your edits.")
-                                .wrap(),
-                        )
-                        .child(
-                            typography
-                                .text(saved_profile(row.and_then(|row| row.profile.as_ref())))
-                                .wrap(),
-                        )
-                        .child(button(
-                            typography,
-                            "Keep my edits",
-                            format!("Keep my edits for {label} profile"),
-                            format!("settings-agent-{i}-keep"),
-                            enabled,
-                            move |state| {
-                                let Some(core) = state.core().cloned() else {
-                                    return;
-                                };
-                                if !core.page.controls_ready() || core.page.settings_blocked() {
-                                    return;
-                                }
-                                let Some(draft) = state.settings.agents.get_mut(i) else {
-                                    return;
-                                };
-                                if draft.version != version {
-                                    return;
-                                }
-                                let revision = core
-                                    .page
-                                    .view
-                                    .borrow()
-                                    .agent_settings
-                                    .agents
-                                    .iter()
-                                    .find(|row| row.agent == draft.agent)
-                                    .map(|row| row.revision);
-                                if revision == seen_revision
-                                    && let Some(revision) = revision
-                                {
-                                    draft.revision = revision;
-                                    draft.version = draft.version.wrapping_add(1);
-                                }
-                            },
-                        ));
-                }
-                section = section
-                    .child(button(
-                        typography,
-                        "Save",
-                        format!("Save {label} profile"),
-                        format!("settings-agent-{i}-save"),
-                        enabled && !conflict,
-                        move |state| Settings::agent_action(state, i, version, true),
-                    ))
-                    .child(button(
-                        typography,
-                        "Remove",
-                        format!("Remove {label} profile"),
-                        format!("settings-agent-{i}-remove"),
-                        enabled && !conflict,
-                        move |state| Settings::agent_action(state, i, version, false),
-                    ))
-                    .child(button(
-                        typography,
-                        "Use saved values",
-                        format!("Use saved values for {label} profile"),
-                        format!("settings-agent-{i}-reset"),
-                        enabled,
-                        move |state| {
-                            let Some(core) = state.core().cloned() else {
-                                return;
-                            };
-                            if !core.page.controls_ready() || core.page.settings_blocked() {
-                                return;
-                            }
-                            if let Some(draft) = state.settings.agents.get_mut(i) {
-                                if draft.version != version
-                                    || !core.page.view.borrow().agent_settings.agents.iter().any(
-                                        |row| {
-                                            row.agent == draft.agent
-                                                && Some(row.revision) == seen_revision
-                                        },
-                                    )
-                                {
-                                    return;
-                                }
-                                draft.dirty = false;
-                                draft.version = draft.version.wrapping_add(1);
-                            }
-                            state.settings.sync(&core);
-                        },
-                    ));
-                out = out.child(section);
-            }
-            if !view.agent_settings.apps.is_empty() {
-                let mut apps = col()
-                    .key("settings-desktop-apps")
-                    .w_full()
-                    .gap(6.0)
-                    .child(typography.text("Desktop apps").role("heading"));
-                for app in &view.agent_settings.apps {
-                    let status = match (&app.config, app.local_config) {
-                        (Some(path), _) => format!("{}: config at {path}", app.label),
-                        (None, true) => format!("{}: not found", app.label),
-                        (None, false) => format!("{}: add MetLDR in its own settings", app.label),
-                    };
-                    apps = apps.child(typography.text(status).wrap());
-                }
-                out = out.child(apps);
-            }
-            if !connected {
-                out = out.child(
-                    typography
-                        .text("Refresh to reconnect, or reload the panel.")
-                        .wrap(),
-                );
-            }
-            if let Some(message) = self.message {
-                out = out.child(typography.text(message).wrap());
-            }
-            Some(out)
-        } else {
-            None
-        };
-        (providers, agents)
+        }
+        for page in (0..Protocol::KEYED.len()).map(Target::Provider).chain((0..AgentKind::ALL.len()).map(Target::Agent)) {
+            let mut state = State::default();
+            state.destination = Some(page);
+            let mut rt = Runtime::new(state, editor, (390.0, 820.0), Env::default());
+            rt.frame(0.0);
+            let controls = rt.elements();
+            let count = |suffix: &str| controls.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with(suffix))).count();
+            assert_eq!(count("-API key"), usize::from(matches!(page, Target::Provider(_))), "{}", page.title());
+            assert_eq!(count("-offline"), usize::from(page == Target::Agent(3)), "{}", page.title());
+        }
     }
 }

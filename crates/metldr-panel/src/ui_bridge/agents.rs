@@ -89,14 +89,13 @@ impl UiAgentConfiguration {
     }
 }
 
-impl UiAgentConfiguration {
-    pub fn state(&self) -> String {
-        match self.row.state {
-            AgentSettingState::Unmanaged => "unmanaged",
-            AgentSettingState::Ready => "ready",
-            AgentSettingState::Removed => "removed",
-            AgentSettingState::Unavailable => "unavailable",
+impl AgentSettingState {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            AgentSettingState::Unmanaged => "Not set up",
+            AgentSettingState::Ready => "Ready",
+            AgentSettingState::Removed => "Removed",
+            AgentSettingState::Unavailable => "Unavailable",
         }
-        .into()
     }
 }

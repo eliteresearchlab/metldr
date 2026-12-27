@@ -33,7 +33,10 @@ mod preferences;
 mod prompts;
 mod replies;
 mod secrets;
+mod rows;
 mod settings;
+use theme::settings as d;
+use crate::interaction_audio::Cue;
 mod sources;
 mod stats;
 mod store;
@@ -194,8 +197,10 @@ struct State {
     stats_open: bool,
     settings_open: bool,
     openrouter: OpenRouter,
-    /// Settings sections the user opened; kept while the panel stays open.
-    settings_sections: std::collections::HashSet<&'static str>,
+    destination: Option<Destination>,
+    picker: Option<&'static str>,
+    confirm: Option<rows::Confirm>,
+    setup_error: bool,
     /// The home reveal has drawn its hidden first frame and now eases in.
     welcome_revealed: bool,
     conversations: conversations::Conversations,
@@ -244,7 +249,7 @@ impl Default for State {
             stats_open: false,
             settings_open: false,
             openrouter: OpenRouter::Idle,
-            settings_sections: Default::default(),
+            destination: None, picker: None, confirm: None, setup_error: false,
             welcome_revealed: false,
             conversations: conversations::Conversations::default(),
             tabs: conversations::Tabs::default(),
@@ -359,15 +364,17 @@ impl State {
         self.menu = None;
         self.source_engaged = false;
         self.settings_open = true;
+        self.destination = None;
+        self.setup_error = false;
         tx.focus("settings-back");
     }
 
     /// Opens the saved prompts, on a new one that starts as the draft when there is one.
     fn open_prompts(&mut self, save_draft: bool, tx: &mut Tx) {
         self.open_settings(tx);
-        self.settings_sections.insert(PROMPTS.key);
+        self.destination = Some(Destination::Prompts);
         if save_draft {
-            self.page_tools.prompts.edit(None, "", self.draft.text.trim());
+            self.page_tools.prompts.edit(None, Some(prompts::Prompt { name: String::new(), text: self.draft.text.trim().into() }));
             tx.focus("prompt-name");
         }
     }
@@ -391,6 +398,8 @@ impl State {
     fn close_settings(&mut self, tx: &mut Tx) {
         self.sound(crate::interaction_audio::Cue::Press);
         self.settings.clear_keys();
+        self.picker = None;
+        self.confirm = None;
         if !matches!(self.openrouter, OpenRouter::Waiting) {
             self.openrouter = OpenRouter::Idle;
         }
@@ -603,11 +612,24 @@ impl State {
     }
 
     fn setup_page(&mut self, page: &str) {
+        self.setup_error = false;
         let url = crate::chrome_api("runtime")
             .and_then(|runtime| crate::call(&runtime, "getURL", &[page.into()]));
-        if url.and_then(|url| crate::open_tab(&url.as_string().unwrap_or_default(), true)).is_err() {
-            self.fail(FlowError::Host("The setup page could not open.".into()));
-        }
+        let opened = url.and_then(|url| crate::open_tab(&url.as_string().unwrap_or_default(), true));
+        spawn_local(async move {
+            if let Ok(tab) = opened {
+                let created = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&tab));
+                if created.await.is_ok() { return; }
+            }
+            HOST.with(|host| {
+                if let Some(host) = host.borrow().as_ref() {
+                    host.update(|s, _| {
+                        if s.settings_open { s.setup_error = true; }
+                        else { s.fail(FlowError::Host("The setup page could not open.".into())); }
+                    });
+                }
+            });
+        });
     }
 
     fn connect_openrouter(&mut self, _: &mut Tx) {
@@ -1088,7 +1110,8 @@ async fn connect(updates: &Rc<Updates>) {
 }
 
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
-    let mut appearance_changed = state.preferences.poll() | state.page_tools.poll() | state.stats.poll();
+    let page = state.destination.filter(|_| state.settings_open);
+    let mut appearance_changed = state.preferences.poll() | state.page_tools.poll(tx, page) | state.stats.poll();
     if let Some(preferred) = state.page_tools.take_preferred() {
         if matches!(state.session, Session::Failed) {
             state.review(tx);
@@ -1272,7 +1295,11 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     corrections::sync(state);
     secrets::sync(state);
     if let Some(core) = state.core().cloned() {
-        state.settings.sync(&core);
+        if let Some(removed) = state.settings.sync(&core)
+            && state.settings_open && state.destination == Some(removed)
+        {
+            state.settings_back(tx);
+        }
         state.sources.sync(&core, &updates);
         let presentation = updates.presentation.borrow();
         state
@@ -1660,7 +1687,7 @@ fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
         state.conversations.close(tx);
         true
     } else if key.key == ::rune::Key::Escape && state.settings_open {
-        state.close_settings(tx);
+        state.settings_back(tx);
         true
     } else if key.key == ::rune::Key::Escape && state.stats_open {
         state.close_stats(tx);
@@ -1701,53 +1728,191 @@ fn finish_plan(pending: &RefCell<Option<(RunId, u32)>>, run: &RunId, revision: u
     }
 }
 
-fn openrouter_controls(state: &State) -> El {
-    let p = state.preferences.palette();
-    let typography = state.preferences.typography();
-    let label = match state.openrouter {
-        OpenRouter::Waiting => "Connecting…",
-        OpenRouter::Connected => "OpenRouter connected",
-        _ => "Connect OpenRouter",
-    };
-    let enabled = !matches!(state.openrouter, OpenRouter::Waiting);
-    let button = |label: &str, key: &str, primary: bool, active: bool, action: fn(&mut State, &mut Tx)| {
-        let pill = cards::pill(p, typography, label, key.into(), active, primary).min_h(44.0);
-        cards::press(pill, typography, active, action)
-    };
-    let active = enabled && !matches!(state.openrouter, OpenRouter::Connected);
-    let connect = button(label, "openrouter-connect", true, active, State::connect_openrouter);
-    let paste = button("Paste a key", "openrouter-paste", false, enabled, |state, _| {
-        state.setup_page("welcome.html#openrouter");
-    });
-    let error = match &state.openrouter {
-        OpenRouter::Failed(error) => Some(typography.text(error.as_str()).wrap().role("status")),
-        _ => None,
-    };
-    col().w_full().gap(8.0).child(cards::choices([connect, paste])).children(error)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Destination {
+    Summaries,
+    Dictionaries,
+    Prompts,
+    OpenRouter,
+    Providers,
+    Agents,
+    Provider(usize),
+    Agent(usize),
 }
 
-/// The settings screen. Only the companion manages installed agents.
-fn settings_view(state: &State, cx: &mut Cx<State>, core: Option<&Rc<Core>>) -> El {
-    let palette = state.preferences.palette();
-    let typography = state.preferences.typography();
-    // Only an open section builds its body: a collapsed one would be dropped unseen.
-    let open = |section: &Section| state.settings_sections.contains(section.key);
-    let (providers, agents) = core.map_or((None, None), |core| state.settings.view(core, cx, typography, palette, (open(&PROVIDERS), open(&AGENTS))));
-    let browser = matches!(state.session, Session::Gateway(_) | Session::Failed);
-    let providers = if browser { open(&PROVIDERS).then(|| openrouter_controls(state)) } else { providers };
-    let appearance = open(&APPEARANCE).then(|| state.preferences.view(State::preference));
-    let page_tools = open(&PAGE_TOOLS).then(|| state.page_tools.view(typography, palette));
-    let prompts = open(&PROMPTS).then(|| state.page_tools.prompts.view(typography, palette));
-    let presets = open(&PROVIDERS).then(|| state.settings.preset_list(typography, palette)).flatten();
-    let body = col()
-        .w_full()
-        .gap(10.0)
-        .child(settings_section(state, &APPEARANCE, appearance))
-        .child(settings_section(state, &PAGE_TOOLS, page_tools))
-        .child(settings_section(state, &PROMPTS, prompts))
-        .children((core.is_some() || browser).then(|| settings_section(state, &PROVIDERS, providers)))
-        .children(core.map(|_| settings_section(state, &AGENTS, agents)));
-    screen(state, "Settings", "settings", body, State::close_settings).children(presets)
+impl Destination {
+    fn parent(self) -> Self {
+        match self {
+            Self::Provider(_) => Self::Providers,
+            Self::Agent(_) => Self::Agents,
+            page => page,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Summaries => "Page summaries",
+            Self::Dictionaries => "Dictionaries",
+            Self::Prompts => "Saved prompts",
+            Self::OpenRouter => "OpenRouter",
+            Self::Providers => "Providers",
+            Self::Agents => "Agents",
+            Self::Provider(i) => crate::model::Protocol::KEYED[i].label(),
+            Self::Agent(i) => crate::model::AgentKind::ALL[i].label(),
+        }
+    }
+
+    fn key(self) -> String {
+        match self {
+            Self::Summaries => "settings-summaries",
+            Self::Dictionaries => "settings-dictionaries",
+            Self::Prompts => "settings-section-prompts",
+            Self::OpenRouter => "settings-openrouter",
+            Self::Providers => "settings-section-providers",
+            Self::Agents => "settings-section-agents",
+            Self::Provider(i) => return format!("settings-provider-{i}"),
+            Self::Agent(i) => return format!("settings-agent-{i}"),
+        }.into()
+    }
+
+    fn row(self, s: &State, selected: Option<Self>, value: &str) -> El {
+        rows::value(s, self.key(), self.title(), value, selected == Some(self), move |s, tx| {
+            s.destination = Some(self);
+            s.setup_error = false;
+            s.settings.clear_keys();
+            if selected.is_none() { tx.focus("settings-up"); return; }
+            match self {
+                Self::Summaries => tx.focus(format!("summary-mode-{}", s.page_tools.summaries.mode)),
+                Self::Dictionaries => tx.focus(s.page_tools.first_language()),
+                Self::Prompts => tx.focus(if s.page_tools.prompts.editor().is_some() { "prompt-name" } else { "prompt-import" }),
+                Self::Providers => tx.focus(Self::Provider(0).key()),
+                Self::Agents => tx.focus(Self::Agent(0).key()),
+                Self::OpenRouter if matches!(s.openrouter, OpenRouter::Connected) => tx.focus("openrouter-paste"),
+                _ => tx.focus("openrouter-connect"),
+            }
+        })
+    }
+}
+
+impl State {
+    fn settings_back(&mut self, tx: &mut Tx) {
+        if self.confirm.take().is_some() || self.picker.take().is_some() { return; }
+        let Some(page) = self.destination else { return self.close_settings(tx); };
+        if page == Destination::Prompts && self.page_tools.prompts.editor().is_some() {
+            self.page_tools.prompts.leave(tx, false);
+            return;
+        }
+        self.settings.clear_keys();
+        self.destination = (page.parent() != page).then(|| page.parent());
+        tx.focus(page.key());
+    }
+}
+
+fn openrouter_controls(s: &State) -> El {
+    let enabled = !matches!(s.openrouter, OpenRouter::Waiting);
+    let connect = match s.openrouter {
+        OpenRouter::Connected => rows::status(s, "OpenRouter connected", false).min_h(d::ROW),
+        _ => rows::pending(rows::external(s, "openrouter-connect", if enabled { "Connect OpenRouter" } else { "Connecting…" },
+            enabled, State::connect_openrouter), !enabled),
+    };
+    let paste = rows::external(s, "openrouter-paste", "Paste a key", enabled, |s, _| s.setup_page("welcome.html#openrouter"));
+    let mut out = rows::list(s, [connect, paste]);
+    if let OpenRouter::Failed(error) = &s.openrouter { out = out.child(rows::status(s, error, true)); }
+    out.children(s.setup_error.then(|| rows::status(s, "The setup page could not open.", true)))
+}
+
+fn settings_index(s: &State, selected: Option<Destination>, popup: &mut Option<El>) -> El {
+    use Destination::*;
+    let reading = rows::list(s, [
+        Summaries.row(s, selected, s.page_tools.summaries.saved_mode()),
+        s.page_tools.lookup(s),
+        Dictionaries.row(s, selected, &s.page_tools.selection()),
+    ]);
+    let mut chat = vec![s.page_tools.prompts.index(s, selected)];
+    match &s.session {
+        Session::Ready(core) => {
+            let view = core.page.view.borrow();
+            let ready = view.provider_settings.connections.iter().filter(|c| c.state == crate::model::ProviderConnectionState::Ready).count();
+            let n = view.agent_settings.agents.iter().filter(|a| a.profile.is_some()).count();
+            chat.push(Providers.row(s, selected, &format!("{ready} ready")));
+            chat.push(Agents.row(s, selected, &format!("{n} profile{}", if n == 1 { "" } else { "s" })));
+        }
+        Session::Gateway(_) | Session::Failed => {
+            let connected = matches!(s.openrouter, self::OpenRouter::Connected);
+            chat.push(OpenRouter.row(s, selected, if connected { "Connected" } else { "" }));
+        }
+        _ => {}
+    }
+    let guide = rows::external(s, "page-tools-guide", "Setup guide", true, |s, _| s.open_setup());
+    col().w_full().gap(d::GROUP)
+        .child(rows::group(s, "Reading", 2, reading))
+        .child(rows::group(s, "Chat", 2, rows::list(s, chat)))
+        .child(rows::group(s, "Appearance and sound", 2, s.preferences.view(s, popup)))
+        .child(guide).children(s.setup_error.then(|| rows::status(s, "The setup page could not open.", true)))
+}
+
+fn settings_pane(s: &State, title: &str, body: El, wide: bool, index: bool, back: bool) -> El {
+    let t = s.preferences.typography();
+    let p = s.preferences.palette();
+    let start = if !wide { d::INSET } else if index { d::SIDE } else { d::LEAD };
+    let end = if wide { d::SIDE } else { d::INSET };
+    let icon = || row().size(d::TARGET, d::TARGET).radius(d::RADIUS).center();
+    let mut head = row().w_full().min_h(d::HEADER).items_center().pl(start).pr(end - d::EDGE);
+    if back {
+        let up = icon().key("settings-up").label("Back").ml(-d::EDGE).child(rows::chevron(p, true));
+        head = head.child(rows::button(s, up, true, Cue::Press, State::settings_back));
+    }
+    head = head.child(t.text(title).role("heading").level(if wide && !index { 2 } else { 1 })
+        .font(d::title(t)).grow(1.0).min_w(0.0).wrap_anywhere());
+    if !wide || !index {
+        let close = icon().key("settings-back").label("Back to chat")
+            .child(::rune::el::icon(&conversations::CLOSE, d::ICON).color(p.ink_2));
+        head = head.child(metldr_ui::button::button(close.hover(p.hover).press(p.press).press_scale(theme::PRESS_SCALE),
+            Default::default(), State::close_settings));
+    }
+    let body = col().key(if index { "settings-index" } else { title })
+        .grow(1.0).min_h(0.0).w_full().child(body.pl(start).pr(end).pt(d::EDGE).pb(d::FOOT));
+    col().w_full().h_full().child(head).child(metldr_ui::scroll_area::viewport(body, title, false))
+}
+
+fn settings_view(s: &State, cx: &mut Cx<State>) -> El {
+    use Destination::*;
+    let p = s.preferences.palette();
+    let width = cx.layout_size("settings").map_or(0.0, |[w, _]| w);
+    let wide = width >= d::WIDE;
+    let page = s.destination.or(wide.then_some(Summaries));
+    let mut popup = None;
+    let mut root = row().key("settings").w_full().h_full().justify_center().fill(p.page)
+        .color(p.ink).focus_ring_default(d::FOCUS, d::FOCUS, p.ink).material(p);
+    if wide || page.is_none() {
+        let body = settings_index(s, page.map(Destination::parent), &mut popup);
+        let pane = settings_pane(s, "Settings", body, wide, true, false);
+        root = root.child(if wide {
+            let gutter = (width - d::INDEX - d::DETAIL).max(0.0) / 2.0;
+            pane.w(gutter + d::INDEX).pl(gutter).fill(p.canvas)
+        } else { pane.max_w(d::SINGLE) });
+    }
+    if let Some(page) = page {
+        let editor = (page == Prompts).then(|| s.page_tools.prompts.editor()).flatten();
+        let title = editor.unwrap_or_else(|| page.title());
+        let w = if wide {
+            (width - d::INDEX).min(d::DETAIL) - d::LEAD - d::SIDE
+        } else {
+            width.min(d::SINGLE) - 2.0 * d::INSET
+        };
+        let body = match page {
+            Summaries => s.page_tools.summaries.view(s, w),
+            Dictionaries => s.page_tools.dictionaries(s),
+            Prompts => s.page_tools.prompts.view(s),
+            OpenRouter => openrouter_controls(s),
+            _ => s.settings.view(s, page, wide, &mut popup),
+        };
+        let pane = settings_pane(s, title, body, wide, false, !wide || page != page.parent() || editor.is_some());
+        root = root.child(if wide { pane.grow(1.0).max_w(d::DETAIL) } else { pane.max_w(d::SINGLE) });
+        if wide { root = root.child(::rune::el().w((width - d::INDEX - d::DETAIL).max(0.0) / 2.0)); }
+        root = root.child(metldr_ui::announcer::announcer(Some(title)).absolute(0.0, 0.0));
+    }
+    root.children(popup).children(rows::confirm(s))
 }
 
 /// The stats screen.
@@ -2036,7 +2201,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         return card(state, Vec::new(), page_body(state, None, None, None, data_use::view(state)));
     }
     if state.settings_open {
-        return settings_view(state, cx, state.core());
+        return settings_view(state, cx);
     }
     if state.stats_open {
         return stats_view(state);
@@ -2335,100 +2500,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             metldr_ui::dialog::backdrop(saved, palette.scrim)
         }))
         .children(theme::tooltip(state))
-}
-
-/// A collapsible settings card: a 44 px header with the title and a chevron, and the body below
-/// it while open.
-/// One collapsible card of the settings page, with its keys spelled out so a frame builds none.
-struct Section {
-    key: &'static str,
-    trigger: &'static str,
-    panel: &'static str,
-    title: &'static str,
-}
-
-const APPEARANCE: Section = Section {
-    key: "appearance",
-    trigger: "settings-section-appearance",
-    panel: "settings-panel-appearance",
-    title: "Appearance and sound",
-};
-const PAGE_TOOLS: Section = Section {
-    key: "page-tools",
-    trigger: "settings-section-page-tools",
-    panel: "settings-panel-page-tools",
-    title: "Page tools",
-};
-const PROMPTS: Section = Section {
-    key: "prompts",
-    trigger: "settings-section-prompts",
-    panel: "settings-panel-prompts",
-    title: "Saved prompts",
-};
-const PROVIDERS: Section = Section {
-    key: "providers",
-    trigger: "settings-section-providers",
-    panel: "settings-panel-providers",
-    title: "AI providers",
-};
-const AGENTS: Section = Section {
-    key: "agents",
-    trigger: "settings-section-agents",
-    panel: "settings-panel-agents",
-    title: "Installed agents",
-};
-
-fn settings_section(state: &State, section: &'static Section, body: Option<El>) -> El {
-    let Section { key, trigger, panel, title } = *section;
-    let palette = state.preferences.palette();
-    let typography = state.preferences.typography();
-    let open = state.settings_sections.contains(key);
-    let header = row()
-        .key(trigger)
-        .label(title)
-        .w_full()
-        .min_h(44.0)
-        .px(14.0)
-        .gap(6.0)
-        .items_center()
-        .child(
-            typography
-                .legend(title)
-                .font(typography.font(14.0, 600.0))
-                .grow(1.0),
-        )
-        .child(
-            ::rune::el::icon(&composer::CHEVRON, 11.0)
-                .color(palette.ink_3)
-                .icon_rotation(if open { std::f32::consts::PI } else { 0.0 }),
-        )
-        .hover(palette.hover)
-        .press(palette.press);
-    let header = collapsible::trigger(header, Some(panel), Default::default(), open, move |state: &mut State, open, _| {
-        if open {
-            state.settings_sections.insert(key);
-        } else {
-            state.settings_sections.remove(key);
-        }
-    });
-    let mut card = col()
-        .w_full()
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .fill(palette.surface)
-        .border(1.0, palette.line)
-        .child(header);
-    let body = col().w_full().px(14.0).pt(6.0).pb(14.0).children(body);
-    if let Some(panel) = collapsible::panel(
-        body,
-        panel,
-        trigger,
-        Default::default(),
-        open,
-    ) {
-        card = card.child(panel);
-    }
-    card
 }
 
 /// What a summary shows as the user's message in the thread.
