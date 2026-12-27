@@ -140,9 +140,6 @@ pub fn accept_panel(port: JsValue) {
             let _ = call(&port, "disconnect", &[]);
             return Ok(());
         }
-        if BACKGROUND.with(|state| state.borrow().native.is_none()) {
-            connect_native()?;
-        }
         if BACKGROUND.with(|state| state.borrow().panels.len() >= 16) {
             let _ = call(&port, "disconnect", &[]);
             return Ok(());
