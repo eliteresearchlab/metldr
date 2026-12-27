@@ -27,7 +27,7 @@ function taskPage({ listen, origin, action, label, role, apply }) {
     const method = button?.hasAttribute("formmethod") ? button.formMethod : form?.method;
     const get = !!form && method === "get" && !!form.querySelector("input[type=search],input[name=q],input[name=search]")
       && Array.from(form.elements).every(e => ["submit","hidden","search"].includes(e.type) || e.type === "text" && ["search","q"].includes(e.name));
-    const visible = clean(button?.innerText);
+    const visible = clean(button?.matches("input[type=submit],input[type=button]") ? button.value : button?.innerText);
     const control = button && (submit || kind === "Click") ? [name(button), visible].filter((s,i,a) => s && a.indexOf(s) === i).join(" / ") : "";
     return { role: field ? el.type : el.getAttribute("role") || el.localName, label: label || el.type || el.localName,
       hint, private: secret, submit, get, control, destination: dest ? new URL(dest, location.href).origin : "" };
@@ -98,14 +98,19 @@ function recordTask({listen, origin}) {
       } else {
         if (!el.matches("input,textarea,select")) return;
         action = el.matches("select") ? "Choose" : el.matches("[type=checkbox],[type=radio]") ? "Tick" : "Type";
-        if ((event.type === "input") !== (action === "Type")) return;
+        if (event.type !== (action === "Type" ? "input" : "change")) return;
       }
       const target = describe(el, action);
       if (target.private || !el.checkVisibility({visibilityProperty:true,opacityProperty:true})) action = "Manual";
-      const value = action === "Type" ? el.value : action === "Tick" ? String(el.checked)
-        : action === "Choose" ? clean(el.selectedOptions[0]?.label) : "";
-      if (value.length > 4096) action = "Manual";
-      port.postMessage({step:{origin, action, target, value:action === "Manual" ? "" : value}});
+      let value = "";
+      if (action === "Type") value = el.value;
+      if (action === "Tick") value = String(el.checked);
+      if (action === "Choose") value = clean(el.selectedOptions[0]?.label);
+      if (value.length > 4096) {
+        action = "Manual";
+        value = "";
+      }
+      port.postMessage({step:{origin, action, target, value}});
     }
     for (const type of ["click", "input", "change", "keydown"]) addEventListener(type, record, options);
     port.onDisconnect.addListener(() => scope.abort());
