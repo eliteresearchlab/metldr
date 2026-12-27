@@ -20,6 +20,8 @@ const VECTORS: &str = "system:vectors";
 const CHUNK_KEEP_MS: f64 = 60.0 * 24.0 * 3_600_000.0;
 /// Chunks added to a loaded index before the worker takes other work.
 const BATCH: usize = 32;
+/// Stored chunks read at a time.
+const READ: u32 = 256;
 const MODEL_RETRY_MS: f64 = 30_000.0;
 const SAVE_DELAY_MS: i32 = 300;
 /// Recent searches' slow half (expansion, dense neighbours): at most this many, this long.
@@ -205,24 +207,31 @@ fn expired(record: &Value, keep: Option<f64>) -> bool {
     matches!((record["timestamp"].as_f64(), keep), (Some(at), Some(keep)) if now() - at > keep)
 }
 
-/// Every stored chunk entry.
-async fn stored() -> Vec<Value> {
+/// Hands every stored chunk entry to `each`, a batch at a time so the worker takes other work in
+/// between. The next batch is read while this one is handled.
+async fn each_stored(mut each: impl FnMut(&Value)) {
     let Some(db) = page_summary::cache().await else {
-        return Vec::new();
+        return;
     };
     let read = async {
-        let store = db
-            .transaction_with_str(PAGES)
-            .and_then(|tx| tx.object_store(PAGES))
-            .ok()?;
-        let all = keys::done(&store.get_all_with_key(&keys_between("rag:", "rag;")?).ok()?)
-            .await
-            .ok()?;
-        from_js(&all).as_array().cloned()
+        let pages = db.transaction_with_str(PAGES).and_then(|tx| tx.object_store(PAGES)).ok()?;
+        let mut next = pages.get_all_with_key_and_limit(&keys_between("rag:", "rag;")?, READ).ok()?;
+        loop {
+            let rows = js_sys::Array::from(&keys::done(&next).await.ok()?);
+            let more = rows.length() == READ;
+            if more {
+                let last = get(&rows.get(READ - 1), "url");
+                let rest = IdbKeyRange::bound_with_lower_open_and_upper_open(&last, &"rag;".into(), true, true);
+                next = pages.get_all_with_key_and_limit(&rest.ok()?.into(), READ).ok()?;
+            }
+            from_js(&rows).as_array()?.iter().for_each(&mut each);
+            if !more {
+                return Some(());
+            }
+        }
     };
-    let found = read.await.unwrap_or_default();
+    let _ = read.await;
     db.close();
-    found
 }
 
 /// Deletes every cache record past its own lifetime, once per worker: page summaries after a
@@ -347,9 +356,7 @@ async fn load() -> Rc<Store> {
         }
         db.close();
     }
-    for entry in &stored().await {
-        remember(&mut store.index.borrow_mut(), entry);
-    }
+    each_stored(|entry| remember(&mut store.index.borrow_mut(), entry)).await;
     if store.index.borrow_mut().settle() {
         save_soon(&store);
     }
@@ -374,13 +381,11 @@ async fn store() -> Rc<Store> {
         let later = Rc::clone(&store);
         spawn_local(async move {
             if fetch_model().await && later.index.borrow_mut().use_search_model() {
-                for entry in stored().await {
-                    let text = |key: &str| entry[key].as_str().unwrap_or_default().to_owned();
-                    later
-                        .index
-                        .borrow_mut()
-                        .embed(&text("id"), &text("content"));
-                }
+                each_stored(|entry| {
+                    let text = |key: &str| entry[key].as_str().unwrap_or_default();
+                    later.index.borrow_mut().embed(text("id"), text("content"));
+                })
+                .await;
                 save_soon(&later);
             }
         });
@@ -589,19 +594,8 @@ pub(super) async fn search_index_summary(text: String, source_of: JsValue) -> Re
     done.map_err(js_error)
 }
 
-/// The slow half of a search for `query`: the model's expansion, then the dense neighbours of
-/// `5 × candidates` hits; kept a while for repeats.
-async fn found(store: &Store, query: &str, candidates: u32) -> Found {
-    let key = format!("{query}:{candidates}");
-    let fresh = |at: f64| now() - at < QUERY_KEEP_MS;
-    if let Some((_, _, found)) = store
-        .queries
-        .borrow()
-        .iter()
-        .find(|(k, at, _)| *k == key && fresh(*at))
-    {
-        return found.clone();
-    }
+/// The words to search for: `query` with the model's expansion, or a local one without a model.
+async fn focus(query: &str) -> String {
     let expanded = match target(None, None).await {
         Ok(target) => ask(target, EXPAND, format!("Query: \"{query}\""))
             .await
@@ -613,7 +607,26 @@ async fn found(store: &Store, query: &str, candidates: u32) -> Found {
         Some(terms) => format!("{query} {terms}"),
         None => metldr_retrieval::query::expand_locally(query),
     };
-    let focused = metldr_retrieval::query::focus(&expanded);
+    metldr_retrieval::query::focus(&expanded)
+}
+
+/// The slow half of a search for `query`: its `focus`, which may have started `early`, then the
+/// dense neighbours of `5 × candidates` hits; kept a while for repeats.
+async fn found(store: &Store, query: &str, candidates: u32, early: Option<js_sys::Promise>) -> Found {
+    let key = format!("{query}:{candidates}");
+    let fresh = |at: f64| now() - at < QUERY_KEEP_MS;
+    if let Some((_, _, found)) = store
+        .queries
+        .borrow()
+        .iter()
+        .find(|(k, at, _)| *k == key && fresh(*at))
+    {
+        return found.clone();
+    }
+    let focused = match early {
+        Some(early) => JsFuture::from(early).await.ok().and_then(|text| text.as_string()).unwrap_or_default(),
+        None => focus(query).await,
+    };
     let dense = store.index.borrow_mut().dense(&focused, candidates * 5);
     let found = Found { focused, dense };
     let mut queries = store.queries.borrow_mut();
@@ -628,8 +641,13 @@ async fn found(store: &Store, query: &str, candidates: u32) -> Found {
 /// Global search: `{context, sources}` for `query`, one chunk per page, scored up by the
 /// question's words.
 pub(super) async fn sources(query: &str, limit: u32) -> Value {
+    // A search that waits for the store asks the model meanwhile.
+    let early = STORE.with_borrow(Option::is_none).then(|| {
+        let query = query.to_owned();
+        wasm_bindgen_futures::future_to_promise(async move { Ok(focus(&query).await.into()) })
+    });
     let store = store().await;
-    let Found { focused, dense } = found(&store, query, limit * 4).await;
+    let Found { focused, dense } = found(&store, query, limit * 4, early).await;
     let sources = store.index.borrow().sources(query, &focused, dense, limit);
     let sources = sources.and_then(|json| serde_json::from_str(&json).ok());
     sources.unwrap_or_else(|| json!({"context": "", "sources": []}))
