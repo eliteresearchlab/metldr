@@ -817,6 +817,8 @@ impl State {
 
     fn send(&mut self, tx: &mut Tx) {
         if self.dictation.active() { return; }
+        // Only an old message can be left here; it goes with the question.
+        self.dictation.cancel();
         // `/usage` opens the token totals instead of asking the model.
         if self.draft.text.trim() == "/usage" {
             self.clear_draft();
