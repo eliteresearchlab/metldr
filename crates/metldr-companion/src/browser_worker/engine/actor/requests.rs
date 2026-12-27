@@ -64,7 +64,7 @@ impl Actor {
                     secret_intent(element, kind).and_then(|intent| self.proposal(tool, intent));
                 self.reply(job, proposal)
             }
-            Kind::ActBegin(action) => self.act_begin(action, job),
+            Kind::ActBegin(action, sent) => self.act_begin(action, sent, job),
             Kind::ActEnd(action) => self.act_end(action, job),
             Kind::EnterSecret(action) => self.enter_secret(action, job),
             Kind::PrepareNavigation { tool, destination } => {
@@ -154,7 +154,7 @@ impl Actor {
     }
 
     /// Opens the act window of an approved step in the extension; its reply finishes the job.
-    fn act_begin(&mut self, action: Action, job: Job) -> Result<()> {
+    fn act_begin(&mut self, action: Action, sent: Arc<AtomicBool>, job: Job) -> Result<()> {
         let setup = (|| -> Result<_> {
             let context = self.context()?;
             self.validate_action(&action, &context)?;
@@ -184,7 +184,11 @@ impl Actor {
         })();
         match setup {
             Ok(reply) => {
-                self.acting = Some((action.id, Instant::now() + ACT_WINDOW));
+                self.acting = Some(ActWindow {
+                    action: action.id,
+                    until: Instant::now() + ACT_WINDOW,
+                    sent,
+                });
                 let deadline = job.deadline;
                 self.inflight.push(
                     async move {
@@ -211,7 +215,7 @@ impl Actor {
 
     /// Closes the act window of `action` here and in the extension.
     fn act_end(&mut self, action: String, job: Job) -> Result<()> {
-        if self.acting.as_ref().is_none_or(|(open, _)| *open != action) {
+        if self.acting.as_ref().is_none_or(|open| open.action != action) {
             return self.value(job, json!({}));
         }
         self.acting = None;
@@ -243,7 +247,7 @@ impl Actor {
             if self
                 .acting
                 .as_ref()
-                .is_none_or(|(open, _)| *open != action.id)
+                .is_none_or(|open| open.action != action.id)
             {
                 return Err("the secret entry has no open act window".into());
             }
@@ -287,7 +291,7 @@ impl Actor {
         let open = self
             .acting
             .as_ref()
-            .is_some_and(|(_, until)| Instant::now() < *until);
+            .is_some_and(|open| Instant::now() < open.until);
         match route(&method) {
             Route::Done => {
                 let _ = job.reply.send(Ok(json!({})));

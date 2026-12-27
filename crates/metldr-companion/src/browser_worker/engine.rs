@@ -50,7 +50,7 @@ enum Kind {
         elements: Vec<Element>,
     },
     /// Opens the act window of an approved step, so the extension passes its trusted input.
-    ActBegin(Action),
+    ActBegin(Action, Arc<AtomicBool>),
     /// Closes the act window of the action with this id.
     ActEnd(String),
     PrepareSecret {
@@ -285,16 +285,17 @@ impl Engine {
         }
     }
     /// Opens the step's act window, or the outcome that ends the step before any input.
-    async fn open_window(&self, action: &Action) -> Option<Outcome> {
+    async fn open_window(&self, action: &Action) -> std::result::Result<Arc<AtomicBool>, Outcome> {
+        let sent = Arc::new(AtomicBool::new(false));
         match self
             .effect(
-                Kind::ActBegin(action.clone()),
+                Kind::ActBegin(action.clone(), sent.clone()),
                 "the act window was not confirmed",
             )
             .await
         {
-            Outcome::Acted { .. } => None,
-            outcome => Some(outcome),
+            Outcome::Acted { .. } => Ok(sent),
+            outcome => Err(outcome),
         }
     }
     async fn close_window(&self, action: &Action) {
@@ -307,14 +308,19 @@ impl Engine {
                 reason: "not a page action".into(),
             };
         };
-        if let Some(outcome) = self.open_window(action).await {
-            return outcome;
-        }
+        let sent = match self.open_window(action).await {
+            Ok(sent) => sent,
+            Err(outcome) => return outcome,
+        };
         let result = self.page.tool(tool, args.clone()).await;
         self.close_window(action).await;
         match result {
             Ok(result) => Outcome::Acted {
                 result: bound_lines(&result, 4096),
+            },
+            // Even a later read can fail after the page has already handled the input.
+            Err(_) if sent.load(Ordering::Acquire) => Outcome::Uncertain {
+                reason: "the result of the dispatched page input could not be verified".into(),
             },
             Err(error) => Outcome::Prevented {
                 reason: bound(&error.to_string(), 200),
@@ -345,7 +351,7 @@ impl Engine {
                 reason: "not a secret entry".into(),
             };
         };
-        if let Some(outcome) = self.open_window(action).await {
+        if let Err(outcome) = self.open_window(action).await {
             return outcome;
         }
         let outcome = match self.page.focus_secret_field(&element.reference).await {

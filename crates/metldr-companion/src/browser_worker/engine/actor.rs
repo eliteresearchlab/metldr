@@ -75,6 +75,12 @@ enum Completion {
     Window(Job),
 }
 
+struct ActWindow {
+    action: String,
+    until: Instant,
+    sent: Arc<AtomicBool>,
+}
+
 pub(super) struct Actor {
     client: Client,
     source: Target,
@@ -92,8 +98,7 @@ pub(super) struct Actor {
     pending: HashMap<CallId, Pending>,
     offers: VecDeque<runtime::Dispatch>,
     inflight: FuturesUnordered<BoxFuture<'static, (Completion, runtime::Result<Value>)>>,
-    /// The approved step whose act window is open, and when it closes at the latest.
-    acting: Option<(String, Instant)>,
+    acting: Option<ActWindow>,
     busy: bool,
     seen: HashSet<(String, u64)>,
     navigation: Option<Navigation>,
@@ -386,6 +391,12 @@ impl Actor {
                 .begin(&self.client, operation)?,
             _ => self.client.begin(operation)?,
         };
+        if matches!(pending.work, Work::Page(_))
+            && command.method.starts_with("Input.")
+            && let Some(window) = &self.acting
+        {
+            window.sent.store(true, Ordering::Release);
+        }
         if navigating {
             self.navigation_granted = true;
         }
