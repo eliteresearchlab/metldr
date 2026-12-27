@@ -45,6 +45,10 @@ metldr-responses = { path = "../metldr-responses", optional = true }
 metldr-sse = { path = "../metldr-sse", optional = true }
 web-sys = { version = "=0.3.105", optional = true, features = [
   "AbortSignal",
+  "AbortController",
+  "Blob",
+  "BlobPropertyBag",
+  "FormData",
   "Crypto",
   "CryptoKey",
   "DomStringList",

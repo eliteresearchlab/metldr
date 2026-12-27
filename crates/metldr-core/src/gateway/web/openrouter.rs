@@ -193,24 +193,7 @@ async fn redeem(code: &str, verifier: &str) -> Result<String, JsValue> {
     if !response.ok() {
         return Err(JsValue::NULL);
     }
-    let stream = response.body().ok_or(JsValue::NULL)?;
-    let reader: web_sys::ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
-    let mut body = Vec::new();
-    loop {
-        let part = JsFuture::from(reader.read()).await?;
-        if get(&part, "done").is_truthy() {
-            break;
-        }
-        let chunk = get(&part, "value").dyn_into::<js_sys::Uint8Array>()?;
-        let start = body.len();
-        let len = chunk.length() as usize;
-        if len > 16 * 1024 - start {
-            let _ = JsFuture::from(reader.cancel()).await;
-            return Err(JsValue::NULL);
-        }
-        body.resize(start + len, 0);
-        chunk.copy_to(&mut body[start..]);
-    }
+    let body = read_bounded(&response, 16 * 1024).await?;
     #[derive(serde::Deserialize)]
     struct Key {
         key: String,

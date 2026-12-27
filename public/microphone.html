@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>Microphone access for metldr</title>
+<style>
+  body { display: grid; grid-template-columns: minmax(1rem, 1fr) min(100% - 2rem, 34rem) minmax(1rem, 1fr); margin: 0; padding-block: 3rem; font: 1rem/1.5 system-ui, sans-serif }
+  main { grid-column: 2 }
+  h1 { font-size: 1.25rem; line-height: 1.25 }
+  button { min-block-size: 44px; padding-inline: 1rem; font: inherit }
+  button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px }
+  button:active { opacity: 0.8 }
+</style>
+<main>
+  <h1>Allow microphone access for metldr</h1>
+  <p>Choose “Allow while visiting the site” so the panel can use the microphone after this tab closes. The check saves and sends nothing. Press the microphone in the panel again to dictate.</p>
+  <button type="button">Check microphone</button>
+</main>
+<script src="microphone.js"></script>
+</html>

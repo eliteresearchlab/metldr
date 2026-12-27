@@ -34,13 +34,20 @@ chrome.runtime.onConnect.addListener((port) => {
     return;
   }
   if (port.name !== 'metldr-gateway') return;
-  const early: unknown[] = [];
-  const hold = (message: unknown) => { early.push(message); };
+  let early: unknown[] | undefined = [];
+  const hold = (message: unknown) => { early?.push(message); };
+  const closed = () => {
+    early = undefined;
+    port.onMessage.removeListener(hold);
+  };
+  port.onDisconnect.addListener(closed);
   port.onMessage.addListener(hold);
   loadWorker().then(() => {
+    port.onDisconnect.removeListener(closed);
     port.onMessage.removeListener(hold);
-    gateway_accept(port, early);
+    if (early) gateway_accept(port, early);
   }, (error) => {
+    closed();
     console.error('metldr could not load its service worker module.', error);
     port.disconnect();
   });

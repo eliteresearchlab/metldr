@@ -327,6 +327,11 @@ impl Palette {
 /// menu rows and list rows never scale, and Reduce Motion turns it off.
 pub const PRESS_SCALE: f32 = 0.96;
 
+/// Recording stays visible between pulses. Reduced motion holds the dot at full opacity.
+pub const RECORDING: ::rune::Cycle = ::rune::Cycle {
+    period: 1.6, phase: 0.0, stops: &[(0.0, 1.0), (0.5, 0.4), (1.0, 1.0)], still: 1.0, fps: 12.0,
+};
+
 /// Links, spatial moves and the home reveal.
 pub const EASE_LINK: Easing = Easing::cubic(0.16, 1.0, 0.3, 1.0);
 

@@ -140,6 +140,7 @@ fn saved<'a>(settings: &'a Value, route: &str, field: &str) -> Option<&'a str> {
 
 mod background;
 mod dictionary;
+mod dictation;
 mod email;
 mod language;
 mod model;
@@ -350,14 +351,30 @@ async fn get_json(
     if response.status() != 200 {
         return Err(response.status());
     }
-    let body = JsFuture::from(response.array_buffer().map_err(|_| 0u16)?)
-        .await
-        .map_err(|_| 0u16)?;
-    let body = js_sys::Uint8Array::new(&body);
-    if body.length() as usize > bound {
-        return Err(0);
+    read_bounded(&response, bound).await.map_err(|_| 0)
+}
+
+/// Stop reading as soon as the response exceeds its limit, even without Content-Length.
+async fn read_bounded(response: &web_sys::Response, bound: usize) -> Result<Vec<u8>, JsValue> {
+    let stream = response.body().ok_or(JsValue::NULL)?;
+    let reader: web_sys::ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
+    let mut body = Vec::new();
+    loop {
+        let part = JsFuture::from(reader.read()).await?;
+        if get(&part, "done").is_truthy() {
+            break;
+        }
+        let chunk = get(&part, "value").dyn_into::<js_sys::Uint8Array>()?;
+        let start = body.len();
+        let len = chunk.length() as usize;
+        if len > bound - start {
+            let _ = JsFuture::from(reader.cancel()).await;
+            return Err(JsValue::NULL);
+        }
+        body.resize(start + len, 0);
+        chunk.copy_to(&mut body[start..]);
     }
-    Ok(body.to_vec())
+    Ok(body)
 }
 
 async fn models(route: &Route, base: &str, key: Option<&str>, ms: u32) -> Result<Vec<String>, u16> {
@@ -828,6 +845,7 @@ async fn chrome_ai(
 
 struct Connection {
     port: Port,
+    transcription: Option<web_sys::AbortController>,
     streams: HashMap<u64, Rc<AtomicBool>>,
     _listeners: Vec<Closure<dyn FnMut(JsValue)>>,
 }
@@ -859,6 +877,7 @@ pub fn gateway_accept(port: Port, early: js_sys::Array) {
     });
     let on_disconnect = Closure::<dyn FnMut(JsValue)>::new(move |_| {
         if let Some(gone) = CONNECTIONS.with_borrow_mut(|all| all.remove(&connection)) {
+            if let Some(upload) = gone.transcription { upload.abort(); }
             for stop in gone.streams.values() {
                 stop.store(true, Ordering::Release);
             }
@@ -871,6 +890,7 @@ pub fn gateway_accept(port: Port, early: js_sys::Array) {
     let state = Connection {
         port,
         streams: HashMap::new(),
+        transcription: None,
         _listeners: vec![on_message, on_disconnect],
     };
     CONNECTIONS.with_borrow_mut(|all| all.insert(connection, state));
@@ -899,6 +919,10 @@ fn handle(connection: u32, message: Value) {
     spawn_local(async move {
         let answer = match request {
             Request::Detect { chrome, quick, .. } => Ok(detect(chrome, quick.then_some((connection, id))).await),
+            Request::Dictation { .. } => Ok(dictation::offer().await),
+            Request::Transcribe { route, endpoint, model, language, audio, .. } => {
+                dictation::transcribe(connection, route, endpoint, model, language, audio).await
+            }
             Request::Connect {
                 route,
                 key,
