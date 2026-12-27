@@ -419,6 +419,17 @@ impl Calls {
         Ok(self.lent.is_some() && request.cancel.load(Ordering::Acquire))
     }
 
+    /// Drops a call of a desktop app that ran out of time before its turn, so it did nothing;
+    /// false when it has to end the task instead.
+    fn drop_late(&self, identity: &str, cancel: &AtomicBool) -> Result<bool> {
+        let running = self.running.lock().map_err(|_| "MCP cancellation state poisoned")?;
+        let late = self.lent.is_some() && running.as_deref() != Some(identity);
+        if late {
+            cancel.store(true, Ordering::Release);
+        }
+        Ok(late)
+    }
+
     /// A desktop app gave up on a call. One that waits, for its turn or for the reader, is only
     /// dropped. One that works on the page ends the loan, since its effect is not known.
     async fn give_up(&self, identity: &str) -> Result<()> {
@@ -769,6 +780,9 @@ async fn process_message(
                     json!({"content":[{"type":"text","text":serde_json::to_string(&*value)?}]})
                 }
                 Some(Ok(Err(error))) => return Ok(Some(tool_error(id, error))),
+                _ if active.drop_late(&identity, &call_cancel)? => {
+                    return Ok(Some(tool_error(id, "An earlier browser step still waits, so this one did not start. Call this tool again when that step ends.".into())));
+                }
                 _ => {
                     call_cancel.store(true, Ordering::Release);
                     active.failed.store(true, Ordering::Release);

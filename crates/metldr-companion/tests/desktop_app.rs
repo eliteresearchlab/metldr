@@ -110,7 +110,9 @@ impl Panel {
     /// Waits until no run of this chat goes on.
     fn settle(&mut self) {
         let live = |run: &Value| ["running", "stop_requested"].iter().any(|status| run["status"] == *status);
+        let end = Instant::now() + WAIT;
         while self.view()["runs"].as_array().unwrap().iter().any(live) {
+            assert!(Instant::now() < end, "the run ends");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -177,10 +179,11 @@ impl App {
         Self { child, to, from, next: 0 }
     }
 
-    fn ask(&mut self, method: &str, params: Value) {
+    fn ask(&mut self, method: &str, params: Value) -> u32 {
         self.next += 1;
         let message = json!({"jsonrpc":"2.0","id":self.next,"method":method,"params":params});
         writeln!(self.to.as_mut().unwrap(), "{message}").unwrap();
+        self.next
     }
 
     /// The answer to the last request.
@@ -202,9 +205,9 @@ impl App {
         (answer["result"]["isError"] == true, text.to_owned())
     }
 
-    /// Gives up on the last request, as an app does at its own time limit.
-    fn give_up(&mut self) {
-        let gone = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":self.next}});
+    /// Gives up on a request, as an app does at its own time limit.
+    fn give_up(&mut self, request: u32) {
+        let gone = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":request}});
         writeln!(self.to.as_mut().unwrap(), "{gone}").unwrap();
     }
 
@@ -262,9 +265,11 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     assert!(failed && text.contains("propose_task_plan"), "{text}");
     let plan = json!({"goal":"Order tea","intended_effects":["Open the order page"],"scope":"This shop"});
     assert!(!app.call("propose_task_plan", plan).0);
-    app.ask("tools/call", json!({"name":"navigate_page","arguments":step}));
+    let waiting = app.ask("tools/call", json!({"name":"navigate_page","arguments":step}));
     std::thread::sleep(Duration::from_millis(500));
-    app.give_up();
+    let (failed, text) = app.call("network_requests", json!({}));
+    assert!(failed && text.contains("did not start"), "a call behind the waiting step ends only itself: {text}");
+    app.give_up(waiting);
     let (failed, text) = app.call("network_requests", json!({}));
     assert!(!failed && text.contains("marigold"), "a step the app gave up on ends only itself: {text}");
     app.ask("tools/call", json!({"name":"navigate_page","arguments":step}));
@@ -282,11 +287,32 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     assert!(!asked.iter().any(|name| name == "navigate"), "the step waited for the reader: {asked:?}");
 
     // Nobody watches the tab once the last side panel is closed.
-    panel.chat(lend);
+    panel.chat(lend.clone());
     assert!(!app.call("network_requests", json!({})).0);
     panel.command(json!({"op":"app_return"}));
     panel.settle();
     app.refused("No tab is lent");
+
+    // An entry taken out by hand ends the loan with the next call, also once the panel has seen it.
+    let run = panel.chat(lend)["run"].take();
+    assert!(!app.call("network_requests", json!({})).0);
+    let connected = fs::read(&settings).unwrap();
+    fs::remove_file(&settings).unwrap();
+    app.refused("not connected");
+    fs::write(&settings, connected).unwrap();
+    assert!(!app.call("network_requests", json!({})).0, "a file missing while it is saved ends nothing");
+    fs::write(&settings, first).unwrap();
+    let end = Instant::now() + WAIT;
+    while panel.row()["state"] != "off" {
+        assert!(Instant::now() < end, "the panel sees that the entry is gone");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let view = panel.view();
+    assert_eq!((&view["runs"][0]["id"], &view["runs"][0]["status"]), (&run, &json!("running")));
+    app.refused("not connected");
+    panel.settle();
+    panel.app("app_connect");
+    assert_eq!(panel.row()["state"], "connected");
 
     panel.app("app_disconnect");
     assert_eq!(fs::read_to_string(&settings).unwrap(), first);
