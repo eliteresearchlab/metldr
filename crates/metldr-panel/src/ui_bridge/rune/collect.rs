@@ -1,0 +1,266 @@
+//! A local answer. Each completed page and its next address are saved together.
+use super::*;
+use metldr_conversation::{MAX_TABLE_ROWS, Table};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::HashSet;
+
+const MAX_PAGES: usize = 50;
+const BETWEEN_PAGES_MS: i32 = 1000;
+const KEY: &str = "metldr:collected-rows";
+
+/// Only a direct request from the composer can start paging.
+fn fields(question: &str) -> Option<Vec<String>> {
+    let lower = question.trim_end_matches(['.', '?', '!']).to_lowercase();
+    let request = lower.strip_prefix("please ").unwrap_or(&lower);
+    let request = request.strip_prefix("collect ").or_else(|| request.strip_prefix("extract "))?;
+    let names = ["from", "across", "on"].iter().find_map(|word| {
+        ["every page", "all pages", "each page"].iter()
+            .find_map(|pages| request.strip_suffix(&format!(" {word} {pages}")))
+    })?;
+    if matches!(names, "rows" | "all rows" | "the rows" | "the table" | "items") {
+        return Some(vec![]);
+    }
+    let names = names.replace(" and ", ",").replace(" & ", ",");
+    let names: Vec<_> = names.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    (!names.is_empty()).then_some(names)
+}
+
+#[derive(Deserialize)]
+struct Page {
+    columns: Vec<String>,
+    rows: Vec<Vec<String>>,
+    instead: String,
+    full: bool,
+    next: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Collection {
+    #[serde(skip)]
+    running: Option<Rc<()>>,
+    chat: String,
+    pub(super) after: usize,
+    question: String,
+    source: String,
+    visited: Vec<String>,
+    next: Option<String>,
+    table: Option<Table>,
+    reason: String,
+}
+
+impl Collection {
+    fn count(&self) -> usize {
+        self.table.as_ref().map_or(0, |t| t.rows().len())
+    }
+
+    fn accept(&mut self, page: Page) {
+        if let Some(reason) = crate::reading::Capture::missing_reason(&page.instead) {
+            self.reason = reason;
+            return;
+        }
+        let before = self.count();
+        let old = self.table.as_ref().map_or(&[][..], Table::rows);
+        let mut seen: HashSet<_> = old.iter().collect();
+        let fresh = page.rows.iter().filter(|row| seen.insert(row));
+        let rows: Vec<_> = old.iter().chain(fresh).take(MAX_TABLE_ROWS).cloned().collect();
+        let Some(url) = self.next.take() else { return };
+        self.visited.push(url.split('#').next().unwrap_or_default().into());
+        if rows.len() > before {
+            let columns = self.table.as_ref().map_or(page.columns, |t| t.columns().to_vec());
+            let Ok(table) = Table::new("Collected rows".into(), columns, rows, String::new()) else {
+                self.reason = "The next page exceeds the table size limit.".into();
+                return;
+            };
+            self.table = Some(table);
+        }
+        self.reason = match page.next {
+            _ if self.count() == MAX_TABLE_ROWS => format!("Reached the limit of {MAX_TABLE_ROWS} rows."),
+            _ if page.full => "Reached the table size limit.".into(),
+            _ if self.count() == before => "This page had no new rows.".into(),
+            None => "The next link leaves this site or is invalid.".into(),
+            Some(next) if next.is_empty() => "Reached the last page.".into(),
+            Some(next) if self.visited.contains(&next) => "The next link returns to a page already read.".into(),
+            _ if self.visited.len() >= MAX_PAGES => format!("Reached the limit of {MAX_PAGES} pages."),
+            Some(next) => {
+                self.next = Some(next);
+                String::new()
+            }
+        };
+    }
+
+    fn report(&self) -> String {
+        let (rows, pages) = (self.count(), self.visited.len());
+        let row = if rows == 1 { "row" } else { "rows" };
+        let page = if pages == 1 { "page" } else { "pages" };
+        if self.running.is_some() {
+            return format!("Collecting rows. {rows} {row} from {pages} {page}.");
+        }
+        let mut text = format!("{rows} {row} from {pages} {page}. {}", self.reason);
+        if let Some(table) = &self.table {
+            for (i, name) in table.columns().iter().enumerate() {
+                let missing: Vec<_> = table.rows().iter().enumerate()
+                    .filter(|(_, row)| row[i].is_empty()).map(|(n, _)| (n + 1).to_string()).collect();
+                if !missing.is_empty() {
+                    let noun = if missing.len() == 1 { "row" } else { "rows" };
+                    text.push_str(&format!("\n{name} is missing in {noun} {}.", missing.join(", ")));
+                }
+            }
+        }
+        text
+    }
+
+    fn save(&self) -> Option<()> {
+        draft::storage()?.set_item(KEY, &serde_json::to_string(self).ok()?).ok()
+    }
+
+    pub(super) fn pause(&mut self) {
+        self.running = None;
+        if self.reason.is_empty() {
+            self.reason = "Stopped.".into();
+        }
+    }
+}
+
+impl Updates {
+    pub(super) fn restore_rows(&self, chat: &str) {
+        let raw = draft::storage().and_then(|s| s.get_item(KEY).ok().flatten());
+        let saved = raw.and_then(|s| serde_json::from_str::<Collection>(&s).ok())
+            .filter(|c| c.chat == chat && c.visited.len() <= MAX_PAGES);
+        self.collection.replace(saved.map(|mut c| { c.pause(); c }));
+    }
+
+    pub(super) fn forget_rows(&self) {
+        if self.collection.take().is_some() && let Some(storage) = draft::storage() {
+            let _ = storage.remove_item(KEY);
+        }
+    }
+
+    pub(super) fn collecting(&self) -> bool {
+        self.collection.borrow().as_ref().is_some_and(|c| c.running.is_some())
+    }
+
+    fn start_rows(self: &Rc<Self>, mut collection: Collection) {
+        let token = Rc::new(());
+        collection.running = Some(token.clone());
+        collection.reason.clear();
+        self.collection.replace(Some(collection));
+        self.presentation.borrow_mut().error = None;
+        self.changed();
+        let updates = Rc::clone(self);
+        spawn_local(async move {
+            let current = || !updates.closed.get() && updates.collection.borrow().as_ref()
+                .and_then(|c| c.running.as_ref()).is_some_and(|r| Rc::ptr_eq(r, &token));
+            let tab = gateway::active_tab().await;
+            if !current() { return }
+            let Ok((tab, source)) = tab else {
+                if let Some(c) = updates.collection.borrow_mut().as_mut() {
+                    c.reason = "Select the list or table page.".into();
+                    c.pause();
+                }
+                return updates.changed();
+            };
+            {
+                let mut slot = updates.collection.borrow_mut();
+                let c = slot.as_mut().unwrap();
+                if c.source.is_empty() {
+                    c.source = source.clone();
+                    c.next = Some(source.clone());
+                }
+                if c.source != source || (c.chat.starts_with("http") && c.chat != gateway::page_key(&source)) {
+                    c.reason = "Return to the original page to continue.".into();
+                    c.pause();
+                    return updates.changed();
+                }
+            }
+            while current() {
+                let (url, names) = {
+                    let slot = updates.collection.borrow();
+                    let c = slot.as_ref().unwrap();
+                    let names = c.table.as_ref().map(|t| t.columns().to_vec()).or_else(|| fields(&c.question)).unwrap_or_default();
+                    let Some(url) = c.next.clone() else { return };
+                    (url, names)
+                };
+                let read = async {
+                    crate::flow::check_access(&url, url == source).await.ok()?;
+                    if !current() { return None }
+                    let args = json!([{"collect":{"source":source,"url":url,"fields":names,"limit":MAX_TABLE_ROWS}}]);
+                    let (_, result) = gateway::inject(tab, args).await.ok()?;
+                    serde_json::from_str::<Page>(&js_sys::JSON::stringify(&result).ok()?.as_string()?).ok()
+                }.await;
+                if !current() { return }
+                {
+                    let mut slot = updates.collection.borrow_mut();
+                    let c = slot.as_mut().unwrap();
+                    match read {
+                        Some(page) => c.accept(page),
+                        None => c.reason = "The page could not load. Check site access and try again.".into(),
+                    }
+                    if c.save().is_none() {
+                        c.reason = "Could not save progress. Save the table before closing the panel.".into();
+                    }
+                    updates.changed();
+                    if !c.reason.is_empty() {
+                        c.pause();
+                        return;
+                    }
+                }
+                crate::pause(BETWEEN_PAGES_MS).await;
+            }
+        });
+    }
+}
+
+impl State {
+    pub(super) fn collect_rows(&mut self, tx: &mut Tx) -> bool {
+        let Some(updates) = self.updates.clone() else { return false };
+        let text = self.draft.text.trim();
+        if fields(text).is_none() { return false }
+        let question = text.to_owned();
+        let chat = match &self.session {
+            Session::Gateway(g) => g.key.borrow().clone(),
+            Session::Ready(core) => format!("{}:{}", core.scope.store, core.scope.conversation),
+            _ => return false,
+        };
+        let after = updates.presentation.borrow().messages.messages.len();
+        self.clear_draft();
+        updates.start_rows(Collection {
+            chat, after, question, source: String::new(), visited: vec![], next: None, table: None,
+            reason: String::new(), running: None,
+        });
+        tx.focus("collect-stop");
+        true
+    }
+
+    fn resume_rows(&mut self, tx: &mut Tx) {
+        if self.running() { return }
+        if let Some(updates) = &self.updates && let Some(collection) = updates.collection.take() {
+            updates.start_rows(collection);
+            tx.focus("collect-stop");
+        }
+    }
+}
+
+pub(super) fn stop(state: &State) -> El {
+    let (p, t) = (state.preferences.palette(), state.preferences.typography());
+    row().w_full().justify_end().child(conversations::sheet_button(p, t, "Stop", "collect-stop".into(), true, State::stop))
+}
+
+impl Collection {
+    pub(super) fn view(&self, state: &State) -> El {
+        let (p, t) = (state.preferences.palette(), state.preferences.typography());
+        let question = asked(t.text(&self.question).color(p.ink).wrap_anywhere(), p, state.thread_rect.get()[2] >= 640.0);
+        let mut body = col().w_full().gap(8.0).child(question)
+            .child(t.text(self.report()).color(p.ink).wrap_anywhere().role("status"));
+        if self.running.is_none() {
+            if self.next.is_some() || self.source.is_empty() {
+                body = body.child(row().child(conversations::sheet_button(p, t, "Continue", "collect-resume".into(), !state.running(), State::resume_rows)));
+            }
+            if let Some(table) = &self.table {
+                let open = (state.menu == Some(Menu::Table(KEY.into(), 0))).then_some(0);
+                body = body.child(markdown::table(table, t, p, markdown::Tables { id: KEY, open }));
+            }
+        }
+        body
+    }
+}

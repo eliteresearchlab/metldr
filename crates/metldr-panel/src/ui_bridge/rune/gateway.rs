@@ -132,7 +132,7 @@ pub(super) struct Gateway {
     selection: RefCell<Option<Selection>>,
     preview_epoch: Cell<u64>,
     /// The page the shown chat belongs to, by [`page_key`].
-    key: RefCell<String>,
+    pub(super) key: RefCell<String>,
     /// A page the reader moved to while an answer was on its way; its chat follows once idle.
     pending: RefCell<Option<String>>,
 }
@@ -371,7 +371,7 @@ impl Gateway {
         manual: bool,
     ) -> Result<(), FlowError> {
         // A chat the reader comes back to stands as they left it.
-        if !manual && !self.shown.borrow().is_empty() {
+        if !manual && (!self.shown.borrow().is_empty() || updates.collection.borrow().is_some()) {
             return Ok(());
         }
         let busy = if manual { &self.waiting } else { &self.summarizing };
@@ -396,7 +396,7 @@ impl Gateway {
         busy.set(false);
         updates.changed();
         // The reader asked something meanwhile: their question stands, and the summary stays kept.
-        if !manual && (self.key.borrow().as_str(), self.shown.borrow().len()) != (before.0.as_str(), before.1) {
+        if !manual && (updates.collection.borrow().is_some() || (self.key.borrow().as_str(), self.shown.borrow().len()) != (before.0.as_str(), before.1)) {
             return Ok(());
         }
         let Some(text) = summary_text(&reply["summary"]).filter(|_| reply["success"] == true) else {
@@ -734,7 +734,7 @@ impl Gateway {
     /// Shows the chat for the page at `url`, when the reader moved to another page and no
     /// answer is on its way.
     pub(super) async fn follow(&self, url: &str, updates: &Updates) {
-        if self.busy() {
+        if self.busy() || updates.collecting() {
             *self.pending.borrow_mut() = Some(url.to_owned());
             return;
         }
@@ -788,6 +788,7 @@ impl Gateway {
     /// Brings back the saved chat: the model's turns and the reader's messages.
     async fn restore(&self, updates: &Updates) {
         let key = self.key.borrow().clone();
+        updates.restore_rows(&key);
         let Some(saved) = load(&key).await else { return };
         let turns = saved.turns.into_iter().map(|(name, text)| Some((role(&name)?, text)));
         let Some(turns) = turns.collect::<Option<Vec<_>>>() else { return };
@@ -819,6 +820,7 @@ impl Gateway {
         *self.page.borrow_mut() = None;
         self.document.take();
         updates.presentation.borrow_mut().messages.messages.clear();
+        updates.forget_rows();
         spawn_local(forget(self.key.borrow().clone()));
         updates.changed();
     }
@@ -877,7 +879,7 @@ fn show(updates: &Updates, key: &str, question: String, answer: String) {
 
 /// A page as its chat is keyed: its URL without the fragment, except on Gmail, where the
 /// fragment names the open thread.
-fn page_key(url: &str) -> String {
+pub(super) fn page_key(url: &str) -> String {
     match url.split_once('#') {
         Some((page, _)) if !page.contains("://mail.google.com/") => page.to_owned(),
         _ => url.to_owned(),
@@ -1028,7 +1030,7 @@ async fn active_tab_info() -> Result<(f64, String, JsValue), FlowError> {
 }
 
 /// The active tab: its id and address.
-async fn active_tab() -> Result<(f64, String), FlowError> {
+pub(super) async fn active_tab() -> Result<(f64, String), FlowError> {
     active_tab_info().await.map(|(id, url, _)| (id, url))
 }
 
@@ -1072,7 +1074,7 @@ struct Captured {
 }
 
 /// Runs the capture in the main frame and keeps Chrome's document identity with its result.
-async fn inject(id: f64, args: Value) -> Result<(String, JsValue), FlowError> {
+pub(super) async fn inject(id: f64, args: Value) -> Result<(String, JsValue), FlowError> {
     let failure = |message: &str| FlowError::Host(message.into());
     let api = |name: &str| crate::chrome_api(name).map_err(|_| failure("The browser API is unavailable."));
     let script = crate::flow::capture_function().ok_or_else(|| failure("Page capture is unavailable."))?;

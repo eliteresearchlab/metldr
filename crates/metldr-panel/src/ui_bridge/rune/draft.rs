@@ -27,7 +27,7 @@ thread_local! {
     static SAVE: Closure<dyn FnMut()> = Closure::new(flush);
 }
 
-fn storage() -> Option<web_sys::Storage> {
+pub(super) fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 

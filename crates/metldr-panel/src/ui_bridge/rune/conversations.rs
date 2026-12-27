@@ -920,7 +920,7 @@ pub(super) const SEARCH: Icon = Icon {
     body: "<circle cx=\"11\" cy=\"11\" r=\"7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\"/><path d=\"M20 20l-4-4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\"/>",
 };
 /// A Close or paging control on the Saved chats sheet.
-fn sheet_button(
+pub(super) fn sheet_button(
     p: &super::preferences::Palette,
     typography: super::preferences::Typography,
     label: &str,

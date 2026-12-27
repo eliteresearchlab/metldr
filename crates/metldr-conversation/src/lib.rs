@@ -18,7 +18,7 @@ pub use generated::{
 pub use key::{ArtifactId, MessageKey, ToolId};
 pub use price::{Price, price};
 pub use projection::{Display, EntryRef, ProjectedEntry, Projection};
-pub use table::{MAX_TABLE_BYTES, Table};
+pub use table::{MAX_TABLE_BYTES, MAX_TABLE_ROWS, Table};
 pub use usage::{Ledger, MAX_LEDGER_STEPS, Step, Usage};
 
 /// Ordered assistant text. A final snapshot closes the current message.
