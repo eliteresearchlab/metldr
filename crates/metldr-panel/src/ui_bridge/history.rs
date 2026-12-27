@@ -304,7 +304,6 @@ mod tests {
             encoded[3]["content"]["origin"],
             serde_json::json!({"kind":"saved","reference":reference})
         );
-        assert_eq!(encoded[5]["content"]["reportCount"], 0);
     }
 
     fn message(id: &str, content: &str) -> AgUiMessage {

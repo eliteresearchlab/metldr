@@ -97,36 +97,44 @@ fn cost(route: &RunRoute, usage: metldr_conversation::Usage) -> Option<String> {
     })
 }
 
-/// One line of tokens, timings and cost for run details; unknown counts are left out.
-pub(crate) fn ledger(ledger: &metldr_conversation::Ledger, route: &RunRoute) -> String {
+/// How long a run took and what it cost: what its closed details say.
+pub(crate) fn summary(ledger: &metldr_conversation::Ledger, route: &RunRoute) -> String {
+    let took = duration(ledger.ms);
+    match cost(route, ledger.total()) {
+        Some(cost) if cost.starts_with(['$', '<']) => format!("{took} · {cost}"),
+        _ => took,
+    }
+}
+
+/// Tokens, timings and cost of a run, each under its name; unknown counts are left out.
+pub(crate) fn ledger(ledger: &metldr_conversation::Ledger, route: &RunRoute) -> Vec<(&'static str, String)> {
     let total = ledger.total();
-    let mut parts = Vec::with_capacity(5);
-    if let Some(input) = total.input {
-        let mut part = format!("{} in", tokens(input));
-        if let Some(cached) = total.cached.filter(|_| input > 0) {
+    let read = total.input.map(|input| match total.cached.filter(|_| input > 0) {
+        Some(cached) => {
             let share = cached as f64 * 100.0 / input as f64;
-            part.push_str(&format!(", {} cached ({share:.1}%)", tokens(cached)));
+            format!("{} in, {} cached ({share:.1}%)", tokens(input), tokens(cached))
         }
-        parts.push(part);
-    }
-    if let Some(output) = total.output {
-        parts.push(format!("{} out", tokens(output)));
-    }
-    let calls = ledger.steps.iter().filter(|step| step.call).count();
-    let steps = ledger.steps.len();
-    parts.push(match calls {
-        0 => format!("{steps} {}", if steps == 1 { "step" } else { "steps" }),
-        _ => format!(
-            "{steps} steps, {calls} tool {}",
-            if calls == 1 { "call" } else { "calls" }
-        ),
+        None => format!("{} in", tokens(input)),
     });
-    if let Some(first) = ledger.steps.first().and_then(|step| step.first_ms) {
-        parts.push(format!("first token {}", duration(first)));
-    }
-    parts.push(duration(ledger.ms));
-    parts.extend(cost(route, total));
-    parts.join(" · ")
+    let wrote = total.output.map(|output| format!("{} out", tokens(output)));
+    let used = [read, wrote].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    let steps = ledger.steps.len();
+    let steps = match ledger.steps.iter().filter(|step| step.call).count() {
+        0 => steps.to_string(),
+        1 => format!("{steps}, 1 with tools"),
+        calls => format!("{steps}, {calls} with tools"),
+    };
+    let first = ledger.steps.first().and_then(|step| step.first_ms);
+    [
+        ("Tokens", Some(used).filter(|used| !used.is_empty())),
+        ("Requests", Some(steps)),
+        ("First word", first.map(duration)),
+        ("Time", Some(duration(ledger.ms))),
+        ("Cost", cost(route, total)),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name, value?)))
+    .collect()
 }
 
 #[cfg(test)]
@@ -175,13 +183,24 @@ mod ledger_checks {
             revision: 1,
             fingerprint: String::new(),
         };
-        let line = "12.5K in, 6K cached (48.0%) · 1.2K out · 2 steps, 1 tool call · first token 850 ms · 4.2 s";
+        let facts = |cost: &str| {
+            [
+                ("Tokens", "12.5K in, 6K cached (48.0%), 1.2K out"),
+                ("Requests", "2, 1 with tools"),
+                ("First word", "850 ms"),
+                ("Time", "4.2 s"),
+                ("Cost", cost),
+            ]
+            .map(|(name, value)| (name, value.to_owned()))
+        };
         let gpt = route("https://api.openai.com/v1/responses", "gpt-5");
-        assert_eq!(super::ledger(&ledger, &gpt), format!("{line} · $0.02"));
+        assert_eq!(super::ledger(&ledger, &gpt), facts("$0.02"));
+        assert_eq!(super::summary(&ledger, &gpt), "4.2 s · $0.02");
         let local = route("http://127.0.0.1:11434/v1/responses", "llama3");
-        assert_eq!(super::ledger(&ledger, &local), format!("{line} · local"));
+        assert_eq!(super::ledger(&ledger, &local), facts("local"));
+        assert_eq!(super::summary(&ledger, &local), "4.2 s");
         let unknown = route("https://example.com/v1/responses", "house-model");
-        assert_eq!(super::ledger(&ledger, &unknown), format!("{line} · Unpriced"));
+        assert_eq!(super::ledger(&ledger, &unknown), facts("Unpriced"));
         assert_eq!(super::usd(0.004), "<$0.01");
         assert_eq!(super::duration(192_000), "3 min 12 s");
         assert_eq!(super::duration(3_900_000), "1 h 05 min");

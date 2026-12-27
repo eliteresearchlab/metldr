@@ -2,7 +2,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ActivityOutcome, ActivityPhase, ActivityView, RunId, RunView};
+use crate::model::{RunId, RunView};
 
 use super::message::RunOrigin;
 
@@ -14,15 +14,6 @@ pub(crate) struct RunDetailsReference {
     pub(crate) revision: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RunReport {
-    pub(crate) tool: String,
-    pub(crate) phase: ActivityPhase,
-    pub(crate) outcome: Option<ActivityOutcome>,
-    pub(crate) call_id: Option<String>,
-}
-
 impl RunDetailsReference {
     pub(crate) fn new(run: &RunView, origin: RunOrigin) -> Self {
         let mut hasher = DefaultHasher::new();
@@ -30,7 +21,6 @@ impl RunDetailsReference {
         run.route.hash(&mut hasher);
         run.status.hash(&mut hasher);
         run.corrections.hash(&mut hasher);
-        // Hashes the same bytes as the report list, without building it on every stream update.
         hasher.write_usize(run.activity.len());
         for report in &run.activity {
             report.tool.hash(&mut hasher);
@@ -71,31 +61,14 @@ pub(crate) fn check(
     Ok(())
 }
 
-pub(crate) fn reports(activity: &[ActivityView]) -> Vec<RunReport> {
-    activity
-        .iter()
-        .map(|report| RunReport {
-            tool: report.tool.clone(),
-            phase: report.phase,
-            outcome: report.outcome,
-            call_id: report.call.as_ref().map(|call| call.id.clone()),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ag_ui::tools::checks;
 
     #[test]
-    fn retains_every_ordered_report_without_copying_previews_into_the_reference() {
+    fn the_revision_follows_what_the_details_show() {
         let mut run = checks::run();
-        let reports = reports(&run.activity);
-        assert_eq!(reports.len(), 3);
-        assert_eq!(reports[0].call_id.as_deref(), Some("call-1"));
-        assert_eq!(reports[2].call_id, None);
-
         let first = RunDetailsReference::new(&run, RunOrigin::Live);
         assert_eq!(first.message_id(), format!("{}:details", run.id));
         run.activity[0].tool = "renamed".into();
@@ -121,16 +94,7 @@ mod tests {
             RunDetailsReference::new(&run, RunOrigin::Live).revision,
             correction.revision
         );
-        let mut hasher = DefaultHasher::new();
-        run.id.as_str().hash(&mut hasher);
-        run.route.hash(&mut hasher);
-        run.status.hash(&mut hasher);
-        run.corrections.hash(&mut hasher);
-        super::reports(&run.activity).hash(&mut hasher);
-        let listed = format!("{:016x}", hasher.finish());
-        assert_eq!(RunDetailsReference::new(&run, RunOrigin::Live).revision, listed);
         let value = serde_json::to_value(&changed).unwrap();
-        assert!(value.get("reports").is_none());
         assert_eq!(value["revision"].as_str().unwrap().len(), 16);
     }
 

@@ -2,6 +2,7 @@
 //! labelled rows, then the choices at the bottom right with the main one dark.
 use super::preferences::{Palette, Typography};
 use super::*;
+use crate::model::{ActivityOutcome, ActivityPhase};
 
 pub(super) fn title(typography: Typography, text: impl Into<String>) -> El {
     typography.text(text).font(typography.font(14.0, 500.0)).wrap()
@@ -15,6 +16,46 @@ pub(super) fn note(p: &Palette, typography: Typography, text: impl Into<String>)
 /// How it stands, beside a lamp in `color`.
 pub(super) fn state(p: &Palette, typography: Typography, color: ::rune::Color, text: impl Into<String>) -> El {
     row().w_full().gap(6.0).items_center().child(theme::led(color, p)).child(note(p, typography, text).shrink().min_w(0.0))
+}
+
+/// A row that opens what is under it: `head`, whose last part fills the row, then the chevron.
+/// Rows highlight but never scale.
+pub(super) fn fold(p: &Palette, key: impl Into<String>, label: &str, panel: Option<&str>, open: bool, head: impl IntoIterator<Item = El>, toggle: impl Fn(&mut State, bool) + 'static) -> El {
+    let turn = if open { std::f32::consts::PI } else { 0.0 };
+    let head = row()
+        .key(key.into())
+        .w_full()
+        .min_h(44.0)
+        .gap(6.5)
+        .items_center()
+        .children(head)
+        .child(::rune::el::icon(&composer::CHEVRON, 11.0).color(p.ink_2).icon_rotation(turn))
+        .label(label)
+        .hover(p.hover)
+        .press(p.hover_2);
+    collapsible::trigger(head, panel, Default::default(), open, move |state: &mut State, open, _| toggle(state, open))
+}
+
+/// How a run stands: its word and the colour of its lamp.
+pub(super) fn run_state(p: &Palette, status: crate::model::RunStatus) -> (&'static str, ::rune::Color) {
+    use crate::model::RunStatus::*;
+    match status {
+        Complete => ("Done", p.green),
+        Running | StopRequested => ("Running", p.orange),
+        Cancelled => ("Stopped", p.ink_3),
+        Failed => ("Failed", p.red),
+        Interrupted => ("Interrupted", p.red),
+    }
+}
+
+/// The same for one step of a run.
+pub(super) fn step_state(p: &Palette, phase: ActivityPhase, outcome: Option<ActivityOutcome>) -> (&'static str, ::rune::Color) {
+    match (phase, outcome) {
+        (_, Some(ActivityOutcome::Declined)) => ("Declined", p.ink_3),
+        (ActivityPhase::Failed, _) | (_, Some(ActivityOutcome::Failed)) => ("Failed", p.red),
+        (ActivityPhase::Started, _) => ("Started", p.orange),
+        (ActivityPhase::Completed, _) => ("Done", p.green),
+    }
 }
 
 /// Facts the choice rests on, in a field of their own.

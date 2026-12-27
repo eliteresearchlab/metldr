@@ -423,38 +423,20 @@ impl Activities {
             Value::Tools(tools) => match tools.page(entry.offset).or_else(|error| if entry.refresh_needed || entry.refreshing { tools.last_page(entry.offset) } else { Err(error) }) {
                 Ok(page) => {
                     let open = !entry.open.contains("tools-closed");
-                    let mut out = col().gap(8.0).child(self.disclosure(
-                        id,
-                        "tools-closed",
-                        format!(
-                            "{} tool calls, {} retained reports",
-                            tools.tool_count(),
-                            tools.report_count()
-                        ),
-                        open,
-                        updates,
-                        typography,
-                    ));
+                    let count = tools.tool_count();
+                    let label = if count == 1 { "1 step".to_owned() } else { format!("{count} steps") };
+                    let title = cards::note(palette, typography, label.as_str()).grow(1.0);
+                    let mut out = col().w_full().child(self.fold(id, "tools-closed", &label, open, [title], updates, palette));
                     if !open {
                         return out;
                     }
                     for tool in page.rows {
-                        let details = tool.details.as_ref();
-                        let name = details.map_or_else(|| tool.id.as_str().to_owned(), |d| crate::display::plain(&d.name));
-                        let tool_key = format!("tool:{}", tool.id.as_str());
-                        let tool_open = entry.open.contains(&tool_key);
-                        out = out.child(self.disclosure(
-                            id,
-                            &tool_key,
-                            name.clone(),
-                            tool_open,
-                            updates,
-                            typography,
-                        ));
-                        if !tool_open {
-                            continue;
-                        }
-                        out = out.child(tool_details(typography, name, details));
+                        let key = format!("tool:{}", tool.id.as_str());
+                        let open = entry.open.contains(&key);
+                        let (label, head) = step_head(palette, typography, tool);
+                        out = out
+                            .child(self.fold(id, &key, &label, open, head, updates, palette).min_h(32.0))
+                            .children(open.then(|| step_facts(palette, typography, tool)));
                     }
                     self.paging(
                         out,
@@ -467,95 +449,64 @@ impl Activities {
                 }
                 Err(_) => typography.text("Tool activity is no longer available."),
             },
-            Value::Details(details) => match details.page(entry.offset).or_else(|error| if entry.refresh_needed || entry.refreshing { details.last_page(entry.offset) } else { Err(error) }) {
-                Ok(page) => {
-                    let mut out = col().gap(8.0).child(typography.text(format!(
-                        "{} · {}",
-                        details.route(),
-                        details.status()
-                    )));
-                    if let Some(ledger) = details.ledger() {
-                        out = out.child(typography.text(ledger).wrap().selectable(true));
-                    }
-                    let open = entry.open.contains("reports");
-                    out = out.child(self.disclosure(
-                        id,
-                        "reports",
-                        format!("{} retained reports", details.report_count()),
-                        open,
-                        updates,
-                        typography,
-                    ));
-                    if open {
-                        for report in page.rows {
-                            out = out.child(
-                                typography
-                                    .text(format!(
-                                        "{} · {} {}",
-                                        report.tool,
-                                        report.phase,
-                                        report.outcome.map(|o| o.to_string()).unwrap_or_default()
-                                    ))
-                                    .wrap(),
-                            );
-                        }
-                        out = self.paging(
-                            out,
-                            id,
-                            entry.offset,
-                            page.next_offset,
-                            updates,
-                            typography,
-                        );
-                    }
-                    if let Ok(receipts) = details.corrections() {
-                        for receipt in receipts {
-                            out = out.child(
-                                typography
-                                    .text(format!("{}: {}", receipt.state.label(), receipt.text.text))
-                                    .wrap(),
-                            );
-                        }
-                    }
-                    out
+            Value::Details(details) if !details.current(entry.refresh_needed || entry.refreshing) => {
+                typography.text("Run details are no longer available.")
+            }
+            Value::Details(details) => {
+                let open = entry.open.contains("details");
+                let (words, lamp) = cards::run_state(palette, details.status);
+                let head = [
+                    super::theme::led(lamp, palette),
+                    cards::note(palette, typography, words).color(palette.ink),
+                    cards::note(palette, typography, details.summary.as_str()).truncate().grow(1.0).min_w(0.0),
+                ];
+                let label = format!("Run details, {words}");
+                let out = col().w_full().child(self.fold(id, "details", &label, open, head, updates, palette));
+                if !open {
+                    return out;
                 }
-                Err(_) => typography.text("Run details are no longer available."),
-            },
+                let fact = |name: &str, value: String| cards::fact(palette, typography, name, value);
+                let facts = details.facts.iter().map(|(name, value)| fact(name, value.clone()));
+                let loose = details.loose.iter().map(|step| {
+                    let (words, _) = cards::step_state(palette, step.phase, step.outcome);
+                    fact("Step", format!("{}, {words}", crate::display::plain(&step.tool)))
+                });
+                let corrections = details.corrections.iter().map(|receipt| {
+                    fact("Correction", format!("{}: {}", receipt.state.label(), receipt.text.text))
+                });
+                out.child(cards::facts(palette, facts.chain(loose).chain(corrections)))
+            }
         }
     }
 
-    fn disclosure(
+    /// A row of this activity that opens or closes what is under `key`.
+    #[allow(clippy::too_many_arguments)]
+    fn fold(
         &self,
         id: &str,
         key: &str,
-        label: String,
-        expanded: bool,
+        label: &str,
+        open: bool,
+        head: impl IntoIterator<Item = El>,
         updates: &Rc<Updates>,
-        typography: super::preferences::Typography,
+        palette: &super::preferences::Palette,
     ) -> El {
         let cache = Rc::downgrade(&self.inner);
         let updates = Rc::downgrade(updates);
-        let id = id.to_owned();
-        let key = key.to_owned();
-        typography
-            .text(label)
-            .key(format!("activity:{id}:{key}"))
-            .role("button")
-            .focusable(true)
-            .expanded(expanded)
-            .native_activation()
-            .on_press_tx(move |state: &mut State, _| {
-                state.sound(crate::interaction_audio::Cue::Press);
-                if let Some(cache) = cache.upgrade()
-                    && let Some(entry) = cache.borrow_mut().entries.get_mut(&id)
-                    && !entry.open.remove(&key)
-                {
-                    entry.open.insert(key.clone());
-                }
-                if let Some(updates) = updates.upgrade() {
-                    updates.changed();
-                }
-            })
+        let row = format!("activity:{id}:{key}");
+        let (id, key) = (id.to_owned(), key.to_owned());
+        cards::fold(palette, row, label, None, open, head, move |state, _| {
+            state.sound(crate::interaction_audio::Cue::Tick);
+            if let Some(cache) = cache.upgrade()
+                && let Some(entry) = cache.borrow_mut().entries.get_mut(&id)
+                && !entry.open.remove(&key)
+            {
+                entry.open.insert(key.clone());
+            }
+            if let Some(updates) = updates.upgrade() {
+                updates.changed();
+            }
+        })
     }
 
     fn paging(
@@ -866,28 +817,37 @@ async fn read(
     }
 }
 
-fn tool_details(
-    typography: super::preferences::Typography,
-    name: String,
-    details: Option<&crate::ag_ui::tools::RetainedTool>,
-) -> El {
-    let status = |phase: crate::model::ActivityPhase, outcome: Option<crate::model::ActivityOutcome>| {
-        format!("{phase} {}", outcome.map(|o| o.to_string()).unwrap_or_default())
+/// What a step did, and how it stands unless it is simply done.
+fn step_head(p: &super::preferences::Palette, typography: super::preferences::Typography, tool: &crate::ag_ui::tools::ToolRow) -> (String, [El; 3]) {
+    let details = tool.details.as_ref();
+    let name = details.map_or_else(|| tool.id.as_str().to_owned(), |d| crate::display::plain(&d.name));
+    let title = details.and_then(|d| d.title.as_ref()).map(|title| crate::display::plain(&title.text));
+    let title = title.filter(|title| !title.trim().is_empty() && *title != name);
+    let (words, lamp) = details.map_or(("Done", p.ink_3), |d| cards::step_state(p, d.phase, d.outcome));
+    let aside = if words == "Done" { "" } else { words };
+    let title = title.as_ref().unwrap_or(&name);
+    let head = [
+        super::theme::led(lamp, p),
+        typography.text(title.as_str()).font(typography.font(13.0, 400.0)).color(p.ink).truncate().shrink().min_w(0.0),
+        // One line that never gives way, so a long title cannot squeeze it out.
+        typography.text(aside).font(typography.font(12.0, 400.0)).color(p.ink_2).grow(1.0),
+    ];
+    (format!("{title}, {words}"), head)
+}
+
+/// The step in full: its tool, what went in and what came out.
+fn step_facts(p: &super::preferences::Palette, typography: super::preferences::Typography, tool: &crate::ag_ui::tools::ToolRow) -> El {
+    let Some(details) = &tool.details else {
+        return cards::note(p, typography, "Nothing more was saved for this step.");
     };
-    let summary = details.map_or_else(|| " ".to_owned(), |d| status(d.phase, d.outcome));
-    let mut line = col().gap(3.0).child(typography.text(name)).child(typography.text(summary).wrap());
-    if let Some(d) = details {
-        for (label, preview) in [("Title", &d.title), ("Input", &d.input), ("Output", &d.output)] {
-            if let Some(preview) = preview {
-                let text = crate::display::plain(&preview.text);
-                let suffix = if preview.truncated { "…" } else { "" };
-                line = line.child(typography.text(format!("{label}: {text}{suffix}")).wrap());
-            }
-        }
-    }
-    let reports = details.map(|d| d.history.as_slice()).unwrap_or_default();
-    line.child(typography.text(format!("{} retained reports", reports.len())))
-        .children(reports.iter().map(|report| typography.text(status(report.phase, report.outcome)).wrap()))
+    let (words, _) = cards::step_state(p, details.phase, details.outcome);
+    let parts = [("Input", &details.input), ("Output", &details.output)].into_iter().filter_map(|(name, part)| {
+        let part = part.as_ref()?;
+        let rest = if part.truncated { "…" } else { "" };
+        Some((name, format!("{}{rest}", crate::display::plain(&part.text))))
+    });
+    let facts = [("Tool", crate::display::plain(&details.name)), ("Result", words.to_owned())].into_iter().chain(parts);
+    cards::facts(p, facts.map(|(name, value)| cards::fact(p, typography, name, value)))
 }
 
 fn table_view(table: &Table, typography: super::preferences::Typography, palette: &super::preferences::Palette) -> El {

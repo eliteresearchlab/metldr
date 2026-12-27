@@ -33,13 +33,8 @@ pub(super) async fn open_reference(
 }
 
 impl UiNativeTools {
-
     pub fn tool_count(&self) -> u32 {
         self.rows.len() as u32
-    }
-
-    pub fn report_count(&self) -> u32 {
-        self.reference.report_count
     }
 
     pub(super) fn page(&self, offset: u32) -> Result<run_reference::Page<'_, ToolRow>, JsValue> {
