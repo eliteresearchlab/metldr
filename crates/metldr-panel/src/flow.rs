@@ -1326,7 +1326,8 @@ pub(crate) async fn read_page(observed: &JsValue, page: &str, budget: usize) -> 
         None => None,
     };
     capture.read(site.as_deref(), budget).ok_or_else(|| {
-        FlowError::InvalidInput("The page has no readable content. Nothing was sent.".into())
+        let why = || "The page has no readable content. Nothing was sent.".into();
+        FlowError::InvalidInput(capture.missing().unwrap_or_else(why))
     })
 }
 

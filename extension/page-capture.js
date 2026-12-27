@@ -328,7 +328,19 @@ export function capturePage(find, about) {
   // Notes a page keeps beside its article.
   const notes = document.querySelector("[class*='footnotes' i],[role='doc-endnotes']");
   if (notes && !root.contains(notes) && !notes.contains(root) && !skipped(notes)) { walk(notes, 0); flush(); }
-  if (!blocks.length) throw new Error("Page content is unavailable.");
+  // What answered in place of the page that was asked for: the server's error status, a check for
+  // robots or a sign-in form. A page with enough text stands as itself, whatever its status.
+  const shown = (selector) => Array.from(document.querySelectorAll(selector)).some((node) => node.checkVisibility());
+  const entry = performance.getEntriesByType("navigation")[0];
+  const status = entry?.name === location.href.split("#")[0] ? entry.responseStatus : 0;
+  let words = 0;
+  for (const [, , text] of blocks) words += text.length;
+  const instead = words >= 1200 ? ""
+    : document.querySelector("#challenge-form,#px-captcha,iframe[src*='captcha-delivery.com']")
+      || status >= 400 && document.querySelector("script[src*='/cdn-cgi/challenge-platform/']") ? "check"
+    : status >= 400 ? `${status}`
+    : shown("form input[type='password']") ? "sign-in" : "";
+  if (!blocks.length && !instead) throw new Error("Page content is unavailable.");
   // A page may offer its own markdown; the extension checks and fetches it.
   const offered = document.querySelector("link[rel~='alternate'][type='text/markdown']")?.href ?? "";
   const alternate = offered.startsWith("https://") ? offered.slice(0, 2048) : "";
@@ -378,7 +390,7 @@ export function capturePage(find, about) {
       add(graph, key, tag.content);
     }
   }
-  const page = { url: location.href, title: document.title, blocks, truncated, alternate, ld, micro, graph };
+  const page = { url: location.href, title: document.title, blocks, truncated, alternate, instead, ld, micro, graph };
   if (!about) return page;
   const count = (selector) => document.querySelectorAll(selector).length;
   const meta = (selector) => document.querySelector(selector)?.content?.trim().slice(0, 200) || null;
@@ -395,6 +407,7 @@ export function capturePage(find, about) {
   const ratio = paragraphs > 0 ? controls / paragraphs : controls;
   const hashRouting = location.hash.includes("#/");
   page.signals = {
+    isNotThePage: instead !== "",
     isSPA: hashRouting || ratio > 1.4 || forms > paragraphs * 0.6,
     isDashboard: /(dashboard|admin|console|panel)/i.test(path),
     isSearch: /search/i.test(path) || /[?&](q|query|search)=/i.test(location.search),

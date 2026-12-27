@@ -177,6 +177,7 @@ pub fn classify(page: &Value, prefs: &Prefs, manual: bool) -> Decision {
         };
     }
     let not_for_reading = [
+        "isNotThePage",
         "isSPA",
         "isDashboard",
         "isSearch",
