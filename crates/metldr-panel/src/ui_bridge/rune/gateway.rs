@@ -277,7 +277,7 @@ impl Gateway {
         busy.set(true);
         updates.changed();
         // The page is read as the chat reads it (a PDF tab's file included), then summarized.
-        let reply = match capture(true).await {
+        let reply = match capture(true, manual).await {
             Ok(page) => {
                 let trigger = if manual { "manual" } else { "auto" };
                 let mut about = page.about;
@@ -370,7 +370,7 @@ impl Gateway {
         let (url, title, markdown) = match attached {
             Some(attached) => attached,
             None => {
-                let page = capture(false).await?;
+                let page = capture(false, true).await?;
                 if page_key(&page.url) != *self.key.borrow() {
                     return Err(FlowError::Host("The page changed before it was read.".into()));
                 }
@@ -877,7 +877,7 @@ const KEY_SENTENCE_WORDS: usize = 90;
 /// The active tab's title and its key sentences, picked in the panel without a model; `None`
 /// when the page cannot be read or has too few sentences.
 pub(super) async fn key_sentences() -> Option<(String, Vec<String>)> {
-    let page = capture(false).await.ok()?;
+    let page = capture(false, false).await.ok()?;
     let picked = metldr_core::page::extract::first_summary(&page.markdown, KEY_SENTENCE_WORDS);
     (!picked.is_empty()).then(|| (page.title, picked.into_iter().map(str::to_owned).collect()))
 }
@@ -894,16 +894,13 @@ struct Captured {
     about: Value,
 }
 
-/// The active tab's main content as markdown; with `about`, also its signals and byline.
-async fn capture(about: bool) -> Result<Captured, FlowError> {
+/// The active tab's main content as markdown; with `about`, also its signals and byline;
+/// `asked` when the reader asked for it just now.
+async fn capture(about: bool, asked: bool) -> Result<Captured, FlowError> {
     let failure = |message: &str| FlowError::Host(message.into());
     let api = |name: &str| crate::chrome_api(name).map_err(|_| failure("The browser API is unavailable."));
     let (id, url) = active_tab().await?;
-    let grant = crate::flow::json_value(&json!({"origins":[crate::site::permission(&url)?]}))?;
-    let granted = crate::await_call(&api("permissions")?, "contains", &[grant]).await;
-    if granted.ok().and_then(|granted| granted.as_bool()) != Some(true) {
-        return Err(failure("Allow metldr on this site in the extension's site access first."));
-    }
+    crate::flow::check_access(&url, asked).await?;
     let script = crate::flow::capture_function().ok_or_else(|| failure("Page capture is unavailable."))?;
     let details = crate::flow::json_value(&json!({"target":{"tabId":id},"args":[null, about]}))?;
     js_sys::Reflect::set(&details, &"func".into(), script.as_ref())

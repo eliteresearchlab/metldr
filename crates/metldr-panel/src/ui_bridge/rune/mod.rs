@@ -1843,6 +1843,17 @@ fn screens(state: &State) -> [El; 2] {
     ]
 }
 
+/// Starts again. Where the reader limits metldr to some sites, Chrome first asks for this device,
+/// whose model servers it withholds like any other site.
+fn retry_models() {
+    spawn_local(async {
+        let _ = crate::flow::access(&["http://127.0.0.1/*", "http://localhost/*"], true).await;
+        if let Some(window) = web_sys::window() {
+            let _ = window.location().reload();
+        }
+    });
+}
+
 /// What the panel shows when neither the companion nor a model on this device or with a key
 /// answered: the reader needs one before metldr can chat.
 fn setup_view(state: &State) -> El {
@@ -1853,7 +1864,7 @@ fn setup_view(state: &State) -> El {
         .and_then(|updates| updates.presentation.borrow().error.clone())
         .filter(|error| error != "host disconnected");
     let set_up = conversations::button(p, typography, "Set up", "panel-setup-open".into(), true, |state: &mut State, _| state.open_setup());
-    let retry = conversations::button(p, typography, "Try again", "panel-setup-retry".into(), true, |state: &mut State, tx| state.review(tx));
+    let retry = conversations::button(p, typography, "Try again", "panel-setup-retry".into(), true, |_: &mut State, _| retry_models());
     col()
         .key("panel-setup")
         .w_full()
