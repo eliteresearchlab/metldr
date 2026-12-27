@@ -3,19 +3,20 @@
 
 use super::*;
 use crate::word::{self, Context, Lookup};
+use serde::Deserialize;
 use web_sys::IdbDatabase;
 
 const API_MS: u32 = 8_000;
 
 /// `word` and its page context to `{definitions, synonyms, language, source}`.
-pub(super) async fn gateway_word_lookup(word: String, context: JsValue) -> Result<JsValue, JsValue> {
-    let word = word::normalize(&word);
+pub(super) async fn gateway_word_lookup(word: &str, context: &Value) -> Result<Lookup, Error> {
+    let word = word::normalize(word);
     if word.is_empty() || word.len() > 100 {
-        return Err(js_error("That word cannot be looked up."));
+        return Err("That word cannot be looked up.".into());
     }
-    let context: Context = serde_json::from_value(from_js(&context)).unwrap_or_default();
+    let context = Context::deserialize(context).unwrap_or_default();
     let stored = from_js(
-        &JsFuture::from(storage_get(&to_js(&json!(["selectedLanguages"]))).map_err(js_error_from)?)
+        &JsFuture::from(storage_get(&to_js(&json!(["selectedLanguages"]))).map_err(err)?)
             .await
             .unwrap_or(JsValue::NULL),
     );
@@ -27,7 +28,7 @@ pub(super) async fn gateway_word_lookup(word: String, context: JsValue) -> Resul
         &context.page_lang
     };
     if let Some(found) = local(&word, &word::priority(first, &chosen)).await {
-        return Ok(to_js(&json!(found)));
+        return Ok(found);
     }
     let detected = if context.page_lang.is_empty() {
         detect_language(word::detection_text(&word, &context))
@@ -41,13 +42,7 @@ pub(super) async fn gateway_word_lookup(word: String, context: JsValue) -> Resul
         Some(found) => Some(found),
         None => model(&word, &languages[0], &context).await,
     };
-    found
-        .map(|found| to_js(&json!(found)))
-        .ok_or_else(|| js_error("That word was not found."))
-}
-
-fn js_error_from(error: JsValue) -> JsValue {
-    js_error(err(error))
+    found.ok_or_else(|| "That word was not found.".into())
 }
 
 async fn api(word: &str, languages: &[String]) -> Option<Lookup> {

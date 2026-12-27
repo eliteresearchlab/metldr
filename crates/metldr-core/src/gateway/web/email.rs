@@ -33,13 +33,13 @@ pub(super) async fn prune() {
     db.close();
 }
 
-/// The value kept for `id` in `store`.
-async fn read(store: &str, id: &str) -> Option<Value> {
+/// One field from the record kept for `id` in `store`.
+async fn read(store: &str, id: &str, field: &str) -> Option<Value> {
     let db = page_summary::cache().await?;
     let found = async {
         let store = db.transaction_with_str(store).and_then(|tx| tx.object_store(store)).ok()?;
         let record = idb::done(&store.get(&id.into()).ok()?).await.ok()?;
-        Some(from_js(&record))
+        from_js(&record).get_mut(field).map(Value::take)
     };
     let record = found.await;
     db.close();
@@ -75,16 +75,15 @@ async fn answer(system: &str, prompt: String, schema: &Value) -> Result<(Value, 
     Ok((parsed, model))
 }
 
-fn source(id: &str, title: &str) -> JsValue {
-    to_js(&json!({"sourceId": id, "sourceUrl": format!("email://{id}"), "sourceType": "email", "title": title}))
+fn source(id: &str, title: &str) -> search_store::Source {
+    search_store::Source { id: id.into(), url: format!("email://{id}"), kind: "email", title: title.into() }
 }
 
 /// Replies kept for `id` that are worth sending, if any.
-async fn kept_replies(id: &str) -> Option<Value> {
-    let kept = read(REPLIES, id).await?;
-    let sendable = |r: &&Value| r["body"].as_str().is_some_and(|b| b.trim().len() > 10);
-    let replies: Vec<Value> = kept["value"].as_array()?.iter().filter(sendable).cloned().collect();
-    (!replies.is_empty()).then(|| Value::Array(replies))
+pub(super) async fn kept_replies(id: &str) -> Option<Vec<Value>> {
+    let Value::Array(mut replies) = read(REPLIES, id, "value").await? else { return None };
+    replies.retain(|r| r["body"].as_str().is_some_and(|b| b.trim().len() > 10));
+    (!replies.is_empty()).then_some(replies)
 }
 
 /// Writes, keeps and counts reply suggestions for `id`; an empty list when the model gave none.
@@ -108,15 +107,14 @@ async fn written_replies(id: &str, content: &str, summary: &Value, metadata: &Va
 pub(super) async fn email_summary(
     content: String,
     id: Option<String>,
-    metadata: JsValue,
+    metadata: Value,
     force: bool,
-) -> Result<JsValue, JsValue> {
+) -> Result<Value, Error> {
     let started = js_sys::Date::now();
-    let metadata = from_js(&metadata);
     let id = id.filter(|id| !id.is_empty());
-    let subject = metadata["subject"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let subject = metadata["subject"].as_str().filter(|s| !s.is_empty());
     if let Some(id) = id.as_deref().filter(|_| !content.is_empty()) {
-        let (text, source) = (content.clone(), source(id, subject.as_deref().unwrap_or("Email Thread")));
+        let (text, source) = (content.clone(), source(id, subject.unwrap_or("Email Thread")));
         spawn_local(async move {
             let _ = search_store::search_index(text, source).await;
         });
@@ -124,38 +122,37 @@ pub(super) async fn email_summary(
     if let Some(id) = id.as_deref() {
         if force {
             write(REPLIES, id, None).await;
-        } else if let Some(mut kept) = read(SUMMARIES, id).await.map(|mut record| record["value"].take()).filter(Value::is_object) {
+        } else if let Some(mut kept) = read(SUMMARIES, id, "value").await.filter(Value::is_object) {
             if kept_replies(id).await.is_none() {
-                let (id, content, summary, metadata) = (id.to_owned(), content.clone(), kept.clone(), metadata.clone());
+                let (id, summary) = (id.to_owned(), kept.clone());
                 spawn_local(async move {
                     written_replies(&id, &content, &summary, &metadata).await;
                 });
             }
             kept["time_ms"] = json!((js_sys::Date::now() - started).round());
             kept["cached"] = json!(true);
-            return Ok(to_js(&kept));
+            return Ok(kept);
         }
     }
     let facts = email::facts(&content);
     let prompt = email::summary_prompt(&metadata, &email::snippet(&content), &facts);
-    let (parsed, model) = answer(email::SUMMARY_SYSTEM, prompt, &email::summary_schema())
-        .await
-        .map_err(js_error)?;
+    let (parsed, model) = answer(email::SUMMARY_SYSTEM, prompt, &email::summary_schema()).await?;
     let mut summary = email::summary_from(&parsed, &facts, &model);
     let ms = (js_sys::Date::now() - started).round();
     summary["time_ms"] = json!(ms);
     summary["cached"] = json!(false);
-    let text = summary["summary"].as_str().unwrap_or_default().to_owned();
+    let words_in = content.split_whitespace().count() as f64;
+    let text = summary["summary"].as_str().unwrap_or_default();
     if let Some(id) = id {
         write(SUMMARIES, &id, Some(&summary)).await;
         if let Some(count) = metadata["emailCount"].as_u64() {
             keep_count(&id, count).await;
         }
         let actions = summary["action_items"].as_array().into_iter().flatten().filter_map(Value::as_str);
-        let indexed: Vec<&str> = std::iter::once(text.as_str()).filter(|t| !t.is_empty()).chain(actions).collect();
-        let indexed = indexed.join("\n");
-        let source = source(&id, subject.as_deref().unwrap_or("Email"));
-        let (content, kept, metadata) = (content.clone(), summary.clone(), metadata.clone());
+        let indexed = std::iter::once(text).filter(|t| !t.is_empty())
+            .chain(actions).collect::<Vec<_>>().join("\n");
+        let source = source(&id, subject.unwrap_or("Email"));
+        let kept = summary.clone();
         spawn_local(async move {
             let _ = search_store::search_index_summary(indexed, source).await;
             if kept_replies(&id).await.is_none() {
@@ -165,7 +162,7 @@ pub(super) async fn email_summary(
     }
     let event = counts::Event::Summary {
         of: counts::Read::Email,
-        words_in: content.split_whitespace().count() as f64,
+        words_in,
         words_out: text.split_whitespace().count() as f64,
         tokens_out: (text.len() as f64 / 4.0).round(),
         ms,
@@ -173,35 +170,29 @@ pub(super) async fn email_summary(
         site: "",
     };
     stats::record(&event).await;
-    Ok(to_js(&summary))
+    Ok(summary)
 }
 
-/// Reply suggestions for email `id`: the kept ones unless `force`, else written from `content`
-/// (or the kept summary when the email could not be read). `null` when there are none.
-pub(super) async fn email_replies(id: String, content: String, metadata: JsValue, force: bool) -> JsValue {
+/// Suggestions from the thread, falling back to the saved summary when the tab could not read it.
+pub(super) async fn email_replies(id: &str, content: &str, metadata: &Value, force: bool) -> Option<Vec<Value>> {
     if force {
-        write(REPLIES, &id, None).await;
-    } else if let Some(kept) = kept_replies(&id).await {
-        return to_js(&kept);
+        write(REPLIES, id, None).await;
+    } else if let Some(kept) = kept_replies(id).await {
+        return Some(kept);
     }
-    let summary = read(SUMMARIES, &id).await.map(|mut record| record["value"].take()).unwrap_or(Value::Null);
+    let summary = read(SUMMARIES, id, "value").await.unwrap_or_default();
     let content = match content.trim() {
-        "" => summary["summary"].as_str().unwrap_or_default().to_owned(),
+        "" => summary["summary"].as_str().unwrap_or_default(),
         _ => content,
     };
-    let replies = written_replies(&id, &content, &summary, &from_js(&metadata)).await;
-    if replies.is_empty() { JsValue::NULL } else { to_js(&json!(replies)) }
-}
-
-/// The reply suggestions kept for email `id`, or `null`.
-pub(super) async fn email_kept_replies(id: String) -> JsValue {
-    kept_replies(&id).await.map_or(JsValue::NULL, |replies| to_js(&replies))
+    let replies = written_replies(id, content, &summary, metadata).await;
+    (!replies.is_empty()).then_some(replies)
 }
 
 /// The kept summary of email `id` and how many messages its thread had: `{cached, emailCount}`.
 pub(super) async fn email_cache(id: String) -> JsValue {
-    let summary = read(SUMMARIES, &id).await.map_or(Value::Null, |mut record| record["value"].take());
-    let count = read(SESSIONS, &id).await.and_then(|record| record["emailCount"].as_u64()).unwrap_or(0);
+    let summary = read(SUMMARIES, &id, "value").await.unwrap_or_default();
+    let count = read(SESSIONS, &id, "emailCount").await.and_then(|n| n.as_u64()).unwrap_or(0);
     to_js(&json!({"cached": summary, "emailCount": count}))
 }
 

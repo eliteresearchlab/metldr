@@ -69,15 +69,12 @@ impl SearchIndex {
     }
 }
 
-/// A source as the extension names it.
-#[derive(Clone, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Source {
-    source_id: String,
-    source_url: String,
-    source_type: String,
-    #[serde(default)]
-    title: Option<String>,
+#[derive(Clone)]
+pub(super) struct Source {
+    pub id: String,
+    pub url: String,
+    pub kind: &'static str,
+    pub title: String,
 }
 
 #[derive(Clone)]
@@ -377,9 +374,10 @@ fn save_soon(store: &Rc<Store>) {
 async fn kept_hash(db: &web_sys::IdbDatabase, source: &Source) -> Option<(Value, usize)> {
     let names = js_sys::Array::of2(&PAGES.into(), &HASHES.into());
     let tx = db.transaction_with_str_sequence(&names).ok()?;
-    let hash = tx.object_store(HASHES).ok()?.get(&source.source_id.as_str().into()).ok()?;
+    let hashes = tx.object_store(HASHES).ok()?;
+    let hash = hashes.get(&source.id.as_str().into()).ok()?;
     let hash = from_js(&idb::done(&hash).await.ok()?);
-    let prefix = format!("rag:{}:{}:chunk", source.source_type, source.source_id);
+    let prefix = format!("rag:{}:{}:chunk", source.kind, source.id);
     let chunks = keys_between(&format!("{prefix}:"), &format!("{prefix};"))?;
     let chunks = idb::done(&tx.object_store(PAGES).ok()?.count_with_key(&chunks).ok()?).await.ok()?;
     let hash = if expired(&hash, Some(CHUNK_KEEP_MS)) { Value::Null } else { hash };
@@ -432,25 +430,25 @@ async fn keep(
 }
 
 fn entry(id: String, source: &Source, content: &str, meta: Value) -> Value {
-    json!({"url": format!("rag:{id}"), "id": id, "type": source.source_type, "content": content,
+    json!({"url": format!("rag:{id}"), "id": id, "type": source.kind, "content": content,
         "metadata": meta, "timestamp": now(), "ttl": CHUNK_KEEP_MS})
 }
 
 /// Stores `text` from `source` for search unless the same text is stored already.
 async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result<(), Error> {
-    let id = &source.source_id;
+    let id = &source.id;
     let hash = fingerprint(text);
     let (known, before) = kept_hash(db, source).await.unwrap_or_default();
     let whole = known["chunkCount"].as_u64().unwrap_or(0).max(1) as usize;
     if known["contentHash"] == *hash && before >= whole {
         return Ok(());
     }
-    let kind = match source.source_type.as_str() {
+    let kind = match source.kind {
         "email" => crate::ContentType::Email,
         "pdf" => crate::ContentType::Pdf,
         _ => crate::ContentType::Article,
     };
-    let chunk_id = |n| format!("{}:{id}:chunk:{n}", source.source_type);
+    let chunk_id = |n| format!("{}:{id}:chunk:{n}", source.kind);
     let chunks = crate::chunk_for_embedding(text, kind);
     let total = chunks.len();
     if total == 0 {
@@ -459,8 +457,8 @@ async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result
     let entries: Vec<Value> = chunks
         .iter()
         .map(|chunk| {
-            let meta = json!({"sourceId": id, "sourceUrl": source.source_url,
-                "title": source.title.as_deref().unwrap_or_default(),
+            let meta = json!({"sourceId": id, "sourceUrl": source.url,
+                "title": source.title,
                 "chunkIndex": chunk.index, "totalChunks": total});
             entry(chunk_id(chunk.index), source, &chunk.text, meta)
         })
@@ -470,15 +468,9 @@ async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result
     keep(db, id, &hash, &entries, &stale).await
 }
 
-fn source(value: JsValue) -> Result<Source, JsValue> {
-    serde_json::from_value(from_js(&value)).map_err(|_| js_error("That source is not valid."))
-}
-
-/// Indexes `text` from `source` `{sourceId, sourceUrl, sourceType, title?}` for search. A second
-/// call for a source being indexed waits for the first.
-pub(super) async fn search_index(text: String, source_of: JsValue) -> Result<(), JsValue> {
-    let source = source(source_of)?;
-    let id = &source.source_id;
+/// A second call for a source being indexed waits for the first.
+pub(super) async fn search_index(text: String, source: Source) -> Result<(), JsValue> {
+    let id = &source.id;
     if INDEXING.with_borrow(|all| all.contains(id)) {
         while INDEXING.with_borrow(|all| all.contains(id)) {
             sleep(100).await;
@@ -497,31 +489,23 @@ pub(super) async fn search_index(text: String, source_of: JsValue) -> Result<(),
 }
 
 /// Indexes a source's summary as its own searchable entry, in place of an earlier one.
-pub(super) async fn search_index_summary(text: String, source_of: JsValue) -> Result<(), JsValue> {
-    let mut source = source(source_of)?;
+pub(super) async fn search_index_summary(text: String, mut source: Source) -> Result<(), JsValue> {
     if text.trim().is_empty() {
         return Ok(());
     }
     let Some(db) = page_summary::cache().await else {
         return Ok(());
     };
-    let id = format!("{}:summary", source.source_id);
-    let title = format!(
-        "Summary: {}",
-        source
-            .title
-            .as_deref()
-            .filter(|t| !t.is_empty())
-            .unwrap_or(&source.source_url)
-    );
-    let meta = json!({"sourceId": id, "sourceUrl": source.source_url, "sourceType": source.source_type,
-        "title": title, "isSummary": true});
-    source.source_id = id.clone();
+    source.id.push_str(":summary");
+    let id = &source.id;
+    let title = if source.title.is_empty() { &source.url } else { &source.title };
+    let meta = json!({"sourceId": id, "sourceUrl": source.url, "sourceType": source.kind,
+        "title": format!("Summary: {title}"), "isSummary": true});
     let mut done = Ok(());
     let hash = fingerprint(&text);
     if kept_hash(&db, &source).await.is_none_or(|(kept, _)| kept["contentHash"] != *hash) {
-        let summary = entry(format!("{}:{id}", source.source_type), &source, &text, meta);
-        done = keep(&db, &id, &hash, &[summary], &[]).await;
+        let summary = entry(format!("{}:{id}", source.kind), &source, &text, meta);
+        done = keep(&db, id, &hash, &[summary], &[]).await;
     }
     db.close();
     prune().await;

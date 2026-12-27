@@ -16,7 +16,6 @@ async fn stored() -> Prefs {
 
 /// `{action, reason}` for the extracted page: summarize now, ask, wait or skip. `manual` is a
 /// summary the reader asked for.
-pub(super) async fn summary_gate(page: JsValue, manual: bool) -> JsValue {
-    let decision = summary_gate::classify(&from_js(&page), &stored().await, manual);
-    to_js(&json!(decision))
+pub(super) async fn summary_gate(page: &Value, manual: bool) -> summary_gate::Decision {
+    summary_gate::classify(page, &stored().await, manual)
 }
