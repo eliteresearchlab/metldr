@@ -1,6 +1,6 @@
 use crate::{
     Result,
-    flow::{Event, Operation, Owner},
+    flow::{Operation, Owner},
     history::Selection,
     https_profile::Profile,
     model::{Run, Source, Status},
@@ -9,10 +9,7 @@ use crate::{
 use metldr_core::page::ANSWER;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{
-    sync::{Arc, atomic::AtomicBool},
-    thread,
-};
+use std::sync::{Arc, atomic::AtomicBool};
 
 const INPUT_MAX: usize = 131_072;
 
@@ -36,21 +33,31 @@ impl Prompt {
 }
 
 fn input(history: &[Run], source: &Source, prompt: &Prompt) -> Result<String> {
-    let mut history: Vec<_> = history
-        .iter()
-        .map(|run| json!({"kind":run.kind,"question":run.question,"output":run.output.text()}))
-        .collect();
+    // Escaping can only grow the text. If a turn cannot fit, no older turn survives.
+    let mut remaining = INPUT_MAX;
+    let mut turns = Vec::with_capacity(history.len());
+    for run in history.iter().rev() {
+        let output = run.output.text();
+        let Some(left) = remaining.checked_sub(output.len()) else {
+            break;
+        };
+        remaining = left;
+        turns.push(json!({"kind":run.kind,"question":run.question,"output":output}));
+    }
+    turns.reverse();
+    let mut body = json!({"request":prompt,"source":{"title":source.page.title,
+        "url":source.page.url,"text":source.page.text},"history":[]});
+    body["history"] = serde_json::Value::Array(turns);
     loop {
-        let input = json!({"request":prompt,"source":{"title":source.page.title,
-            "url":source.page.url,"text":source.page.text},"history":history})
-        .to_string();
+        let input = body.to_string();
         if input.len() <= INPUT_MAX {
             return Ok(input);
         }
-        if history.is_empty() {
+        let turns = body["history"].as_array_mut().expect("history is an array");
+        if turns.is_empty() {
             return Err("saved page and request exceed the text context limit".into());
         }
-        history.remove(0);
+        turns.remove(0);
     }
 }
 
@@ -127,72 +134,60 @@ impl Owner {
         })?;
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
-        let worker_run = run.clone();
-        let tx = self.tx.clone();
-        let worker = thread::spawn(move || {
-            let mut recorder = crate::ledger::Recorder::start();
-            let result = (|| -> Result<()> {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?;
-                runtime.block_on(async {
-                    let mut output = crate::direct_output::DirectOutput::new(&worker_run, &tx);
-                    let recorder = &mut recorder;
-                    recorder.begin_step();
-                    let mut emit = |event| {
-                        recorder.text();
-                        output.accept(event)
-                    };
-                    let usage = match protocol {
-                        Protocol::ChromeAi => {
-                            return Err("Chrome's built-in model runs in the extension".into());
-                        }
-                        Protocol::SystemOne => {
-                            return Err("a decision connection cannot answer page questions".into());
-                        }
-                        Protocol::Messages => {
-                            profile
-                                .client::<metldr_messages::Messages>()?
-                                .text(ANSWER, &input, &worker_stop, &mut emit)
-                                .await?
-                        }
-                        Protocol::Responses => {
-                            drop(emit);
-                            return crate::presentation::run(
-                                profile.client()?,
-                                ANSWER,
-                                &input,
-                                &worker_run,
-                                &tx,
-                                &worker_stop,
-                                &mut output,
-                                recorder,
-                            )
-                            .await;
-                        }
-                        Protocol::GoogleInteractions => {
-                            profile
-                                .client::<metldr_google_interactions::Interactions>()?
-                                .text(ANSWER, &input, &worker_stop, &mut emit)
-                                .await?
-                        }
-                        Protocol::ChatCompletions => {
-                            profile
-                                .client::<metldr_chat_completions::Chat>()?
-                                .text(ANSWER, &input, &worker_stop, &mut emit)
-                                .await?
-                        }
-                    };
-                    recorder.end_step(Some(usage), false);
-                    Ok(())
-                })
-            })()
-            .map_err(|error| error.to_string());
-            let _ = tx.send(Event::Settled {
-                run: worker_run,
-                result,
-                ledger: recorder.finish(),
-            });
+        let worker = self.spawn_provider(&run, move |worker_run, tx, recorder| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(async {
+                let mut output = crate::direct_output::DirectOutput::new(worker_run, tx);
+                recorder.begin_step();
+                let mut emit = |event| {
+                    recorder.text();
+                    output.accept(event)
+                };
+                let usage = match protocol {
+                    Protocol::ChromeAi => {
+                        return Err("Chrome's built-in model runs in the extension".into());
+                    }
+                    Protocol::SystemOne => {
+                        return Err("a decision connection cannot answer page questions".into());
+                    }
+                    Protocol::Messages => {
+                        profile
+                            .client::<metldr_messages::Messages>()?
+                            .text(ANSWER, &input, &worker_stop, &mut emit)
+                            .await?
+                    }
+                    Protocol::Responses => {
+                        drop(emit);
+                        return crate::presentation::run(
+                            profile.client()?,
+                            ANSWER,
+                            &input,
+                            worker_run,
+                            tx,
+                            &worker_stop,
+                            &mut output,
+                            recorder,
+                        )
+                        .await;
+                    }
+                    Protocol::GoogleInteractions => {
+                        profile
+                            .client::<metldr_google_interactions::Interactions>()?
+                            .text(ANSWER, &input, &worker_stop, &mut emit)
+                            .await?
+                    }
+                    Protocol::ChatCompletions => {
+                        profile
+                            .client::<metldr_chat_completions::Chat>()?
+                            .text(ANSWER, &input, &worker_stop, &mut emit)
+                            .await?
+                    }
+                };
+                recorder.end_step(Some(usage), false);
+                Ok(())
+            })
         });
         self.operations.insert(
             run.clone(),

@@ -8,7 +8,7 @@ use crate::{
     agent_model::Activity,
     browser_io::{Client, Notice},
     browser_mcp::Server,
-    browser_worker::{BROWSER_POLICY, Tools},
+    browser_worker::Tools,
     flow::Event,
     harness_model::Job,
     tool_report::Call,
@@ -39,20 +39,11 @@ pub(crate) fn execute(
     tx: mpsc::SyncSender<Event>,
     events: tokio::sync::mpsc::Receiver<Notice>,
     _corrections: Option<crate::native_correction::Receiver>,
-) {
-    let result = (|| -> Result<(Outcome, bool)> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        Ok(runtime.block_on(execute_inner(&job, stop, &tx, events)))
-    })();
-    let (result, released) =
-        result.unwrap_or_else(|error| (Outcome::Failed(error.to_string()), true));
-    let _ = tx.send(Event::HarnessSettled {
-        run: job.run,
-        result,
-        released,
-    });
+) -> Result<(Outcome, bool)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    Ok(runtime.block_on(execute_inner(&job, stop, &tx, events)))
 }
 
 async fn execute_inner(
@@ -132,7 +123,7 @@ async fn native(
         env: &[],
     })?;
     // The owner saves the session id before the first prompt, so a crash can never orphan it.
-    let (ack, receipt) = mpsc::sync_channel(1);
+    let (ack, receipt) = tokio::sync::oneshot::channel();
     tx.try_send(Event::HarnessBound {
         run: job.run.clone(),
         workflow: job.workflow.clone(),
@@ -140,35 +131,14 @@ async fn native(
         native: None,
         selection: None,
         sticky: false,
-        ack,
+        ack: crate::flow::BindingReply::Async(ack),
     })
     .map_err(|_| "Claude Code binding owner is unavailable")?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let ready = loop {
-        match receipt.try_recv() {
-            Ok(ready) => break ready?,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                return Err("Claude Code binding owner ended".into());
-            }
-            Err(mpsc::TryRecvError::Empty) => (),
-        }
-        if stop.load(Ordering::Acquire) {
-            session.close().await?;
-            return Ok(Outcome::Cancelled);
-        }
-        if Instant::now() >= deadline {
-            return Err("Claude Code binding was not confirmed".into());
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    if !ready || stop.load(Ordering::Acquire) {
+    if !agent::binding_ready(receipt, stop, failed, "Claude Code").await? {
         session.close().await?;
         return Ok(Outcome::Cancelled);
     }
-    let message = format!(
-        "{}\n\n{BROWSER_POLICY}\nMetLDR browser tools are available as the metldr MCP server. Your own tool permissions and MetLDR browser approvals are separate decisions.",
-        agent::message(&job.text, &job.source)?
-    );
+    let message = agent::mcp_message(job)?;
     session.prompt(&message).await?;
     let result = stream(job, &mut session, stop, failed, tx).await;
     if result.is_err() {

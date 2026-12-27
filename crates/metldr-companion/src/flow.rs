@@ -56,6 +56,20 @@ pub(super) fn acknowledge<T>(ack: impl Ack<T>, result: Result<T>) -> Result<()> 
     }
 }
 
+pub(super) enum BindingReply {
+    Blocking(SyncSender<std::result::Result<bool, String>>),
+    Async(OwnerReply<bool>),
+}
+
+impl Ack<bool> for BindingReply {
+    fn ack(self, value: std::result::Result<bool, String>) {
+        match self {
+            Self::Blocking(tx) => tx.ack(value),
+            Self::Async(tx) => tx.ack(value),
+        }
+    }
+}
+
 pub(super) enum Event {
     CorrectionReady {
         run: String,
@@ -135,7 +149,7 @@ pub(super) enum Event {
         selection: Option<crate::harness_model::Selection>,
         /// Whether the selection binds the session (OpenCode) or only the turn (Codex).
         sticky: bool,
-        ack: std::sync::mpsc::SyncSender<std::result::Result<bool, String>>,
+        ack: BindingReply,
     },
     HarnessActivity {
         run: String,
@@ -712,6 +726,28 @@ impl Owner {
             Ok(())
         })
     }
+
+    pub(super) fn spawn_provider(
+        &self,
+        run: &str,
+        work: impl FnOnce(&str, &SyncSender<Event>, &mut crate::ledger::Recorder) -> Result<()>
+            + Send
+            + 'static,
+    ) -> JoinHandle<()> {
+        let tx = self.tx.clone();
+        let run = run.to_owned();
+        std::thread::spawn(move || {
+            // Only the terminal event crosses this boundary after a panic.
+            let (result, ledger) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut recorder = crate::ledger::Recorder::start();
+                let result = work(&run, &tx, &mut recorder).map_err(|error| error.to_string());
+                (result, recorder.finish())
+            }))
+            .unwrap_or_else(|_| (Err("Provider worker stopped unexpectedly.".into()), None));
+            let _ = tx.send(Event::Settled { run, result, ledger });
+        })
+    }
+
     pub(super) fn settled(
         &mut self,
         run: &str,

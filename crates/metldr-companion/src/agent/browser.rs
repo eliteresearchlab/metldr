@@ -28,29 +28,12 @@ pub(crate) fn execute(
     tx: mpsc::SyncSender<Event>,
     events: tokio::sync::mpsc::Receiver<Notice>,
     corrections: Option<Receiver>,
-) {
-    let run = job.run.clone();
-    let Some(corrections) = corrections else {
-        let _ = tx.send(Event::HarnessSettled {
-            run,
-            result: Outcome::Failed("Pi turn has no correction channel".into()),
-            released: true,
-        });
-        return;
-    };
-    let result = (|| -> Result<(Outcome, bool)> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        Ok(runtime.block_on(execute_inner(job, stop, &tx, events, corrections)))
-    })();
-    let (result, released) =
-        result.unwrap_or_else(|error| (Outcome::Failed(error.to_string()), true));
-    let _ = tx.send(Event::HarnessSettled {
-        run,
-        result,
-        released,
-    });
+) -> Result<(Outcome, bool)> {
+    let corrections = corrections.ok_or("Pi turn has no correction channel")?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    Ok(runtime.block_on(execute_inner(job, stop, &tx, events, corrections)))
 }
 
 async fn execute_inner(

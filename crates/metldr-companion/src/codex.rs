@@ -34,35 +34,17 @@ pub(crate) fn execute(
     tx: mpsc::SyncSender<Event>,
     events: tokio::sync::mpsc::Receiver<Notice>,
     corrections: Option<Receiver>,
-) {
-    let Some(mut corrections) = corrections else {
-        let _ = tx.send(Event::HarnessSettled {
-            run: job.run,
-            result: Outcome::Failed("Codex turn has no correction channel".into()),
-            released: true,
-        });
-        return;
-    };
+) -> Result<(Outcome, bool)> {
+    let mut corrections = corrections.ok_or("Codex turn has no correction channel")?;
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })
         .map(|runtime| runtime.block_on(execute_inner(&job, &stop, &tx, events, &mut corrections)));
     let close = corrections.close();
-    let result = match (result, close) {
-        (Ok(result), Ok(())) => Ok(result),
-        (Err(error), _) => Err(error),
-        (Ok(_), Err(error)) => Err(error),
-    };
-    let (result, released) = match result {
-        Ok(result) => result,
-        Err(error) => (Outcome::Failed(error.to_string()), true),
-    };
-    let _ = tx.send(Event::HarnessSettled {
-        run: job.run,
-        result,
-        released,
-    });
+    let outcome = result?;
+    close?;
+    Ok(outcome)
 }
 
 async fn execute_inner(

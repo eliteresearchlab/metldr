@@ -76,7 +76,28 @@ pub(super) fn run(write: &WriteTransaction, id: &str) -> Result<Option<RunHeader
     let Some(fields) = table.get(id)? else {
         return Ok(None);
     };
-    let (conversation, revision, source, kind, status, question, output) = fields.value();
+    let fields = fields.value();
+    let status = checked_status(fields)?;
+    let (conversation, revision, source, kind, _, question, output) = fields;
+    Ok(Some(RunHeader {
+        conversation: conversation.to_owned(),
+        revision,
+        source: source.to_owned(),
+        kind: kind.to_owned(),
+        status,
+        question: question.map(|(text, truncated)| Preview {
+            text: text.into(),
+            truncated,
+        }),
+        output: Preview {
+            text: output.0.into(),
+            truncated: output.1,
+        },
+    }))
+}
+
+pub(super) fn checked_status(fields: RunFields<'_>) -> Result<Status> {
+    let (conversation, revision, source, kind, status, question, output) = fields;
     if revision == 0
         || conversation.is_empty()
         || conversation.len() > 53
@@ -88,21 +109,7 @@ pub(super) fn run(write: &WriteTransaction, id: &str) -> Result<Option<RunHeader
     {
         return Err("invalid saved run header".into());
     }
-    Ok(Some(RunHeader {
-        conversation: conversation.to_owned(),
-        revision,
-        source: source.to_owned(),
-        kind: kind.to_owned(),
-        status: status_value(status)?,
-        question: question.map(|(text, truncated)| Preview {
-            text: text.into(),
-            truncated,
-        }),
-        output: Preview {
-            text: output.0.into(),
-            truncated: output.1,
-        },
-    }))
+    status_value(status)
 }
 
 pub(super) fn source(write: &WriteTransaction, conversation: &str, id: &str) -> Result<bool> {

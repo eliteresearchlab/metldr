@@ -991,3 +991,26 @@ fn stop_prevents_a_pending_secret_entry_and_drops_a_held_secret() -> crate::Resu
     assert!(slot.take_secret(None).is_none());
     Ok(())
 }
+
+#[test]
+fn a_panicked_worker_releases_its_approval_and_ends_on_disconnect() -> crate::Result<()> {
+    let directory = Directory::new("worker-panic")?;
+    let (mut owner, run) = make_owner(&directory)?;
+    let reply = propose_only(&mut owner, field_proposal(&run, "waiting"))?;
+    assert!(owner.browser_approval.is_some());
+    let (tx, rx) = mpsc::sync_channel(1);
+    owner.tx = tx;
+    let worker = owner.spawn_harness(&run, || panic!("worker stopped"));
+    owner.operations.get_mut(&run).unwrap().worker = worker;
+    let crate::flow::Event::HarnessSettled { run, result, released } =
+        rx.recv_timeout(std::time::Duration::from_secs(2))?
+    else {
+        panic!("expected settlement");
+    };
+    assert!(!released);
+    owner.agent_settled(&run, result, true, released)?;
+    assert!(owner.operations.is_empty() && owner.browser_approval.is_none());
+    assert!(reply.blocking_recv()?.is_err());
+    assert_eq!(owner.state.view.runs[0].status, Status::Interrupted);
+    Ok(())
+}

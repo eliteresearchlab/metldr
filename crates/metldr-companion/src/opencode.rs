@@ -7,7 +7,7 @@ use crate::{
     agent::{self, Outcome},
     browser_io::{Client, Notice},
     browser_mcp::Server,
-    browser_worker::{BROWSER_POLICY, Tools},
+    browser_worker::Tools,
     flow::Event,
     harness_model::{Job, Selection},
 };
@@ -61,20 +61,11 @@ pub(crate) fn execute(
     tx: mpsc::SyncSender<Event>,
     events: tokio::sync::mpsc::Receiver<Notice>,
     _corrections: Option<crate::native_correction::Receiver>,
-) {
-    let result = (|| -> Result<(Outcome, bool)> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        Ok(runtime.block_on(execute_inner(&job, stop, &tx, events)))
-    })();
-    let (result, released) =
-        result.unwrap_or_else(|error| (Outcome::Failed(error.to_string()), true));
-    let _ = tx.send(Event::HarnessSettled {
-        run: job.run,
-        result,
-        released,
-    });
+) -> Result<(Outcome, bool)> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    Ok(runtime.block_on(execute_inner(&job, stop, &tx, events)))
 }
 
 async fn execute_inner(
@@ -149,30 +140,30 @@ async fn native(
         servers,
     )
     .await?;
-    let result=async {
-        if failed.load(Ordering::Acquire) { return Err("OpenCode browser service ended before its prompt".into()); }
+    let result = async {
+        if failed.load(Ordering::Acquire) {
+            return Err("OpenCode browser service ended before its prompt".into());
+        }
         let selection = selection(session.config_options())?;
-        let (ack,receipt)=mpsc::sync_channel(1);
-        tx.try_send(Event::HarnessBound {run:job.run.clone(),workflow:job.workflow.clone(),session:session.id().as_str().into(),native:None,selection:Some(selection.clone()),sticky:true,ack})
-            .map_err(|_|"OpenCode binding owner is unavailable")?;
-        let bound_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        let ready = loop {
-            match receipt.try_recv() {
-                Ok(ready) => break ready?,
-                Err(mpsc::TryRecvError::Disconnected) => return Err("OpenCode binding owner ended".into()),
-                Err(mpsc::TryRecvError::Empty) => (),
-            }
-            if stop.load(Ordering::Acquire) { return Ok(Outcome::Cancelled); }
-            if failed.load(Ordering::Acquire) || tokio::time::Instant::now() >= bound_deadline {
-                return Err("OpenCode binding was not confirmed".into());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        };
-        if !ready || stop.load(Ordering::Acquire) { return Ok(Outcome::Cancelled); }
-        let message=format!("{}\n\n{BROWSER_POLICY}\nmetldr browser tools are available through tools.metldr in your normal execute tool. Native tool permissions and metldr browser approvals are separate decisions.",agent::message(&job.text,&job.source)?);
+        let (ack, receipt) = tokio::sync::oneshot::channel();
+        tx.try_send(Event::HarnessBound {
+            run: job.run.clone(),
+            workflow: job.workflow.clone(),
+            session: session.id().as_str().into(),
+            native: None,
+            selection: Some(selection.clone()),
+            sticky: true,
+            ack: crate::flow::BindingReply::Async(ack),
+        })
+        .map_err(|_| "OpenCode binding owner is unavailable")?;
+        if !agent::binding_ready(receipt, stop, failed, "OpenCode").await? {
+            return Ok(Outcome::Cancelled);
+        }
+        let message = agent::mcp_message(job)?;
         session.prompt(&message).await?;
-        stream::run(job,&mut session,&selection,stop,failed,tx).await
-    }.await;
+        stream::run(job, &mut session, &selection, stop, failed, tx).await
+    }
+    .await;
     if result.is_err() {
         let _ = session.cancel().await;
     }

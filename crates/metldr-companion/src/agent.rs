@@ -57,6 +57,39 @@ pub(super) fn message(text: &str, source: &Source) -> Result<String> {
     ))
 }
 
+pub(super) fn mcp_message(job: &Job) -> Result<String> {
+    Ok(format!(
+        "{}\n\n{}\nUse the metldr MCP server for browser tools. Native tool permissions and MetLDR browser approvals are separate.",
+        message(&job.text, &job.source)?,
+        crate::browser_worker::BROWSER_POLICY,
+    ))
+}
+
+/// The reply wakes the worker. Only Stop and a failed browser service need a periodic check.
+pub(super) async fn binding_ready(
+    mut receipt: tokio::sync::oneshot::Receiver<std::result::Result<bool, String>>,
+    stop: &AtomicBool,
+    failed: &AtomicBool,
+    name: &str,
+) -> Result<bool> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        if failed.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return Err(format!("{name} binding was not confirmed").into());
+        }
+        if let Ok(reply) = tokio::time::timeout(Duration::from_millis(20), &mut receipt).await {
+            let ready = reply.map_err(|_| format!("{name} binding owner ended"))??;
+            if failed.load(Ordering::Acquire) {
+                return Err(format!("{name} browser service ended before its prompt").into());
+            }
+            return Ok(ready && !stop.load(Ordering::Acquire));
+        }
+    }
+}
+
 fn native(
     job: &Job,
     stop: &AtomicBool,
@@ -159,7 +192,7 @@ fn session(
             provider: selection.provider.clone(),
         }),
         sticky: false,
-        ack,
+        ack: crate::flow::BindingReply::Blocking(ack),
     })?;
     if !committed.recv_timeout(Duration::from_secs(5))?? {
         return stop_idle(pi, ui);
