@@ -248,10 +248,12 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
     for query in ["work in b", "wrok in b"] {
         let found = history.edit(|tx| tx.search_conversations(&current, query))?;
         assert_eq!(found.conversations[0].id, b.conversation);
+        assert_eq!(found.conversations[0].status, Some(Status::Complete));
         assert!(found.next.is_none());
     }
     let fresh = history.edit(|tx| tx.search_conversations(&current, "new conversation"))?;
     assert_eq!(fresh.conversations.len(), 16);
+    assert!(fresh.conversations.iter().all(|row| row.status.is_none()));
     let others = history.edit(|tx| tx.search_conversations(&current, "!new"))?;
     assert!(
         others

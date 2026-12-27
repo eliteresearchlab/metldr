@@ -128,6 +128,8 @@ pub(crate) enum Change {
 pub(crate) struct ConversationSummary {
     pub(crate) id: String,
     pub(crate) title: Preview,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub(crate) status: Option<RunStatus>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -730,7 +732,7 @@ mod tests {
             },
             generation: "g1".into(),
         };
-        let row = |n: u64| json!({"id": format!("{store}:{n}"), "title": {"text": "North report", "truncated": false}});
+        let row = |n: u64| json!({"id": format!("{store}:{n}"), "title": {"text": "North report", "truncated": false}, "status": "failed"});
         let frame = |rows: Vec<serde_json::Value>, next: serde_json::Value| json!({
             "v": VERSION, "request": "r1", "kind": "history_conversations", "generation": "g1",
             "page": {"store": store, "conversation": format!("{store}:1"), "epoch": "1", "sequence": "4",
