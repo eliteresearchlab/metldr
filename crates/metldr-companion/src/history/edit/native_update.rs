@@ -8,14 +8,41 @@ use crate::{
 use metldr_conversation::MAX_REPORTS;
 
 impl Edit<'_> {
-    pub(crate) fn put_native(&mut self, execution: &Execution, mut task: NativeTask) -> Result<()> {
+    pub(crate) fn change_native(
+        &mut self,
+        execution: &Execution,
+        change: impl FnOnce(&mut NativeTask) -> Result<bool>,
+    ) -> Result<bool> {
+        // The callback can only edit its draft. No write can intervene before validation.
+        let before = self.native_task(execution, execution.run())?;
+        let mut task = before.clone();
+        if !change(&mut task)? {
+            return Ok(false);
+        }
+        self.save_native(execution, task, Some(before))?;
+        Ok(true)
+    }
+
+    pub(crate) fn put_native(&mut self, execution: &Execution, task: NativeTask) -> Result<()> {
+        self.save_native(execution, task, None)
+    }
+
+    fn save_native(
+        &mut self,
+        execution: &Execution,
+        mut task: NativeTask,
+        current: Option<NativeTask>,
+    ) -> Result<()> {
         let result = (|| {
             self.require_execution(execution, &task.run.id)?;
             if task.execution != *execution {
                 return Err("native task draft execution changed".into());
             }
             self.require_browser_finalized(execution, &task.run)?;
-            let before = self.native_task(execution, &task.run.id)?;
+            let before = match current {
+                Some(before) => before,
+                None => self.native_task(execution, &task.run.id)?,
+            };
             crate::native_correction::validate_update(&before.run, &task.run)?;
             crate::native_correction::validate_route(&task.run, &task.launch)?;
             if task.versions != before.versions {

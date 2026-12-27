@@ -573,9 +573,11 @@ impl Edit<'_> {
             Ok(())
         })?;
         if launch.value.native_workflow().is_some() {
-            let mut task = self.native_task(expected, &run.id)?;
-            task.run = run;
-            return self.put_native(expected, task);
+            self.change_native(expected, |task| {
+                task.run = run;
+                Ok(true)
+            })?;
+            return Ok(());
         }
         let source = self.source_in(&expected.conversation, &run.source)?;
         storage(|| self.validate_flat(&before.value, &launch.value, source.clone()))?;

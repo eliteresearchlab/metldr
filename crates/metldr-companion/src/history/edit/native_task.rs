@@ -7,6 +7,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+#[derive(Clone)]
 pub(crate) struct NativeTask {
     pub run: Run,
     pub launch: Launch,
