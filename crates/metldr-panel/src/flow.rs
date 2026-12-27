@@ -1310,19 +1310,22 @@ impl Connection {
 
 /// The captured page as markdown within `budget` bytes: the site's own markdown when it offers
 /// some on the same site, else the main content the capture read.
-pub(crate) async fn page_text(observed: &JsValue, page: &str, budget: usize) -> Result<String> {
+async fn page_text(observed: &JsValue, page: &str, budget: usize) -> Result<String> {
+    Ok(read_page(observed, page, budget).await?.0.combined())
+}
+
+pub(crate) async fn read_page(observed: &JsValue, page: &str, budget: usize) -> Result<(crate::reading::PageText, Value)> {
     let raw = js_sys::JSON::stringify(observed)
         .map_err(js_error)?
         .as_string()
         .ok_or_else(|| FlowError::InvalidInput("The page capture is malformed.".into()))?;
     let capture: crate::reading::Capture = serde_json::from_str(&raw)
         .map_err(|_| FlowError::InvalidInput("The page capture is malformed.".into()))?;
-    if let Some(href) = capture.site_markdown(page)
-        && let Some(text) = site_text(href).await.and_then(|text| crate::reading::bounded(&text, budget))
-    {
-        return Ok(text);
-    }
-    capture.markdown(budget).ok_or_else(|| {
+    let site = match capture.site_markdown(page) {
+        Some(href) => site_text(href).await,
+        None => None,
+    };
+    capture.read(site.as_deref(), budget).ok_or_else(|| {
         FlowError::InvalidInput("The page has no readable content. Nothing was sent.".into())
     })
 }

@@ -5,6 +5,9 @@ export function capturePage(find?: string | null, about?: boolean): {
   blocks: [kind: string, depth: number, text: string][];
   truncated: boolean;
   alternate: string;
+  ld: string[];
+  micro: Record<string, unknown>[];
+  graph: Record<string, string | string[]>;
   signals?: Record<string, boolean | number>;
-  meta?: { author: string | null; publication: string; publishDate: string | null };
+  meta?: Record<string, string | null>;
 } | { title: string; pdf: true };

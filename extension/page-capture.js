@@ -332,23 +332,56 @@ export function capturePage(find, about) {
   // A page may offer its own markdown; the extension checks and fetches it.
   const offered = document.querySelector("link[rel~='alternate'][type='text/markdown']")?.href ?? "";
   const alternate = offered.startsWith("https://") ? offered.slice(0, 2048) : "";
-  const page = { url: location.href, title: document.title, blocks, truncated, alternate };
+  // Keep the raw statements separate from the visible text. The panel decides which to quote.
+  const ld = [], micro = [], graph = Object.create(null);
+  const SCRIPT_LIMIT = 256 * 1024;
+  let scripts = 0;
+  for (const script of document.querySelectorAll("script[type='application/ld+json' i]")) {
+    if (++scripts > 20) break;
+    const raw = script.textContent;
+    if (raw.length > SCRIPT_LIMIT) continue;
+    // A UTF-16 unit takes at most three UTF-8 bytes. Only measure near the limit.
+    if (raw.length * 3 > SCRIPT_LIMIT && new TextEncoder().encode(raw).length > SCRIPT_LIMIT) continue;
+    ld.push(raw);
+  }
+  const add = (item, name, value) => {
+    if (!Object.hasOwn(item, name)) item[name] = value;
+    else if (Array.isArray(item[name])) item[name].push(value);
+    else item[name] = [item[name], value];
+  };
+  // Keep nested item scopes intact, so one offer's currency cannot become another's.
+  const scopes = new Map();
+  let properties = 0;
+  for (const node of document.querySelectorAll("[itemscope],[itemprop]")) {
+    if (++properties > 256 || scopes.size >= 32) { micro.length = 0; break; }
+    const parent = scopes.get(node.parentElement?.closest("[itemscope]"));
+    const key = node.getAttribute("itemprop");
+    let value;
+    if (node.hasAttribute("itemscope")) {
+      value = Object.create(null);
+      value["@type"] = node.getAttribute("itemtype")?.slice(0, 100);
+      scopes.set(node, value);
+      if (!parent || !key) micro.push(value);
+    } else {
+      if (!parent || node.matches("input,textarea,select,script,style,[contenteditable]")) continue;
+      value = node.getAttribute("content") ?? node.getAttribute("datetime")
+        ?? (node.tagName === "LINK" ? node.getAttribute("href") : node.textContent);
+      if (!value || value.length > 256) continue;
+    }
+    if (parent && key && /^[a-z][a-z0-9]{0,40}$/i.test(key)) add(parent, key, value);
+  }
+  let metas = 0;
+  for (const tag of document.getElementsByTagName("meta")) {
+    if (++metas > 200) break;
+    const key = (tag.getAttribute("property") || tag.name).toLowerCase();
+    if (/^(og|product|article|video|place):[a-z_:]{1,48}$/.test(key) && tag.content.length <= 256) {
+      add(graph, key, tag.content);
+    }
+  }
+  const page = { url: location.href, title: document.title, blocks, truncated, alternate, ld, micro, graph };
   if (!about) return page;
   const count = (selector) => document.querySelectorAll(selector).length;
   const meta = (selector) => document.querySelector(selector)?.content?.trim().slice(0, 200) || null;
-  // The page's structured data, when it describes the article.
-  let described = {};
-  for (const script of document.querySelectorAll("script[type='application/ld+json']")) {
-    let data;
-    try { data = JSON.parse(script.textContent); } catch { continue; }
-    const items = [data, ...(Array.isArray(data) ? data : []), ...(Array.isArray(data?.["@graph"]) ? data["@graph"] : [])];
-    const found = items.find((item) => item && typeof item === "object" && (item.author || item.datePublished));
-    if (found) { described = found; break; }
-  }
-  const named = (value) => {
-    const name = typeof value === "string" ? value : Array.isArray(value) ? value[0]?.name ?? value[0] : value?.name;
-    return typeof name === "string" && name.trim() ? name.trim().slice(0, 200) : null;
-  };
   const byline = document.querySelector("[rel='author'],[itemprop='author'],.byline,.author")?.innerText.trim().split("\n")[0].slice(0, 200) || null;
   const body = document.body;
   const text = body.innerText.length || 1;
@@ -377,9 +410,10 @@ export function capturePage(find, about) {
     buttonToParagraphRatio: ratio,
   };
   page.meta = {
-    author: meta("meta[name='author']") ?? named(described.author) ?? byline,
-    publication: meta("meta[property='og:site_name']") ?? meta("meta[name='application-name']") ?? named(described.publisher) ?? location.hostname.replace(/^www\./, ""),
-    publishDate: meta("meta[property='article:published_time']") ?? named(described.datePublished) ?? meta("meta[name='date']"),
+    author: meta("meta[name='author']"), byline,
+    publication: meta("meta[property='og:site_name']") ?? meta("meta[name='application-name']"),
+    hostname: location.hostname.replace(/^www\./, ""),
+    publishDate: meta("meta[property='article:published_time']"), date: meta("meta[name='date']"),
   };
   return page;
 }
