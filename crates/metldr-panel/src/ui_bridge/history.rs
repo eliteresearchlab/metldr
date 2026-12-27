@@ -207,7 +207,7 @@ fn run_messages(run: &RunView, reference: RunReference) -> Vec<AgUiMessage> {
         &run.id,
         run.question.as_deref(),
         &run.output,
-        &tools,
+        tools,
         Some(details),
     )
 }
@@ -216,7 +216,7 @@ fn run_messages_for(
     run_id: &RunId,
     question: Option<&str>,
     output: &metldr_conversation::Display,
-    tools: &[ToolGroupReference],
+    tools: Vec<ToolGroupReference>,
     details: Option<RunDetailsReference>,
 ) -> Vec<AgUiMessage> {
     let mut messages = Vec::new();
@@ -229,6 +229,7 @@ fn run_messages_for(
     if let Some(details) = details {
         messages.push(AgUiMessage::run_details(details));
     }
+    let mut tools = tools.into_iter().peekable();
     let mut has_entries = false;
     for entry in output.entries() {
         has_entries = true;
@@ -247,9 +248,9 @@ fn run_messages_for(
                 } => AgUiMessage::generated(run_id, id, *revision, *completion),
             });
         } else if let EntryRef::Tool { id } = entry
-            && let Some(reference) = tools.iter().find(|group| &group.group_id == id)
+            && let Some(reference) = tools.next_if(|group| &group.group_id == id)
         {
-            messages.push(AgUiMessage::native_tools(reference.clone()));
+            messages.push(AgUiMessage::native_tools(reference));
         }
     }
     if !has_entries && !output.text().is_empty() {
@@ -393,7 +394,7 @@ mod tests {
             ],
         })
         .unwrap();
-        let messages = run_messages_for(&run, Some("question"), &output, &[], None);
+        let messages = run_messages_for(&run, Some("question"), &output, vec![], None);
         assert_eq!(messages.len(), 4);
         assert_eq!(messages[0].text(), Some("question"));
         assert_eq!(messages[1].text(), Some("before"));

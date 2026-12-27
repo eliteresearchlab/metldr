@@ -51,7 +51,7 @@ impl UiNativeTools {
                 .iter()
                 .find(|run| run.id == self.reference.run_id)
                 .ok_or_else(|| js_error(FlowError::HistoryStale))?;
-            tools::resolve(run, &self.reference).map_err(|_| js_error(FlowError::HistoryStale))?;
+            tools::check(run, &self.reference).map_err(|_| js_error(FlowError::HistoryStale))?;
         }
         self.last_page(offset)
     }

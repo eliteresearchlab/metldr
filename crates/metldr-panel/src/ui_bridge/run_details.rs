@@ -33,11 +33,11 @@ pub(super) async fn open_reference(
         .referenced_run(&reference.run_id, &reference.origin)
         .await?;
     core.ensure_current()?;
-    let reports = run_details::resolve(&run, &reference).map_err(|_| FlowError::HistoryStale)?;
+    run_details::check(&run, &reference).map_err(|_| FlowError::HistoryStale)?;
     Ok(UiRunDetails {
         core,
         reference,
-        reports,
+        reports: run_details::reports(&run.activity),
         route: run_display::route(&run.route),
         status: run.status,
         ledger: run
@@ -80,7 +80,7 @@ impl UiRunDetails {
                 .iter()
                 .find(|run| run.id == self.reference.run_id)
                 .ok_or_else(|| js_error(FlowError::HistoryStale))?;
-            run_details::resolve(run, &self.reference)
+            run_details::check(run, &self.reference)
                 .map_err(|_| js_error(FlowError::HistoryStale))?;
         }
         self.last_page(offset)

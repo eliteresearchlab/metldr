@@ -60,15 +60,15 @@ impl RunDetailsReference {
     }
 }
 
-pub(crate) fn resolve(
+pub(crate) fn check(
     run: &RunView,
     reference: &RunDetailsReference,
-) -> Result<Vec<RunReport>, String> {
+) -> Result<(), String> {
     reference.validate()?;
     if RunDetailsReference::new(run, reference.origin.clone()) != *reference {
         return Err("Run details changed. Refresh the conversation.".into());
     }
-    Ok(reports(&run.activity))
+    Ok(())
 }
 
 pub(crate) fn reports(activity: &[ActivityView]) -> Vec<RunReport> {

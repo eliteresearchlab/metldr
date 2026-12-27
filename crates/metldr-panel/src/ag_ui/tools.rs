@@ -7,7 +7,7 @@ use metldr_conversation::{EntryRef, MAX_REPORTS, MAX_TOOLS, ToolId};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    ActivityOutcome, ActivityPhase, ActivityView, RunId, RunView, ToolPreviewView,
+    ActivityOutcome, ActivityPhase, ActivityView, RunId, RunView, ToolCallView, ToolPreviewView,
 };
 
 use super::message::RunOrigin;
@@ -30,14 +30,14 @@ pub(crate) struct ToolRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
-pub(crate) struct RetainedTool {
-    pub(crate) name: String,
+pub(crate) struct RetainedTool<Name = String, Preview = ToolPreviewView, History = Vec<ToolReport>> {
+    pub(crate) name: Name,
     pub(crate) phase: ActivityPhase,
     pub(crate) outcome: Option<ActivityOutcome>,
-    pub(crate) title: Option<ToolPreviewView>,
-    pub(crate) input: Option<ToolPreviewView>,
-    pub(crate) output: Option<ToolPreviewView>,
-    pub(crate) history: Vec<ToolReport>,
+    pub(crate) title: Option<Preview>,
+    pub(crate) input: Option<Preview>,
+    pub(crate) output: Option<Preview>,
+    pub(crate) history: History,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -87,77 +87,83 @@ pub(crate) fn groups(run: &RunView, origin: RunOrigin) -> Vec<ToolGroupReference
 }
 
 fn group(run: &RunView, ids: Vec<ToolId>, origin: RunOrigin) -> ToolGroupReference {
-    let rows = rows(&ids, &run.activity);
-    // The revision is a display cache hint. Scope and native identities guard reads.
+    // Hash the same fields as the displayed rows, borrowing preview text.
     let mut revision = DefaultHasher::new();
     run.status.hash(&mut revision);
-    rows.hash(&mut revision);
+    revision.write_usize(ids.len());
+    let mut report_count = 0;
+    for id in &ids {
+        id.hash(&mut revision);
+        let details = retained(id, &run.activity);
+        details.hash(&mut revision);
+        if let Some(tool) = details {
+            // The borrowed summary ends with the history length, the prefix of a Vec hash.
+            report_count += tool.history as u32;
+            for report in history(id, &run.activity) {
+                report.hash(&mut revision);
+            }
+        }
+    }
     ToolGroupReference {
         run_id: run.id.clone(),
         group_id: ids[0].clone(),
         tool_ids: ids,
-        report_count: rows
-            .iter()
-            .filter_map(|row| row.details.as_ref())
-            .map(|details| details.history.len() as u32)
-            .sum(),
+        report_count,
         revision: format!("{:016x}", revision.finish()),
         origin,
     }
 }
 
-pub(crate) fn rows(ids: &[ToolId], reports: &[ActivityView]) -> Vec<ToolRow> {
-    ids.iter()
-        .map(|id| {
-            let mut details: Option<RetainedTool> = None;
-            for report in reports {
-                let Some(call) = report.call.as_ref().filter(|call| call.id == id.as_str()) else {
-                    continue;
-                };
-                let row = details.get_or_insert_with(|| RetainedTool {
-                    name: report.tool.clone(),
-                    phase: report.phase,
-                    outcome: report.outcome,
-                    title: None,
-                    input: None,
-                    output: None,
-                    history: Vec::new(),
-                });
-                row.name.clone_from(&report.tool);
-                row.phase = report.phase;
-                row.outcome = report.outcome;
-                row.history.push(ToolReport {
-                    phase: report.phase,
-                    outcome: report.outcome,
-                });
-                if call.title.is_some() {
-                    row.title.clone_from(&call.title);
-                }
-                if call.input.is_some() {
-                    row.input.clone_from(&call.input);
-                }
-                if call.output.is_some() {
-                    row.output.clone_from(&call.output);
-                }
-            }
-            ToolRow {
-                id: id.clone(),
-                details,
-            }
-        })
-        .collect()
+fn calls<'a>(id: &'a ToolId, reports: &'a [ActivityView]) -> impl Iterator<Item = (&'a ActivityView, &'a ToolCallView)> {
+    reports.iter().filter_map(move |report| {
+        let call = report.call.as_ref()?;
+        (call.id == id.as_str()).then_some((report, call))
+    })
 }
 
-pub(crate) fn resolve(
-    run: &RunView,
-    reference: &ToolGroupReference,
-) -> Result<Vec<ToolRow>, String> {
+fn history<'a>(id: &'a ToolId, reports: &'a [ActivityView]) -> impl Iterator<Item = ToolReport> {
+    calls(id, reports).map(|(r, _)| ToolReport { phase: r.phase, outcome: r.outcome })
+}
+
+fn retained<'a>(id: &'a ToolId, reports: &'a [ActivityView]) -> Option<RetainedTool<&'a str, &'a ToolPreviewView, usize>> {
+    let mut history = 0;
+    let (mut title, mut input, mut output) = (None, None, None);
+    let mut last = None;
+    for (report, call) in calls(id, reports) {
+        last = Some(report);
+        history += 1;
+        title = call.title.as_ref().or(title);
+        input = call.input.as_ref().or(input);
+        output = call.output.as_ref().or(output);
+    }
+    let last = last?;
+    Some(RetainedTool {
+        name: &last.tool, phase: last.phase, outcome: last.outcome, title, input, output, history,
+    })
+}
+
+pub(crate) fn check(run: &RunView, reference: &ToolGroupReference) -> Result<(), String> {
     reference.validate()?;
-    let current = groups(run, reference.origin.clone());
-    if run.id != reference.run_id || !current.contains(reference) {
+    if run.id != reference.run_id || !groups(run, reference.origin.clone()).contains(reference) {
         return Err("Native tool details changed. Refresh the conversation.".into());
     }
-    Ok(rows(&reference.tool_ids, &run.activity))
+    Ok(())
+}
+
+pub(crate) fn resolve(run: &RunView, reference: &ToolGroupReference) -> Result<Vec<ToolRow>, String> {
+    check(run, reference)?;
+    Ok(reference.tool_ids.iter().map(|id| ToolRow {
+        id: id.clone(),
+        details: retained(id, &run.activity).map(|d| RetainedTool {
+            name: d.name.to_owned(),
+            phase: d.phase,
+            outcome: d.outcome,
+            title: d.title.cloned(),
+            input: d.input.cloned(),
+            output: d.output.cloned(),
+            history: history(id, &run.activity).collect(),
+        }),
+    }).collect())
 }
 
 #[cfg(test)]
@@ -218,6 +224,10 @@ pub(crate) mod checks {
         assert_eq!(initial[1].tool_ids[0].as_str(), "call-3");
         assert_eq!(initial[0].report_count, 2);
         let rows = resolve(&run, &initial[0]).unwrap();
+        let mut revision = DefaultHasher::new();
+        run.status.hash(&mut revision);
+        rows.hash(&mut revision);
+        assert_eq!(initial[0].revision, format!("{:016x}", revision.finish()));
         let retained = rows[0].details.as_ref().unwrap();
         assert_eq!(
             retained.history,

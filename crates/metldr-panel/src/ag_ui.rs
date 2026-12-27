@@ -207,7 +207,7 @@ impl RunStream {
             return Err("AG-UI run stream is already finished".into());
         }
         let mut current = Vec::new();
-        let tools = tools::groups(run, RunOrigin::Live);
+        let mut tools = tools::groups(run, RunOrigin::Live).into_iter().peekable();
         let details = RunDetailsReference::new(run, RunOrigin::Live);
         current.push(EntryState::RunDetails {
             id: details.message_id(),
@@ -241,10 +241,10 @@ impl RunStream {
                     current.push(EntryState::Artifact { id, activity });
                 }
                 EntryRef::Tool { id } => {
-                    if let Some(reference) = tools.iter().find(|group| &group.group_id == id) {
+                    if let Some(reference) = tools.next_if(|group| &group.group_id == id) {
                         current.push(EntryState::Tools {
                             id: reference.message_id(),
-                            reference: reference.clone(),
+                            reference,
                         });
                     }
                 }
