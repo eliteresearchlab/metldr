@@ -396,7 +396,8 @@ impl Gateway {
         busy.set(false);
         updates.changed();
         // The reader asked something meanwhile: their question stands, and the summary stays kept.
-        if !manual && (updates.collection.borrow().is_some() || (self.key.borrow().as_str(), self.shown.borrow().len()) != (before.0.as_str(), before.1)) {
+        let changed = (self.key.borrow().as_str(), self.shown.borrow().len()) != (before.0.as_str(), before.1);
+        if !manual && (changed || updates.collection.borrow().is_some()) {
             return Ok(());
         }
         let Some(text) = summary_text(&reply["summary"]).filter(|_| reply["success"] == true) else {

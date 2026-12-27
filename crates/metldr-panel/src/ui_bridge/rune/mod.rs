@@ -914,9 +914,7 @@ impl State {
         let Some(updates) = self.updates.clone() else {
             return;
         };
-        if updates.collecting() {
-            updates.collection.borrow_mut().as_mut().unwrap().pause();
-            updates.changed();
+        if updates.stop_rows() {
             tx.focus("collect-resume");
             return;
         }
@@ -1866,7 +1864,10 @@ fn bar(state: &State, status: &str, lamp: ::rune::Color, problem: Option<&str>, 
 /// The chat under its card's header: `bar`, then `head` and the thread scrolling in one centred
 /// 720 px column, then `composer`.
 fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<El>, thread: El) -> El {
-    let composer = if composer.is_some() && state.updates.as_ref().is_some_and(|u| u.collecting()) { Some(collect::stop(state)) } else { composer };
+    let composer = match &state.updates {
+        Some(updates) if composer.is_some() && updates.collecting() => Some(collect::stop(state)),
+        _ => composer,
+    };
     // A scroll area does not count its own bottom padding, so the space below the last message is here.
     let body = col().w_full().max_w(COLUMN).pb(16.0).gap(32.0).children(head).child(thread);
     // An empty chat starts from the top, not the centre: a row that arrives late lands under the
@@ -2037,8 +2038,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         let saved = updates.collection.borrow();
         let mut collection = saved.as_ref();
         for (index, message) in presentation.messages.messages.iter().enumerate() {
-            if collection.is_some_and(|c| c.after == index) {
-                thread = thread.child(collection.take().unwrap().view(state));
+            if let Some(answer) = collection.take_if(|c| c.after == index) {
+                thread = thread.child(answer.view(state));
             }
             let id = message.id();
             let open = match &state.menu {

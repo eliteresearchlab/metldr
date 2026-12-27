@@ -14,15 +14,17 @@ fn fields(question: &str) -> Option<Vec<String>> {
     let lower = question.trim_end_matches(['.', '?', '!']).to_lowercase();
     let request = lower.strip_prefix("please ").unwrap_or(&lower);
     let request = request.strip_prefix("collect ").or_else(|| request.strip_prefix("extract "))?;
-    let names = ["from", "across", "on"].iter().find_map(|word| {
-        ["every page", "all pages", "each page"].iter()
-            .find_map(|pages| request.strip_suffix(&format!(" {word} {pages}")))
-    })?;
+    let names = [" every page", " all pages", " each page"].iter().find_map(|end| request.strip_suffix(end))?;
+    let (names, preposition) = names.rsplit_once(' ')?;
+    if !matches!(preposition, "from" | "across" | "on" | "over") {
+        return None;
+    }
     if matches!(names, "rows" | "all rows" | "the rows" | "the table" | "items") {
         return Some(vec![]);
     }
     let names = names.replace(" and ", ",").replace(" & ", ",");
-    let names: Vec<_> = names.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    let parts = names.split(',').map(str::trim).filter(|s| !s.is_empty());
+    let names: Vec<_> = parts.map(str::to_owned).collect();
     (!names.is_empty()).then_some(names)
 }
 
@@ -64,8 +66,11 @@ impl Collection {
         let mut seen: HashSet<_> = old.iter().collect();
         let fresh = page.rows.iter().filter(|row| seen.insert(row));
         let rows: Vec<_> = old.iter().chain(fresh).take(MAX_TABLE_ROWS).cloned().collect();
-        let Some(url) = self.next.take() else { return };
-        self.visited.push(url.split('#').next().unwrap_or_default().into());
+        let Some(mut url) = self.next.take() else { return };
+        if let Some(fragment) = url.find('#') {
+            url.truncate(fragment);
+        }
+        self.visited.push(url);
         if rows.len() > before {
             let columns = self.table.as_ref().map_or(page.columns, |t| t.columns().to_vec());
             let Ok(table) = Table::new("Collected rows".into(), columns, rows, String::new()) else {
@@ -99,8 +104,8 @@ impl Collection {
         let mut text = format!("{rows} {row} from {pages} {page}. {}", self.reason);
         if let Some(table) = &self.table {
             for (i, name) in table.columns().iter().enumerate() {
-                let missing: Vec<_> = table.rows().iter().enumerate()
-                    .filter(|(_, row)| row[i].is_empty()).map(|(n, _)| (n + 1).to_string()).collect();
+                let empty = table.rows().iter().enumerate().filter(|(_, row)| row[i].is_empty());
+                let missing: Vec<_> = empty.map(|(n, _)| (n + 1).to_string()).collect();
                 if !missing.is_empty() {
                     let noun = if missing.len() == 1 { "row" } else { "rows" };
                     text.push_str(&format!("\n{name} is missing in {noun} {}.", missing.join(", ")));
@@ -114,7 +119,7 @@ impl Collection {
         draft::storage()?.set_item(KEY, &serde_json::to_string(self).ok()?).ok()
     }
 
-    pub(super) fn pause(&mut self) {
+    fn pause(&mut self) {
         self.running = None;
         if self.reason.is_empty() {
             self.reason = "Stopped.".into();
@@ -140,6 +145,14 @@ impl Updates {
         self.collection.borrow().as_ref().is_some_and(|c| c.running.is_some())
     }
 
+    pub(super) fn stop_rows(&self) -> bool {
+        let mut slot = self.collection.borrow_mut();
+        let Some(c) = slot.as_mut().filter(|c| c.running.is_some()) else { return false };
+        c.pause();
+        self.changed();
+        true
+    }
+
     fn start_rows(self: &Rc<Self>, mut collection: Collection) {
         let token = Rc::new(());
         collection.running = Some(token.clone());
@@ -162,7 +175,7 @@ impl Updates {
             };
             {
                 let mut slot = updates.collection.borrow_mut();
-                let c = slot.as_mut().unwrap();
+                let Some(c) = slot.as_mut() else { return };
                 if c.source.is_empty() {
                     c.source = source.clone();
                     c.next = Some(source.clone());
@@ -176,8 +189,11 @@ impl Updates {
             while current() {
                 let (url, names) = {
                     let slot = updates.collection.borrow();
-                    let c = slot.as_ref().unwrap();
-                    let names = c.table.as_ref().map(|t| t.columns().to_vec()).or_else(|| fields(&c.question)).unwrap_or_default();
+                    let Some(c) = slot.as_ref() else { return };
+                    let names = match &c.table {
+                        Some(table) => table.columns().to_vec(),
+                        None => fields(&c.question).unwrap_or_default(),
+                    };
                     let Some(url) = c.next.clone() else { return };
                     (url, names)
                 };
@@ -191,7 +207,7 @@ impl Updates {
                 if !current() { return }
                 {
                     let mut slot = updates.collection.borrow_mut();
-                    let c = slot.as_mut().unwrap();
+                    let Some(c) = slot.as_mut() else { return };
                     match read {
                         Some(page) => c.accept(page),
                         None => c.reason = "The page could not load. Check site access and try again.".into(),
@@ -243,22 +259,29 @@ impl State {
 
 pub(super) fn stop(state: &State) -> El {
     let (p, t) = (state.preferences.palette(), state.preferences.typography());
-    row().w_full().justify_end().child(conversations::sheet_button(p, t, "Stop", "collect-stop".into(), true, State::stop))
+    let stop = conversations::sheet_button(p, t, "Stop", "collect-stop".into(), true, State::stop);
+    row().w_full().justify_end().child(stop)
 }
 
 impl Collection {
     pub(super) fn view(&self, state: &State) -> El {
         let (p, t) = (state.preferences.palette(), state.preferences.typography());
-        let question = asked(t.text(&self.question).color(p.ink).wrap_anywhere(), p, state.thread_rect.get()[2] >= 640.0);
-        let mut body = col().w_full().gap(8.0).child(question)
-            .child(t.text(self.report()).color(p.ink).wrap_anywhere().role("status"));
+        let text = t.text(&self.question).color(p.ink).wrap_anywhere();
+        let question = asked(text, p, state.thread_rect.get()[2] >= 640.0);
+        let status = t.text(self.report()).color(p.ink).wrap_anywhere().role("status");
+        let mut body = col().w_full().gap(8.0).child(question).child(status);
         if self.running.is_none() {
             if self.next.is_some() || self.source.is_empty() {
-                body = body.child(row().child(conversations::sheet_button(p, t, "Continue", "collect-resume".into(), !state.running(), State::resume_rows)));
+                let resume = conversations::sheet_button(p, t, "Continue", "collect-resume".into(), !state.running(), State::resume_rows);
+                body = body.child(row().child(resume));
             }
             if let Some(table) = &self.table {
-                let open = (state.menu == Some(Menu::Table(KEY.into(), 0))).then_some(0);
-                body = body.child(markdown::table(table, t, p, markdown::Tables { id: KEY, open }));
+                let open = matches!(&state.menu, Some(Menu::Table(id, 0)) if id == KEY).then_some(0);
+                let appearance = state.preferences.snapshot().map(|look| (look.theme_key(), look.size_key(), look.key_color().key()));
+                let version = (table.columns(), table.rows(), appearance, open);
+                body = body.child(::rune::memo(KEY, version, || {
+                    markdown::table(table, t, p, markdown::Tables { id: KEY, open })
+                }));
             }
         }
         body
