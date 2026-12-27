@@ -1,4 +1,4 @@
-use super::{History, fixture, schema::*};
+use super::{History, fixture::{self, Directory}, schema::*};
 use crate::{
     Result,
     agent_model::{Activity, Launch},
@@ -6,29 +6,10 @@ use crate::{
 };
 use metldr_conversation::{Change, Content, Ending, MessageKey};
 use redb::{ReadableDatabase, ReadableTableMetadata};
-use std::{
-    fs,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-struct Directory(PathBuf);
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn native_admission_binding_continuation_and_terminal_output_persist() -> Result<()> {
-    let directory = Directory(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp").join(
-        format!(
-            "native-edit-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-        ),
-    ));
-    fs::create_dir_all(&directory.0)?;
+    let directory = Directory::new("native-edit")?;
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let mut legacy = fixture::legacy();
     crate::recovery::interrupt(&mut legacy)?;

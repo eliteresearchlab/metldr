@@ -1,4 +1,4 @@
-use super::{History, fixture, schema::*};
+use super::{History, fixture::{self, Directory}, schema::*};
 use crate::{
     Result,
     agent_settings::{Kind, Profile as AgentProfile},
@@ -9,34 +9,9 @@ use crate::{
 };
 use redb::ReadableDatabase;
 use std::{
-    collections::BTreeMap,
     fs,
-    path::PathBuf,
     sync::mpsc,
-    time::{SystemTime, UNIX_EPOCH},
 };
-
-struct Directory(PathBuf);
-
-impl Directory {
-    fn new() -> Result<Self> {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "settings-record-{}-{}",
-                std::process::id(),
-                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-            ));
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn profile(history: &History) -> Result<Profile> {
     let read = history.db.begin_read()?;
@@ -52,35 +27,12 @@ fn profile(history: &History) -> Result<Profile> {
 fn owner(disk: Disk, state: Store, history: History) -> Owner {
     let (transport, _) = Transport::captured();
     let (tx, _) = mpsc::sync_channel::<Event>(8);
-    Owner {
-        transport,
-        disk,
-        state,
-        browser_view: BTreeMap::new(),
-        record_history: history,
-        history_pins: Default::default(),
-        settings: Default::default(),
-        agent_runtime: Default::default(),
-        fixture: None,
-        subscribers: BTreeMap::new(),
-        operations: BTreeMap::new(),
-        tx,
-        native_permissions: BTreeMap::new(),
-        pi_ui: Default::default(),
-        codex_input: Default::default(),
-        plan_hold: None,
-        stopping: std::collections::BTreeSet::new(),
-        browser_approval: None,
-        browser_route: None,
-        responses_route: None,
-        google_route: None,
-        chat_route: None,
-    }
+    Owner::new(transport, disk, state, history, tx)
 }
 
 #[test]
 fn record_settings_reload_admit_replay_and_reject_stale_aggregate() -> Result<()> {
-    let directory = Directory::new()?;
+    let directory = Directory::new("settings-record")?;
     let disk = Disk::lock(directory.0.clone())?;
     let original_snapshot = serde_json::to_vec(&fixture::legacy())?;
     let mut state: Store = serde_json::from_slice(&original_snapshot)?;

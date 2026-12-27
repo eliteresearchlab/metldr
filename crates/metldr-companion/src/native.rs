@@ -16,7 +16,6 @@ use crate::{
 };
 use config::{Config, Mode};
 use std::{
-    collections::BTreeMap,
     sync::{
         atomic::Ordering,
         mpsc::{self, RecvTimeoutError},
@@ -99,28 +98,13 @@ pub(super) fn run() -> Result<()> {
     };
     let (tx, rx) = mpsc::sync_channel(64);
     let mut owner = Owner {
-        disk,
-        settings: Default::default(),
         agent_runtime,
-        state,
-        browser_view: BTreeMap::new(),
         fixture: config.fixture,
-        subscribers: BTreeMap::new(),
-        operations: BTreeMap::new(),
-        tx,
-        native_permissions: BTreeMap::new(),
-        pi_ui: Default::default(),
-        codex_input: Default::default(),
-        plan_hold: None,
-        stopping: std::collections::BTreeSet::new(),
-        browser_approval: None,
         browser_route,
         responses_route,
         google_route,
         chat_route,
-        transport,
-        record_history: history,
-        history_pins: Default::default(),
+        ..Owner::new(transport, disk, state, history, tx)
     };
     owner.persist_records(|edit, scope| {
         edit.recover(scope)?;

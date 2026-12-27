@@ -10,7 +10,7 @@ mod tests {
     use crate::{
         CONFIG_MAX, FRAME_MAX,
         flow::*,
-        history::{History, Selection},
+        history::{History, Selection, fixture::Directory},
         model::*,
         native::*,
         store::*,
@@ -18,11 +18,8 @@ mod tests {
     use serde_json::json;
     use std::{
         collections::BTreeMap,
-        fs,
-        path::Path,
         sync::{Arc, atomic::AtomicBool, mpsc},
         thread,
-        time::{SystemTime, UNIX_EPOCH},
     };
 
     fn import_history(disk: &Disk, state: &Store, name: &str) -> History {
@@ -75,17 +72,8 @@ mod tests {
 
     #[test]
     fn queued_output_can_finish_stopping_but_cannot_change_cancelled_run() {
-        let output = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "terminal-output-check-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        fs::create_dir_all(&output).unwrap();
+        let directory = Directory::new("terminal-output-check").unwrap();
+        let output = &directory.0;
         let (disk, mut state) = Disk::open(output.join("state")).unwrap();
         let source = state.id().unwrap();
         let run = state.id().unwrap();
@@ -153,17 +141,10 @@ mod tests {
                 .unwrap();
         });
         let mut owner = Owner {
-            transport: crate::transport::Transport::stdio(),
-            disk,
-            settings: Default::default(),
-            agent_runtime: Default::default(),
-            state,
-            browser_view: BTreeMap::new(),
             fixture: Some(crate::native::Fixture {
                 origin: "http://127.0.0.1:1".into(),
                 address: "127.0.0.1:1".parse().unwrap(),
             }),
-            subscribers: BTreeMap::new(),
             operations: BTreeMap::from([(
                 run.clone(),
                 Operation {
@@ -173,19 +154,7 @@ mod tests {
                     browser_io: None,
                 },
             )]),
-            tx,
-            native_permissions: BTreeMap::new(),
-            pi_ui: Default::default(),
-            codex_input: Default::default(),
-            plan_hold: None,
-            stopping: std::collections::BTreeSet::new(),
-            browser_approval: None,
-            browser_route: None,
-            responses_route: None,
-            google_route: None,
-            chat_route: None,
-            record_history: history,
-            history_pins: Default::default(),
+            ..Owner::new(crate::transport::Transport::stdio(), disk, state, history, tx)
         };
         owner.operations.insert(
             sibling.clone(),
@@ -256,7 +225,6 @@ mod tests {
             owner.record_history.edit(|edit| edit.sequence()).unwrap()
         );
         drop(owner);
-        fs::remove_dir_all(output).unwrap();
     }
 
     #[test]
@@ -287,10 +255,8 @@ mod tests {
 
     #[test]
     fn capture_is_cas_guarded_persistent_and_does_not_create_a_run() {
-        let output = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!("capture-check-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&output);
+        let directory = Directory::new("capture-check").unwrap();
+        let output = &directory.0;
         let (disk, mut history) = crate::history::History::load(output.join("state")).unwrap();
         let selection = history.selection().unwrap();
         let state = history.edit(|edit| edit.project(&selection, None)).unwrap();
@@ -304,30 +270,7 @@ mod tests {
         };
         let (transport, frames) = crate::transport::Transport::captured();
         let (tx, _) = mpsc::sync_channel(1);
-        let mut owner = Owner {
-            transport,
-            disk,
-            settings: Default::default(),
-            agent_runtime: Default::default(),
-            state,
-            browser_view: BTreeMap::new(),
-            fixture: None,
-            subscribers: BTreeMap::new(),
-            operations: BTreeMap::new(),
-            tx,
-            native_permissions: BTreeMap::new(),
-            pi_ui: Default::default(),
-            codex_input: Default::default(),
-            plan_hold: None,
-            stopping: std::collections::BTreeSet::new(),
-            browser_approval: None,
-            browser_route: None,
-            responses_route: None,
-            google_route: None,
-            chat_route: None,
-            record_history: history,
-            history_pins: Default::default(),
-        };
+        let mut owner = Owner::new(transport, disk, state, history, tx);
         let capture = || Command::Conversation {
             scope: scope.clone(),
             action: crate::model::ConversationAction::Capture {
@@ -417,22 +360,12 @@ mod tests {
         assert!(saved.view.runs.is_empty());
         drop(history);
         drop(disk);
-        let _ = fs::remove_dir_all(output);
     }
 
     #[test]
     fn pi_ui_offers_are_durable_scoped_transient_and_stopped() {
-        let output = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "pi-ui-owner-check-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        fs::create_dir_all(&output).unwrap();
+        let directory = Directory::new("pi-ui-owner-check").unwrap();
+        let output = &directory.0;
         let (disk, mut state) = Disk::open(output.join("state")).unwrap();
         let source_id = state.id().unwrap();
         let workflow = state.id().unwrap();
@@ -526,14 +459,6 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let second_stop = Arc::new(AtomicBool::new(false));
         let mut owner = Owner {
-            transport,
-            disk,
-            settings: Default::default(),
-            agent_runtime: Default::default(),
-            state,
-            browser_view: BTreeMap::new(),
-            fixture: None,
-            subscribers: BTreeMap::new(),
             operations: BTreeMap::from([(
                 run.clone(),
                 Operation {
@@ -543,19 +468,7 @@ mod tests {
                     browser_io: None,
                 },
             )]),
-            tx,
-            native_permissions: BTreeMap::new(),
-            pi_ui: Default::default(),
-            codex_input: Default::default(),
-            plan_hold: None,
-            stopping: std::collections::BTreeSet::new(),
-            browser_approval: None,
-            browser_route: None,
-            responses_route: None,
-            google_route: None,
-            chat_route: None,
-            record_history: history,
-            history_pins: Default::default(),
+            ..Owner::new(transport, disk, state, history, tx)
         };
 
         let nonce = owner.state.next;
@@ -704,7 +617,6 @@ mod tests {
                 .is_err()
         );
         drop(owner);
-        fs::remove_dir_all(output).unwrap();
     }
 
     fn offer_pi_ui(

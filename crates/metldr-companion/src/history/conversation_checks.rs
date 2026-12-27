@@ -1,4 +1,4 @@
-use super::{ConversationBusy, ConversationChange, History, Selection, fixture, schema::*};
+use super::{ConversationBusy, ConversationChange, History, Selection, fixture::{self, Directory}, schema::*};
 use crate::{
     Result,
     agent_model::Launch,
@@ -6,19 +6,8 @@ use crate::{
 };
 use redb::{ReadableDatabase, ReadableTableMetadata};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeSet,
-    fs,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::BTreeSet;
 
-struct Directory(PathBuf);
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 fn profile(history: &History) -> Result<Value> {
     let read = history.db.begin_read()?;
     let meta = read.open_table(META)?;
@@ -55,14 +44,7 @@ fn select(
 
 #[test]
 fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Result<()> {
-    let directory = Directory(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp").join(
-        format!(
-            "conversations-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-        ),
-    ));
-    fs::create_dir_all(&directory.0)?;
+    let directory = Directory::new("conversations")?;
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let path = directory.0.join("history.redb");
     let mut legacy = fixture::legacy();

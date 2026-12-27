@@ -1,3 +1,4 @@
+use super::fixture::Directory;
 use crate::{
     browser_action::{Action, Binding, Intent, Outcome, Phase, Proposal},
     browser_owner::Event,
@@ -11,10 +12,9 @@ use std::{
     fs,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub(crate) fn with_owner(codex: bool, check: impl FnOnce(&mut Owner, Proposal)) {
@@ -26,16 +26,8 @@ fn with_owner_seed(
     seed: impl FnOnce(&mut Store, &Proposal),
     check: impl FnOnce(&mut Owner, Proposal),
 ) {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "metldr-browser-{}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let directory = Directory::new("browser").unwrap();
+    let root = &directory.0;
     let (disk, mut state) = Disk::open(root.clone()).unwrap();
     let source = state.id().unwrap();
     let run = state.id().unwrap();
@@ -144,17 +136,10 @@ fn with_owner_seed(
         .unwrap();
     let (tx, _) = mpsc::sync_channel(16);
     let mut owner = Owner {
-        transport: crate::transport::Transport::stdio(),
-        disk,
-        settings: Default::default(),
-        agent_runtime: Default::default(),
-        state,
-        browser_view: BTreeMap::new(),
         fixture: Some(crate::native::Fixture {
             origin: "http://127.0.0.1:1".into(),
             address: "127.0.0.1:1".parse().unwrap(),
         }),
-        subscribers: BTreeMap::new(),
         operations: BTreeMap::from([(
             run.clone(),
             Operation {
@@ -164,19 +149,7 @@ fn with_owner_seed(
                 browser_io: None,
             },
         )]),
-        tx,
-        native_permissions: BTreeMap::new(),
-        pi_ui: Default::default(),
-        codex_input: Default::default(),
-        plan_hold: None,
-        stopping: std::collections::BTreeSet::new(),
-        browser_approval: None,
-        browser_route: None,
-        responses_route: None,
-        record_history: history,
-        history_pins: Default::default(),
-        google_route: None,
-        chat_route: None,
+        ..Owner::new(crate::transport::Transport::stdio(), disk, state, history, tx)
     };
     check(&mut owner, proposal);
     for (_, mut operation) in std::mem::take(&mut owner.operations) {
@@ -184,7 +157,6 @@ fn with_owner_seed(
         operation.worker.join().unwrap();
     }
     drop(owner);
-    fs::remove_dir_all(root).unwrap();
 }
 
 pub(crate) fn saved(owner: &mut Owner) -> Store {

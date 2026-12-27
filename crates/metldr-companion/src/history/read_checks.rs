@@ -1,4 +1,4 @@
-use super::{Cursor, History, fixture, schema::*};
+use super::{Cursor, History, fixture::{self, Directory}, schema::*};
 use crate::{
     Result,
     agent_model::Launch,
@@ -6,34 +6,7 @@ use crate::{
 };
 use metldr_history_pages::{Assembler, Counter, DocumentKind, Identity, Snapshot};
 use redb::{ReadableDatabase, ReadableTableMetadata};
-use std::{
-    fs,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-struct Directory(PathBuf);
-impl Directory {
-    fn new() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "history-read-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use std::fs;
 
 fn profile(history: &History) -> Result<Profile> {
     let read = history.db.begin_read()?;
@@ -49,7 +22,7 @@ fn legacy_id(store: &str, number: u64) -> String {
 
 #[test]
 fn saved_reads_page_details_and_fail_closed() -> Result<()> {
-    let directory = Directory::new();
+    let directory = Directory::new("history-read").unwrap();
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let mut legacy = fixture::legacy();
     crate::recovery::interrupt(&mut legacy)?;

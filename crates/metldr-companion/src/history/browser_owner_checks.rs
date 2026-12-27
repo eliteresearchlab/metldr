@@ -1,4 +1,4 @@
-use super::History;
+use super::{History, fixture::Directory};
 use crate::{
     agent::Outcome as AgentOutcome,
     agent_model::{Launch, digest},
@@ -15,30 +15,7 @@ use std::{
     fs,
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool, mpsc},
-    time::{SystemTime, UNIX_EPOCH},
 };
-
-struct Directory(PathBuf);
-
-impl Directory {
-    fn new() -> crate::Result<Self> {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "browser-owner-{}-{}",
-                std::process::id(),
-                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-            ));
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn make_owner_without_plan(directory: &Directory) -> crate::Result<(Owner, String)> {
     let (disk, mut state) = Disk::open(directory.0.clone())?;
@@ -108,16 +85,6 @@ fn make_owner_without_plan(directory: &Directory) -> crate::Result<(Owner, Strin
     let (tx, _) = mpsc::sync_channel(16);
     Ok((
         Owner {
-            transport,
-            disk,
-            state,
-            browser_view: Default::default(),
-            record_history: history,
-            history_pins: Default::default(),
-            settings: Default::default(),
-            agent_runtime: Default::default(),
-            fixture: None,
-            subscribers: BTreeMap::new(),
             operations: BTreeMap::from([(
                 run.clone(),
                 Operation {
@@ -127,17 +94,7 @@ fn make_owner_without_plan(directory: &Directory) -> crate::Result<(Owner, Strin
                     browser_io: None,
                 },
             )]),
-            tx,
-            native_permissions: BTreeMap::new(),
-            pi_ui: Default::default(),
-            codex_input: Default::default(),
-            plan_hold: None,
-            stopping: std::collections::BTreeSet::new(),
-            browser_approval: None,
-            browser_route: None,
-            responses_route: None,
-            google_route: None,
-            chat_route: None,
+            ..Owner::new(transport, disk, state, history, tx)
         },
         run,
     ))
@@ -258,7 +215,7 @@ fn saved_action(owner: &mut Owner, id: &str) -> crate::Result<crate::browser_act
 
 #[test]
 fn actual_owner_browser_lifecycle_is_record_durable_and_fails_closed() -> crate::Result<()> {
-    let directory = Directory::new()?;
+    let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner(&directory)?;
     let mut binding = Binding {
         tab: 17,
@@ -449,7 +406,7 @@ fn actual_owner_browser_lifecycle_is_record_durable_and_fails_closed() -> crate:
         harness_model::Binding::Bound { .. }
     ));
 
-    let second_dir = Directory::new()?;
+    let second_dir = Directory::new("browser-owner")?;
     let (mut stopped, stopped_run) = make_owner(&second_dir)?;
     let pending = proposal(
         &stopped_run,
@@ -503,7 +460,7 @@ fn actual_owner_browser_lifecycle_is_record_durable_and_fails_closed() -> crate:
         harness_model::Binding::ReleaseUnknown { .. }
     ));
 
-    let failure_dir = Directory::new()?;
+    let failure_dir = Directory::new("browser-owner")?;
     let (mut failed_owner, failed_run) = make_owner(&failure_dir)?;
     let pending = proposal(
         &failed_run,
@@ -547,7 +504,7 @@ fn actual_owner_browser_lifecycle_is_record_durable_and_fails_closed() -> crate:
         .ok_or("published proposal was not durable")?;
     assert!(matches!(durable.state, Phase::Pending));
 
-    let corrupt_dir = Directory::new()?;
+    let corrupt_dir = Directory::new("browser-owner")?;
     let (mut corrupt, corrupt_run) = make_owner(&corrupt_dir)?;
     let (ack, reply) = tokio::sync::oneshot::channel();
     corrupt.browser_event(Event::Proposed {
@@ -638,7 +595,7 @@ fn panel_plan_reply(owner: &mut Owner, run: &str, revision: u32, id: &str) -> cr
 #[test]
 fn plan_approval_binds_revision_and_request() -> crate::Result<()> {
     use super::edit::plans::{PlanError, PlanState};
-    let directory = Directory::new()?;
+    let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner_without_plan(&directory)?;
     let proposed = propose_plan(&mut owner, &run)?;
     let selection = owner.record_history.selection()?;
@@ -678,7 +635,7 @@ fn plan_approval_binds_revision_and_request() -> crate::Result<()> {
 #[test]
 fn stale_plan_reply_is_rejected() -> crate::Result<()> {
     use super::edit::plans::PlanError;
-    let directory = Directory::new()?;
+    let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner_without_plan(&directory)?;
     let first = propose_plan(&mut owner, &run)?;
     assert_eq!(propose_plan(&mut owner, &run)?.revision, first.revision + 1);
@@ -689,7 +646,7 @@ fn stale_plan_reply_is_rejected() -> crate::Result<()> {
 
 #[test]
 fn plan_survives_history_reopen() -> crate::Result<()> {
-    let directory = Directory::new()?;
+    let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner_without_plan(&directory)?;
     let plan = propose_plan(&mut owner, &run)?;
     let lease = owner.disk.lease();
@@ -705,7 +662,7 @@ fn plan_survives_history_reopen() -> crate::Result<()> {
 
 #[test]
 fn effect_without_plan_is_refused() -> crate::Result<()> {
-    let directory = Directory::new()?;
+    let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner_without_plan(&directory)?;
     let binding = Binding {
         tab: 17,
@@ -740,7 +697,7 @@ fn effect_without_plan_is_refused() -> crate::Result<()> {
 
 #[test]
 fn effect_is_held_until_plan_approval() -> crate::Result<()> {
-    let directory = Directory::new()?;
+    let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner_without_plan(&directory)?;
     let (ack, plan_reply) = tokio::sync::oneshot::channel();
     owner.browser_event(Event::Plan {
@@ -796,7 +753,7 @@ fn effect_is_held_until_plan_approval() -> crate::Result<()> {
 
 #[test]
 fn declining_plan_releases_held_action_and_allows_replanning() -> crate::Result<()> {
-    let directory = Directory::new()?;
+    let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner_without_plan(&directory)?;
     let plan = propose_plan(&mut owner, &run)?;
     let binding = Binding {
@@ -897,7 +854,7 @@ fn propose_only(
 #[test]
 fn approval_mode_decides_what_asks() -> crate::Result<()> {
     use crate::{browser_owner::ApprovalMode, model::ConversationAction::SetApprovalMode};
-    let directory = Directory::new()?;
+    let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner_without_plan(&directory)?;
     session_command(&mut owner, "panel-auto", SetApprovalMode { mode: ApprovalMode::Auto })?;
     // Auto still asks for the plan.
@@ -977,7 +934,7 @@ fn secret_entry(owner: &mut Owner, id: &str, action: &str, secret: &str) -> crat
 fn secret_entry_needs_its_own_consent_and_reaches_only_the_page() -> crate::Result<()> {
     use crate::{browser_owner::ApprovalMode, model::ConversationAction::SetApprovalMode};
     const SECRET: &str = "synthetic-Secret-7f3a";
-    let directory = Directory::new()?;
+    let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner_without_plan(&directory)?;
     let (transport, frames) = Transport::captured();
     owner.transport = transport;
@@ -1086,7 +1043,7 @@ fn secret_entry_needs_its_own_consent_and_reaches_only_the_page() -> crate::Resu
 
 #[test]
 fn stop_prevents_a_pending_secret_entry_and_drops_a_held_secret() -> crate::Result<()> {
-    let directory = Directory::new()?;
+    let directory = Directory::new("browser-owner")?;
     let (mut owner, run) = make_owner(&directory)?;
     let binding = Binding {
         tab: 17,

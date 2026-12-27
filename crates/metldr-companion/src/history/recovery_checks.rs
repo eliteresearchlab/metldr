@@ -1,37 +1,10 @@
-use super::{History, Selection, fixture, schema::*};
+use super::{History, Selection, fixture::{self, Directory}, schema::*};
 use crate::{
     Result,
     agent_model::Launch,
     model::{Run, Status, Store},
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
-use std::{
-    fs,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-struct Directory(PathBuf);
-
-impl Directory {
-    fn new() -> Result<Self> {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "history-recovery-{}-{}",
-                std::process::id(),
-                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-            ));
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn profile(history: &History) -> Result<Profile> {
     let read = history.db.begin_read()?;
@@ -291,7 +264,7 @@ fn snapshot(history: &mut History, scope: &Selection) -> Result<serde_json::Valu
 
 #[test]
 fn saved_recovery_is_atomic_idempotent_and_preserves_workflow_heads() -> Result<()> {
-    let directory = Directory::new()?;
+    let directory = Directory::new("history-recovery")?;
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let path = directory.0.join("history.redb");
     let original = recovery_fixture()?;

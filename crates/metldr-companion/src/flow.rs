@@ -210,6 +210,40 @@ pub(super) struct Owner {
 }
 
 impl Owner {
+    /// An owner with nothing running yet.
+    pub(super) fn new(
+        transport: crate::transport::Transport,
+        disk: Disk,
+        state: Store,
+        record_history: crate::history::History,
+        tx: SyncSender<Event>,
+    ) -> Self {
+        Self {
+            transport,
+            disk,
+            record_history,
+            history_pins: Default::default(),
+            settings: Default::default(),
+            agent_runtime: Default::default(),
+            state,
+            browser_view: Default::default(),
+            fixture: None,
+            subscribers: Default::default(),
+            operations: Default::default(),
+            tx,
+            native_permissions: Default::default(),
+            pi_ui: Default::default(),
+            codex_input: Default::default(),
+            plan_hold: None,
+            stopping: Default::default(),
+            browser_approval: None,
+            browser_route: None,
+            responses_route: None,
+            google_route: None,
+            chat_route: None,
+        }
+    }
+
     pub(super) fn emit(&mut self, value: serde_json::Value) -> Result<()> {
         self.transport.emit(value)
     }

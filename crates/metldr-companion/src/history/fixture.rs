@@ -2,9 +2,31 @@ use crate::{
     agent_model::{Activity, Launch},
     model::{Page, Run, Source, Status, Store, View},
 };
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 const STORE: &str = "0123456789abcdef0123456789abcdef";
+
+/// A folder of its own for one check, deleted when the check ends.
+pub(crate) struct Directory(pub(crate) PathBuf);
+
+impl Directory {
+    pub(crate) fn new(label: &str) -> crate::Result<Self> {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let path = std::env::temp_dir().join(format!("metldr-{label}-{}-{since}", std::process::id()));
+        std::fs::create_dir_all(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 pub(super) fn legacy() -> Store {
     let page = |tab, document: &str, title: &str| Page {

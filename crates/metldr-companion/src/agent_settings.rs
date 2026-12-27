@@ -493,11 +493,7 @@ impl Owner {
 mod checks {
     use super::*;
     use crate::{flow::Owner, history::History};
-    use std::{
-        fs,
-        sync::mpsc,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::sync::mpsc;
 
     fn make_owner(directory: &std::path::Path) -> Owner {
         let (disk, mut history) = History::load(directory.to_path_buf()).unwrap();
@@ -505,43 +501,13 @@ mod checks {
         let state = history.edit(|edit| edit.project(&scope, None)).unwrap();
         let (transport, _) = crate::transport::Transport::captured();
         let (tx, _) = mpsc::sync_channel(8);
-        Owner {
-            transport,
-            disk,
-            settings: Default::default(),
-            agent_runtime: Default::default(),
-            state,
-            browser_view: BTreeMap::new(),
-            fixture: None,
-            subscribers: Default::default(),
-            operations: BTreeMap::new(),
-            tx,
-            native_permissions: Default::default(),
-            pi_ui: Default::default(),
-            codex_input: Default::default(),
-            plan_hold: None,
-            stopping: std::collections::BTreeSet::new(),
-            browser_approval: None,
-            browser_route: None,
-            responses_route: None,
-            google_route: None,
-            chat_route: None,
-            record_history: history,
-            history_pins: Default::default(),
-        }
+        Owner::new(transport, disk, state, history, tx)
     }
 
     #[test]
     fn save_receipt_cas_busy_refusal_and_restart() {
-        let root = std::env::temp_dir().join(format!(
-            "metldr-agent-settings-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&root).unwrap();
+        let directory = crate::history::fixture::Directory::new("agent-settings").unwrap();
+        let root = &directory.0;
         let state_dir = root.join("state");
         let mut owner = make_owner(&state_dir);
         let profile = Profile::Codex {
@@ -632,7 +598,6 @@ mod checks {
         );
         assert_eq!(owner.state.agent_settings.slot(Kind::Codex).revision, 2);
         drop(owner);
-        fs::remove_dir_all(root).unwrap();
     }
 }
 

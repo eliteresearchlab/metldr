@@ -1,25 +1,9 @@
-use super::{History, fixture, schema::*};
+use super::{History, fixture::{self, Directory}, schema::*};
 use crate::{Result, model::Store};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, path::PathBuf};
-
-struct OwnedDirectory(PathBuf);
-impl OwnedDirectory {
-    fn new() -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp");
-        fs::create_dir_all(&root).unwrap();
-        let path = root.join(format!("history-import-{}", crate::store::new_id().unwrap()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for OwnedDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use std::{collections::BTreeMap, fs};
 
 fn records<T: DeserializeOwned + Serialize>(
     read: &redb::ReadTransaction,
@@ -41,7 +25,7 @@ fn records<T: DeserializeOwned + Serialize>(
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn upgrade_starts_empty_once_and_never_reopens_old_history() -> Result<()> {
-    let directory = OwnedDirectory::new();
+    let directory = Directory::new("history-import").unwrap();
     let old = directory.0.join("history.redb");
     let snapshot = directory.0.join("snapshot.json");
     let legacy = fixture::legacy();
@@ -89,7 +73,7 @@ fn upgrade_starts_empty_once_and_never_reopens_old_history() -> Result<()> {
 
 #[test]
 fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> {
-    let directory = OwnedDirectory::new();
+    let directory = Directory::new("history-import").unwrap();
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let mut legacy = fixture::legacy();
     for (index, run) in legacy.view.runs.iter().enumerate() {
@@ -273,7 +257,7 @@ fn imports_actual_legacy_graph_without_normalizing_or_replaying() -> Result<()> 
 
 #[test]
 fn refuses_invalid_imports_and_existing_destinations_without_overwrite() -> Result<()> {
-    let directory = OwnedDirectory::new();
+    let directory = Directory::new("history-import").unwrap();
     let disk = crate::store::Disk::lock(directory.0.clone())?;
     let legacy = fixture::legacy();
     legacy.validate()?;

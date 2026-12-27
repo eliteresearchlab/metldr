@@ -1,4 +1,4 @@
-use super::{History, schema::*};
+use super::{History, fixture::Directory, schema::*};
 use crate::{
     agent_model::Launch,
     agent_settings::{Kind, Profile, Receipt, Selection as AgentSelection},
@@ -13,28 +13,7 @@ use std::{
     fs, io,
     path::PathBuf,
     sync::{Arc, mpsc},
-    time::{SystemTime, UNIX_EPOCH},
 };
-
-struct Directory(PathBuf);
-impl Directory {
-    fn new() -> crate::Result<Self> {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "native-start-{}-{}",
-                std::process::id(),
-                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-            ));
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[derive(Clone, Copy)]
 enum Engine {
@@ -171,30 +150,7 @@ fn setup(
     let state = history.edit(|edit| edit.project(&selection, None))?;
     let (transport, frames) = Transport::captured();
     let (tx, rx) = mpsc::sync_channel::<Event>(16);
-    let owner = Owner {
-        transport,
-        disk,
-        state,
-        browser_view: BTreeMap::new(),
-        record_history: history,
-        history_pins: Default::default(),
-        settings: Default::default(),
-        agent_runtime: Default::default(),
-        fixture: None,
-        subscribers: BTreeMap::new(),
-        operations: BTreeMap::new(),
-        tx,
-        native_permissions: BTreeMap::new(),
-        pi_ui: Default::default(),
-        codex_input: Default::default(),
-        plan_hold: None,
-        stopping: std::collections::BTreeSet::new(),
-        browser_approval: None,
-        browser_route: None,
-        responses_route: None,
-        google_route: None,
-        chat_route: None,
-    };
+    let owner = Owner::new(transport, disk, state, history, tx);
     Ok((owner, rx, frames, original))
 }
 
@@ -298,7 +254,7 @@ fn seed_bound_and_terminal(owner: &mut Owner, run: &str, dir: &PathBuf) -> crate
 
 fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> crate::Result<()> {
     for engine in [Engine::Pi, Engine::Codex, Engine::OpenCode] {
-        let directory = Directory::new()?;
+        let directory = Directory::new("native-start")?;
         let (mut owner, _rx, frames, original) = setup(engine, &directory)?;
         let source = owner.state.view.source.as_ref().unwrap().id.clone();
         let request = match engine {
@@ -569,7 +525,7 @@ fn actual_owner_native_starts_are_record_durable_and_snapshot_compatible() -> cr
 
 fn native_start_publication_failure_and_corrupt_followup_never_dispatch() -> crate::Result<()> {
     for engine in [Engine::Codex, Engine::OpenCode] {
-        let directory = Directory::new()?;
+        let directory = Directory::new("native-start")?;
         let (mut owner, _rx, frames, _) = setup(engine, &directory)?;
         let source = owner.state.view.source.as_ref().unwrap().id.clone();
         owner.prepare_agent(engine.kind())?;
@@ -607,7 +563,7 @@ fn native_start_publication_failure_and_corrupt_followup_never_dispatch() -> cra
         })?;
         assert!(owner.operations.is_empty());
 
-        let bound_dir = Directory::new()?;
+        let bound_dir = Directory::new("native-start")?;
         let (mut corrupt, _rx, corrupt_frames, _) = setup(engine, &bound_dir)?;
         let source = corrupt.state.view.source.as_ref().unwrap().id.clone();
         let command = engine.initial(&source);
@@ -652,7 +608,7 @@ fn native_start_publication_failure_and_corrupt_followup_never_dispatch() -> cra
 #[test]
 fn actual_owner_native_start_admission_and_failure_boundaries() -> crate::Result<()> {
     for engine in [Engine::Pi, Engine::Codex, Engine::OpenCode] {
-        let directory = Directory::new()?;
+        let directory = Directory::new("native-start")?;
         let (mut owner, _rx, _, _) = setup(engine, &directory)?;
         let scope = crate::tests::owner_scope(&owner);
         let source = owner.state.view.source.as_ref().unwrap().id.clone();

@@ -1,4 +1,4 @@
-use super::{History, fixture, schema::*};
+use super::{History, fixture::{self, Directory}, schema::*};
 use crate::{
     Result,
     agent_model::{Activity, Launch},
@@ -11,33 +11,10 @@ use metldr_conversation::Content;
 use std::{
     collections::BTreeMap,
     fs,
-    path::PathBuf,
     sync::{Arc, atomic::AtomicBool, mpsc},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
-
-struct Directory(PathBuf);
-
-impl Directory {
-    fn new() -> Result<Self> {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!(
-                "native-callback-{}-{}",
-                std::process::id(),
-                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-            ));
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn owner(
     disk: Disk,
@@ -50,16 +27,6 @@ fn owner(
     let run = state.view.runs.last().unwrap().id.clone();
     (
         Owner {
-            transport,
-            disk,
-            state,
-            browser_view: BTreeMap::new(),
-            record_history: history,
-            history_pins: Default::default(),
-            settings: Default::default(),
-            agent_runtime: Default::default(),
-            fixture: None,
-            subscribers: BTreeMap::new(),
             operations: BTreeMap::from([(
                 run.clone(),
                 Operation {
@@ -69,17 +36,7 @@ fn owner(
                     browser_io: None,
                 },
             )]),
-            tx,
-            native_permissions: BTreeMap::new(),
-            pi_ui: Default::default(),
-            codex_input: Default::default(),
-            plan_hold: None,
-            stopping: std::collections::BTreeSet::new(),
-            browser_approval: None,
-            browser_route: None,
-            responses_route: None,
-            google_route: None,
-            chat_route: None,
+            ..Owner::new(transport, disk, state, history, tx)
         },
         frames,
     )
@@ -103,7 +60,7 @@ fn actual_owner_native_callbacks_bind_persist_and_fail_closed() -> Result<()> {
         ("opencode", "none"),
         ("opencode", "corrupt"),
     ] {
-        let directory = Directory::new()?;
+        let directory = Directory::new("native-callback")?;
         let disk = Disk::lock(directory.0.clone())?;
         let mut legacy = fixture::legacy();
         crate::recovery::interrupt(&mut legacy)?;
