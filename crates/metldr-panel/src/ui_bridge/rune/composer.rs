@@ -23,6 +23,7 @@
 use super::theme::ThemeCaret;
 use super::theme::Palette;
 use super::prompts::USAGE;
+use super::tasks;
 use super::{Menu, Mode, State};
 use ::rune::{Cx, El, Icon, Key, KeyEvent, Side, TextStyle, Tx, col, row};
 
@@ -212,7 +213,12 @@ fn slash(state: &State) -> Option<&str> {
 /// The commands the `/` list shows: what the typed name finds, then the way to the saved prompts.
 fn commands<'a>(state: &'a State, query: &str) -> Vec<&'a str> {
     let mut found = state.page_tools.prompts.found(query);
+    let query = query.to_ascii_lowercase();
+    found.extend(state.tasks.list.iter().map(|s| s.current.name.as_str())
+        .filter(|name| name.contains(&query) && state.page_tools.prompts.get(name).is_none()));
+    found.sort_by_key(|name| (!name.starts_with(&query), *name != query));
     found.truncate(COMMANDS);
+    found.push(tasks::LIST);
     found.push(MANAGE);
     found
 }
@@ -221,7 +227,7 @@ fn commands<'a>(state: &'a State, query: &str) -> Vec<&'a str> {
 /// highlights nothing, so Enter sends it as text.
 fn command_at(state: &State) -> Option<usize> {
     let rows = commands(state, slash(state)?).len();
-    state.page_tools.prompts.at.map(|at| at.min(rows - 1)).or((rows > 1).then_some(0))
+    state.page_tools.prompts.at.map(|at| at.min(rows - 1)).or((rows > 2).then_some(0))
 }
 
 /// Puts a saved prompt in place of the typed name, or opens what the row names.
@@ -238,6 +244,7 @@ fn choose_command(state: &mut State, name: &str, tx: &mut Tx) {
     match name {
         MANAGE => state.open_prompts(false, tx),
         USAGE => state.open_stats(tx),
+        _ if prompt.is_none() => state.tasks.choose(name, tx),
         _ => tx.focus("rune-composer-field"),
     }
 }
@@ -402,7 +409,7 @@ fn menu_line(
     row()
         .key(key)
         .w_full()
-        .h(36.0)
+        .h(44.0)
         .gap(10.0)
         .px(8.0)
         .center_y()
@@ -732,8 +739,9 @@ fn menu(state: &State, running: bool) -> Option<El> {
                 for (index, name) in commands(state, query).into_iter().enumerate() {
                     let (title, said) = match name {
                         MANAGE => (MANAGE.to_owned(), "Add, edit or import"),
+                        tasks::LIST => (tasks::LIST.to_owned(), ""),
                         USAGE => ("/usage".to_owned(), "Tokens and time saved"),
-                        name => (format!("/{name}"), state.page_tools.prompts.get(name).map_or("", |prompt| prompt.opening())),
+                        name => (format!("/{name}"), state.page_tools.prompts.get(name).map_or("Run task", |prompt| prompt.opening())),
                     };
                     let row = menu_line(typography, p, format!("rune-command-{index}"), None, &title, said, at == Some(index));
                     let name = name.to_owned();
@@ -753,6 +761,10 @@ fn menu(state: &State, running: bool) -> Option<El> {
                     let (name, said) = if can_attach { ("Attach a PDF", "") } else { ("Photos and files", "Unavailable") };
                     let files = menu_line(typography, p, "rune-attach-document".into(), Some((&PAPERCLIP, 16.0)), name, said, false);
                     rows = rows.child(metldr_ui::combobox::option(files, !can_attach, false, State::pick_document));
+                    if marker.is_none() {
+                        let teach = menu_line(typography, p, "rune-teach".into(), None, "Teach a task", "", false);
+                        rows = rows.child(metldr_ui::combobox::option(teach, running, false, tasks::teach));
+                    }
                     if marker.is_none() && !state.draft.text.trim().is_empty() {
                         let save = menu_line(typography, p, "rune-save-prompt".into(), Some((&PLUS, 15.0)), "Save as a prompt", "", false);
                         rows = rows.child(metldr_ui::combobox::option(save, false, false, |state: &mut State, tx| state.open_prompts(true, tx)));

@@ -40,6 +40,7 @@ use theme::settings as d;
 use crate::interaction_audio::Cue;
 mod sources;
 mod stats;
+mod tasks;
 mod store;
 mod summary_settings;
 mod theme;
@@ -195,6 +196,7 @@ struct State {
     preferences: preferences::Preferences,
     page_tools: page_tools::PageTools,
     stats: stats::Stats,
+    tasks: tasks::Tasks,
     stats_open: bool,
     settings_open: bool,
     openrouter: OpenRouter,
@@ -247,6 +249,7 @@ impl Default for State {
             preferences: preferences::Preferences::default(),
             page_tools: page_tools::PageTools::default(),
             stats: stats::Stats::default(),
+            tasks: Default::default(),
             stats_open: false,
             settings_open: false,
             openrouter: OpenRouter::Idle,
@@ -1095,6 +1098,7 @@ fn setup(state: &mut State, wake: ::rune::Waker) {
 
 /// Starts the chat: the companion's conversation, or what `poll` opens when it is not there.
 async fn connect(updates: &Rc<Updates>) {
+    tasks::load();
     updates.presentation.borrow_mut().notice = Some(false);
     updates.changed();
     let connected = async {
@@ -1684,6 +1688,13 @@ fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
         tx.focus("rune-composer-field");
         return true;
     }
+    if state.tasks.open() {
+        if key.key == ::rune::Key::Escape {
+            state.tasks.close(tx);
+            return true;
+        }
+        return false;
+    }
     if key.key == ::rune::Key::Escape && state.conversations.is_open() {
         state.conversations.close(tx);
         true
@@ -2203,6 +2214,9 @@ fn setup_view(state: &State) -> El {
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
+    if state.tasks.open() {
+        return tasks::view(state);
+    }
     if matches!(state.session, Session::Notice) {
         return card(state, Vec::new(), page_body(state, None, None, None, data_use::view(state)));
     }
@@ -2324,6 +2338,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
         if matches!(state.session, Session::Failed) {
             thread = thread.child(setup_view(state));
+            let (composer, _) = composer::view(state, cx, false);
             let picked = state.updates.as_ref().and_then(|updates| updates.key_sentences.borrow().clone());
             if let Some((title, sentences)) = picked {
                 let point = |text: String| {
@@ -2344,6 +2359,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                         .children(sentences.into_iter().map(point)),
                 );
             }
+            return card(state, Vec::new(), page_body(state, None, Some(composer), None, thread));
         }
         return card(state, Vec::new(), page_body(state, None, None, None, thread));
     };
@@ -2551,6 +2567,7 @@ pub fn start_rune_chat(
     want_fonts: Function,
     listen_for_drafts: Function,
     dictate: Function,
+    task_bridge: Function,
 ) -> Result<(), JsValue> {
     HOST.with(|host| {
         let mut host = host.borrow_mut();
@@ -2562,6 +2579,7 @@ pub fn start_rune_chat(
         let fonts = read_fonts(&fonts, &fonts::NAMES)?;
         crate::flow::install_capture(capture);
         dictation::install(dictate);
+        tasks::BRIDGE.with(|bridge| bridge.replace(Some(task_bridge)));
         crate::flow::install_pick(pick);
         crate::flow::install_read_pdf(read_pdf);
         WANT_FONTS.with(|want| *want.borrow_mut() = Some(want_fonts));
@@ -2588,7 +2606,7 @@ pub fn start_rune_chat(
                 }
                 if let Some(updates) = &runtime.state.updates {
                     runtime.state.answers.drawn(
-                        if runtime.state.settings_open || runtime.state.conversations.is_open() {
+                        if runtime.state.tasks.open() || runtime.state.settings_open || runtime.state.conversations.is_open() {
                             [0.0; 4]
                         } else {
                             runtime.state.thread_rect.get()

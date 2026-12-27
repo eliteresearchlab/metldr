@@ -1,4 +1,5 @@
 import { dictation } from "./dictation.js";
+import { taskBridge } from "./tasks.js";
 import { capturePage } from "./page-capture.js";
 import { addressBarDraft } from "../src/omnibox";
 
@@ -131,7 +132,7 @@ if (!(await canDraw())) {
   // The chat asks for the other scripts and symbols (about 2.6 MB), the CJK collection (about
   // 19.5 MB) and the colour emoji (about 10.5 MB) only once it lays out text that needs them.
   start_rune_chat(capturePage, documents(chat), readTabPdf, files,
-    group => addGroup(add_rune_chat_fonts, group), () => listenForDrafts(chat), dictation(chat.rune_chat_dictation));
+    group => addGroup(add_rune_chat_fonts, group), () => listenForDrafts(chat), dictation(chat.rune_chat_dictation), taskBridge(chat));
   window.addEventListener("pagehide", stop_rune_chat, { once: true });
   // Two frames in, the chat has drawn; the italics and extended Latin follow.
   nextFrame().then(nextFrame).then(() => addGroup(add_rune_chat_fonts, "fallbacks"));
