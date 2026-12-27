@@ -374,7 +374,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
     // The label moves into the text node: a route label built for this frame is never copied again.
     let model_label: std::borrow::Cow<'static, str> = match selected {
         None => match state.gateway() {
-            Some(gateway) => gateway.route().to_owned().into(),
+            Some(gateway) => gateway.route().into(),
             None => "Choose model".into(),
         },
         Some(choice) if supports_plan(&choice.value) && state.mode == Mode::Plan => {
@@ -529,6 +529,9 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
         |state: &mut State, open, _| {
             state.sound(crate::interaction_audio::Cue::Press);
             state.source_engaged = false;
+            if open.is_some() && let Some(gateway) = state.gateway() {
+                gateway.take_late();
+            }
             state.menu = open.map(|_| Menu::Models);
         },
     );
@@ -884,7 +887,7 @@ fn gateway_menu(
         menu_row(typography, p, key, name.to_owned(), "", active).label(name).press(p.line_strong)
     };
     let mut rows = col().key("rune-model-rows").w_full();
-    for (index, choice) in gateway.routes.iter().enumerate() {
+    for (index, choice) in gateway.routes.borrow().iter().enumerate() {
         let active = index == gateway.chosen();
         let item = row(format!("gateway-route:{index}"), &choice.label, active);
         let close: metldr_ui::menu::CloseOnSelect<State> = Some(std::rc::Rc::new(close_menu));

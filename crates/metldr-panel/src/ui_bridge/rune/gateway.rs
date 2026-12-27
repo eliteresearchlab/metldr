@@ -99,7 +99,10 @@ pub(super) struct Gateway {
     /// What listens on every port: its messages, then its close.
     listeners: [JsValue; 2],
     /// The ready routes, and the one that answers.
-    pub(super) routes: Vec<RouteChoice>,
+    pub(super) routes: RefCell<Vec<RouteChoice>>,
+    /// Ready routes the first check did not wait for; the model menu takes them as it opens, so
+    /// an open one never moves.
+    late: RefCell<Vec<RouteChoice>>,
     chosen: Cell<usize>,
     next: Cell<u64>,
     streaming: Cell<Option<u64>>,
@@ -164,6 +167,8 @@ impl Gateway {
             if value["id"] == DETECT {
                 if let Some(done) = resolve.borrow_mut().take() {
                     let _ = done.call1(&JsValue::NULL, &message);
+                } else if let (Some(gateway), Some((routes, _))) = (&*slot.borrow(), ready_routes(&value)) {
+                    *gateway.late.borrow_mut() = routes;
                 }
                 return;
             }
@@ -185,14 +190,15 @@ impl Gateway {
         // They live as long as the panel.
         let listeners = [on_message.into_js_value(), on_close.into_js_value()];
         let port = connect(&listeners).ok()?;
-        let detect = crate::flow::json_value(&json!({"id":DETECT,"op":"detect","chrome":true})).ok()?;
+        let detect = crate::flow::json_value(&json!({"id":DETECT,"op":"detect","chrome":true,"quick":true})).ok()?;
         crate::call(&port, "postMessage", &[detect]).ok()?;
         let reply = json_of(&wasm_bindgen_futures::JsFuture::from(promise).await.ok()?)?;
         let (routes, chosen) = ready_routes(&reply)?;
         let gateway = Rc::new(Self {
             port: RefCell::new(port),
             listeners,
-            routes,
+            routes: RefCell::new(routes),
+            late: RefCell::default(),
             chosen: Cell::new(chosen),
             next: Cell::new(DETECT + 1),
             streaming: Cell::new(None),
@@ -220,6 +226,10 @@ impl Gateway {
         *opened.borrow_mut() = Some(Rc::clone(&gateway));
         gateway.watch_tabs(updates);
         gateway.preview(updates);
+        if reply["partial"] == true {
+            // A slow local server still joins the menu.
+            let _ = gateway.post(&json!({"id":DETECT,"op":"detect","chrome":true}));
+        }
         Some(gateway)
     }
 
@@ -238,8 +248,18 @@ impl Gateway {
     }
 
     /// The route that answers, as people read it.
-    pub(super) fn route(&self) -> &str {
-        &self.routes[self.chosen.get()].label
+    pub(super) fn route(&self) -> String {
+        self.routes.borrow()[self.chosen.get()].label.clone()
+    }
+
+    /// Adds the routes a second check found after the ones already listed.
+    pub(super) fn take_late(&self) {
+        let mut routes = self.routes.borrow_mut();
+        for late in self.late.take() {
+            if routes.iter().all(|known| known.route != late.route) {
+                routes.push(late);
+            }
+        }
     }
 
     pub(super) fn chosen(&self) -> usize {
@@ -274,7 +294,8 @@ impl Gateway {
 
     /// Answers with route `index` from now on, and keeps it as the gateway's preferred route.
     pub(super) fn choose(&self, index: usize) -> Result<(), FlowError> {
-        let Some(choice) = self.routes.get(index) else { return Ok(()) };
+        let routes = self.routes.borrow();
+        let Some(choice) = routes.get(index) else { return Ok(()) };
         self.chosen.set(index);
         let id = self.next_id();
         let model = choice.model.clone().unwrap_or_default();
@@ -490,7 +511,8 @@ impl Gateway {
         let turns = self.turns.borrow();
         let messages = question_messages(&turns, page_end, selection);
         drop(turns);
-        let choice = &self.routes[self.chosen.get()];
+        let routes = self.routes.borrow();
+        let choice = &routes[self.chosen.get()];
         let request = json!({"id":id,"op":"stream","route":choice.route,"model":choice.model,
             "system":metldr_core::page::ANSWER,"messages":messages});
         self.post(&request)?;

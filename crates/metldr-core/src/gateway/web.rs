@@ -28,8 +28,8 @@ const PROBE_MS: u32 = 600;
 /// Chrome's on-device model check can stay unresolved (headless Chrome, a model component that
 /// is still registering); past this it counts as absent so `detect` always answers.
 const CHROME_PROBE_MS: i32 = 3_000;
-/// How long a ready route waits for Chrome's answer.
-const CHROME_GRACE_MS: i32 = 150;
+/// How long a ready route waits for Chrome's answer, and a quick `detect` for a local server's.
+const GRACE_MS: i32 = 150;
 const CONNECT_MS: u32 = 10_000;
 const MODELS_BOUND: usize = 4 << 20;
 
@@ -464,8 +464,11 @@ async fn state(route: &'static Route, settings: &Value) -> RouteState {
 
 /// Every route's state. Chrome's built-in AI, listed when `chrome` asks for it, can take seconds
 /// to answer, or never answer: the wait is short unless it is preferred or nothing else is ready.
-async fn detect(chrome: bool) -> Value {
+/// A `quick` check also leaves out the local servers that miss the short wait while the preferred
+/// route is ready and not local, and says so with `partial`.
+async fn detect(chrome: bool, quick: bool) -> Value {
     let settings = Rc::new(settings().await);
+    let grace = timer(GRACE_MS);
     let probe = |route: &'static Route| {
         let settings = settings.clone();
         wasm_bindgen_futures::future_to_promise(async move {
@@ -475,20 +478,33 @@ async fn detect(chrome: bool) -> Value {
     let (builtin, others): (Vec<_>, Vec<_>) =
         ROUTES.iter().filter(|route| route.protocol.answers()).partition(|route| route.kind == Kind::Builtin);
     let builtin = chrome.then(|| js_sys::Promise::all(&builtin.into_iter().map(probe).collect::<js_sys::Array>()));
-    let others = js_sys::Promise::all(&others.into_iter().map(probe).collect::<js_sys::Array>());
+    let mut others: Vec<_> = others.into_iter().map(|route| (route.kind, probe(route))).collect();
+    let preferred = settings["preferred"]["route"].as_str().and_then(super::route);
+    if quick
+        && let Some(route) = preferred.filter(|route| route.kind != Kind::Local)
+        && state(route, &settings).await.state == "ready"
+    {
+        for (_, probe) in others.iter_mut().filter(|(kind, _)| *kind == Kind::Local) {
+            *probe = js_sys::Promise::race(&js_sys::Array::of2(probe, &grace));
+        }
+    }
+    let others = js_sys::Promise::all(&others.into_iter().map(|(_, probe)| probe).collect::<js_sys::Array>());
     let found = |all: Result<JsValue, JsValue>| all.ok().and_then(|all| from_js(&all).as_array().cloned()).unwrap_or_default();
-    let others = found(JsFuture::from(others).await);
+    let mut others = found(JsFuture::from(others).await);
+    let probed = others.len();
+    others.retain(|route| !route.is_null());
+    let partial = others.len() < probed;
     let mut routes = Vec::new();
     if let Some(builtin) = builtin {
         let wait = settings["preferred"]["route"] == "chrome-ai" || !others.iter().any(|route| route["state"] == "ready");
         let builtin = match wait {
             true => builtin,
-            false => js_sys::Promise::race(&js_sys::Array::of2(&builtin, &timer(CHROME_GRACE_MS))),
+            false => js_sys::Promise::race(&js_sys::Array::of2(&builtin, &timer(GRACE_MS))),
         };
         routes = found(JsFuture::from(builtin).await);
     }
     routes.extend(others);
-    json!({"routes": routes, "preferred": settings["preferred"]})
+    json!({"routes": routes, "preferred": settings["preferred"], "partial": partial})
 }
 
 async fn connect(
@@ -577,7 +593,7 @@ async fn prefer(id: &str, model: String) -> Result<(), Error> {
 
 /// The first route that is ready without a key, and its model, for a reader who chose none.
 async fn first_ready() -> Option<(&'static Route, Option<String>)> {
-    let found = detect(true).await;
+    let found = detect(true, false).await;
     found["routes"].as_array()?.iter().filter(|state| state["state"] == "ready").find_map(|state| {
         let route = super::route(state["route"].as_str()?).filter(|route| route.kind != Kind::Key)?;
         Some((route, state["model"].as_str().map(str::to_owned)))
@@ -864,7 +880,7 @@ fn handle(connection: u32, message: Value) {
     }
     spawn_local(async move {
         let answer = match request {
-            Request::Detect { chrome, .. } => Ok(detect(chrome).await),
+            Request::Detect { chrome, quick, .. } => Ok(detect(chrome, quick).await),
             Request::Connect {
                 route,
                 key,

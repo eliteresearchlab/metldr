@@ -295,6 +295,9 @@ pub enum Request {
         /// Also say whether Chrome's built-in AI is there, which can take seconds.
         #[serde(default)]
         chrome: bool,
+        /// Leave out a local server that is slow to answer while the preferred route is ready.
+        #[serde(default)]
+        quick: bool,
     },
     Connect {
         id: u64,
