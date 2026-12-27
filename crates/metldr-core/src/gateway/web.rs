@@ -140,6 +140,7 @@ fn saved<'a>(settings: &'a Value, route: &str, field: &str) -> Option<&'a str> {
 
 mod background;
 mod dictionary;
+mod dictation;
 mod email;
 mod language;
 mod model;
@@ -828,6 +829,7 @@ async fn chrome_ai(
 
 struct Connection {
     port: Port,
+    transcription: Option<web_sys::AbortController>,
     streams: HashMap<u64, Rc<AtomicBool>>,
     _listeners: Vec<Closure<dyn FnMut(JsValue)>>,
 }
@@ -859,6 +861,7 @@ pub fn gateway_accept(port: Port, early: js_sys::Array) {
     });
     let on_disconnect = Closure::<dyn FnMut(JsValue)>::new(move |_| {
         if let Some(gone) = CONNECTIONS.with_borrow_mut(|all| all.remove(&connection)) {
+            if let Some(upload) = gone.transcription { upload.abort(); }
             for stop in gone.streams.values() {
                 stop.store(true, Ordering::Release);
             }
@@ -871,6 +874,7 @@ pub fn gateway_accept(port: Port, early: js_sys::Array) {
     let state = Connection {
         port,
         streams: HashMap::new(),
+        transcription: None,
         _listeners: vec![on_message, on_disconnect],
     };
     CONNECTIONS.with_borrow_mut(|all| all.insert(connection, state));
@@ -899,6 +903,10 @@ fn handle(connection: u32, message: Value) {
     spawn_local(async move {
         let answer = match request {
             Request::Detect { chrome, quick, .. } => Ok(detect(chrome, quick.then_some((connection, id))).await),
+            Request::Dictation { .. } => Ok(dictation::offer().await),
+            Request::Transcribe { route, endpoint, model, language, audio, .. } => {
+                dictation::transcribe(connection, route, endpoint, model, language, audio).await
+            }
             Request::Connect {
                 route,
                 key,

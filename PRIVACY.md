@@ -15,6 +15,7 @@ Each route sends content only to the destination listed for it.
 | Route | Destination |
 | --- | --- |
 | Chrome built-in AI and the bundled local models | Your computer |
+| Dictation | Chrome uses a speech pack on this device. You can choose to download the pack from Chrome. metldr never uses Chrome’s cloud recognition. If on-device speech is unavailable, metldr asks before each recording. You can use your saved extension key for OpenAI (api.openai.com) or Groq (api.groq.com), or a local transcription server on your computer. The service receives the audio and language when you stop. Its data policy applies. |
 | Local model servers | The server on your computer: Ollama at 127.0.0.1:11434, LM Studio at 127.0.0.1:1234, llama.cpp at 127.0.0.1:8080, or the local address you set. Ollama can also offer cloud models, so check the model you select. |
 | Your own API key in the extension | The service the key belongs to: OpenAI (api.openai.com), Anthropic (api.anthropic.com), Google (generativelanguage.googleapis.com), OpenRouter (openrouter.ai), Groq (api.groq.com), DeepSeek (api.deepseek.com), Mistral (api.mistral.ai), Together (api.together.ai), xAI (api.x.ai), or the OpenAI compatible endpoint you set. It receives your question, the page content you ask about and the conversation so far. If you choose Connect OpenRouter, metldr opens openrouter.ai for your approval and exchanges a single-use code for your key. |
 | Provider connections in the companion (Messages, Responses, Google Interactions, Chat Completions) | The endpoint you configure. It receives task instructions, page content, browser observations and relevant prior answers. |
@@ -43,6 +44,8 @@ The extension keeps these in your browser:
 | Daily totals: summaries, questions, words read, tokens, models used, the names of the sites and how many actions fell in each hour | Until you remove the extension |
 
 The totals hold site names, never page addresses or what you read or asked.
+
+Chrome asks for microphone access when you set up dictation. You can revoke it in Chrome’s site settings for metldr. Recording starts only when you press a dictation control and stops after one minute at most. Press Escape or close the panel to discard a recording. metldr keeps audio only in memory and never saves it. The transcript goes into your editable draft. You decide when to send it.
 
 An unsent question stays on this device until you send or clear it.
 

@@ -635,9 +635,11 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
             state.menu = open.map(|_| Menu::Models);
         },
     );
-    let dictate = button("rune-dictate", "Dictation unavailable", &MIC, p.ink_3, state)
-        .opacity(0.48)
-        .disabled(true);
+    let recording = state.dictation.recording();
+    let dictate = button("rune-dictate", state.dictation.label(), if recording { &STOP } else { &MIC },
+        if recording { p.red } else { p.ink_2 }, state)
+        .hover(p.hover).press(p.press).press_scale(super::theme::PRESS_SCALE);
+    let dictate = metldr_ui::button::button(dictate, Default::default(), super::dictation::press);
     let action = if running {
         let stop = button("rune-stop", "Stop", &STOP, p.surface, state)
             .fill(p.ink)
@@ -651,7 +653,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
             stop
         }
     } else {
-        let can_send = can_start && !state.draft.text.trim().is_empty();
+        let can_send = can_start && !state.dictation.active() && !state.draft.text.trim().is_empty();
         // A molded or neon send is the primary key, in the accent with its legend in `on_accent`.
         let (ink, fill) = match (can_send, p.crafted()) {
             (true, true) => (p.on_accent, p.accent),
@@ -695,6 +697,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
         )
         .child(add.pin(Some(INSET), None, None, Some(INSET)))
         .children(selection_chip(state))
+        .children(super::dictation::notice(state))
         .child(field)
         .child(
             row()
@@ -1033,6 +1036,7 @@ mod tests {
             (Key::Tab, "rune-model-trigger"),
             (Key::Enter, "model:"),
             (Key::Escape, "rune-model-trigger"),
+            (Key::Tab, "rune-dictate"),
             (Key::Tab, "rune-source-trigger"),
         ] {
             rt.key(KeyEvent {
@@ -1052,6 +1056,7 @@ mod tests {
             }
         }
         for target in [
+            "rune-dictate",
             "rune-model-trigger",
             "rune-composer-field",
             "rune-source-trigger",

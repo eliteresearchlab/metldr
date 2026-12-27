@@ -14,6 +14,7 @@ mod composer;
 mod conversations;
 mod corrections;
 mod data_use;
+mod dictation;
 mod draft;
 use metldr_ui::fonts;
 mod gateway;
@@ -172,6 +173,7 @@ struct State {
     reconnected: f64,
     observation: Option<Rc<active::Active>>,
     draft: TextEdit,
+    dictation: dictation::Dictation,
     task_tab: crate::flow::task_tab::TaskTab,
     draft_version: u64,
     corrections: corrections::Corrections,
@@ -222,6 +224,7 @@ impl Default for State {
             reconnected: 0.0,
             observation: None,
             draft: TextEdit::default(),
+            dictation: Default::default(),
             task_tab: Default::default(),
             draft_version: 0,
             corrections: corrections::Corrections::default(),
@@ -341,12 +344,14 @@ impl State {
     }
 
     fn clear_draft(&mut self) {
+        self.dictation.cancel();
         self.draft.clear();
         self.draft_changed();
         self.task_tab = Default::default();
     }
 
     fn open_settings(&mut self, tx: &mut Tx) {
+        self.dictation.cancel();
         self.sound(crate::interaction_audio::Cue::Press);
         if self.conversations.is_open() {
             self.conversations.close(tx);
@@ -368,6 +373,7 @@ impl State {
     }
 
     fn open_stats(&mut self, tx: &mut Tx) {
+        self.dictation.cancel();
         self.sound(crate::interaction_audio::Cue::Press);
         self.menu = None;
         self.settings_open = false;
@@ -393,6 +399,7 @@ impl State {
     }
 
     fn open_conversations(&mut self, tx: &mut Tx) {
+        self.dictation.cancel();
         let (Some(core), Some(updates)) = (self.core().cloned(), self.updates.clone()) else {
             return;
         };
@@ -405,6 +412,7 @@ impl State {
     }
 
     fn switch_core(&mut self, core: Rc<Core>, previous: &Rc<Updates>) {
+        self.dictation.cancel();
         if let Some(old) = self.core() {
             let id = old.scope.conversation.clone();
             self.tabs.save_draft(&id, &self.draft.text);
@@ -808,6 +816,7 @@ impl State {
     }
 
     fn send(&mut self, tx: &mut Tx) {
+        if self.dictation.active() { return; }
         // `/usage` opens the token totals instead of asking the model.
         if self.draft.text.trim() == "/usage" {
             self.clear_draft();
@@ -1641,6 +1650,10 @@ mod followup_tests {
 }
 
 fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
+    if key.key == ::rune::Key::Escape && state.dictation.cancel() {
+        tx.focus("rune-composer-field");
+        return true;
+    }
     if key.key == ::rune::Key::Escape && state.conversations.is_open() {
         state.conversations.close(tx);
         true
@@ -2458,6 +2471,7 @@ pub fn start_rune_chat(
     fonts: js_sys::Array,
     want_fonts: Function,
     listen_for_drafts: Function,
+    dictate: Function,
 ) -> Result<(), JsValue> {
     HOST.with(|host| {
         let mut host = host.borrow_mut();
@@ -2468,6 +2482,7 @@ pub fn start_rune_chat(
         }
         let fonts = read_fonts(&fonts, &fonts::NAMES)?;
         crate::flow::install_capture(capture);
+        dictation::install(dictate);
         crate::flow::install_pick(pick);
         crate::flow::install_read_pdf(read_pdf);
         WANT_FONTS.with(|want| *want.borrow_mut() = Some(want_fonts));

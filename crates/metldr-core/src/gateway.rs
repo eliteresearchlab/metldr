@@ -259,6 +259,29 @@ pub fn chat_routes() -> impl Iterator<Item = &'static Route> {
 }
 
 impl Route {
+    /// Reuse the route's own base for audio. A custom address is eligible only on loopback
+    /// and only when its model list advertises speech recognition.
+    #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
+    fn transcription_model<'a>(
+        &self,
+        base: &str,
+        models: impl IntoIterator<Item = &'a str>,
+    ) -> Option<&'a str> {
+        match self.id {
+            "openai" if base == self.base => Some("whisper-1"),
+            "groq" if base == self.base => Some("whisper-large-v3-turbo"),
+            _ if self.kind == Kind::Local => {
+                let rest = base.strip_prefix("http://").or_else(|| base.strip_prefix("https://"))?;
+                if !LOOPBACK.contains(&host_name(rest)) || custom_base(base).ok()? != base {
+                    return None;
+                }
+                models.into_iter().find(|m| m.len() <= 128 && m.bytes().all(|b| b.is_ascii_graphic())
+                    && m.to_ascii_lowercase().contains("whisper"))
+            }
+            _ => None,
+        }
+    }
+
     /// Where replies stream from.
     pub fn endpoint(&self) -> String {
         format!("{}{}", self.base, self.stream)
@@ -305,6 +328,15 @@ pub enum Request {
         /// Leave out a local server that is slow to answer while the preferred route is ready.
         #[serde(default)]
         quick: bool,
+    },
+    Dictation { id: u64 },
+    Transcribe {
+        id: u64,
+        route: String,
+        endpoint: String,
+        model: String,
+        language: String,
+        audio: String,
     },
     Connect {
         id: u64,
@@ -361,6 +393,8 @@ impl Request {
     pub fn id(&self) -> u64 {
         match self {
             Self::Detect { id, .. }
+            | Self::Dictation { id }
+            | Self::Transcribe { id, .. }
             | Self::Connect { id, .. }
             | Self::Forget { id, .. }
             | Self::Test { id, .. }
@@ -465,6 +499,18 @@ pub fn destination(route: &Route, base: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcription_stays_on_a_known_service_or_a_local_speech_server() {
+        let model = |id, base| route(id).unwrap().transcription_model(base, ["chat", "whisper-1"]);
+        assert_eq!(model("openai", route("openai").unwrap().base), Some("whisper-1"));
+        assert_eq!(model("groq", route("groq").unwrap().base), Some("whisper-large-v3-turbo"));
+        assert_eq!(model("ollama", "http://127.0.0.1:11434/v1"), Some("whisper-1"));
+        assert_eq!(model("ollama", "https://localhost.example/v1"), None);
+        assert_eq!(model("ollama", "https://localhost:80@example.org/v1"), None);
+        assert_eq!(model("openrouter", route("openrouter").unwrap().base), None);
+        assert_eq!(route("lmstudio").unwrap().transcription_model("http://localhost:1234/v1", ["chat"]), None);
+    }
 
     #[test]
     fn messages_parse_and_unknown_fields_are_refused() {
