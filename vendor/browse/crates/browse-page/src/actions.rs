@@ -163,13 +163,15 @@ async fn hit_test(page: &Arc<TabPage>, element: &Element, local: Point, chain: &
         Some("done") => {}
         Some("notconnected") => bail!("The element's document changed while checking it"),
         Some(cover) => return Ok(Some(cover.to_string())),
-        None => {}
+        None => bail!("Could not check the element at the pointer"),
     }
     // An overlay in a parent document can cover the whole iframe.
     for (owner, point) in chain {
-        let result = page.call_element(owner, "hitTest", vec![v(point.x), v(point.y)], true).await?;
-        if let Some(cover) = result.as_str().filter(|r| *r != "done" && *r != "notconnected") {
-            return Ok(Some(cover.to_string()));
+        let result = page.call_element(owner, "hitTest", vec![v(point.x), v(point.y), v(true)], true).await?;
+        match result.as_str() {
+            Some("done") => {}
+            Some(cover) => return Ok(Some(cover.to_string())),
+            None => bail!("Could not check the frame at the pointer"),
         }
     }
     Ok(None)

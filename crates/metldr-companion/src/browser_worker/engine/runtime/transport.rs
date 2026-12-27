@@ -172,6 +172,21 @@ impl Transport {
         Ok(())
     }
 
+    /// A detached child and its descendants may never reply.
+    pub fn retain_sessions(&mut self, owns: impl Fn(&str) -> bool) -> Vec<CallId> {
+        let mut removed = Vec::new();
+        self.pending.retain(|id, pending| {
+            if pending.command.session.as_deref().is_none_or(&owns) {
+                return true;
+            }
+            removed.push(*id);
+            false
+        });
+        self.commands.retain(|cmd| self.pending.contains_key(&cmd.id));
+        self.incoming.retain(|item| !matches!(item, Incoming::Reply(id, _) if !self.pending.contains_key(id)));
+        removed
+    }
+
     pub fn events_pending(&self) -> bool {
         self.undecoded_events != 0
     }
@@ -313,6 +328,19 @@ mod checks {
 mod deadline_check {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test(start_paused = true)]
+    async fn detached_child_cannot_expire_the_root() {
+        let mut transport = Transport::new();
+        let child = transport.submit("Page.enable".into(), Some("child".into()), json!({})).unwrap();
+        let Output::Dispatch(command) = transport.next().await.unwrap() else { panic!() };
+        transport.dispatch(&command).unwrap();
+        assert_eq!(transport.retain_sessions(|_| false), [child]);
+        tokio::time::advance(TIMEOUT).await;
+        let root = transport.submit("Page.enable".into(), None, json!({})).unwrap();
+        assert!(matches!(transport.next().await, Ok(Output::Dispatch(cmd)) if cmd.id == root));
+        transport.close();
+    }
 
     #[tokio::test]
     async fn late_reply_ends_the_connection_without_another_poll() {

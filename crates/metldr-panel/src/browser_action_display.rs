@@ -44,6 +44,12 @@ fn named(element: &BrowserElement) -> String {
     }
 }
 
+fn choice(element: Option<&BrowserElement>, value: String) -> String {
+    let Some(element) = element.filter(|e| !e.option_labels.is_empty()) else { return value };
+    let labels = element.option_labels.join(", ");
+    if labels == value { value } else { format!("{labels} ({value})") }
+}
+
 /// One text, or a list joined with commas.
 fn listed(value: &Value) -> String {
     match value {
@@ -84,7 +90,7 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
         BrowserActionIntent::EnterSecret {
             element, secret, ..
         } => {
-            add("destination", "Site", element.frame_origin.clone().unwrap_or_else(|| origin(&action.url)));
+            add("destination", "Site", element.frame_site().map(str::to_owned).unwrap_or_else(|| origin(&action.url)));
             add("field", "Field", named(element));
             add("secret", "Kind", secret.label().to_owned());
         }
@@ -99,10 +105,10 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
         } => {
             add("destination", "Page", action.url.clone());
             for (i, element) in elements.iter().enumerate() {
-                if let Some(site) = &element.frame_origin
-                    && !elements[..i].iter().any(|other| other.frame_origin.as_ref() == Some(site))
+                if let Some(site) = element.frame_site()
+                    && !elements[..i].iter().any(|other| other.frame_site() == Some(site))
                 {
-                    add("frame", "Frame", site.clone());
+                    add("frame", "Frame", site.to_owned());
                 }
             }
             if args["button"] == "middle" {
@@ -119,7 +125,7 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
                     {
                         add("field", "Field", named(element));
                         if let Some(value) = field["value"].as_str() {
-                            add("value", "Value", value.to_owned());
+                            add("value", "Value", choice(Some(element), value.to_owned()));
                         } else {
                             add("value", "State", checked(&field["checked"]));
                         }
@@ -128,7 +134,7 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
                 "fill" => {
                     add("field", "Field", target(0).unwrap_or_default());
                     if let Some(value) = args["value"].as_str() {
-                        add("value", "Value", value.to_owned());
+                        add("value", "Value", choice(elements.first(), value.to_owned()));
                     } else {
                         add("value", "State", checked(&args["checked"]));
                     }
@@ -155,7 +161,7 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
                 }
                 "select" => {
                     add("field", "Control", target(0).unwrap_or_default());
-                    add("value", "Choice", listed(&args["values"]));
+                    add("value", "Choice", choice(elements.first(), listed(&args["values"])));
                 }
                 "drag" => {
                     add("button", "From", target(0).unwrap_or_default());

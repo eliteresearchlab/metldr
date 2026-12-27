@@ -283,6 +283,16 @@ impl Page {
             .map_err(|error| error.to_string().into())
     }
 
+    /// Resolve native option values before approval. Custom lists choose by visible name only.
+    pub(super) async fn option_labels(&self, reference: &str, values: &Value) -> crate::Result<Vec<String>> {
+        let (page, element, _) = browse_page::resolve_element(
+            &self.context, self.tab, Some(reference), None, std::time::Duration::from_secs(5),
+        ).await.map_err(|e| e.to_string())?;
+        let labels = page.call_element(&element, "choiceLabels", vec![browse_page::page::v(values)], true)
+            .await.map_err(|e| e.to_string())?;
+        Ok(serde_json::from_value(labels)?)
+    }
+
     /// Focuses the password or one-time code field `reference` with its text selected, so the
     /// consented secret replaces whatever it holds.
     pub(super) async fn focus_secret_field(&self, reference: &str) -> crate::Result<()> {

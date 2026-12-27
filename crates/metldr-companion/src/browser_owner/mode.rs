@@ -34,7 +34,8 @@ impl ApprovalMode {
         if let Intent::Act { tool, args, elements } = intent
             && (tool == "click" && args["button"] == "middle"
                 || tool == "press" && strings(&args["key"]).any(clipboard)
-                || self == Self::Auto && elements.iter().any(|element| element.frame_origin.is_some()))
+                || elements.iter().any(|element| element.frame_origin.as_deref()
+                    .is_some_and(|site| site == "://" || self == Self::Auto)))
         {
             return false;
         }
@@ -56,6 +57,8 @@ const RISKY: [&str; 12] = [
 fn safe(intent: &Intent) -> bool {
     match intent {
         Intent::Navigate { .. } => true,
+        Intent::Act { elements, .. }
+            if elements.iter().flat_map(|e| &e.option_labels).any(|label| risky(label)) => false,
         Intent::Act { tool, args, elements } => match tool.as_str() {
             "fill" => args["submit"] != true,
             // Typing presses each key: a line break is Enter, and a space presses whatever button
@@ -130,6 +133,16 @@ mod tests {
         let press = |key| Intent::act("press", json!({"key":key}), &[]);
         let middle = Intent::act("click", json!({"ref":"e1","button":"middle"}), &[("e1", "link", "Read")]);
         let mut embedded = click("Apply update");
+        let mut opaque = embedded.clone();
+        if let Intent::Act { elements, .. } = &mut opaque {
+            elements[0].frame_origin = Some("://".into());
+        }
+        let mut select = Intent::act("select", json!({"ref":"e1","values":"da"}), &[("e1", "combobox", "Action")]);
+        assert!(ApprovalMode::Auto.approves(&select));
+        if let Intent::Act { elements, .. } = &mut select {
+            elements[0].option_labels.push("Delete account".into());
+        }
+        assert!(!ApprovalMode::Auto.approves(&select));
         if let Intent::Act { elements, .. } = &mut embedded {
             elements[0].frame_origin = Some("https://other.test".into());
         }
@@ -160,6 +173,7 @@ mod tests {
         }
         for mode in [ApprovalMode::Ask, ApprovalMode::Auto, ApprovalMode::Full] {
             assert!(!mode.approves(&middle));
+            assert!(!mode.approves(&opaque));
             assert_eq!(mode.approves(&embedded), mode == ApprovalMode::Full);
             for key in ["Control+C", "Cmd+KeyX", "Shift+Insert", "ControlOrMeta+Shift+V"] {
                 assert!(!mode.approves(&press(json!(["Tab", key]))));

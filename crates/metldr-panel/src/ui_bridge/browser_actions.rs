@@ -323,6 +323,7 @@ mod tests {
                     role: "textbox".into(),
                     name: "Name".into(),
                     frame_origin: None,
+                    option_labels: vec![],
                 }],
             },
             phase: BrowserActionPhase::Pending,

@@ -415,9 +415,17 @@
       return rectOf(element)
     },
     // "done" or a description of the element that would receive the click instead.
-    hitTest(element, x, y) {
+    hitTest(element, x, y, owner = false) {
       const target = this.inj.retarget(element, "button-link")
       if (!target || !target.isConnected) return "notconnected"
+      let hit = document.elementFromPoint(x, y)
+      while (hit?.shadowRoot) {
+        const inner = hit.shadowRoot.elementFromPoint(x, y)
+        if (!inner || inner === hit) break
+        hit = inner
+      }
+      if (owner) return hit === element ? "done" : "another element over the frame"
+      if (hit instanceof HTMLIFrameElement || hit instanceof HTMLFrameElement) return "an embedded page"
       const result = this.inj.expectHitTarget({ x, y }, target)
       return result === "done" ? "done" : result.hitTargetDescription
     },
@@ -522,18 +530,24 @@
       if (matches.length > 1) return "ambiguous"
       const option = matches[0]
       if (expected && expected !== option) return "stale"
-      if (option && this.optionSelected(option)) return "selected"
+      // A single-select list can mark the highlighted option on pointer movement.
+      if (!expected && option && (option.getAttribute("aria-checked") === "true" ||
+          (list.getAttribute("aria-multiselectable") === "true" && option.getAttribute("aria-selected") === "true")))
+        return "selected"
       if (option && !hiddenFromAria(option)) {
         if (option.closest('[aria-disabled="true"],:disabled')) return "disabled"
         return expected ? "same" : option
       }
       return !control.matches('[role="listbox"],[aria-expanded="true"]') ? "open" : "missing"
     },
-    optionSelected(option) {
-      return option.isConnected && (option.getAttribute("aria-selected") === "true" ||
-        option.getAttribute("aria-checked") === "true")
+    optionSelected(option, control) {
+      if (option.isConnected && option.matches('[aria-selected="true"],[aria-checked="true"]')) return true
+      if (control.getAttribute("aria-expanded") === "false") return true
+      const id = control.getAttribute("aria-controls") || control.getAttribute("aria-owns")
+      const list = id ? control.getRootNode().getElementById?.(id) : option.closest('[role="listbox"]')
+      return list ? !list.isConnected || hiddenFromAria(list) : !!id
     },
-    selectOptions(element, options) {
+    nativeOptions(element, options) {
       const select = this.inj.retarget(element, "follow-label")
       if (select instanceof HTMLSelectElement) {
         if (!select.multiple && options.length > 1) return "error:ambiguous"
@@ -552,7 +566,19 @@
           options[index] = matches.find(option => !option.matches(":disabled")) || first
         }
       }
-      return this.inj.selectOptions(element, options)
+      return options
+    },
+    choiceLabels(element, values) {
+      if (!(this.inj.retarget(element, "follow-label") instanceof HTMLSelectElement)) return []
+      const options = this.nativeOptions(element, [].concat(values).map(value => ({ valueOrLabel: String(value) })))
+      return Array.isArray(options) ? options.map(option => option.label) : []
+    },
+    selectOptions(element, options, approved) {
+      const matched = this.nativeOptions(element, options)
+      if (!Array.isArray(matched)) return matched
+      if (approved && (approved.length !== matched.length || matched.some((o, i) => o.label !== approved[i])))
+        return "error:choicechanged"
+      return this.inj.selectOptions(element, matched)
     },
     fileInput(element) {
       const target = this.inj.retarget(element, "follow-label")

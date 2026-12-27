@@ -464,9 +464,18 @@ pub(crate) struct BrowserElement {
     pub(crate) name: String,
     #[serde(default, deserialize_with = "present")]
     pub(crate) frame_origin: Option<String>,
+    #[serde(default)]
+    pub(crate) option_labels: Vec<String>,
 }
 
 impl BrowserElement {
+    pub(crate) fn frame_site(&self) -> Option<&str> {
+        self.frame_origin.as_deref().map(|site| match site {
+            "://" => "embedded page without an address",
+            site => site,
+        })
+    }
+
     fn valid(&self) -> bool {
         (1..=16).contains(&self.reference.len())
             && self
@@ -477,8 +486,10 @@ impl BrowserElement {
             && self.role.len() <= 64
             && self.name.len() <= 256
             && !self.name.chars().any(char::is_control)
+            && self.option_labels.len() <= 32
+            && self.option_labels.iter().all(|s| s.len() <= 512 && !s.chars().any(char::is_control))
             && self.frame_origin.as_deref().is_none_or(|site| {
-                valid_ascii_label(site, 512) && site.strip_prefix("https://")
+                site == "://" || valid_ascii_label(site, 512) && site.strip_prefix("https://")
                     .or_else(|| site.strip_prefix("http://"))
                     .is_some_and(|rest| !rest.contains(['/', '\\']) && endpoint_host(rest).is_some())
             })

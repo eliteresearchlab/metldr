@@ -220,7 +220,10 @@ impl Actor {
                 completed=self.inflight.next(),if !self.inflight.is_empty()=>{
                     let (completion,result)=completed.ok_or("browser completion stream ended")?;
                     match completion {
-                        Completion::Command(id)=>self.transport.reply(id,result)?,
+                        Completion::Command(id)=>{
+                            // A detached session can still finish an outstanding RPC.
+                            if self.pending.contains_key(&id) { self.transport.reply(id,result)? }
+                        }
                         Completion::Confirmation(nav,context,url)=>self.confirmed(nav,context,url,result)?,
                         Completion::Window(job)=>{
                             if result.is_err() {self.acting=None}
@@ -265,6 +268,10 @@ impl Actor {
             });
         }
         if event.method == "Target.detachedFromTarget" {
+            for id in self.transport.retain_sessions(|session| self.contexts.owns(Some(session))) {
+                self.result(id, Err("the child frame detached".into()))?;
+            }
+            self.offers.retain(|cmd| self.pending.contains_key(&cmd.id));
             self.page_logs
                 .retain_sessions(|session| self.contexts.owns(session));
         }
@@ -338,6 +345,8 @@ impl Actor {
             .pending
             .get(&command.id)
             .ok_or("unknown actor dispatch")?;
+        let input = command.method.starts_with("Input.")
+            || super::page::paste_event(&command.method, &command.params);
         let guard = (|| -> Result<()> {
             if matches!(pending.work, Work::CreateWorld(_)) && !self.world_allowed() {
                 return Err("browser setup grant is stale".into());
@@ -350,9 +359,7 @@ impl Actor {
             if let Some(context) = &pending.context {
                 self.contexts.validate(context)?;
             }
-            if let Some(window) = &self.acting
-                && (command.method.starts_with("Input.") || command.method == "Runtime.callFunctionOn")
-            {
+            if let Some(window) = &self.acting && input {
                 for frame in &window.frames {
                     self.contexts.validate(frame)?;
                 }
@@ -378,8 +385,6 @@ impl Actor {
         }
         self.transport.dispatch(&command)?;
         let navigating = matches!(pending.work, Work::Navigate { .. });
-        let input = command.method.starts_with("Input.")
-            || super::page::paste_event(&command.method, &command.params);
         let operation = match &pending.work {
             Work::EnterSecret { action, .. } => Operation::EnterSecret {
                 action: action.id.clone(),

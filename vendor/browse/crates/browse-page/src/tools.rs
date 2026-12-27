@@ -398,6 +398,7 @@ struct Field {
     spec: Spec,
     value: Option<String>,
     checked: Option<bool>,
+    approved_labels: Value,
 }
 
 fn parse_field(value: &Value) -> Result<Field> {
@@ -413,7 +414,7 @@ fn parse_field(value: &Value) -> Result<Field> {
     if text.is_some() == checked.is_some() {
         bail!("give each field exactly one of value or checked ({})", spec.label());
     }
-    Ok(Field { spec, value: text, checked })
+    Ok(Field { spec, value: text, checked, approved_labels: value["approvedLabels"].clone() })
 }
 
 async fn fill(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
@@ -484,7 +485,7 @@ async fn fill_one(c: &Ctx, input: &mut Input<'_>, field: &Field, timeout: Durati
         }
         "select" | "select-multiple" => {
             let value = field.value.as_ref().ok_or_else(|| anyhow!("{} is a select; pass the option's value or label as value", label))?;
-            let selected = select_options(c, &resolved.element, &[json!({ "valueOrLabel": value })], timeout).await?;
+            let selected = select_options(c, &resolved.element, &[json!({ "valueOrLabel": value })], &field.approved_labels, timeout).await?;
             Ok(json!({ "target": label, "selected": selected }))
         }
         "file" => bail!("{} is a file input; use upload", label),
@@ -521,9 +522,15 @@ async fn fill_one(c: &Ctx, input: &mut Input<'_>, field: &Field, timeout: Durati
 
 // type / press
 
+const FRAME_INTERRUPTION: &str = "Focus moved into a frame; take a new snapshot";
+
+async fn focus_in_frame(c: &Ctx) -> Result<bool> {
+    Ok(c.page.call_value(&c.page.main_frame(), "focusInFrame", vec![], false).await? != false)
+}
+
 async fn focus_target(c: &Ctx, input: &mut Input<'_>, args: &Value) -> Result<Option<Value>> {
     let Some(spec) = Spec::from_args(args) else {
-        if c.page.call_value(&c.page.main_frame(), "focusInFrame", vec![], false).await? != false {
+        if focus_in_frame(c).await? {
             bail!("Focus is inside a frame. Use the field ref from a new snapshot");
         }
         return Ok(None);
@@ -595,7 +602,14 @@ async fn type_tool(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
             if let Some(target) = focus_target(c, input, &args).await? {
                 out.insert("target".into(), target);
             }
-            input.type_text(&text, delay).await?;
+            let mut parts = text.split_inclusive('\t').peekable();
+            while let Some(part) = parts.next() {
+                input.type_text(part, delay).await?;
+                if part.ends_with('\t') && (parts.peek().is_some() || submit) && focus_in_frame(c).await? {
+                    out.insert("interrupted".into(), json!(FRAME_INTERRUPTION));
+                    return Ok(out);
+                }
+            }
             if submit {
                 input.press("Enter").await?;
             }
@@ -620,9 +634,14 @@ async fn press(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
             if let Some(target) = focus_target(c, input, &args).await? {
                 out.insert("target".into(), target);
             }
-            for _ in 0..count {
-                for key in &keys {
+            for iteration in 0..count {
+                for (index, key) in keys.iter().enumerate() {
                     input.press(key).await?;
+                    if key.trim_end_matches('+').rsplit('+').next() == Some("Tab") && (index + 1 < keys.len() || iteration + 1 < count)
+                        && focus_in_frame(c).await? {
+                        out.insert("interrupted".into(), json!(FRAME_INTERRUPTION));
+                        return Ok(out);
+                    }
                 }
             }
             out.insert("pressed".into(), json!(keys));
@@ -634,11 +653,11 @@ async fn press(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
 
 // select
 
-async fn select_options(c: &Ctx, element: &crate::page::Element, options: &[Value], timeout: Duration) -> Result<Value> {
+async fn select_options(c: &Ctx, element: &crate::page::Element, options: &[Value], approved_labels: &Value, timeout: Duration) -> Result<Value> {
     // Options that load late get a short wait; a select whose options are all there fails fast with them listed.
     let deadline = std::time::Instant::now() + timeout.min(Duration::from_millis(500));
     loop {
-        let result = c.page.call_element(element, "selectOptions", vec![v(options)], true).await?;
+        let result = c.page.call_element(element, "selectOptions", vec![v(options), v(approved_labels)], true).await?;
         match result.as_str() {
             Some("error:optionsnotfound") if std::time::Instant::now() < deadline => {}
             Some("error:optionsnotfound") => {
@@ -658,6 +677,7 @@ async fn select_options(c: &Ctx, element: &crate::page::Element, options: &[Valu
                 bail!("No option matches {}. Options: {}", wanted.join(", "), listed.join(", "));
             }
             Some("error:optionnotenabled") => bail!("The option is disabled"),
+            Some("error:choicechanged") => bail!("The option label changed; take a new snapshot"),
             Some("error:ambiguous") => bail!("The choice is ambiguous; use one unique value or label"),
             Some("error:notconnected") => bail!("The select was removed from the page"),
             _ => return Ok(result),
@@ -666,7 +686,7 @@ async fn select_options(c: &Ctx, element: &crate::page::Element, options: &[Valu
     }
 }
 
-async fn choose(c: &Ctx, input: &mut Input<'_>, control: &Resolved, options: &[Value], pointer: PointerOptions) -> Result<Value> {
+async fn choose(c: &Ctx, input: &mut Input<'_>, control: &Resolved, options: &[Value], approved_labels: &Value, pointer: PointerOptions) -> Result<Value> {
     let element = &control.element;
     let choice = options.first().and_then(|o| o["valueOrLabel"].as_str()).filter(|_| options.len() == 1);
     let args = || vec![Arg::Element(element.clone()), v(choice)];
@@ -675,7 +695,7 @@ async fn choose(c: &Ctx, input: &mut Input<'_>, control: &Resolved, options: &[V
     loop {
         match c.page.call_element_result(&element.frame, "customOption", args(), true).await? {
             ElementOr::Status(status) => match status.as_str() {
-                "native" if !opened => return select_options(c, element, options, pointer.timeout).await,
+                "native" if !opened => return select_options(c, element, options, approved_labels, pointer.timeout).await,
                 "selected" => return Ok(json!([choice])),
                 "open" if !opened => {
                     let at = actions::exact_point(&c.page, input, control, pointer).await?;
@@ -695,19 +715,18 @@ async fn choose(c: &Ctx, input: &mut Input<'_>, control: &Resolved, options: &[V
                 }
                 let mut check = args();
                 check.push(Arg::Element(target.element.clone()));
-                match c.page.call_value(&element.frame, "customOption", check, true).await?.as_str() {
-                    Some("selected") => return Ok(json!([choice])),
-                    Some("same") => {}
-                    _ => bail!("The option changed before the click"),
+                if c.page.call_value(&element.frame, "customOption", check, true).await? != "same" {
+                    bail!("The option changed before the click");
                 }
                 input.down("left", 1).await?;
                 input.up("left", 1).await?;
                 loop {
-                    if c.page.call_element(&target.element, "optionSelected", vec![], false).await? == true {
+                    let args = vec![Arg::Element(element.clone())];
+                    if c.page.call_element(&target.element, "optionSelected", args, false).await? == true {
                         return Ok(json!([choice]));
                     }
                     if std::time::Instant::now() >= deadline {
-                        bail!("The option did not confirm selection");
+                        return Ok(Value::Null);
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
@@ -740,10 +759,14 @@ async fn select(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     run_action(&c, AfterOptions::default(), move |c, input| {
         Box::pin(async move {
             let resolved = target::resolve(&c.page, &c.tab_state, &spec, ResolveOptions { timeout, act: true }).await?;
-            let selected = choose(c, input, &resolved, &options, pointer).await?;
+            let selected = choose(c, input, &resolved, &options, &args["approvedLabels"], pointer).await?;
             let mut out = Map::new();
             out.insert("target".into(), target_label(&spec, &resolved.label));
-            out.insert("selected".into(), selected);
+            if selected.is_null() {
+                out.insert("status".into(), json!("clicked, not confirmed"));
+            } else {
+                out.insert("selected".into(), selected);
+            }
             Ok(out)
         })
     })

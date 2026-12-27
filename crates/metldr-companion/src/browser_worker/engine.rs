@@ -250,6 +250,7 @@ impl Engine {
                     role: bound(&role, 64),
                     name: bound(name.as_deref().unwrap_or_default(), 256),
                     frame_origin: None,
+                    option_labels: vec![],
                 }, frame))
             })
             .collect::<Result<_>>()?;
@@ -266,7 +267,16 @@ impl Engine {
         act: &str,
         args: &Value,
     ) -> Result<Proposal> {
-        let elements = self.elements(&named_refs(args)).await?;
+        let mut elements = self.elements(&named_refs(args)).await?;
+        for (i, (element, _)) in elements.iter_mut().enumerate() {
+            let values = match act {
+                "select" => &args["values"],
+                "fill" if matches!(element.role.as_str(), "combobox" | "listbox") =>
+                    if args["fields"].is_array() { &args["fields"][i]["value"] } else { &args["value"] },
+                _ => continue,
+            };
+            element.option_labels = self.page.option_labels(&element.reference, values).await?;
+        }
         self.request(Kind::PrepareAct {
             tool: tool.into(),
             act: act.into(),
@@ -306,7 +316,7 @@ impl Engine {
     }
     /// Runs an approved page action with the browser's trusted input.
     pub(super) async fn act(&self, action: &Action) -> Outcome {
-        let Intent::Act { tool, args, .. } = &action.proposal.intent else {
+        let Intent::Act { tool, args, elements } = &action.proposal.intent else {
             return Outcome::Prevented {
                 reason: "not a page action".into(),
             };
@@ -315,12 +325,25 @@ impl Engine {
             Ok(sent) => sent,
             Err(outcome) => return outcome,
         };
-        let result = self.page.tool(tool, args.clone()).await;
+        let mut args = args.clone();
+        if matches!(tool.as_str(), "select" | "fill") {
+            for (i, element) in elements.iter().enumerate() {
+                let field = if args["fields"].is_array() { &mut args["fields"][i] } else { &mut args };
+                field["approvedLabels"] = serde_json::json!(element.option_labels);
+            }
+        }
+        let result = self.page.tool(tool, args).await;
         self.close_window(action).await;
         match result {
-            Ok(result) => Outcome::Acted {
-                result: bound_lines(&result, 4096),
-            },
+            Ok(result) => {
+                // Partial input must stop the task even when the page reported why it stopped.
+                if let Ok(report) = serde_json::from_str::<Value>(&result)
+                    && let Some(reason) = report["interrupted"].as_str()
+                {
+                    return Outcome::Uncertain { reason: bound(reason, 200) };
+                }
+                Outcome::Acted { result: bound_lines(&result, 4096) }
+            }
             // Even a later read can fail after the page has already handled the input.
             Err(_) if sent.load(Ordering::Acquire) => Outcome::Uncertain {
                 reason: "the result of the dispatched page input could not be verified".into(),

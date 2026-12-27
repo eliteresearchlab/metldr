@@ -307,6 +307,7 @@ impl Owner {
                 }
                 _ => (),
             }
+            slot.pending.retain(|_, ack| !ack.is_closed());
             if slot.pending.len() >= 64 {
                 return Err("browser pending command limit".into());
             }
