@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -36,6 +36,21 @@ function inputFiles() {
   })];
 }
 
+// These reads are synchronous. Reuse one buffer even for the largest fonts and Wasm modules.
+const chunk = Buffer.alloc(256 * 1024);
+export function hashFile(path, hash = createHash('sha256')) {
+  const fd = openSync(path, 'r');
+  try {
+    for (;;) {
+      const size = readSync(fd, chunk);
+      if (size === 0) return hash;
+      hash.update(chunk.subarray(0, size));
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function hashFiles(files) {
   const hash = createHash('sha256');
   for (const path of [...files].sort()) {
@@ -43,7 +58,7 @@ function hashFiles(files) {
     if (!existsSync(absolute)) throw new Error(`Missing answer codec input/output: ${path}`);
     hash.update(relative(root, absolute));
     hash.update('\0');
-    hash.update(readFileSync(absolute));
+    hashFile(absolute, hash);
     hash.update('\0');
   }
   return hash.digest('hex');

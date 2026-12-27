@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { recordReceipt, sourceDigest } from './answer-contract.mjs';
+import { hashFile, recordReceipt, sourceDigest } from './answer-contract.mjs';
 
 const repoRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 // Ordered longest first so the parallel pool below finishes as early as it can.
@@ -206,8 +206,11 @@ try {
       // wasm's hash and its optimisation match the ones its last bindings were made from.
       mkdirSync(crate.pkg, { recursive: true });
       const stamp = join(crate.pkg, '.bindgen-source');
-      const hash = createHash('sha256').update(readFileSync(wasm)).update(crate.opt ?? '').digest('hex');
-      if (readFileSync(stamp, { encoding: 'utf8', flag: 'a+' }) === hash) return;
+      const hash = hashFile(wasm).update(crate.opt ?? '').digest('hex');
+      const outputs = ['.js', '.d.ts', '_bg.wasm', '_bg.wasm.d.ts'];
+      if (existsSync(stamp) && readFileSync(stamp, 'utf8') === hash &&
+          outputs.every(suffix => existsSync(join(crate.pkg, crate.module + suffix)))) return;
+      rmSync(stamp, { force: true });
       await runAsync('wasm-bindgen', [
         wasm, '--target', 'web', '--typescript', '--out-dir', crate.pkg, '--out-name', crate.module,
       ], `wasm-bindgen (${crate.name})`);
