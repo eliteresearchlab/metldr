@@ -12,7 +12,7 @@ use wasm_bindgen::{JsValue, closure::Closure};
 
 use crate::model::{
     AgentKind, AgentProfile, BrowserActionId, FlowError, PageView, RunId,
-    SourceId, SourceStatus, UserText,
+    SourceId, SourceStatus, SourceView, UserText,
 };
 use crate::{
     MAX_FRAME, MAX_PAGE, PANEL_PORT, await_call, call, chrome_api, get, js_message, promise,
@@ -107,8 +107,20 @@ struct Connection {
     selection_epoch: Cell<u64>,
     selected: RefCell<Option<capture::Selected>>,
     source_changed: RefCell<Option<Box<dyn Fn()>>>,
+    checked: RefCell<Option<Checked>>,
     listeners: RefCell<Vec<Listener>>,
 }
+
+/// The last check of a saved page against its tab.
+struct Checked {
+    epoch: u64,
+    at: f64,
+    source: Option<SourceView>,
+    status: SourceStatus,
+}
+
+/// How long an answer being written goes by the last check of its page.
+const CHECK_MS: f64 = 1_000.0;
 
 struct Listener {
     event: JsValue,
@@ -181,6 +193,7 @@ impl FlowClient {
             selection_epoch: Cell::new(0),
             selected: RefCell::new(None),
             source_changed: RefCell::new(None),
+            checked: RefCell::new(None),
             listeners: RefCell::new(vec![]),
         });
         let weak = Rc::downgrade(&inner);
@@ -1135,7 +1148,10 @@ impl FlowClient {
         }
         view.source_epoch = epoch;
         let stable = epoch == self.inner.epoch.get();
-        if !stable {
+        if stable {
+            let (at, source) = (js_sys::Date::now(), view.source.clone());
+            self.inner.checked.replace(Some(Checked { epoch, at, source, status }));
+        } else {
             for action in &mut view.browser_actions {
                 action.target_current = false;
             }
@@ -1145,6 +1161,26 @@ impl FlowClient {
         } else {
             status
         };
+        view
+    }
+
+    /// `check_source` for one of the many views of an answer being written. Each check reads the
+    /// whole page on the page's own thread, so these views share one a second. The finished answer,
+    /// a page action waiting for approval and a changed tab always get their own.
+    async fn follow_source(&self, mut view: PageView) -> PageView {
+        let epoch = self.inner.epoch.get();
+        let writing = view.runs.iter().any(|run| !run.status.is_terminal())
+            && view.browser_actions.iter().all(|action| action.phase != crate::model::BrowserActionPhase::Pending);
+        let recent = self.inner.checked.borrow().as_ref().and_then(|last| {
+            let age = js_sys::Date::now() - last.at;
+            (writing && last.epoch == epoch && (0.0..CHECK_MS).contains(&age) && last.source == view.source)
+                .then_some(last.status)
+        });
+        let Some(status) = recent else {
+            return self.check_source(view).await;
+        };
+        view.source_epoch = epoch;
+        view.source_status = status;
         view
     }
 }
@@ -1181,7 +1217,7 @@ impl Views {
             }
         };
         match (view, self.connection.upgrade()) {
-            (Some(view), Some(inner)) => Ok(Some(FlowClient { inner }.check_source(view).await)),
+            (Some(view), Some(inner)) => Ok(Some(FlowClient { inner }.follow_source(view).await)),
             (view, _) => Ok(view),
         }
     }
