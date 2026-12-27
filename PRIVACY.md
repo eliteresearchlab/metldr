@@ -17,7 +17,7 @@ Each route sends content only to the destination listed for it.
 | Chrome built-in AI and the bundled local models | Your computer |
 | Dictation | Chrome uses a speech pack on this device. You can choose to download the pack from Chrome. metldr never uses Chrome’s cloud recognition. If on-device speech is unavailable, metldr asks before each recording. You can use your saved extension key for OpenAI (api.openai.com) or Groq (api.groq.com), or a local transcription server on your computer. The service receives the audio and language when you stop. Its data policy applies. |
 | Local model servers | The server on your computer: Ollama at 127.0.0.1:11434, LM Studio at 127.0.0.1:1234, llama.cpp at 127.0.0.1:8080, or the local address you set. Ollama can also offer cloud models, so check the model you select. |
-| Your own API key in the extension | The service the key belongs to: OpenAI (api.openai.com), Anthropic (api.anthropic.com), Google (generativelanguage.googleapis.com), OpenRouter (openrouter.ai), Groq (api.groq.com), DeepSeek (api.deepseek.com), Mistral (api.mistral.ai), Together (api.together.ai), xAI (api.x.ai), or the OpenAI compatible endpoint you set. It receives your question, the page content you ask about and the conversation so far. If you choose Connect OpenRouter, metldr opens openrouter.ai for your approval and exchanges a single-use code for your key. |
+| Your own API key in the extension | The service the key belongs to: OpenAI (api.openai.com), Anthropic (api.anthropic.com), Google (generativelanguage.googleapis.com), OpenRouter (openrouter.ai), Groq (api.groq.com), DeepSeek (api.deepseek.com), Mistral (api.mistral.ai), Together (api.together.ai), xAI (api.x.ai), or the OpenAI compatible endpoint you set. It receives your question, the notes you saved for answers, the page content you ask about and the conversation so far. If you choose Connect OpenRouter, metldr opens openrouter.ai for your approval and exchanges a single-use code for your key. |
 | Provider connections in the companion (Messages, Responses, Google Interactions, Chat Completions) | The endpoint you configure. It receives task instructions, page content, browser observations and relevant prior answers. |
 | A decision connection in the companion (TypeSafe) | When you set one up, each step where the browser agent looks for a control sends the step's goal, its last three actions and the names of up to 40 shortlisted controls on the page to the endpoint you set (api.typesafe.ai by default), which orders them. Without one, the ordering runs on your computer. |
 | Installed agents (Codex, Claude Code, OpenCode, Pi) | The agent on your computer, which sends what it needs to the account and model you configured for it |
@@ -27,7 +27,7 @@ Each route sends content only to the destination listed for it.
 | Reading a PDF | On a tab that shows a PDF, the PDF tools and the chat fetch that PDF from its address, with your cookies for that site as the browser's viewer does, and read it inside the extension. A PDF on your computer is read only from a file you choose. |
 | Dictionary lookups | The word you double click is looked up in the dictionaries you downloaded, then at api.dictionaryapi.dev, then by your preferred model with the sentence around it. Dictionary data files come from media.githubusercontent.com. |
 | Search and language models | Once, on first use, the extension downloads its search model (8 MB, WhiteHades/blink-8M-int8) and its language detector (5 MB, WhiteHades/py3langid-compact) from huggingface.co, each at a fixed revision checked by its SHA-256. Nothing about you or your pages is sent; searches and detection run on your device. |
-| Gmail features | On mail.google.com, an open thread goes to your preferred model for its summary, and for replies when you ask for them. The bundled InboxSDK library places metldr's cards in Gmail. metldr turns off its usage events and error reports, so it sends nothing to its makers. |
+| Gmail features | On mail.google.com, an open thread goes to your preferred model for its summary, and for replies when you ask for them. Your saved notes go with both. The bundled InboxSDK library places metldr's cards in Gmail. metldr turns off its usage events and error reports, so it sends nothing to its makers. |
 
 Installed agents' tools and metldr's browser tools can provide additional access, subject to the agent's permissions and metldr's browser approvals. Your provider's and agent's policies apply to their processing. Downloads you start contact the services that supply the requested files.
 
@@ -37,7 +37,7 @@ The extension keeps these in your browser:
 
 | What | How long |
 | --- | --- |
-| Settings, saved prompts, saved chats and downloaded dictionaries | Until you remove them or the extension. Page chats keep the 50 most recent. |
+| Settings, saved prompts, your notes, saved chats and downloaded dictionaries | Until you remove them or the extension. Page chats keep the 50 most recent. |
 | Page summaries | 7 days |
 | Email summaries and suggested replies | 30 days |
 | The text of pages you summarized, with its search index | 60 days |

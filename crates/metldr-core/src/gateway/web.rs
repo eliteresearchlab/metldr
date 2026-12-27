@@ -98,6 +98,12 @@ async fn read(key: &str) -> Result<Value, Error> {
     Ok(from_js(&found)[key].clone())
 }
 
+/// What the reader wrote for every answer.
+async fn notes() -> String {
+    let stored = read(crate::page::NOTES).await.unwrap_or_default();
+    stored.as_str().unwrap_or_default().to_owned()
+}
+
 async fn write(key: &str, value: Value) -> Result<(), Error> {
     let items = to_js(&json!({ key: value }));
     JsFuture::from(storage_set(&items).map_err(err)?)
@@ -1009,6 +1015,7 @@ async fn stream(
     let mut used = String::new();
     let mut remote = false;
     let result = async {
+        let system = crate::page::with_notes(&system, &notes().await);
         super::check_conversation(&system, &messages).map_err(str::to_owned)?;
         let target = target(route.as_deref(), model).await?;
         used.clone_from(&target.model);
@@ -1054,15 +1061,19 @@ const CHROME_SUMMARY_MAX: usize = 12_000;
 /// request, whatever the page's length: a long page goes as its outline and central sections.
 async fn summarized(content: &str, title: &str, url: &str) -> Result<(String, String), Error> {
     let target = target(None, None).await?;
+    let notes = notes().await;
     let model = target.model.clone();
+    // Chrome's summarizer takes no instructions, so notes need the prompt.
     if target.route.protocol == Protocol::ChromeAi
+        && notes.is_empty()
         && content.len() <= CHROME_SUMMARY_MAX
         && let Some(text) = chrome_summary(content, title).await
     {
         return Ok((text, model));
     }
     let page = crate::page::Sections::new(content.to_owned());
-    let text = ask(target, crate::page::ANSWER, page.summary_request(title, url)).await?;
+    let system = crate::page::with_notes(crate::page::ANSWER, &notes);
+    let text = ask(target, &system, page.summary_request(title, url)).await?;
     Ok((text, model))
 }
 

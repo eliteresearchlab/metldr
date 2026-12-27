@@ -63,6 +63,7 @@ pub(super) struct PageTools {
     cleared: Option<bool>,
     pub(super) summaries: super::summary_settings::SummarySettings,
     pub(super) prompts: prompts::Prompts,
+    pub(super) notes: notes::Notes,
 }
 
 impl Drop for PageTools {
@@ -87,6 +88,8 @@ impl PageTools {
         let summaries = self.summaries.loader();
         let prompts = self.prompts.loader();
         prompts.load(self.wake.clone());
+        let notes = self.notes.loader();
+        notes.load(self.wake.clone());
         let callback =
             Closure::<dyn FnMut(JsValue, JsValue)>::new(move |changes: JsValue, area: JsValue| {
                 if area.as_string().as_deref() != Some("local") {
@@ -112,6 +115,9 @@ impl PageTools {
                 }
                 if has(prompts::KEY) {
                     prompts.load(wake.clone());
+                }
+                if has(metldr_core::page::NOTES) {
+                    notes.load(wake.clone());
                 }
                 if has(SUMMARY_PREFS) {
                     summaries.load(wake.clone());
@@ -146,7 +152,7 @@ impl PageTools {
     }
 
     pub(super) fn poll(&mut self, tx: &mut Tx, page: Option<Destination>) -> bool {
-        let forms = self.summaries.poll() | self.prompts.poll(tx, page == Some(Destination::Prompts));
+        let forms = self.summaries.poll() | self.notes.poll() | self.prompts.poll(tx, page == Some(Destination::Prompts));
         let mut inbox = self.inbox.borrow_mut();
         let changed = inbox.popup.is_some() || inbox.dictionaries.is_some() || inbox.cleared.is_some()
             || inbox.popup_result.is_some() || inbox.reply.is_some();

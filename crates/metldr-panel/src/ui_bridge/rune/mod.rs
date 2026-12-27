@@ -26,6 +26,7 @@ use theme::Root as _;
 mod glimm;
 mod markdown;
 mod messages;
+mod notes;
 mod pi_replies;
 mod page_tools;
 mod pdf;
@@ -503,8 +504,8 @@ impl State {
                     } else {
                         format!("{}\n\n{}", self.draft.text, followup.text)
                     };
-                    self.draft_changed();
                     self.draft.replace_text(text);
+                    self.draft_changed();
                     self.menu = None;
                     tx.focus("rune-composer-field");
                 }
@@ -1733,6 +1734,7 @@ enum Destination {
     Summaries,
     Dictionaries,
     Prompts,
+    Notes,
     OpenRouter,
     Providers,
     Agents,
@@ -1754,6 +1756,7 @@ impl Destination {
             Self::Summaries => "Page summaries",
             Self::Dictionaries => "Dictionaries",
             Self::Prompts => "Saved prompts",
+            Self::Notes => "Your notes",
             Self::OpenRouter => "OpenRouter",
             Self::Providers => "Providers",
             Self::Agents => "Agents",
@@ -1767,6 +1770,7 @@ impl Destination {
             Self::Summaries => "settings-summaries",
             Self::Dictionaries => "settings-dictionaries",
             Self::Prompts => "settings-section-prompts",
+            Self::Notes => "settings-notes",
             Self::OpenRouter => "settings-openrouter",
             Self::Providers => "settings-section-providers",
             Self::Agents => "settings-section-agents",
@@ -1785,6 +1789,7 @@ impl Destination {
                 Self::Summaries => tx.focus(format!("summary-mode-{}", s.page_tools.summaries.mode)),
                 Self::Dictionaries => tx.focus(s.page_tools.first_language()),
                 Self::Prompts => tx.focus(if s.page_tools.prompts.editor().is_some() { "prompt-name" } else { "prompt-import" }),
+                Self::Notes => tx.focus("notes-text"),
                 Self::Providers => tx.focus(Self::Provider(0).key()),
                 Self::Agents => tx.focus(Self::Agent(0).key()),
                 Self::OpenRouter if matches!(s.openrouter, OpenRouter::Connected) => tx.focus("openrouter-paste"),
@@ -1828,7 +1833,7 @@ fn settings_index(s: &State, selected: Option<Destination>, popup: &mut Option<E
         s.page_tools.lookup(s),
         Dictionaries.row(s, selected, &s.page_tools.selection()),
     ]);
-    let mut chat = vec![s.page_tools.prompts.index(s, selected)];
+    let mut chat = vec![s.page_tools.prompts.index(s, selected), Notes.row(s, selected, s.page_tools.notes.value())];
     match &s.session {
         Session::Ready(core) => {
             let view = core.page.view.borrow();
@@ -1904,6 +1909,7 @@ fn settings_view(s: &State, cx: &mut Cx<State>) -> El {
             Summaries => s.page_tools.summaries.view(s, w),
             Dictionaries => s.page_tools.dictionaries(s),
             Prompts => s.page_tools.prompts.view(s),
+            Notes => s.page_tools.notes.view(s),
             OpenRouter => openrouter_controls(s),
             _ => s.settings.view(s, page, wide, &mut popup),
         };
