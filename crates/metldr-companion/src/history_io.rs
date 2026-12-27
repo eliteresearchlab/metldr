@@ -44,7 +44,7 @@ impl Owner {
     }
 
     fn history_context(&mut self) -> Result<(Selection, String)> {
-        let (selection, _) = self.persist_records(|_, scope| Ok((scope.clone(), None)))?;
+        let selection = self.record_history.selection()?;
         let generation = self.history_pins.context(&selection, Instant::now())?;
         Ok((selection, generation))
     }
