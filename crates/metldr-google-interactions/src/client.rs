@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use crate::{Prompt, Result, sse, stream};
 use metldr_browser_tools::{BROWSER_POLICY, definitions};
@@ -19,40 +19,18 @@ impl Client {
         api_key: &str,
         trust_ca_pem: Option<&[u8]>,
     ) -> Result<Self> {
-        let url =
-            reqwest::Url::parse(endpoint).map_err(|_| "invalid Google Interactions endpoint")?;
-        if endpoint.len() > 1024
-            || url.scheme() != "https"
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || url.port() == Some(0)
-        {
-            return Err("invalid Google Interactions endpoint".into());
-        }
-        if model.is_empty() || model.len() > 128 || !model.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("invalid Google Interactions model".into());
-        }
-        if api_key.is_empty()
-            || api_key.len() > 4096
-            || !api_key.bytes().all(|b| b.is_ascii_graphic())
-        {
-            return Err("invalid Google Interactions credential".into());
-        }
         let http = sse::http::Http::new(sse::http::Options {
             provider: "Google Interactions",
-            url: url.as_str(),
+            endpoint,
+            loopback: false,
             timeout_secs: sse::Bounds::STEP.secs,
-            localhost_port: None,
             trust_ca_pem,
             headers: &[],
-            secret: Some(("x-goog-api-key", api_key)),
+            credential: Some(sse::http::Credential::Header("x-goog-api-key", api_key)),
         })?;
         Ok(Self {
             http,
-            model: model.into(),
+            model: sse::http::model("Google Interactions", model)?,
             bounds: sse::Bounds::STEP,
         })
     }
@@ -139,12 +117,10 @@ impl Client {
         stop: &AtomicBool,
         mut emit: impl FnMut(TextEvent) -> Result<()>,
     ) -> Result<Turn> {
-        cancelled(stop)?;
-        let body = serde_json::to_vec(request)?;
-        if body.len() > 131_072 {
-            return Err("Google Interactions request exceeds bound".into());
-        }
-        let events = self.http.events(body, stop).await?;
+        let events = self
+            .http
+            .events(serde_json::to_vec(request)?, 131_072, stop)
+            .await?;
         let sse = sse::Sse::new("Google");
         let mut state = stream::State::default();
         state.bounds = self.bounds;
@@ -165,13 +141,5 @@ impl Client {
             return Err("Google Interactions streamed text differs from completed output".into());
         }
         Ok(turn)
-    }
-}
-
-fn cancelled(stop: &AtomicBool) -> Result<()> {
-    if stop.load(Ordering::Acquire) {
-        Err("Google Interactions request cancelled".into())
-    } else {
-        Ok(())
     }
 }

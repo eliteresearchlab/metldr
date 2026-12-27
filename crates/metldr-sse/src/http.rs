@@ -26,31 +26,90 @@ pub struct Http {
 pub struct Options<'a> {
     /// Names the provider in every error, as in "Chat transport failed".
     pub provider: &'static str,
-    /// An endpoint the caller already validated.
-    pub url: &'a str,
+    pub endpoint: &'a str,
+    /// Whether plain HTTP may reach a server on this machine.
+    pub loopback: bool,
     /// The longest silence before the endpoint counts as gone; a reply that keeps arriving has
     /// no time limit.
     pub timeout_secs: u16,
-    /// Port of a plain `http://localhost` endpoint, pinned to 127.0.0.1 so the name cannot
-    /// resolve off the machine.
-    pub localhost_port: Option<u16>,
     pub trust_ca_pem: Option<&'a [u8]>,
     /// Sent with every request, besides content type and accept.
     pub headers: &'a [(&'static str, &'a str)],
-    /// The credential header, never shown in debug output.
-    pub secret: Option<(&'static str, &'a str)>,
+    /// The credential, never shown in debug output.
+    pub credential: Option<Credential<'a>>,
+}
+
+/// How a service takes its key.
+pub enum Credential<'a> {
+    /// `authorization: Bearer <key>`
+    Bearer(&'a str),
+    /// The bare key in a header of this name.
+    Header(&'static str, &'a str),
+}
+
+/// The parts of an address that decide whether a key may be sent there.
+struct Address {
+    /// The address as the platform's own parser writes it.
+    href: String,
+    scheme: String,
+    host: String,
+    port: Option<u16>,
+    account: bool,
+}
+
+impl Address {
+    /// An endpoint is HTTPS, or HTTP to this machine when `loopback`, without an account, query
+    /// or fragment.
+    fn endpoint(endpoint: &str, loopback: bool) -> Option<Self> {
+        let address = platform::address(endpoint).filter(|_| endpoint.len() <= 1024)?;
+        let scheme = match address.scheme.as_str() {
+            "https" => true,
+            "http" => loopback && loopback_host(&address.host),
+            _ => false,
+        };
+        (scheme
+            && !address.host.is_empty()
+            && !address.account
+            && !address.href.contains(['?', '#'])
+            && address.port != Some(0))
+        .then_some(address)
+    }
+}
+
+/// True for `localhost` and loopback IP literals: the only hosts plain HTTP may reach.
+pub fn loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The name of a model, which goes into every request of `provider`.
+pub fn model(provider: &str, model: &str) -> Result<String> {
+    if model.is_empty() || model.len() > 128 || !model.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(format!("invalid {provider} model"));
+    }
+    Ok(model.into())
 }
 
 impl Http {
     pub fn new(options: Options<'_>) -> Result<Self> {
         let provider = options.provider;
-        if let Some((_, value)) = options.secret
-            && (value.is_empty()
-                || value.len() > 4096
-                || !value.bytes().all(|b| b == b' ' || b.is_ascii_graphic()))
-        {
+        let address = Address::endpoint(options.endpoint, options.loopback)
+            .ok_or_else(|| format!("invalid {provider} endpoint"))?;
+        let secret = match options.credential {
+            Some(Credential::Bearer(key)) => Some(("authorization", key, format!("Bearer {key}"))),
+            Some(Credential::Header(name, key)) => Some((name, key, key.to_owned())),
+            None => None,
+        };
+        if secret.as_ref().is_some_and(|(_, key, _)| {
+            key.is_empty() || key.len() > 4096 || !key.bytes().all(|b| b.is_ascii_graphic())
+        }) {
             return Err(format!("invalid {provider} credential"));
         }
+        let secret = secret.as_ref().map(|(name, _, value)| (*name, value.as_str()));
         if options
             .trust_ca_pem
             .is_some_and(|pem| pem.len() > TRUST_BOUND)
@@ -59,9 +118,9 @@ impl Http {
         }
         Ok(Self {
             provider,
-            url: options.url.into(),
             quiet_ms: u32::from(options.timeout_secs) * 1000,
-            inner: platform::Client::new(&options)?,
+            inner: platform::Client::new(&options, &address, secret)?,
+            url: address.href,
         })
     }
 
@@ -70,10 +129,14 @@ impl Http {
         self.quiet_ms = u32::from(secs) * 1000;
     }
 
-    /// Posts `body` and returns the response stream once the endpoint answered 200 with
-    /// `text/event-stream`.
-    pub async fn events(&self, body: Vec<u8>, stop: &AtomicBool) -> Result<Events> {
+    /// Posts `body`, at most `bound` bytes, and returns the response stream once the endpoint
+    /// answered 200 with `text/event-stream`.
+    pub async fn events(&self, body: Vec<u8>, bound: usize, stop: &AtomicBool) -> Result<Events> {
         let provider = self.provider;
+        stopped(provider, stop)?;
+        if body.len() > bound {
+            return Err(format!("{provider} request exceeds bound"));
+        }
         let sending = self.inner.post(&self.url, body, "text/event-stream");
         let response = race(stop, self.quiet_ms, sending)
             .await
@@ -218,7 +281,18 @@ async fn race<T>(
 
 #[cfg(not(target_arch = "wasm32"))]
 mod platform {
-    use super::{Options, Result};
+    use super::{Address, Options, Result};
+
+    pub fn address(text: &str) -> Option<Address> {
+        let url = reqwest::Url::parse(text).ok()?;
+        Some(Address {
+            scheme: url.scheme().into(),
+            host: url.host_str()?.into(),
+            port: url.port(),
+            account: !url.username().is_empty() || url.password().is_some(),
+            href: url.into(),
+        })
+    }
 
     #[derive(Clone)]
     pub struct Client {
@@ -229,7 +303,11 @@ mod platform {
     pub struct Response(reqwest::Response);
 
     impl Client {
-        pub fn new(options: &Options<'_>) -> Result<Self> {
+        pub fn new(
+            options: &Options<'_>,
+            address: &Address,
+            secret: Option<(&'static str, &str)>,
+        ) -> Result<Self> {
             let provider = options.provider;
             let mut headers = reqwest::header::HeaderMap::new();
             let fixed = options
@@ -242,7 +320,7 @@ mod platform {
                     .map_err(|_| format!("invalid {provider} header"))?;
                 headers.insert(name, value);
             }
-            if let Some((name, value)) = options.secret {
+            if let Some((name, value)) = secret {
                 let mut value = reqwest::header::HeaderValue::from_str(value)
                     .map_err(|_| format!("invalid {provider} credential"))?;
                 value.set_sensitive(true);
@@ -253,7 +331,10 @@ mod platform {
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never());
-            if let Some(port) = options.localhost_port {
+            // Plain `http://localhost` is pinned to 127.0.0.1, so the name cannot resolve off the
+            // machine.
+            if address.scheme == "http" && address.host == "localhost" {
+                let port = address.port.unwrap_or(80);
                 client = client.resolve(
                     "localhost",
                     std::net::SocketAddr::from(([127, 0, 0, 1], port)),
@@ -313,7 +394,7 @@ mod platform {
 
 #[cfg(target_arch = "wasm32")]
 mod platform {
-    use super::{Options, Result};
+    use super::{Address, Options, Result};
     use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
     use wasm_bindgen_futures::JsFuture;
 
@@ -323,6 +404,18 @@ mod platform {
         fn fetch(input: &str, init: &web_sys::RequestInit) -> js_sys::Promise;
         #[wasm_bindgen(js_name = setTimeout)]
         fn set_timeout(handler: &js_sys::Function, ms: i32) -> JsValue;
+    }
+
+    /// Read by the browser's own parser, so the module carries no second one.
+    pub fn address(text: &str) -> Option<Address> {
+        let url = web_sys::Url::new(text).ok()?;
+        Some(Address {
+            href: url.href(),
+            scheme: url.protocol().trim_end_matches(':').into(),
+            host: url.hostname(),
+            port: url.port().parse().ok(),
+            account: !url.username().is_empty() || !url.password().is_empty(),
+        })
     }
 
     #[derive(Clone)]
@@ -346,14 +439,18 @@ mod platform {
     }
 
     impl Client {
-        pub fn new(options: &Options<'_>) -> Result<Self> {
+        pub fn new(
+            options: &Options<'_>,
+            _: &Address,
+            secret: Option<(&'static str, &str)>,
+        ) -> Result<Self> {
             if options.trust_ca_pem.is_some() {
                 return Err(format!(
                     "{} trust certificates need the companion",
                     options.provider
                 ));
             }
-            let headers = options.headers.iter().chain(options.secret.iter());
+            let headers = options.headers.iter().chain(secret.iter());
             let mut headers: Vec<_> = headers
                 .map(|&(name, value)| (name, value.to_owned()))
                 .collect();

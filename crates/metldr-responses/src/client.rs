@@ -74,40 +74,18 @@ impl Client {
         bearer_token: &str,
         trust_ca_pem: Option<&[u8]>,
     ) -> Result<Self> {
-        let url = reqwest::Url::parse(endpoint).map_err(|_| "invalid Responses endpoint")?;
-        if endpoint.len() > 1024
-            || url.scheme() != "https"
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || url.port() == Some(0)
-        {
-            return Err("invalid Responses endpoint".into());
-        }
-        if model.is_empty() || model.len() > 128 || !model.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("invalid Responses model".into());
-        }
-        if bearer_token.is_empty()
-            || bearer_token.len() > 4096
-            || !bearer_token.bytes().all(|b| b.is_ascii_graphic())
-        {
-            return Err("invalid Responses credential".into());
-        }
-        let authorization = format!("Bearer {bearer_token}");
         let http = sse::http::Http::new(sse::http::Options {
             provider: "Responses",
-            url: url.as_str(),
+            endpoint,
+            loopback: false,
             timeout_secs: sse::Bounds::STEP.secs,
-            localhost_port: None,
             trust_ca_pem,
             headers: &[],
-            secret: Some(("authorization", &authorization)),
+            credential: Some(sse::http::Credential::Bearer(bearer_token)),
         })?;
         Ok(Self {
             http,
-            model: model.into(),
+            model: sse::http::model("Responses", model)?,
             bounds: sse::Bounds::STEP,
         })
     }
@@ -247,12 +225,10 @@ impl Client {
         bounds: Bounds,
         mut progress: impl FnMut(PresentationProgress) -> Result<()>,
     ) -> Result<Turn> {
-        cancelled(stop)?;
-        let body = serde_json::to_vec(request)?;
-        if body.len() > bounds.request {
-            return Err("Responses request exceeds bound".into());
-        }
-        let events = self.http.events(body, stop).await?;
+        let events = self
+            .http
+            .events(serde_json::to_vec(request)?, bounds.request, stop)
+            .await?;
         let sse = sse::Sse::with_bound("Responses", bounds.sse);
         let mut state = stream::State::new(bounds.response, bounds.pause_at_call);
         let mut rendered = String::new();

@@ -116,7 +116,7 @@ fn validate_endpoint(endpoint: &str) -> Result<Url> {
     // Plain HTTP only reaches a local server; bind_parts limits it to Chat Completions.
     if endpoint.len() > 1024
         || (url.scheme() != "https"
-            && !(url.scheme() == "http" && metldr_chat_completions::loopback_host(&url)))
+            && !(url.scheme() == "http" && url.host_str().is_some_and(metldr_chat_completions::loopback_host)))
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()

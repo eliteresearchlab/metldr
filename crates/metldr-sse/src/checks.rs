@@ -109,12 +109,12 @@ fn a_slow_reply_finishes_and_a_silent_one_ends() {
     });
     let options = super::http::Options {
         provider: "Test",
-        url: &url,
+        endpoint: &url,
+        loopback: true,
         timeout_secs: 1,
-        localhost_port: None,
         trust_ca_pem: None,
         headers: &[],
-        secret: None,
+        credential: None,
     };
     let http = super::http::Http::new(options).unwrap();
     let stop = std::sync::atomic::AtomicBool::new(false);
@@ -124,11 +124,50 @@ fn a_slow_reply_finishes_and_a_silent_one_ends() {
             pieces += 1;
             Ok(())
         };
-        let events = http.events(Vec::new(), &stop).await?;
+        let events = http.events(Vec::new(), 0, &stop).await?;
         events.frames(&stop, Sse::new("Test"), 4096, each).await?;
         Ok::<_, String>(pieces)
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     assert_eq!(runtime.block_on(ask()), Ok(4));
     assert_eq!(runtime.block_on(ask()), Err("Test endpoint stopped answering".into()));
+}
+
+#[test]
+fn a_key_goes_only_to_https_or_this_machine() {
+    use super::http::{Credential, Http, Options};
+    let accepts = |endpoint: &str, loopback, key: &str| {
+        let made = Http::new(Options {
+            provider: "Test",
+            endpoint,
+            loopback,
+            timeout_secs: 1,
+            trust_ca_pem: None,
+            headers: &[],
+            credential: Some(Credential::Bearer(key)),
+        });
+        made.is_ok()
+    };
+    let long = format!("https://example.com/{}", "a".repeat(1024));
+    for (endpoint, anywhere, here) in [
+        ("https://example.com/v1", true, true),
+        ("http://localhost:11434/v1", false, true),
+        ("http://[::1]:8080/v1", false, true),
+        ("http://127.0.0.1.example.com/", false, false),
+        ("http://example.com/", false, false),
+        ("ftp://localhost/", false, false),
+        ("https://user@example.com/", false, false),
+        ("https://user:pass@example.com/", false, false),
+        ("https://example.com/?key=1", false, false),
+        ("https://example.com/#part", false, false),
+        ("https://example.com:0/", false, false),
+        ("example.com", false, false),
+        (long.as_str(), false, false),
+    ] {
+        assert_eq!(accepts(endpoint, false, "key"), anywhere, "{endpoint}");
+        assert_eq!(accepts(endpoint, true, "key"), here, "{endpoint} on this machine");
+    }
+    for key in ["", "two words", "line\nbreak"] {
+        assert!(!accepts("https://example.com/", false, key), "{key:?}");
+    }
 }

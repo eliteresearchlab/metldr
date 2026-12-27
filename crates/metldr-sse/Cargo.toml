@@ -43,4 +43,5 @@ web-sys = { version = "=0.3.105", features = [
   "RequestInit",
   "RequestRedirect",
   "Response",
+  "Url",
 ] }

@@ -563,7 +563,6 @@ name = "metldr-system-one"
 version = "0.1.0"
 dependencies = [
  "metldr-sse",
- "reqwest",
  "serde_json",
 ]
 
