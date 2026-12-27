@@ -443,7 +443,7 @@ impl Edit<'_> {
         if run.conversation != expected.conversation {
             return Err("run belongs to a different conversation".into());
         }
-        self.validate_artifacts(expected, &run.value)?;
+        self.validate_artifact_refs(expected, &run.value)?;
         Ok(run)
     }
 
