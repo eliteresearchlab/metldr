@@ -344,11 +344,7 @@ impl Tasks {
 
     fn scan(&mut self) {
         self.screen = Screen::Running;
-        let scan = self
-            .run
-            .next()
-            .map(|s| json!({"action":s.action,"label":s.target.label,"role":s.target.role}));
-        self.command(json!({"scan":scan,"approved":self.approved.is_some()}));
+        self.command(json!({"scan":self.run.look(),"approved":self.approved.is_some()}));
     }
 
     fn advance(&mut self) {
@@ -808,7 +804,15 @@ pub(super) fn view(state: &State) -> El {
         }
         Approval(control) => {
             let step = t.run.next().unwrap();
-            let name = if control.control.is_empty() {
+            let choice;
+            let name = if step.action == Action::Choose {
+                choice = if control.option.is_empty() {
+                    step.words()
+                } else {
+                    format!("{} ({})", step.words(), control.option)
+                };
+                &choice
+            } else if control.control.is_empty() {
                 &control.label
             } else {
                 &control.control

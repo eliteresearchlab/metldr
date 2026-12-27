@@ -1,7 +1,7 @@
 import { capturePage } from "./page-capture.js";
 
 // Chrome runs this function in the isolated world of one top-level document.
-function taskPage({ listen, origin, action, label, role, apply, fields, key, approved }) {
+function taskPage({ listen, origin, action, label, role, choice, apply, fields, key, approved }) {
   if (document.hidden || location.origin !== origin) return null;
   const controls = "button,a[href],input,textarea,select,[role=button],[role=link]";
   const clean = text => text?.replace(/[\u202a-\u202e\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim().slice(0, 160) || "";
@@ -16,6 +16,8 @@ function taskPage({ listen, origin, action, label, role, apply, fields, key, app
   const elements = form => Array.from(read(form, "elements"));
   const submitter = form => form && elements(form).find(el => el.type === "submit");
   const passwords = globalThis.metldrPasswordFields ??= new WeakSet();
+  const english = () => /^en(?:-|$)/i.test(document.documentElement.lang);
+  const choices = (el, value) => Array.from(el.options).filter(o => !o.disabled && clean(o.label) === value);
   const rules = fields.trim().split(/\s+/);
   function sensitive(text) {
     const lower = text.toLowerCase();
@@ -41,25 +43,41 @@ function taskPage({ listen, origin, action, label, role, apply, fields, key, app
       && inputs.every(e => ["submit","hidden","search"].includes(e.type) || e.type === "text" && ["search","q"].includes(e.name));
     const visible = clean(!passwords.has(button) && button?.matches("input[type=submit],input[type=button]") ? button.value : button?.innerText);
     const control = button && (submit || kind === "Click") ? [name(button), visible].filter((s,i,a) => s && a.indexOf(s) === i).join(" / ") : "";
-    return { role: field ? el.type : el.localName === "button" ? "button" : el.getAttribute("role") || el.localName, label: label || el.type || el.localName,
-      hint, private: secret, submit, get, control, destination: dest ? URL.parse(dest, location.href)?.origin ?? "null" : "" };
+    const url = dest && URL.parse(dest, location.href);
+    const target = { role: field ? el.type : el.localName === "button" ? "button" : el.getAttribute("role") || el.localName, label: label || el.type || el.localName,
+      hint, private: secret, submit, get, control, destination: dest ? url?.origin ?? "null" : "" };
+    if (el.matches("a[href],[role=link]")) {
+      target.navigates = !!url && url.href.split("#")[0] !== location.href.split("#")[0];
+      target.english = english();
+    }
+    if (kind === "Choose" && !secret && el.matches("select")) {
+      const option = listen ? el.selectedOptions[0] : choices(el, choice)[0];
+      if (option && option.value !== option.label) target.option = option.value;
+    }
+    return target;
   }
   if (listen) {
     // Hand the naming functions to the recorder in this isolated world only.
     for (const field of document.querySelectorAll("input[type=password]")) passwords.add(field);
-    globalThis[listen] = {controls, describe, clean, passwords};
+    globalThis[listen] = {controls, describe, clean, passwords, english};
     setTimeout(() => delete globalThis[listen], 3000);
     return true;
   }
 
   // Keep page addresses and node identities in the isolated document, never in a saved task.
-  const state = globalThis[key] ??= {};
-  clearTimeout(state.timer);
-  state.timer = setTimeout(() => delete globalThis[key], 120000);
+  if (!globalThis[key]) {
+    const clear = () => {
+      removeEventListener("pagehide", clear);
+      delete globalThis[key];
+    };
+    globalThis[key] = {clear};
+    addEventListener("pagehide", clear);
+  }
+  const state = globalThis[key];
   const last = state.last;
   const now = performance.now();
-  if (last && (now - last.time < (last.changed ? 180 : 800))) return {pending:true};
-  if (!action) return {candidates:[]};
+  const settling = last && now - last.time < (last.changed ? 180 : 800);
+  if (!action) return settling ? {pending:true} : {candidates:[]};
   const found = [];
   for (const el of document.querySelectorAll(controls)) {
     if (el.matches(":disabled,[aria-disabled=true],[readonly]") || !el.checkVisibility({visibilityProperty:true,opacityProperty:true})) continue;
@@ -67,26 +85,27 @@ function taskPage({ listen, origin, action, label, role, apply, fields, key, app
     if (target.role === role && target.label === label) found.push({el, target});
     if (found.length > 100) return null;
   }
+  const same = last && action === "Click" && found.find(item => item.el === last.node.deref());
+  if (same ? !last.changed && location.href === last.href : settling) return {pending:true};
+  if (same) same.target.repeat = true;
   const candidates = found.map(item => item.target);
-  if (last && location.href === last.href && action === "Click" && (!last.changed || now - last.start < 800)
-      && found.some(item => item.el === last.node.deref())) return {pending:true};
   if (approved || apply) {
     const match = state.match;
     if (!match || match.href !== location.href || found.length !== match.nodes.length ||
-        found.some(({el}, i) => el !== match.nodes[i].deref())) return {changed:true};
+        found.some(({el, target}, i) => el !== match.nodes[i].deref() || target.option !== match.options[i])) return {changed:true};
   }
   if (!apply) {
-    if (!approved) state.match = {href:location.href, nodes:found.map(({el}) => new WeakRef(el))};
+    if (!approved) state.match = {href:location.href, nodes:found.map(({el}) => new WeakRef(el)), options:candidates.map(c => c.option)};
     return {candidates};
   }
   delete state.match;
   if (candidates.length !== apply.candidates.length ||
       candidates.some((c, i) => Object.keys(c).some(k => c[k] !== apply.candidates[i][k]))) return false;
   const {el, target} = found[apply.index];
-  if (target.private) return false;
+  if (target.private || target.repeat && !approved) return false;
   const {value} = apply;
   if (action === "Click") {
-    const click = state.last = {node:new WeakRef(el), href:location.href, start:now, time:now, changed:false};
+    const click = state.last = {node:new WeakRef(el), href:location.href, time:now, changed:false};
     const changes = new MutationObserver(() => {
       click.changed = true;
       click.time = performance.now();
@@ -102,7 +121,8 @@ function taskPage({ listen, origin, action, label, role, apply, fields, key, app
     else for (const type of ["keydown","keyup"]) el.dispatchEvent(new KeyboardEvent(type, {key:"Enter", code:"Enter", bubbles:true}));
   } else {
     if (action === "Choose") {
-      const options = Array.from(el.options).filter(o => !o.disabled && clean(o.label) === value);
+      if (choice !== value) return false;
+      const options = choices(el, value);
       if (options.length !== 1) return false;
       el.selectedIndex = options[0].index;
     } else if (action === "Type") {
@@ -118,7 +138,7 @@ function taskPage({ listen, origin, action, label, role, apply, fields, key, app
 }
 
 function recordTask({listen, origin}) {
-  const {controls, describe, clean, passwords} = globalThis[listen];
+  const {controls, describe, clean, passwords, english} = globalThis[listen];
   delete globalThis[listen];
   const connect = port => {
     if (port.name !== listen) return;
@@ -157,7 +177,7 @@ function recordTask({listen, origin}) {
       const target = describe(el, action);
       if (target.private || !el.checkVisibility({visibilityProperty:true,opacityProperty:true})) action = "Manual";
       let value = "";
-      const ask = action === "Type" && !/^en(?:-|$)/i.test(document.documentElement.lang);
+      const ask = action === "Type" && !english();
       if (action === "Type" && !ask) value = el.value;
       if (action === "Tick") value = String(el.checked);
       if (action === "Choose") value = clean(el.selectedOptions[0]?.label);
@@ -183,6 +203,10 @@ export function taskBridge(chat) {
   let live;
   function stop() {
     live?.port?.disconnect();
+    if (live?.documentId) {
+      const target = {tabId:live.tab, documentIds:[live.documentId]};
+      chrome.scripting.executeScript({target, func:key => globalThis[key]?.clear(), args:[live.key]}).catch(() => {});
+    }
     live = null;
   }
   function report(session, event) {
@@ -236,6 +260,7 @@ export function taskBridge(chat) {
       if (result.instead || result.pdf) return fail(session, result.instead === "sign-in" ? "Sign in yourself before running this task."
         : result.instead === "check" ? "The site needs a robot check." : "The page is unavailable.");
       const query = {...command.scan, origin, fields:session.fields, key:session.key, approved:command.approved};
+      session.documentId = documentId;
       const match = (await inject(session, taskPage, [query], documentId)).result;
       if (match.changed) {
         session.match = null;
@@ -243,7 +268,7 @@ export function taskBridge(chat) {
       }
       const candidates = match.candidates;
       started ??= performance.now();
-      if (match.pending || command.scan && !candidates.length && !command.approved) {
+      if (match.pending || command.scan && !command.approved && (!candidates.length || candidates.some(c => c.repeat))) {
         if (performance.now() - started < 3500) {await wait(150); continue}
         if (match.pending && !command.scan) return fail(session, "The page did not settle.");
         if (match.pending) return report(session, {performed:false, reason:"The page did not settle after the click."});

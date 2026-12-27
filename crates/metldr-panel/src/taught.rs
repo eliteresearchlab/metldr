@@ -17,6 +17,32 @@ pub struct Control {
     pub get: bool,
     pub control: String,
     pub destination: String,
+    pub navigates: bool,
+    pub english: bool,
+    #[serde(skip_serializing)]
+    pub repeat: bool,
+    #[serde(default, deserialize_with = "option_action")]
+    pub option: String,
+}
+
+fn consequence(name: &str) -> Option<&'static str> {
+    const WORDS: &str = "send buy purchase delete remove post publish submit pay order checkout confirm
+        transfer subscribe unsubscribe donate book bid accept cancel deactivate reply share withdraw
+        merge approve erase sign enviar senden löschen trash archive logout block";
+    let lower = name.to_lowercase();
+    ["check out", "log out"]
+        .into_iter()
+        .find(|phrase| lower.contains(phrase))
+        .or_else(|| {
+            lower
+                .split(|c: char| !c.is_alphabetic())
+                .find_map(|word| WORDS.split_ascii_whitespace().find(|&w| w == word))
+        })
+}
+
+// An option can have an opaque internal value. Keep only a recognised action word from it.
+fn option_action<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(consequence(&String::deserialize(d)?).unwrap_or_default().into())
 }
 
 impl Control {
@@ -40,20 +66,11 @@ impl Control {
     }
 
     fn link(&self) -> bool {
-        matches!(self.role.as_str(), "a" | "link") && !self.destination.is_empty()
+        matches!(self.role.as_str(), "a" | "link") && self.navigates && self.english && !self.destination.is_empty()
     }
 
     fn consequential(&self) -> bool {
-        const WORDS: &str = "send buy purchase delete remove post publish submit pay order checkout confirm
-            transfer subscribe unsubscribe donate book bid accept cancel deactivate reply share withdraw
-            merge approve erase sign enviar senden löschen";
-        [&self.label, &self.control].into_iter().any(|name| {
-            let lower = name.to_lowercase();
-            lower.contains("check out")
-                || lower
-                    .split(|c: char| !c.is_alphabetic())
-                    .any(|word| WORDS.split_ascii_whitespace().any(|w| word == w))
-        })
+        !self.option.is_empty() || consequence(&self.label).is_some() || consequence(&self.control).is_some()
     }
 
     fn search(&self) -> bool {
@@ -88,8 +105,24 @@ pub struct Step {
 }
 
 impl Step {
+    pub fn manual(&self) -> bool {
+        self.target.sensitive() || self.action == Action::Manual
+    }
+
+    /// Before a run, the recorded control answers. During replay, check the live control too.
+    pub fn asks(&self, control: &Control) -> bool {
+        if control.repeat || self.action == Action::Choose && consequence(&self.value).is_some() {
+            return true;
+        }
+        let recorded = &self.target;
+        let effect = (self.action == Action::Click && (!control.link() || !recorded.link()))
+            || self.action == Action::Enter
+            || [control, recorded].into_iter().any(|c| c.submit || c.consequential());
+        effect && !(self.skip && self.can_skip(recorded) && self.can_skip(control))
+    }
+
     pub fn clean(&mut self) {
-        if self.target.sensitive() || self.action == Action::Manual {
+        if self.manual() {
             self.action = Action::Manual;
             self.ask = false;
         }
@@ -193,6 +226,15 @@ impl Run {
         self.task.steps.get(self.done.checked_sub(1)?)
     }
 
+    pub fn look(&self) -> Option<serde_json::Value> {
+        let step = self.next()?;
+        let mut scan = serde_json::json!({"action":step.action,"label":step.target.label,"role":step.target.role});
+        if step.action == Action::Choose {
+            scan["choice"] = step.value.clone().into();
+        }
+        Some(scan)
+    }
+
     pub fn decide(&self, site: &str, candidates: &[Control], approved: Option<&Control>) -> Decision {
         use Decision::*;
         if !self.task.sites.iter().any(|s| s == site) {
@@ -228,19 +270,13 @@ impl Run {
             return Correct("More than one control matches.");
         }
         let c = &candidates[index];
-        if step.action == Action::Manual || c.sensitive() {
+        if step.manual() || c.sensitive() {
             return Manual;
         }
         if !c.destination.is_empty() && !self.task.sites.contains(&c.destination) {
             return Stop("This control leads outside the recorded sites.");
         }
-        let effect = (step.action == Action::Click && (!c.link() || !step.target.link()))
-            || step.action == Action::Enter
-            || c.submit
-            || c.consequential()
-            || step.target.submit
-            || step.target.consequential();
-        if effect && !(step.skip && step.can_skip(&step.target) && step.can_skip(c)) && approved != Some(c) {
+        if step.asks(c) && approved != Some(c) {
             return Ask(c.clone());
         }
         Perform(index)
@@ -330,6 +366,8 @@ mod tests {
         assert!(matches!(r.decide(site, one, None), Decision::Correct(_)));
         c.role = "a".into();
         c.destination = site.into();
+        c.navigates = true;
+        c.english = true;
         r.task.steps[0].target = c.clone();
         r.task.steps[0].skip = false;
         assert_eq!(r.decide(site, std::slice::from_ref(&c), None), Decision::Perform(0));
@@ -340,6 +378,8 @@ mod tests {
             "Check out",
             "Enviar",
             "Konto löschen",
+            "Trash",
+            "Log out",
         ] {
             c.label = label.into();
             r.task.steps[0].target = c.clone();
@@ -353,6 +393,36 @@ mod tests {
             };
             assert!(!r.task.steps[0].can_skip(&button));
         }
+    }
+
+    #[test]
+    fn repeated_clicks_script_links_and_action_choices_need_approval() {
+        let mut step = run().task.steps.remove(0);
+        let mut c = Control {
+            role: "a".into(),
+            label: "Next".into(),
+            destination: step.origin.clone(),
+            english: true,
+            ..Default::default()
+        };
+        step.target = c.clone();
+        assert!(step.asks(&c));
+        c.navigates = true;
+        c.english = false;
+        step.target = c.clone();
+        assert!(step.asks(&c));
+        step.skip = true;
+        assert!(!step.asks(&c));
+        c.repeat = true;
+        assert!(step.asks(&c));
+        step.action = Action::Choose;
+        step.target = serde_json::from_str(r#"{"option":"delete_12345"}"#).unwrap();
+        assert_eq!(step.target.option, "delete");
+        assert!(step.asks(&step.target));
+        step.target.option.clear();
+        assert!(!step.asks(&step.target));
+        step.value = "Archive".into();
+        assert!(step.asks(&step.target));
     }
 
     #[test]
