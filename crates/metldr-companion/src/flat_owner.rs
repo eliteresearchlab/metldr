@@ -274,7 +274,7 @@ impl Owner {
 }
 
 fn check_question(text: &str) -> Result<()> {
-    if text.trim().is_empty() || text.len() > 1024 {
+    if !metldr_conversation::valid_question(text) {
         return Err("invalid question".into());
     }
     Ok(())

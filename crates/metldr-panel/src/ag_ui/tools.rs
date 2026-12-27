@@ -3,11 +3,11 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-use metldr_conversation::{EntryRef, MAX_TOOLS, ToolId};
+use metldr_conversation::{EntryRef, MAX_REPORTS, MAX_TOOLS, ToolId};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    ActivityOutcome, ActivityPhase, ActivityView, MAX_ACTIVITY, RunId, RunView, ToolPreviewView,
+    ActivityOutcome, ActivityPhase, ActivityView, RunId, RunView, ToolPreviewView,
 };
 
 use super::message::RunOrigin;
@@ -53,7 +53,7 @@ impl ToolGroupReference {
             || self.tool_ids.len() > MAX_TOOLS
             || self.tool_ids.first() != Some(&self.group_id)
             || self.tool_ids.iter().any(|id| !ids.insert(id.as_str()))
-            || self.report_count > MAX_ACTIVITY as u32
+            || self.report_count > MAX_REPORTS as u32
             || self.revision.len() != 16
             || !self.revision.bytes().all(|byte| byte.is_ascii_hexdigit())
             || matches!(&self.origin, RunOrigin::Saved { reference } if reference.id != self.run_id)

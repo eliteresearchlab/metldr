@@ -9,7 +9,7 @@ pub(super) fn digest(value: &impl Serialize) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Activity {
     pub tool: String,
@@ -34,7 +34,7 @@ impl Activity {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Launch {
     LegacyUnspecified,
@@ -180,7 +180,7 @@ fn validate_text_run(run: &crate::model::Run) -> Result<()> {
             && run
                 .question
                 .as_ref()
-                .is_some_and(|question| !question.trim().is_empty() && question.len() <= 1024));
+                .is_some_and(|question| metldr_conversation::valid_question(question)));
     if !valid {
         return Err("invalid text task record".into());
     }

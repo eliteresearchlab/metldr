@@ -315,4 +315,8 @@ fn streams_text_around_tables_and_preserves_saved_table_positions() {
         assert_eq!(stream.started, previous_started);
         assert_eq!(stream.finished, previous_finished);
     }
+    // A long run gives up its oldest message and keeps the table.
+    stream
+        .push_messages(vec![table(&reference), text("after", "revised")], RunStatus::Running, None)
+        .unwrap();
 }

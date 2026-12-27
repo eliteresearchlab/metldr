@@ -23,7 +23,8 @@ use metldr_google_interactions::Interactions;
 use metldr_messages::Messages;
 use metldr_responses::Responses;
 
-const MAX_TOOL_CALLS: usize = 8;
+/// The most browser steps in one task; the model answers with what it has after them.
+const MAX_TOOL_CALLS: usize = 48;
 
 enum Route {
     Messages(Profile),
@@ -180,7 +181,7 @@ impl Owner {
         if !self.operations.is_empty() {
             return Err("another run is active".into());
         }
-        if text.trim().is_empty() || text.len() > 1024 {
+        if !metldr_conversation::valid_question(text) {
             return Err("invalid browser task instruction".into());
         }
         let (run, source) = self.record_change(|edit, _| {

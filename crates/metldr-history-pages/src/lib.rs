@@ -41,8 +41,10 @@ impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) const MAX_RECORD: usize = 2 * 1024 * 1024;
-pub(crate) const MAX_FRAME: usize = 65_536;
-pub(crate) const FRAGMENT_BYTES: usize = 2_048;
+/// The largest message in either direction. Chrome refuses more than 1 MiB from a native host.
+pub const MAX_FRAME: usize = 983_040;
+/// One page of a saved record. Escaping at most doubles it, so every page fits a frame.
+pub(crate) const FRAGMENT_BYTES: usize = 262_144;
 
 pub(crate) fn valid_token(value: &str, max: usize) -> bool {
     !value.is_empty()

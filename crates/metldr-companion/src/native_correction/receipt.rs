@@ -68,8 +68,7 @@ impl Receipt {
     fn validate(&self) -> Result<()> {
         if !valid_request_id(&self.request)
             || self.epoch == 0
-            || self.text.trim().is_empty()
-            || self.text.len() > 1024
+            || !metldr_conversation::valid_question(&self.text)
         {
             return Err("invalid saved correction".into());
         }
@@ -106,7 +105,7 @@ impl Receipt {
             phase => serde_json::to_value(phase).expect("correction phase serializes"),
         };
         json!({"ordinal":ordinal,"request":self.request,
-            "text":crate::tool_report::Preview::text(&self.text, if live {256} else {1024}),
+            "text":crate::tool_report::Preview::text(&self.text, if live {256} else {metldr_conversation::MAX_QUESTION_BYTES}),
             "state":state})
     }
 }

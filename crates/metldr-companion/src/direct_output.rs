@@ -7,7 +7,6 @@ pub(super) struct DirectOutput<'a> {
     tx: &'a SyncSender<Event>,
     ordinal: u16,
     current: Option<MessageKey>,
-    bytes: usize,
 }
 
 impl<'a> DirectOutput<'a> {
@@ -17,7 +16,6 @@ impl<'a> DirectOutput<'a> {
             tx,
             ordinal: 0,
             current: None,
-            bytes: 0,
         }
     }
 
@@ -26,10 +24,6 @@ impl<'a> DirectOutput<'a> {
             TextEvent::Delta(text) => {
                 if text.is_empty() {
                     return Ok(());
-                }
-                self.bytes = self.bytes.saturating_add(text.len());
-                if self.bytes > crate::TEXT_MAX {
-                    return Err("provider output exceeds bound".into());
                 }
                 let key = match &self.current {
                     Some(key) => key.clone(),
@@ -57,7 +51,7 @@ impl<'a> DirectOutput<'a> {
             }
         };
         self.tx
-            .try_send(Event::Text {
+            .send(Event::Text {
                 run: self.run.into(),
                 change,
             })
@@ -114,23 +108,15 @@ mod checks {
     }
 
     #[test]
-    fn rejects_unmatched_final_and_run_bounds_before_emission() {
-        let (tx, rx) = mpsc::sync_channel(128);
+    fn rejects_an_unmatched_final_and_streams_any_number_of_messages() {
+        let (tx, rx) = mpsc::sync_channel(1024);
         let mut output = DirectOutput::new("run", &tx);
         assert!(output.accept(TextEvent::Final("unmatched".into())).is_err());
         assert!(rx.try_recv().is_err());
-        for _ in 0..64 {
+        for _ in 0..300 {
             output.accept(TextEvent::Delta("x".into())).unwrap();
             output.accept(TextEvent::Final("x".into())).unwrap();
         }
-        assert!(output.accept(TextEvent::Delta("65".into())).is_err());
-        assert_eq!(rx.try_iter().count(), 128);
-        let mut output = DirectOutput::new("other", &tx);
-        assert!(
-            output
-                .accept(TextEvent::Delta("x".repeat(crate::TEXT_MAX + 1)))
-                .is_err()
-        );
-        assert!(rx.try_recv().is_err());
+        assert_eq!(rx.try_iter().count(), 600);
     }
 }

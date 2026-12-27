@@ -31,7 +31,7 @@ pub(super) async fn run(
     let mut pending: Vec<Pending> = Vec::new();
     let (mut tools, mut seen_tools): (BTreeMap<String, ActiveTool>, BTreeSet<String>) =
         (BTreeMap::new(), BTreeSet::new());
-    let (mut cancelled, mut bytes, mut activities) = (false, 0usize, 0usize);
+    let mut cancelled = false;
     let mut next_permission_key = 1u64;
     loop {
         let stopping = stop.load(Ordering::Acquire) || failed.load(Ordering::Acquire);
@@ -77,7 +77,7 @@ pub(super) async fn run(
                     session.reply_permission(&request, None).await?;
                     continue;
                 }
-                if pending.len() >= 8 || serde_json::to_vec(request.details())?.len() > 8192 {
+                if pending.len() >= 8 || serde_json::to_vec(request.details())?.len() > metldr_conversation::MAX_REVIEW_BYTES {
                     session.reply_permission(&request, None).await?;
                     return Err("OpenCode permission exceeds the application bound".into());
                 }
@@ -122,10 +122,6 @@ pub(super) async fn run(
                     let text = update["content"]["text"]
                         .as_str()
                         .ok_or("OpenCode output is not supported text")?;
-                    bytes = bytes
-                        .checked_add(text.len())
-                        .filter(|n| *n <= crate::TEXT_MAX)
-                        .ok_or("OpenCode output exceeds application bound")?;
                     tx.send(Event::Text {
                         run: job.run.clone(),
                         change: Change::Append {
@@ -141,7 +137,6 @@ pub(super) async fn run(
                     &update,
                     &mut tools,
                     &mut seen_tools,
-                    &mut activities,
                     tx,
                 )?,
                 Some("config_option_update") => {
@@ -179,7 +174,6 @@ fn activity(
     update: &Value,
     tools: &mut BTreeMap<String, ActiveTool>,
     seen_tools: &mut BTreeSet<String>,
-    count: &mut usize,
     tx: &mpsc::SyncSender<Event>,
 ) -> Result<()> {
     let id = update["toolCallId"]
@@ -191,8 +185,8 @@ fn activity(
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 128)
             .ok_or("OpenCode native tool name is missing")?;
-        if tools.len() >= 16 || seen_tools.len() >= 16 || !seen_tools.insert(id.into()) {
-            return Err("OpenCode native tool identity repeated or exceeds bound".into());
+        if !seen_tools.insert(id.into()) {
+            return Err("OpenCode native tool identity repeated".into());
         }
         let mut call = Call::new(id)?;
         call.merge_opencode(update);
@@ -234,10 +228,6 @@ fn activity(
         }
     };
     if let Some((tool, phase, call)) = entry {
-        *count += 1;
-        if *count > 32 {
-            return Err("OpenCode native activity exceeds application bound".into());
-        }
         tx.send(Event::HarnessActivity {
             run: job.run.clone(),
             activity: Activity {

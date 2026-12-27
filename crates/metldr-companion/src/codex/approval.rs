@@ -53,7 +53,7 @@ impl Review {
             ApprovalKind::Permissions => "Codex requests additional permissions",
         };
         let details = json!({"agent":"codex","tool":match request.kind() { ApprovalKind::Command=>"Command",ApprovalKind::FileChange=>"File change",ApprovalKind::Permissions=>"Permissions" },"title":title,"input":input,"options":request.choices().iter().map(|choice|json!({"id":choice.id,"name":choice.name})).collect::<Vec<_>>()});
-        if self.pending.len() >= 8 || serde_json::to_vec(&details)?.len() > 8192 {
+        if self.pending.len() >= 8 || serde_json::to_vec(&details)?.len() > 2 * metldr_conversation::MAX_REVIEW_BYTES {
             session.reply_approval(&request, None).await?;
             return Err("Complete Codex approval review exceeds application bounds".into());
         }

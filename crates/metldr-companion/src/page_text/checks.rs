@@ -156,24 +156,20 @@ fn context_limit_drops_whole_old_turns_and_preserves_latest_order() {
     let mut state = state();
     let source = state.view.source.as_ref().unwrap().clone();
     let fingerprint = "a".repeat(64);
-    for at in 0..5 {
-        add(
-            &mut state,
-            Protocol::Messages,
-            &fingerprint,
-            Status::Complete,
-            &source.id,
-            format!("turn{at}:{}", "x".repeat(8186)),
-        );
+    for _ in 0..5 {
+        add(&mut state, Protocol::Messages, &fingerprint, Status::Complete, &source.id, "turn".into());
     }
-    let history = stored_context(&state, &source, Protocol::Messages, &fingerprint);
+    let mut history = stored_context(&state, &source, Protocol::Messages, &fingerprint);
+    for (at, run) in history.iter_mut().enumerate() {
+        run.output = metldr_conversation::Content::flat(format!("turn{at}:{}", "x".repeat(45_000))).unwrap();
+    }
     let encoded = input(&history, &source, &Prompt::Summary).unwrap();
     assert!(encoded.len() <= INPUT_MAX);
     let context: Value = serde_json::from_str(&encoded).unwrap();
     let history = context["history"].as_array().unwrap();
     assert_eq!(history.len(), 2);
-    assert_eq!(history[0]["output"], format!("turn3:{}", "x".repeat(8186)));
-    assert_eq!(history[1]["output"], format!("turn4:{}", "x".repeat(8186)));
+    assert_eq!(history[0]["output"], format!("turn3:{}", "x".repeat(45_000)));
+    assert_eq!(history[1]["output"], format!("turn4:{}", "x".repeat(45_000)));
     assert_eq!(context["source"]["text"], source.page.text);
 }
 

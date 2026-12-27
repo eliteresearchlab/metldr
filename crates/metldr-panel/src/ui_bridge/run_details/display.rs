@@ -1,8 +1,5 @@
 use super::*;
-use serde::Serialize;
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct Page {
     reports: Vec<RunReport>,
     next_offset: Option<u32>,
@@ -17,28 +14,13 @@ pub(super) fn page(reports: &[RunReport], offset: u32) -> Result<UiRunReportPage
     if offset > reports.len() {
         return Err("Invalid run report page offset.".into());
     }
-    let mut data = Page {
-        reports: Vec::new(),
-        next_offset: None,
-    };
-    for report in reports.iter().skip(offset).take(16) {
-        data.reports.push(report.clone());
-        data.next_offset = (offset + data.reports.len() < reports.len())
-            .then_some((offset + data.reports.len()) as u32);
-        if serde_json::to_vec(&data)
-            .map_err(|error| error.to_string())?
-            .len()
-            >= crate::MAX_FRAME - 1_024
-        {
-            data.reports.pop();
-            if data.reports.is_empty() {
-                return Err("Run report exceeds its page limit.".into());
-            }
-            data.next_offset = Some((offset + data.reports.len()) as u32);
-            break;
-        }
-    }
-    Ok(UiRunReportPage { data })
+    let end = reports.len().min(offset + 16);
+    Ok(UiRunReportPage {
+        data: Page {
+            reports: reports[offset..end].to_vec(),
+            next_offset: (end < reports.len()).then_some(end as u32),
+        },
+    })
 }
 
 impl UiRunReportPage {
@@ -80,7 +62,7 @@ mod checks {
     use crate::model::{ActivityOutcome, ActivityPhase};
 
     #[test]
-    fn pages_reports_in_order_within_the_size_limit() {
+    fn pages_reports_in_order() {
         let reports = (0..17)
             .map(|index| RunReport {
                 tool: format!("tool-{index}"),
@@ -92,7 +74,6 @@ mod checks {
         let first = page(&reports, 0).unwrap();
         assert_eq!(first.data.reports.len(), 16);
         assert_eq!(first.data.next_offset, Some(16));
-        assert!(serde_json::to_vec(&first.data).unwrap().len() < crate::MAX_FRAME - 1_024);
         let last = page(&reports, 16).unwrap();
         assert_eq!(last.data.reports.len(), 1);
         assert_eq!(last.data.reports[0].tool, "tool-16");

@@ -194,7 +194,7 @@ async fn stream(
     let mut stop_wait = agent::StopWait::default();
     let mut pending: Vec<Pending> = Vec::new();
     let mut tools: BTreeMap<String, (String, Call)> = BTreeMap::new();
-    let (mut interrupted, mut bytes, mut activities, mut next_key) = (false, 0usize, 0usize, 1u64);
+    let (mut interrupted, mut next_key) = (false, 1u64);
     let mut message: Option<String> = None;
     loop {
         let stopping = stop.load(Ordering::Acquire) || failed.load(Ordering::Acquire);
@@ -243,7 +243,7 @@ async fn stream(
             NativeEvent::Permission(permission) => {
                 if stopping
                     || pending.len() >= 8
-                    || serde_json::to_vec(&permission.input)?.len() > 8192
+                    || serde_json::to_vec(&permission.input)?.len() > metldr_conversation::MAX_REVIEW_BYTES
                 {
                     session
                         .answer(
@@ -288,10 +288,6 @@ async fn stream(
                 let key = message
                     .as_deref()
                     .ok_or("Claude Code text has no message")?;
-                bytes = bytes
-                    .checked_add(text.len())
-                    .filter(|n| *n <= crate::TEXT_MAX)
-                    .ok_or("Claude Code output exceeds application bound")?;
                 tx.send(Event::Text {
                     run: job.run.clone(),
                     change: Change::Append {
@@ -306,14 +302,12 @@ async fn stream(
                     if block["type"] == "tool_use" {
                         let id = block["id"].as_str().ok_or("Claude Code tool has no id")?;
                         let name = block["name"].as_str().unwrap_or("tool").to_owned();
-                        if tools.len() >= 16 || tools.contains_key(id) {
-                            return Err(
-                                "Claude Code tool identity repeated or exceeds bound".into()
-                            );
+                        if tools.contains_key(id) {
+                            return Err("Claude Code tool identity repeated".into());
                         }
                         let mut call = Call::new(id)?;
                         call.merge_claude(Some(&name), Some(&block["input"]), None);
-                        report(job, tx, &mut activities, &name, "started", call.clone())?;
+                        report(job, tx, &name, "started", call.clone())?;
                         tools.insert(id.to_owned(), (name, call));
                     }
                 }
@@ -335,7 +329,7 @@ async fn stream(
                     } else {
                         "completed"
                     };
-                    report(job, tx, &mut activities, &name, phase, call)?;
+                    report(job, tx, &name, phase, call)?;
                 }
             }
             NativeEvent::Finished { is_error, .. } => {
@@ -358,15 +352,10 @@ async fn stream(
 fn report(
     job: &Job,
     tx: &mpsc::SyncSender<Event>,
-    count: &mut usize,
     tool: &str,
     phase: &str,
     call: Call,
 ) -> Result<()> {
-    *count += 1;
-    if *count > 32 {
-        return Err("Claude Code activity exceeds application bound".into());
-    }
     tx.send(Event::HarnessActivity {
         run: job.run.clone(),
         activity: Activity {

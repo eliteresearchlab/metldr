@@ -127,6 +127,7 @@ pub(super) fn run() -> Result<()> {
     // The first event drained behind a streamed delta batch that was not a delta for that run.
     // It is handled next, so events keep their order.
     let mut carried: Option<Event> = None;
+    let mut next_text = Instant::now();
     loop {
         // Each check returns when it is next due. Everything else wakes the owner through `tx`.
         let deadline = [
@@ -226,9 +227,12 @@ pub(super) fn run() -> Result<()> {
                 _ => (),
             },
             Event::Text { run, change } => {
-                let (changes, next) = drain_texts(&rx, &run, change);
+                let (changes, next) = drain_texts(&rx, &run, change, next_text);
                 carried = next;
+                let start = Instant::now();
                 owner.texts(&run, changes)?;
+                // An update carries the whole answer, so a long one waits for more text.
+                next_text = Instant::now() + 4 * start.elapsed();
             }
             Event::Presentation { run, update, ack } => owner.presentation(&run, update, ack)?,
             Event::Settled {

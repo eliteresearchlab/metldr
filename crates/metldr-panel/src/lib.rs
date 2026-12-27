@@ -37,7 +37,7 @@ mod ui_bridge;
 mod worker;
 
 const PANEL_PORT: &str = "metldr-first-flow";
-const MAX_FRAME: usize = 65_536;
+use metldr_history_pages::MAX_FRAME;
 const MAX_PAGE: usize = 8_192;
 
 fn chrome_api(name: &str) -> Result<JsValue, JsValue> {

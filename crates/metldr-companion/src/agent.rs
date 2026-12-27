@@ -431,8 +431,8 @@ fn stream(
                 }
                 // Each distinct call emits one start and at most one finish.
                 let (phase, call) = if v["type"] == "tool_execution_start" {
-                    if seen_tools.len() >= 8 || !seen_tools.insert(id.to_owned()) {
-                        return Err("reused or excessive Pi tool identity".into());
+                    if !seen_tools.insert(id.to_owned()) {
+                        return Err("reused Pi tool identity".into());
                     }
                     let mut call = Call::new(id)?;
                     call.title = Some(Preview::text(name, 256));

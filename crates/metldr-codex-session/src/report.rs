@@ -72,7 +72,8 @@ impl Reports {
             }
             optional_text(&change["kind"], "move_path")?;
         }
-        saved.changes = (serde_json::to_vec(changes)?.len() <= 32 * 1024).then(|| changes.clone());
+        saved.changes =
+            (serde_json::to_vec(changes)?.len() <= crate::REVIEW_MAX).then(|| changes.clone());
         Ok(item.into())
     }
 
@@ -257,8 +258,6 @@ impl Reports {
             ) {
                 return Err(invalid("Codex native item lifecycle conflict"));
             }
-        } else if self.0.len() >= 32 {
-            return Err(invalid("Codex native item limit exceeded"));
         }
         self.0.insert(
             report.item_id.clone(),
@@ -267,7 +266,7 @@ impl Reports {
                 progress: None,
                 changes: if kind == "fileChange"
                     && started
-                    && serde_json::to_vec(&item["changes"])?.len() <= 32 * 1024
+                    && serde_json::to_vec(&item["changes"])?.len() <= crate::REVIEW_MAX
                 {
                     Some(item["changes"].clone())
                 } else {

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{MAX_ID_BYTES, MAX_MESSAGES};
+use crate::MAX_ID_BYTES;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
@@ -23,7 +23,7 @@ impl<'de> Deserialize<'de> for ArtifactId {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MessageKey {
     Native { id: String },
@@ -54,10 +54,8 @@ impl MessageKey {
     }
 
     pub fn observed(ordinal: u16) -> Result<Self, String> {
-        if !(1..=MAX_MESSAGES as u16).contains(&ordinal) {
-            return Err("observed message ordinal must be between 1 and 64".into());
-        }
-        Ok(Self::Observed { ordinal })
+        let key = Self::Observed { ordinal };
+        key.validate().map(|()| key)
     }
 
     pub fn dom_key(&self) -> String {
@@ -70,10 +68,8 @@ impl MessageKey {
     pub(crate) fn validate(&self) -> Result<(), String> {
         match self {
             Self::Native { id } => validate_id(id, "message id"),
-            Self::Observed { ordinal } if (1..=MAX_MESSAGES as u16).contains(ordinal) => Ok(()),
-            Self::Observed { .. } => {
-                Err("observed message ordinal must be between 1 and 64".into())
-            }
+            Self::Observed { ordinal: 0 } => Err("message ordinal must be positive".into()),
+            Self::Observed { .. } => Ok(()),
         }
     }
 }

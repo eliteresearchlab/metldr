@@ -1,7 +1,7 @@
-use metldr_conversation::{Display, ProjectedEntry, Projection};
+use metldr_conversation::{Display, MAX_QUESTION_BYTES, MAX_REPORTS, ProjectedEntry, Projection};
 
 use super::{
-    ActivityOutcome, ActivityPhase, FlowError, MAX_ACTIVITY, MAX_PAGE_TEXT, RunId, RunKind,
+    ActivityOutcome, ActivityPhase, FlowError, RunId, RunKind,
     RunRoute, RunView, WireRun, parse_identity, valid_ascii_label, valid_chat_endpoint,
     valid_correction_receipt, valid_endpoint, valid_fingerprint, valid_https_endpoint, valid_label,
 };
@@ -13,15 +13,14 @@ impl WireRun {
         let valid_id = |id: &str| parse_identity(id).is_ok_and(|(id_store, _)| id_store == store);
         if !valid_id(self.id.as_str())
             || !valid_id(self.source.as_str())
-            || self.output.len() > MAX_PAGE_TEXT
             || self.question.as_ref().is_some_and(|text| {
                 text.is_empty()
-                    || text.len() > 1_024
+                    || text.len() > MAX_QUESTION_BYTES
                     || (!matches!(&self.route, RunRoute::LegacyUnspecified)
                         && text.trim().is_empty())
             })
             || self.error.as_ref().is_some_and(|text| text.len() > 256)
-            || self.activity.len() > MAX_ACTIVITY
+            || self.activity.len() > MAX_REPORTS
             || self.corrections.total > 16
             || self.corrections.entries.len() > usize::from(self.corrections.total)
             || (saved && self.corrections.entries.len() != usize::from(self.corrections.total))
@@ -41,7 +40,7 @@ impl WireRun {
                             + 1
                     };
                     usize::from(receipt.ordinal) != expected
-                        || !valid_correction_receipt(receipt, if saved { 1024 } else { 256 }, saved)
+                        || !valid_correction_receipt(receipt, if saved { MAX_QUESTION_BYTES } else { 256 }, saved)
                         || self.corrections.entries[..index]
                             .iter()
                             .any(|previous| previous.request == receipt.request)

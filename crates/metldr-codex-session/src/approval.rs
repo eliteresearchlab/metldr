@@ -107,7 +107,7 @@ impl Approvals {
                 changes.ok_or_else(|| invalid("Complete Codex file review unavailable"))?,
             );
         }
-        if serde_json::to_vec(&review)?.len() > 32 * 1024 {
+        if serde_json::to_vec(&review)?.len() > crate::REVIEW_MAX {
             return Err(invalid("Complete Codex approval review exceeds bound"));
         }
         let (names, responses) = choices::decode(kind, params)?;
@@ -167,7 +167,7 @@ impl Approvals {
                 continue;
             }
             pending.approval.review["changes"] = changes.clone();
-            if serde_json::to_vec(&pending.approval.review)?.len() > 32 * 1024 {
+            if serde_json::to_vec(&pending.approval.review)?.len() > crate::REVIEW_MAX {
                 return Err(invalid("Updated Codex approval review exceeds bound"));
             }
             self.generation = self

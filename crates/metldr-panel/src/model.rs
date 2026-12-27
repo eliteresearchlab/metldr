@@ -10,7 +10,6 @@ mod run;
 mod source;
 
 const MAX_RUNS: usize = 16;
-pub(crate) const MAX_ACTIVITY: usize = 64;
 const MAX_BROWSER_ACTIONS: usize = 16;
 const MAX_PAGE_TEXT: usize = 8_192;
 /// The largest page action arguments a view carries: 32 fields of 8 KB text.
@@ -92,9 +91,9 @@ impl TryFrom<&str> for UserText {
     type Error = FlowError;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
-        if value.trim().is_empty() || value.len() > 1_024 {
+        if !metldr_conversation::valid_question(value) {
             return Err(FlowError::InvalidInput(
-                "text must be nonempty and at most 1024 UTF-8 bytes".into(),
+                "Write a message of up to 16,000 characters.".into(),
             ));
         }
         Ok(Self(value.into()))
@@ -1643,7 +1642,7 @@ impl PageView {
                 })
                 || !valid_label(&permission.tool, 128)
                 || !valid_label(&permission.title, 256)
-                || permission.input.len() > 8_192
+                || permission.input.len() > metldr_conversation::MAX_REVIEW_BYTES
                 || permission.options.is_empty()
                 || permission.options.len() > 16
                 || permission.options.iter().any(|option| {
@@ -2466,7 +2465,7 @@ mod tests {
 
     #[test]
     fn user_text_bounds_utf8_bytes_and_rejects_blank_input() {
-        let at_limit = "é".repeat(512);
+        let at_limit = "é".repeat(metldr_conversation::MAX_QUESTION_BYTES / 2);
         assert!(UserText::try_from(at_limit.as_str()).is_ok());
         assert!(UserText::try_from(format!("{at_limit}é").as_str()).is_err());
         assert!(UserText::try_from(" \n ").is_err());
