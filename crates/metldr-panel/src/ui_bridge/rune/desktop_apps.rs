@@ -84,27 +84,6 @@ fn app_row(s: &State, app: &DesktopAppView, enabled: bool) -> El {
         }))
 }
 
-/// The card whose main button is under the pointer, and since when.
-#[derive(Default)]
-pub(super) struct Shown(std::cell::RefCell<(String, f64)>);
-
-impl Shown {
-    /// How long a new card ignores its main button: the second half of a double click on the
-    /// card before it must not press what took its place.
-    const SETTLE_MS: f64 = 500.0;
-
-    fn draw(&self, card: String, now: f64) {
-        let mut shown = self.0.borrow_mut();
-        if shown.0 != card {
-            *shown = (card, now);
-        }
-    }
-
-    fn settled(&self, now: f64) -> bool {
-        now - self.0.borrow().1 >= Self::SETTLE_MS
-    }
-}
-
 /// The app that asks and can be answered here.
 fn asking(apps: &[DesktopAppView]) -> Option<&DesktopAppView> {
     apps.iter().find(|app| app.asking && matches!(app.state, Some(AppState::Connected | AppState::Allowed)))
@@ -113,8 +92,8 @@ fn asking(apps: &[DesktopAppView]) -> Option<&DesktopAppView> {
 /// The card of the app that asks, if one does.
 pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
     let app = asking(&view.agent_settings.apps);
-    let page = view.source.is_some();
-    let card = app.map(|app| format!("{}:{:?}:{page}", app.app, app.state)).unwrap_or_default();
+    let page = view.source.as_ref().map(|source| &source.id);
+    let card = app.map(|app| format!("{}:{:?}:{page:?}", app.app, app.state)).unwrap_or_default();
     state.app_card.draw(card, js_sys::Date::now());
     let app = app?;
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
@@ -185,6 +164,7 @@ impl State {
 
 #[cfg(test)]
 mod checks {
+    use super::cards::Shown;
     use super::*;
 
     #[test]

@@ -213,7 +213,9 @@ struct State {
     activities: Activities,
     browser_receipts_open: bool,
     secret: secrets::SecretEntry,
-    app_card: desktop_apps::Shown,
+    app_card: cards::Shown,
+    /// The plan or browser step that waits for an answer.
+    step_card: cards::Shown,
     answers: answers::Answers,
     thread_rect: ::rune::Live<[f32; 4]>,
     proposed_followup: Option<answers::Followup>,
@@ -264,6 +266,7 @@ impl Default for State {
             browser_receipts_open: false,
             secret: secrets::SecretEntry::default(),
             app_card: Default::default(),
+            step_card: Default::default(),
             answers: answers::Answers::default(),
             thread_rect: ::rune::Live::new([0.0; 4]),
             proposed_followup: None,
@@ -727,6 +730,9 @@ impl State {
     }
 
     fn decide_browser_action(&self, decision: browser_actions::DecisionKey, tx: &mut Tx) {
+        if decision.approve && !self.step_card.settled(js_sys::Date::now()) {
+            return;
+        }
         let Some(core) = self.core().cloned() else {
             return;
         };
@@ -745,6 +751,9 @@ impl State {
     }
 
     fn decide_plan(&mut self, plan: crate::model::TaskPlanView, approve: bool, tx: &mut Tx) {
+        if approve && !self.step_card.settled(js_sys::Date::now()) {
+            return;
+        }
         let key = plan_key(&plan, approve);
         if !tx.consume_activation(&key) {
             return;
@@ -1734,6 +1743,13 @@ fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+/// Names the plan and the browser step that wait for an answer; a new one is a new card.
+fn waiting_step(view: &crate::model::PageView) -> String {
+    let plan = view.task_plan.as_ref().filter(|plan| plan.state == crate::model::PlanState::Proposed);
+    let step = view.browser_actions.iter().find(|action| action.phase == crate::model::BrowserActionPhase::Pending);
+    format!("{:?}:{:?}", plan.map(|plan| (&plan.run, plan.revision)), step.map(|action| &action.id))
+}
+
 fn plan_key(plan: &crate::model::TaskPlanView, approve: bool) -> String {
     format!(
         "plan:{}:{}:{}",
@@ -2394,6 +2410,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         return card(state, Vec::new(), page_body(state, None, None, None, thread));
     };
     let connection = connection::UiConnectionSnapshot::read(core);
+    state.step_card.draw(waiting_step(&core.page.view.borrow()), js_sys::Date::now());
     if let Some(plan) = core.page.view.borrow().task_plan.as_ref() {
         let enabled = core.ensure_current().is_ok()
             && core.flow().is_connected()

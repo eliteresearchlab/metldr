@@ -87,6 +87,27 @@ pub(super) fn pill(p: &Palette, typography: Typography, label: impl Into<String>
     pill.role("button").focusable(enabled).disabled(!enabled).opacity(if enabled { 1.0 } else { 0.5 }).label(label)
 }
 
+/// The card whose main button is under the pointer, and since when.
+#[derive(Default)]
+pub(super) struct Shown(std::cell::RefCell<(String, f64)>);
+
+impl Shown {
+    /// How long a new card ignores its main button: the second half of a double click on the
+    /// card before it must not press what took its place.
+    const SETTLE_MS: f64 = 500.0;
+
+    pub(super) fn draw(&self, card: String, now: f64) {
+        let mut shown = self.0.borrow_mut();
+        if shown.0 != card {
+            *shown = (card, now);
+        }
+    }
+
+    pub(super) fn settled(&self, now: f64) -> bool {
+        now - self.0.borrow().1 >= Self::SETTLE_MS
+    }
+}
+
 /// One answer to pick: a check mark, then `text` and what it means.
 pub(super) fn option(p: &Palette, typography: Typography, text: &str, about: &str, key: String, picked: bool, enabled: bool) -> El {
     let mark = row().size(16.0, 16.0).radius(5.0).center();

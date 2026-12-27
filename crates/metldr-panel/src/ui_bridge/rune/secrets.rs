@@ -57,6 +57,9 @@ fn now_ms() -> f64 {
 }
 
 fn enter(state: &mut State, decision: browser_actions::DecisionKey, tx: &mut Tx) {
+    if !state.step_card.settled(now_ms()) {
+        return;
+    }
     let Some(core) = state.core().cloned() else {
         return;
     };
