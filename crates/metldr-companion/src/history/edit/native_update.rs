@@ -171,9 +171,36 @@ fn continues(before: &[Activity], after: &[Activity]) -> bool {
         && before.iter().zip(after).enumerate().all(|(at, (old, new))| {
             old == new
                 || new.call.as_ref().is_some_and(|call| {
-                    let mut expected = before[at..].to_vec();
-                    crate::tool_report::coalesce(&mut expected, call.clone());
-                    expected[0] == *new
+                    // A later report for this call owns progress or has already closed it.
+                    if before[at + 1..].iter().any(|report| {
+                        report.call.as_ref().is_some_and(|later| later.id == call.id)
+                    }) {
+                        return false;
+                    }
+                    let mut expected = old.clone();
+                    crate::tool_report::coalesce(std::slice::from_mut(&mut expected), call.clone());
+                    expected == *new
                 })
         })
+}
+
+#[test]
+fn only_the_last_report_for_a_call_can_gain_progress() {
+    use crate::tool_report::{Call, Preview};
+    let started = Activity {
+        tool: "search".into(),
+        phase: "started".into(),
+        outcome: None,
+        call: Some(Call::new("one").unwrap()),
+    };
+    let mut before = [started.clone(), started];
+    before[1].call = Some(Call::new("two").unwrap());
+    let mut after = before.clone();
+    after[0].call.as_mut().unwrap().output = Some(Preview::text("partial", 2048));
+    assert!(continues(&before, &after));
+
+    before[1].phase = "completed".into();
+    before[1].call = before[0].call.clone();
+    after[1] = before[1].clone();
+    assert!(!continues(&before, &after));
 }
