@@ -40,6 +40,7 @@ The extension keeps these in your browser:
 | --- | --- |
 | Settings, saved prompts, your notes, saved chats and downloaded dictionaries | Until you remove them or the extension. Page chats keep the 50 most recent. |
 | Taught tasks | The current steps and the version number last run, until you delete the task or remove the extension. |
+| Schedules | The task version you allowed, the values you gave for it, its time and time zone, and its last 20 runs with their result, until you delete the schedule or its task, or remove the extension. |
 | Collected rows, your request and the page addresses needed to continue | Until you clear the page chat, close the companion chat tab or collect new rows |
 | Pictures in page chats | The file name and a reference stay with the question in Chrome’s local extension storage. The resized picture and preview stay in the extension’s IndexedDB until you delete the chat, the question leaves the saved history or the extension is removed. Pictures are limited to 4 MiB per chat and 64 MiB in total. At the total limit, metldr removes pictures from the oldest chats first and keeps their text. |
 | Page summaries | 7 days |
@@ -52,6 +53,8 @@ The totals hold site names, never page addresses or what you read or asked.
 Chrome asks for microphone access when you set up dictation. You can revoke it in Chrome’s site settings for metldr. Recording starts only when you press a dictation control and stops after one minute at most. Press Escape or close the panel to discard a recording. metldr keeps audio only in memory and never saves it. The transcript goes into your editable draft. You decide when to send it.
 
 When you choose Teach a task, metldr watches the selected tab until you stop, leave the tab or close the panel. You review the steps before saving. Saved steps include the starting address, sites, control names and values you keep. Saving an edit replaces the previous steps. Choose Ask each time to remove a saved value. When you run the task, metldr enters the values on the recorded sites. The task itself stays in this browser.
+
+When you schedule a task, metldr opens its starting address in a background tab at the times you chose, also with the panel closed, and does the steps you allowed on the recorded sites. Tasks with a password, code or card field cannot be scheduled. Schedules and their results stay in this browser. Chrome's alarms permission is used only to start these runs.
 
 When you paste, drop or choose a picture, metldr resizes it on this device and removes camera and location metadata. When you send the question, the model you choose receives the picture without its file name. Earlier pictures can go to the selected model again with later questions while they fit in the conversation.
 

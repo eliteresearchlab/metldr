@@ -1,6 +1,7 @@
-//! A demonstration is data for one local, reader-started run. It grants no other authority.
+//! A demonstration is data for a local run the reader started or scheduled. It grants no other authority.
 use serde::{Deserialize, Serialize};
 
+pub const KEY: &str = "metldr.tasks";
 pub const MAX_TASKS: usize = 100;
 pub const MAX_STEPS: usize = 200;
 // A leading '=' matches one word. Other entries also match within a compact field name.
@@ -147,6 +148,16 @@ impl Step {
         matches!(self.action, Action::Click | Action::Enter) && self.target.search()
     }
 
+    /// What the reader is asked to allow when this step asks.
+    pub fn effect(&self, control: &Control) -> String {
+        match self.action {
+            Action::Choose if !control.option.is_empty() => format!("{} ({})", self.words(), control.option),
+            Action::Choose => self.words(),
+            _ if control.control.is_empty() => control.label.clone(),
+            _ => control.control.clone(),
+        }
+    }
+
     pub fn words(&self) -> String {
         let label = &self.target.label;
         match self.action {
@@ -162,7 +173,7 @@ impl Step {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Task {
     pub name: String,
     pub version: u32,
@@ -204,6 +215,11 @@ impl Saved {
         edit.version = self.current.version + 1;
         self.current = edit;
     }
+}
+
+/// A field saved by an earlier version may now be recognised as private.
+pub fn recheck(tasks: &mut [Saved]) {
+    tasks.iter_mut().flat_map(|s| &mut s.current.steps).for_each(Step::clean);
 }
 
 #[derive(Debug, PartialEq)]

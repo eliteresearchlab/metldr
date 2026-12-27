@@ -1,5 +1,6 @@
 import '@inboxsdk/core/background';
-import initWorker, { accept_panel, append_prompt, background_message, gateway_accept, openrouter_return, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import initWorker, { accept_panel, append_prompt, background_message, gateway_accept, openrouter_return, schedule, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import { taskBridge } from '../../extension/tasks.js';
 import { addressBarDraft } from '../omnibox';
 import workerWasmUrl from '../../crates/metldr-panel/pkg/metldr_panel_bg.wasm?url';
 
@@ -52,6 +53,33 @@ chrome.runtime.onConnect.addListener((port) => {
     port.disconnect();
   });
 });
+
+// Scheduled tasks. The worker module decides; the bridge acts on the run's own tab and gives each
+// command one answer. A page that never answers (an open dialog) must not outlive the worker,
+// which Chrome stops after 30 quiet seconds.
+const SCHEDULES = 'metldr.schedules';
+let answered: (event: string) => void = () => {};
+const inTab = taskBridge({ rune_task: (_, event) => answered(event) }, true);
+const runStep = (command: string) => new Promise<string>(resolve => {
+  answered = resolve;
+  setTimeout(resolve, 25_000, '{"error":"The page did not answer."}');
+  inTab(command);
+});
+
+async function schedules(command?: unknown): Promise<string | undefined> {
+  // Without a schedule the module stays unloaded.
+  if (!command && !(await chrome.storage.local.get(SCHEDULES))[SCHEDULES]) return;
+  await loadWorker();
+  return schedule(runStep, command ? JSON.stringify(command) : undefined);
+}
+const catchUp = () => {
+  schedules().then(error => { if (error) console.error('metldr schedules:', error); },
+    error => console.error('metldr could not run its schedules.', error));
+};
+chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === SCHEDULES) catchUp(); });
+// Chrome can lose an alarm in a restart or an update.
+chrome.runtime.onStartup.addListener(catchUp);
+chrome.runtime.onInstalled.addListener(catchUp);
 
 chrome.webNavigation.onBeforeNavigate.addListener(({ tabId, frameId, url }) => {
   if (frameId === 0) void loadWorker().then(() => openrouter_return(tabId, url)).catch(() => {});
@@ -109,6 +137,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       return false;
     }
     openPanel(sender.tab.id, respond);
+    return true;
+  }
+  if (message?.type === 'SCHEDULE') {
+    // A schedule is the reader's consent: only the chat page may give or change it.
+    if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('chat.html')) return false;
+    schedules(message.command).then(error => respond({ error }), error => respond({ error: String(error?.message ?? error) }));
     return true;
   }
   // The banner and InboxSDK handle their own messages without the worker module.

@@ -1,0 +1,439 @@
+//! When a taught task runs without the reader, and what they allowed it to do. No Chrome here:
+//! the worker keeps the list, opens the tab and reports what happened.
+use std::collections::{BTreeMap, BTreeSet};
+
+use metldr_core::stats::day_number;
+use serde::{Deserialize, Serialize};
+
+use crate::taught::{Action, Saved, Task};
+
+pub const KEY: &str = "metldr.schedules";
+pub const EDITED: &str = "You edited the task. Review the schedule to allow it again.";
+const MAX_RUNS: usize = 20;
+const MAX_FAILURES: u8 = 3;
+const MINUTE: i64 = 60_000;
+const DAY: i64 = 1_440 * MINUTE;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum Repeat {
+    Once,
+    #[default]
+    Daily,
+    Weekdays,
+    Weekly,
+    Monthly,
+}
+
+/// Days are counted from 1970-01-01 in the reader's own time zone.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Plan {
+    pub repeat: Repeat,
+    pub from: i64,
+    pub until: Option<i64>,
+    pub minute: i64,
+    pub zone: String,
+}
+
+/// The day `at` falls on, for a zone's offset at an instant.
+fn day(at: i64, offset: &impl Fn(i64) -> i64) -> i64 {
+    (at + offset(at)).div_euclid(DAY)
+}
+
+/// Monday is 0.
+fn weekday(day: i64) -> usize {
+    (day + 3).rem_euclid(7) as usize
+}
+
+/// Year, month and day of the month (Howard Hinnant's civil-from-days).
+fn civil(day: i64) -> (i64, i64, i64) {
+    let z = day + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(month <= 2), month, doy - (153 * mp + 2) / 5 + 1)
+}
+
+impl Plan {
+    fn on(&self, day: i64) -> bool {
+        day >= self.from
+            && self.until.is_none_or(|last| day <= last)
+            && match self.repeat {
+                Repeat::Once => day == self.from,
+                Repeat::Daily => true,
+                Repeat::Weekdays => weekday(day) < 5,
+                Repeat::Weekly => (day - self.from) % 7 == 0,
+                // The 31st is the last day of a shorter month.
+                Repeat::Monthly => {
+                    let (wanted, today) = (civil(self.from).2, civil(day).2);
+                    today == wanted || today < wanted && civil(day + 1).2 == 1
+                }
+            }
+    }
+
+    /// The plan's time on `day`. An hour the clock repeats counts once, the first time. A time the
+    /// clock skips comes as long after midnight as on any other day.
+    fn at(&self, day: i64, offset: &impl Fn(i64) -> i64) -> i64 {
+        let wall = day * DAY + self.minute * MINUTE;
+        let [before, after] = [wall - DAY, wall + DAY].map(offset);
+        let late = wall - after;
+        if offset(wall - before) != before && offset(late) == after { late } else { wall - before }
+    }
+
+    /// The first time after `now`.
+    pub fn next(&self, now: i64, offset: &impl Fn(i64) -> i64) -> Option<i64> {
+        let first = day(now, offset).max(self.from);
+        (first..first + 63).filter(|&day| self.on(day)).map(|day| self.at(day, offset)).find(|&at| at > now)
+    }
+
+    pub fn words(&self) -> String {
+        let time = clock(self.minute);
+        match self.repeat {
+            Repeat::Once => format!("{} at {time}", date(self.from)),
+            Repeat::Daily => format!("Every day at {time}"),
+            Repeat::Weekdays => format!("Monday to Friday at {time}"),
+            Repeat::Weekly => format!("Every {} at {time}", WEEKDAYS[weekday(self.from)]),
+            Repeat::Monthly => match civil(self.from).2 {
+                day @ 29.. => format!("Day {day} of each month, or its last day, at {time}"),
+                day => format!("Day {day} of each month at {time}"),
+            },
+        }
+    }
+}
+
+const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+pub fn clock(minute: i64) -> String {
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+pub fn date(day: i64) -> String {
+    let (y, m, d) = civil(day);
+    format!("{} {d} {} {y}", &WEEKDAYS[weekday(day)][..3], MONTHS[m as usize - 1])
+}
+
+/// An instant as the reader's clock shows it.
+pub fn moment(at: i64, offset: &impl Fn(i64) -> i64) -> String {
+    let local = at + offset(at);
+    format!("{}, {}", date(local.div_euclid(DAY)), clock(local.rem_euclid(DAY) / MINUTE))
+}
+
+/// The form's own way to write a day, and back.
+pub fn iso(day: i64) -> String {
+    let (y, m, d) = civil(day);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+pub fn read_day(text: &str) -> Option<i64> {
+    let text = text.trim();
+    text.is_ascii().then(|| day_number(text)).flatten().filter(|&day| iso(day) == text)
+}
+
+pub fn read_minute(text: &str) -> Option<i64> {
+    let (hour, minute) = text.trim().split_once(':')?;
+    let part = |s: &str, end| s.parse::<u8>().ok().filter(|&n| s.len() <= 2 && n < end).map(i64::from);
+    Some(part(hour, 24)? * 60 + part(minute, 60).filter(|_| minute.len() == 2)?)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    Failed,
+    Stopped,
+    Missed,
+    Skipped,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Record {
+    pub due: i64,
+    pub outcome: Outcome,
+    #[serde(default)]
+    pub why: String,
+}
+
+/// The run in progress. Stored before its tab opens, so it can never start twice.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Attempt {
+    pub due: i64,
+    pub step: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Schedule {
+    /// The exact version the reader allowed. Another one never runs.
+    pub task: Task,
+    /// What to type in the steps that ask each time, by step.
+    pub values: BTreeMap<usize, String>,
+    /// The steps that would ask, and that the reader allowed one by one.
+    pub allowed: BTreeSet<usize>,
+    pub plan: Plan,
+    pub next: Option<i64>,
+    /// Why it is paused; empty when the reader paused it.
+    pub paused: Option<String>,
+    pub failures: u8,
+    pub running: Option<Attempt>,
+    pub runs: Vec<Record>,
+}
+
+/// Why a task can only be run by hand. Step numbers count the opening address as step 1.
+pub fn barred(task: &Task) -> Option<String> {
+    let steps = &task.steps;
+    steps.iter().enumerate().find_map(|(i, step)| {
+        let n = i + 2;
+        if step.manual() {
+            return Some(format!("Step {n} needs you, so this task cannot run on a schedule. You can still run it yourself."));
+        }
+        // A second press on the same control right after the first always needs the reader. A form
+        // or a link that opens another page leaves a new control to press.
+        let last = i.checked_sub(1).map(|i| &steps[i]);
+        let again = step.action == Action::Click
+            && !step.target.submit
+            && !step.target.navigates
+            && last.is_some_and(|s| (s.action, &s.origin, &s.target) == (step.action, &step.origin, &step.target));
+        again.then(|| {
+            format!("Step {n} presses the same control again. That needs you, so this task cannot run on a schedule. You can still run it yourself.")
+        })
+    })
+}
+
+impl Schedule {
+    /// Whether the saved task is no longer the one the reader allowed.
+    pub fn ended(&self, tasks: &[Saved]) -> bool {
+        !tasks.iter().any(|saved| saved.current == self.task)
+    }
+
+    /// What keeps this task from running alone.
+    pub fn refused(&self) -> Option<String> {
+        let open = self.task.steps.iter().enumerate().find_map(|(i, step)| {
+            let n = i + 2;
+            if step.action == Action::Type
+                && step.ask
+                && self.values.get(&i).is_none_or(|value| value.is_empty() || value.len() > 4_096)
+            {
+                Some(format!("Fill in “{}”.", step.target.label))
+            } else if step.asks(&step.target) && !self.allowed.contains(&i) {
+                Some(format!("Allow step {n}, or remove it from the task."))
+            } else {
+                None
+            }
+        });
+        barred(&self.task).or(open)
+    }
+
+    /// Takes the occurrence due now, or records why it does not run. Of the times that passed only
+    /// the last can run, and only on its own day.
+    pub fn claim(&mut self, now: i64, offset: &impl Fn(i64) -> i64) -> bool {
+        let Some(mut due) = self.next.filter(|&at| at <= now && self.paused.is_none()) else { return false };
+        self.next = self.plan.next(due, offset);
+        while let Some(later) = self.next.filter(|&at| at <= now) {
+            self.record(due, Outcome::Missed, "Chrome was not running.");
+            due = later;
+            self.next = self.plan.next(due, offset);
+        }
+        if day(due, offset) != day(now, offset) {
+            self.record(due, Outcome::Missed, "Chrome was not running.");
+        } else if self.running.is_some() {
+            self.record(due, Outcome::Skipped, "The run before it was still going.");
+        } else {
+            self.running = Some(Attempt { due, step: 1 });
+            return true;
+        }
+        false
+    }
+
+    pub fn finish(&mut self, outcome: Outcome, why: &str) {
+        let Some(run) = self.running.take() else { return };
+        self.record(run.due, outcome, why);
+        match outcome {
+            Outcome::Done => self.failures = 0,
+            Outcome::Failed => {
+                self.failures += 1;
+                if self.failures >= MAX_FAILURES && self.paused.is_none() {
+                    self.paused = Some(format!("Three runs in a row failed. {why}"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Ends a run whose worker is gone. What it did is not known, so it never starts again.
+    pub fn interrupted(&mut self) {
+        if let Some(run) = &self.running {
+            let why = format!("Chrome or metldr closed during step {}. It was not repeated.", run.step);
+            self.finish(Outcome::Failed, &why);
+        }
+    }
+
+    fn record(&mut self, due: i64, outcome: Outcome, why: &str) {
+        self.runs.insert(0, Record { due, outcome, why: why.into() });
+        self.runs.truncate(MAX_RUNS);
+    }
+}
+
+/// Minutes and hours of a time zone come from Chrome, which keeps its rules current.
+pub fn offset(zone: &str) -> impl Fn(i64) -> i64 + use<> {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(String, js_sys::Function)>> = Default::default();
+    }
+    let format = LAST.with_borrow_mut(|last| match last {
+        Some((name, format)) if name == zone => format.clone(),
+        _ => {
+            let options = js_sys::Object::new();
+            for (key, value) in [("timeZone", zone), ("timeZoneName", "longOffset")] {
+                let _ = js_sys::Reflect::set(&options, &key.into(), &value.into());
+            }
+            let format = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::of1(&"en-US".into()), &options).format();
+            last.insert((zone.into(), format)).1.clone()
+        }
+    });
+    move |at| {
+        let shown = format.call1(&wasm_bindgen::JsValue::UNDEFINED, &(at as f64).into());
+        read_offset(&shown.ok().and_then(|text| text.as_string()).unwrap_or_default())
+    }
+}
+
+/// `12/27/2026, GMT+05:30` in milliseconds; plain `GMT` is zero.
+fn read_offset(text: &str) -> i64 {
+    let name = text.rsplit("GMT").next().unwrap_or_default();
+    let (sign, digits) = if let Some(rest) = name.strip_prefix(['-', '\u{2212}']) { (-1, rest) } else { (1, name) };
+    read_minute(digits.trim_start_matches('+')).unwrap_or(0) * sign * MINUTE
+}
+
+pub fn local_zone() -> String {
+    let format = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &js_sys::Object::new());
+    let zone = js_sys::Reflect::get(&format.resolved_options(), &"timeZone".into());
+    zone.ok().and_then(|zone| zone.as_string()).unwrap_or_else(|| "UTC".into())
+}
+
+pub fn today(zone: &str) -> i64 {
+    day(now(), &offset(zone))
+}
+
+pub fn now() -> i64 {
+    js_sys::Date::now() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::taught::{Control, Step};
+
+    const HOUR: i64 = 60 * MINUTE;
+
+    fn utc(date: &str, time: &str) -> i64 {
+        read_day(date).unwrap() * DAY + read_minute(time).unwrap() * MINUTE
+    }
+
+    /// London in 2026: one hour ahead from 29 March 01:00 UTC to 25 October 01:00 UTC.
+    fn london(at: i64) -> i64 {
+        if (utc("2026-03-29", "01:00")..utc("2026-10-25", "01:00")).contains(&at) { HOUR } else { 0 }
+    }
+
+    fn plan(repeat: Repeat, from: &str, time: &str) -> Plan {
+        let minute = read_minute(time).unwrap();
+        Plan { repeat, from: read_day(from).unwrap(), until: None, minute, zone: "Europe/London".into() }
+    }
+
+    #[test]
+    fn a_local_time_comes_once_a_day_across_both_clock_changes() {
+        let night = plan(Repeat::Daily, "2026-03-28", "01:30");
+        let mut at = utc("2026-03-27", "12:00");
+        let mut next = || {
+            at = night.next(at, &london).unwrap();
+            moment(at, &london)
+        };
+        assert_eq!(next(), "Sat 28 Mar 2026, 01:30");
+        assert_eq!(next(), "Sun 29 Mar 2026, 02:30", "01:30 does not exist that day");
+        assert_eq!(next(), "Mon 30 Mar 2026, 01:30");
+        let first = night.next(utc("2026-10-24", "12:00"), &london).unwrap();
+        assert_eq!(first, utc("2026-10-25", "00:30"), "the first of the two 01:30s");
+        assert_eq!(night.next(first, &london), Some(utc("2026-10-26", "01:30")), "never the second");
+        // West of Greenwich the change comes later in the UTC day: New York, 8 March 07:00 UTC.
+        let york = |at| if at < utc("2026-03-08", "07:00") { -5 * HOUR } else { -4 * HOUR };
+        let nine = plan(Repeat::Daily, "2026-03-07", "09:00");
+        let before = nine.next(utc("2026-03-07", "00:00"), &york).unwrap();
+        assert_eq!(nine.next(before, &york).unwrap() - before, 23 * HOUR);
+        assert_eq!(read_offset("3/8/2026, GMT-04:00"), -4 * HOUR);
+        assert_eq!(read_offset("3/8/2026, GMT+05:30"), 330 * MINUTE);
+        assert_eq!(read_offset("3/8/2026, GMT"), 0);
+    }
+
+    #[test]
+    fn months_weekdays_and_the_end_date_pick_the_right_days() {
+        let mut month = plan(Repeat::Monthly, "2026-01-31", "09:00");
+        let end = month.next(utc("2026-02-01", "00:00"), &london).unwrap();
+        assert_eq!(moment(end, &london), "Sat 28 Feb 2026, 09:00");
+        assert_eq!(moment(month.next(end, &london).unwrap(), &london), "Tue 31 Mar 2026, 09:00");
+        month.until = read_day("2026-03-30");
+        assert_eq!(month.next(end, &london), None);
+        let work = plan(Repeat::Weekdays, "2026-01-01", "09:00");
+        let friday = utc("2026-01-02", "09:00");
+        assert_eq!(moment(work.next(friday, &london).unwrap(), &london), "Mon 5 Jan 2026, 09:00");
+        assert_eq!(read_day("2026-02-31"), None);
+        assert_eq!(read_minute("9:5"), None);
+    }
+
+    #[test]
+    fn an_occurrence_is_claimed_once_and_late_ones_run_only_on_their_day() {
+        let mut s = Schedule { plan: plan(Repeat::Daily, "2026-01-01", "09:00"), ..Default::default() };
+        s.next = Some(utc("2026-01-01", "09:00"));
+        assert!(s.claim(utc("2026-01-03", "21:00"), &london));
+        assert_eq!(s.running.as_ref().unwrap().due, utc("2026-01-03", "09:00"));
+        assert_eq!(s.runs.iter().filter(|r| r.outcome == Outcome::Missed).count(), 2);
+        assert!(!s.claim(utc("2026-01-03", "21:01"), &london), "claimed");
+        assert!(!s.claim(utc("2026-01-04", "09:00"), &london));
+        assert_eq!(s.runs[0].outcome, Outcome::Skipped);
+        // The stored claim is all a new worker sees.
+        let mut s: Schedule = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        s.interrupted();
+        assert_eq!((s.runs[0].outcome, s.failures), (Outcome::Failed, 1));
+        assert!(!s.claim(utc("2026-01-04", "09:01"), &london));
+        assert!(!s.claim(utc("2026-01-06", "00:10"), &london), "yesterday's is missed");
+        for n in 2..=3 {
+            assert!(s.paused.is_none());
+            assert!(s.claim(utc("2026-01-04", "09:00") + n * DAY, &london));
+            s.finish(Outcome::Failed, "No matching control.");
+        }
+        assert_eq!(s.paused.as_deref(), Some("Three runs in a row failed. No matching control."));
+        assert!(!s.claim(utc("2026-01-09", "09:00"), &london));
+    }
+
+    #[test]
+    fn consent_names_every_asking_step_and_ends_with_an_edit() {
+        let step = |action, role: &str, label: &str| Step {
+            origin: "https://shop.test".into(),
+            action,
+            target: Control { label: label.into(), role: role.into(), ..Default::default() },
+            value: String::new(),
+            ask: action == Action::Type,
+            skip: false,
+        };
+        let mut saved = Saved::default();
+        let steps = vec![step(Action::Type, "text", "Note"), step(Action::Click, "button", "Send order")];
+        saved.save(Task { steps, ..Default::default() });
+        let mut s = Schedule { task: saved.current.clone(), ..Default::default() };
+        assert_eq!(s.refused().as_deref(), Some("Fill in “Note”."));
+        s.values.insert(0, "Leave at the door".into());
+        assert_eq!(s.refused().as_deref(), Some("Allow step 3, or remove it from the task."));
+        s.allowed.insert(1);
+        assert_eq!(s.refused(), None);
+        assert!(!s.ended(std::slice::from_ref(&saved)));
+        saved.save(saved.current.clone());
+        assert!(s.ended(&[saved]), "the same steps in a new version");
+        s.task.steps[0].target.label = "One-time code".into();
+        assert!(s.refused().is_some_and(|why| why.contains("needs you")));
+        let next = step(Action::Click, "button", "Next");
+        let mut task = Task { steps: vec![next.clone(), step(Action::Type, "text", "Note"), next], ..Default::default() };
+        assert_eq!(barred(&task), None, "a step in between");
+        task.steps.remove(1);
+        assert!(barred(&task).is_some_and(|why| why.starts_with("Step 3 presses the same control again")));
+        for step in &mut task.steps {
+            step.target.navigates = true;
+        }
+        assert_eq!(barred(&task), None);
+    }
+}

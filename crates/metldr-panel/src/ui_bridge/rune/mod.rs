@@ -1,4 +1,5 @@
 use super::*;
+use crate::store;
 use metldr_ui::collapsible;
 use ::rune::{
     App, AppHandle, AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, row,
@@ -43,7 +44,6 @@ use crate::interaction_audio::Cue;
 mod sources;
 mod stats;
 mod tasks;
-mod store;
 mod summary_settings;
 mod theme;
 mod word;
@@ -1114,7 +1114,7 @@ fn setup(state: &mut State, wake: ::rune::Waker) {
     let updates = Updates::new(wake, state.conversations.archive_epoch());
     state.updates = Some(Rc::clone(&updates));
     spawn_local(async move {
-        if data_use::accepted().await {
+        if store::accepted().await {
             connect(&updates).await;
         } else {
             updates.presentation.borrow_mut().notice = Some(true);

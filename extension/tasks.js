@@ -1,8 +1,9 @@
 import { capturePage } from "./page-capture.js";
 
 // Chrome runs this function in the isolated world of one top-level document.
-function taskPage({ listen, origin, action, label, role, choice, apply, fields, key, approved }) {
-  if (document.hidden || location.origin !== origin) return null;
+// A reader's run acts on the page in front of them; a scheduled one only on its own hidden tab.
+function taskPage({ listen, origin, hidden = false, action, label, role, choice, apply, fields, key, approved }) {
+  if (document.hidden !== hidden || location.origin !== origin) return null;
   const controls = "button,a[href],input,textarea,select,[role=button],[role=link]";
   const clean = text => text?.replace(/[\u202a-\u202e\u2066-\u2069]/g, "")
     .replace(/\s+/g, " ").trim().slice(0, 160) || "";
@@ -238,8 +239,9 @@ function recordTask({listen, origin}) {
   return true;
 }
 
-// The panel owns the connection. Closing it removes the recorder even on an idle page.
-export function taskBridge(chat) {
+// The panel owns the connection. Closing it removes the recorder even on an idle page. In the
+// `background`, for schedules, the bridge listens to no tab event, so it never wakes the worker.
+export function taskBridge(chat, background = false) {
   let live;
   function stop() {
     live?.port?.disconnect();
@@ -285,13 +287,19 @@ export function taskBridge(chat) {
       if (chrome.runtime.lastError && session.port === port && session.teaching) fail(session, unavailable);
     });
   }
+  async function open(url) {
+    if (!background) return chrome.tabs.create({url});
+    const windows = await chrome.windows.getAll({windowTypes:["normal"]});
+    const windowId = windows.find(w => !w.incognito)?.id;
+    return windowId !== undefined && chrome.tabs.create({url, windowId, active:false});
+  }
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function scan(session, command) {
     let started;
     await wait(100);
     for (let i = 0; i < 100 && live === session; ++i) {
       const tab = await chrome.tabs.get(session.tab);
-      if (!tab.active) return fail(session, "You switched tabs.");
+      if (tab.active === background) return fail(session, background ? "You opened its tab, so the run stopped." : "You switched tabs.");
       if (tab.status !== "complete" || tab.pendingUrl) {await wait(100); continue}
       const origin = new URL(tab.url).origin;
       if (!session.sites.includes(origin)) return fail(session, "The tab left the recorded sites.");
@@ -299,8 +307,8 @@ export function taskBridge(chat) {
       if (command.approved && session.match?.documentId !== documentId) return fail(session, "The page changed before approval.");
       if (result.instead || result.pdf) return fail(session, result.instead === "sign-in" ? "Sign in yourself before running this task."
         : result.instead === "check" ? "The site needs a robot check." : "The page is unavailable.");
-      const query = {...command.scan, origin, fields:session.fields, key:session.key, approved:command.approved};
       session.documentId = documentId;
+      const query = {...command.scan, origin, hidden:background, fields:session.fields, key:session.key, approved:command.approved};
       const match = (await inject(session, taskPage, [query], documentId)).result;
       if (match.changed) {
         session.match = null;
@@ -325,10 +333,11 @@ export function taskBridge(chat) {
       session.sites = command.sites;
       if (command.url) {
         if (command.newTab) session.tab = null;
-        const tab = command.newTab ? await chrome.tabs.create({url:command.url})
+        const tab = command.newTab ? await open(command.url)
           : await chrome.tabs.update(command.tab, {url:command.url});
+        if (!tab) return fail(session, "No Chrome window was open.");
         session.tab = tab.id;
-        report(session, {opened:true});
+        report(session, {opened:true, tab:{id:tab.id, lastAccessed:tab.lastAccessed}});
         return;
       }
     }
@@ -355,6 +364,15 @@ export function taskBridge(chat) {
     session.port = null;
     await scan(session, command);
   }
+  const send = raw => {
+    const command = JSON.parse(raw);
+    if (command.stop || command.start) stop();
+    if (command.stop) return;
+    if (command.start) live = {id:command.id, fields:command.fields, key:crypto.randomUUID()};
+    const s = live;
+    if (s && s.id === command.id) dispatch(s, command).catch(() => fail(s, unavailable));
+  };
+  if (background) return send;
   chrome.tabs.onRemoved.addListener(id => {
     if (live && live.tab === id) fail(live, "The tab closed.");
   });
@@ -377,12 +395,5 @@ export function taskBridge(chat) {
     if (s.teaching && change.status === "complete") watch(s, tab.url).catch(() => fail(s, unavailable));
   });
   window.addEventListener("pagehide", stop);
-  return raw => {
-    const command = JSON.parse(raw);
-    if (command.stop || command.start) stop();
-    if (command.stop) return;
-    if (command.start) live = {id:command.id, fields:command.fields, key:crypto.randomUUID()};
-    const s = live;
-    if (s && s.id === command.id) dispatch(s, command).catch(() => fail(s, unavailable));
-  };
+  return send;
 }

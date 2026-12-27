@@ -119,6 +119,9 @@ impl PageTools {
                 if has(metldr_core::page::NOTES) {
                     notes.load(wake.clone());
                 }
+                if has(crate::schedule::KEY) {
+                    tasks::schedules::load();
+                }
                 if has(SUMMARY_PREFS) {
                     summaries.load(wake.clone());
                 }
