@@ -6,16 +6,8 @@ rust-version = "1.99"
 license = "PolyForm-Noncommercial-1.0.0"
 publish = false
 
-[workspace]
-
 [lints.rust]
 unsafe_code = "forbid"
-
-[profile.dev]
-debug = "line-tables-only"
-
-[profile.test]
-debug = "line-tables-only"
 
 [dependencies]
 memchr = "=2.8.3"

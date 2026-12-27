@@ -1,0 +1,28 @@
+[workspace]
+members = ["*"]
+resolver = "3"
+
+# A panic still names its file and line, and the test binaries link faster and stay small.
+[profile.dev]
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+# Edit and check builds (`METLDR_PROFILE=fast`): the release profile without LTO, with parallel
+# codegen and incremental compilation. Packaged and measured builds keep `release`.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
+# The PDF module: PDFium's callers run faster at 3. Keep target_features, where wasm-bindgen reads
+# reference types to wrap PDFium's exceptions.
+[profile.pdf]
+inherits = "release"
+opt-level = 3
+strip = "debuginfo"

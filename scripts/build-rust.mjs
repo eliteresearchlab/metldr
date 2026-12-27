@@ -4,18 +4,18 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { recordReceipt, sourceDigest } from './answer-contract.mjs';
+import { hashFile, recordReceipt, sourceDigest } from './answer-contract.mjs';
 
 const repoRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 // Ordered longest first so the parallel pool below finishes as early as it can.
 const crates = [
   // The service worker loads one module, the companion relay with the core (whose search compares
   // int8 vectors with wasm SIMD, 16 lanes at once); the chat page loads the Rune variant.
-  { name: 'metldr-panel', module: 'metldr_panel', pkg: 'crates/metldr-panel/pkg', simd: true, features: 'worker' },
+  { name: 'metldr-panel', module: 'metldr_panel', pkg: 'crates/metldr-panel/pkg', features: 'worker' },
   { name: 'metldr-panel', variant: 'rune', module: 'metldr_panel', pkg: 'target/wasm/metldr-panel-rune/pkg', features: 'rune-ui' },
   { name: 'metldr-welcome', module: 'welcome_runtime', pkg: 'public/welcome/pkg' },
   // Binaryen's size passes make the PDF module 1.4 MB smaller and no slower on the paper set.
-  { name: 'metldr-pdf', module: 'metldr_pdf', pkg: 'crates/metldr-pdf/pkg', pdfium: true, opt: '-Oz' },
+  { name: 'metldr-pdf', module: 'metldr_pdf', pkg: 'crates/metldr-pdf/pkg', pdfium: true, profile: 'pdf', opt: '-Oz' },
   { name: 'metldr-answer-codec', artifact: 'metldr_answer_codec', module: 'answer_codec', pkg: 'crates/metldr-answer-codec/pkg', features: 'guest' },
 ];
 const isCheck = process.argv.includes('--check');
@@ -131,7 +131,6 @@ const PDFIUM = {
 // The wasm features the Rust builds use; Binaryen keeps exactly these.
 const wasmFeatures = ['--enable-bulk-memory', '--enable-sign-ext', '--enable-nontrapping-float-to-int',
   '--enable-mutable-globals', '--enable-reference-types', '--enable-multivalue', '--enable-simd'];
-const simdEnv = { ...cargoEnv, CARGO_ENCODED_RUSTFLAGS: '-Ctarget-feature=+simd128' };
 const buildError = message => Object.assign(new Error(message), { exitCode: 1 });
 
 async function pdfiumEnv() {
@@ -162,8 +161,10 @@ function cargoBuildArgs(crate) {
   return args;
 }
 
+// The modules share one directory, so each dependency is compiled and kept once. The chat page has
+// its own: it writes the same file name as the worker, and it builds beside the others.
 function wasmTargetDir(crate) {
-  return join(rootTargetDir, 'wasm', crate.variant ? `${crate.name}-${crate.variant}` : crate.name);
+  return join(rootTargetDir, 'wasm', crate.variant ?? 'shared');
 }
 
 const onInterrupt = () => cancel(Object.assign(new Error('Interrupted by SIGINT'), { exitCode: 130 }));
@@ -188,24 +189,28 @@ try {
   if (isCheck) {
     for (const crate of crates) {
       const args = ['check', ...cargoBuildArgs(crate)];
-      const env = crate.pdfium ? await pdfiumEnv() : crate.simd ? simdEnv : cargoEnv;
+      const env = crate.pdfium ? await pdfiumEnv() : cargoEnv;
       await runAsync('cargo', args, `Cargo (${crate.name})`, false, env);
       if (failure) throw failure;
     }
   } else {
     await runPool(crates.map(crate => async () => {
       const targetDir = wasmTargetDir(crate);
-      const args = ['build', '--profile', profile, ...cargoBuildArgs(crate), '--target-dir', targetDir];
-      const env = crate.pdfium ? await pdfiumEnv() : crate.simd ? simdEnv : cargoEnv;
+      const output = crate.profile ?? profile;
+      const args = ['build', '--profile', output, ...cargoBuildArgs(crate), '--target-dir', targetDir];
+      const env = crate.pdfium ? await pdfiumEnv() : cargoEnv;
       await runAsync('cargo', args, `Cargo (${crate.name})`, false, env);
       if (failure) return;
-      const wasm = join(targetDir, 'wasm32-unknown-unknown', profile, `${crate.artifact ?? crate.module}.wasm`);
+      const wasm = join(targetDir, 'wasm32-unknown-unknown', output, `${crate.artifact ?? crate.module}.wasm`);
       // An unchanged wasm already has its bindings: skip wasm-bindgen (and wasm-opt) when the
       // wasm's hash and its optimisation match the ones its last bindings were made from.
       mkdirSync(crate.pkg, { recursive: true });
       const stamp = join(crate.pkg, '.bindgen-source');
-      const hash = createHash('sha256').update(readFileSync(wasm)).update(crate.opt ?? '').digest('hex');
-      if (readFileSync(stamp, { encoding: 'utf8', flag: 'a+' }) === hash) return;
+      const hash = hashFile(wasm).update(crate.opt ?? '').digest('hex');
+      const outputs = ['.js', '.d.ts', '_bg.wasm', '_bg.wasm.d.ts'];
+      if (existsSync(stamp) && readFileSync(stamp, 'utf8') === hash &&
+          outputs.every(suffix => existsSync(join(crate.pkg, crate.module + suffix)))) return;
+      rmSync(stamp, { force: true });
       await runAsync('wasm-bindgen', [
         wasm, '--target', 'web', '--typescript', '--out-dir', crate.pkg, '--out-name', crate.module,
       ], `wasm-bindgen (${crate.name})`);

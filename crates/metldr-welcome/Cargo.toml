@@ -4,13 +4,14 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-[workspace]
-
 [lib]
 name = "welcome_runtime"
 crate-type = ["cdylib", "rlib"]
 
-[dependencies]
+[dev-dependencies]
+metldr-core = { path = "../metldr-core", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 metldr-core = { path = "../metldr-core", default-features = false }
 metldr-sound = { path = "../metldr-sound" }
 wasm-bindgen = "=0.2.128"
@@ -21,27 +22,5 @@ web-sys = { version = "=0.3.105", features = [
   "EventTarget", "HtmlSelectElement", "HtmlInputElement", "HtmlElement", "IntersectionObserver", "IntersectionObserverEntry", "IntersectionObserverInit", "MediaQueryList", "Node", "NodeList", "Location", "Window",
 ] }
 
-[profile.release]
-opt-level = "s"
-lto = true
-codegen-units = 1
-strip = true
-panic = "abort"
-
-[profile.fast]
-# Edit and check builds (`METLDR_PROFILE=fast`): the release profile without LTO, with parallel
-# codegen and incremental compilation. Packaged and measured builds keep `release`.
-inherits = "release"
-lto = false
-codegen-units = 16
-incremental = true
-
-
 [lints.rust]
 unsafe_code = "forbid"
-
-[profile.dev]
-debug = "line-tables-only"
-
-[profile.test]
-debug = "line-tables-only"

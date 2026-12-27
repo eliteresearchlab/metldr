@@ -115,6 +115,6 @@ Provider and agent tasks need the native companion. Run `make dev-install` after
 
 **Upgrading the companion** starts a new local history with format 26. Earlier chats and companion settings stay in the old files and do not appear in the new history. Set up your providers and installed agents again. Later launches reopen the new history.
 
-Use `npm run build:fast` while editing; `npm run build` makes the release build. Run `make check` before the `check-*` targets when a change touches a shared crate.
+Use `npm run build:fast` while editing and `npm run build` for a release. Run `make check` for native type checks and `make test` for native tests. Both exclude the PDF module. Run `make check-rust` for the browser modules, including PDF. To test one crate, use its shortcut, such as `make check-ui`.
 
 [Privacy](PRIVACY.md)

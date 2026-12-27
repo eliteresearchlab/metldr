@@ -6,8 +6,6 @@ publish = false
 version = "0.1.0"
 edition = "2024"
 
-[workspace]
-
 [dependencies]
 rune = { path = "../../vendor/rune/crates/rune", default-features = false, features = ["accessibility", "svg", "webgl"] }
 

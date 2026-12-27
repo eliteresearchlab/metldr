@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,13 +27,28 @@ function sourceFiles(path, directories = false) {
 }
 
 function inputFiles() {
-  return ['rust-toolchain.toml', ...crates.flatMap(name => {
+  return ['rust-toolchain.toml', 'crates/Cargo.toml', 'crates/Cargo.lock', ...crates.flatMap(name => {
     const base = join('crates', name);
     const build = join(base, 'build.rs');
-    return [join(base, 'Cargo.toml'), join(base, 'Cargo.lock'),
+    return [join(base, 'Cargo.toml'),
       ...(existsSync(join(root, build)) ? [build] : []),
       ...sourceFiles(join(base, 'src')), ...sourceFiles(join(base, 'assets'))];
   })];
+}
+
+// These reads are synchronous. Reuse one buffer even for the largest fonts and Wasm modules.
+const chunk = Buffer.alloc(256 * 1024);
+export function hashFile(path, hash = createHash('sha256')) {
+  const fd = openSync(path, 'r');
+  try {
+    for (;;) {
+      const size = readSync(fd, chunk);
+      if (size === 0) return hash;
+      hash.update(chunk.subarray(0, size));
+    }
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function hashFiles(files) {
@@ -43,7 +58,7 @@ function hashFiles(files) {
     if (!existsSync(absolute)) throw new Error(`Missing answer codec input/output: ${path}`);
     hash.update(relative(root, absolute));
     hash.update('\0');
-    hash.update(readFileSync(absolute));
+    hashFile(absolute, hash);
     hash.update('\0');
   }
   return hash.digest('hex');
