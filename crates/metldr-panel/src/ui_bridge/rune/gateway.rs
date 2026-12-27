@@ -849,16 +849,13 @@ async fn active_tab() -> Result<(f64, String), FlowError> {
     Ok((id, url))
 }
 
-/// Selects `words` in the active tab when it shows `page` and scrolls them into view; opens
-/// `page` in a new tab when the reader has moved on.
+/// Selects `words` in the active tab when it shows `page` and scrolls them into view; goes to
+/// `page` when the reader has moved on.
 pub(super) async fn show_words(page: &str, words: &str) -> Result<(), FlowError> {
     let failure = || FlowError::Host("The page could not be shown.".into());
     let (id, current) = active_tab().await?;
-    if current.split('#').next() != Some(page) {
-        let details = js_sys::Object::new();
-        js_sys::Reflect::set(&details, &"url".into(), &page.into()).map_err(|_| failure())?;
-        let tabs = crate::chrome_api("tabs").map_err(|_| failure())?;
-        return crate::call(&tabs, "create", &[details.into()]).map(|_| ()).map_err(|_| failure());
+    if current.split('#').next() != page.split('#').next() {
+        return super::sources::show_page(page).await;
     }
     let script = crate::flow::capture_function().ok_or_else(failure)?;
     let details = crate::flow::json_value(&json!({"target":{"tabId":id},"args":[words]}))?;
