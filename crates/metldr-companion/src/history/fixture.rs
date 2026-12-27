@@ -2,11 +2,7 @@ use crate::{
     agent_model::{Activity, Launch},
     model::{Page, Run, Source, Status, Store, View},
 };
-use std::{
-    collections::BTreeMap,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeMap, path::PathBuf};
 
 const STORE: &str = "0123456789abcdef0123456789abcdef";
 
@@ -15,9 +11,9 @@ pub(crate) struct Directory(pub(crate) PathBuf);
 
 impl Directory {
     pub(crate) fn new(label: &str) -> crate::Result<Self> {
-        let since = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path = std::env::temp_dir().join(format!("metldr-{label}-{}-{since}", std::process::id()));
-        std::fs::create_dir_all(&path)?;
+        let id = crate::store::new_id()?;
+        let path = std::env::temp_dir().join(format!("metldr-{label}-{id}"));
+        std::fs::create_dir(&path)?;
         Ok(Self(path))
     }
 }
