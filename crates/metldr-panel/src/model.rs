@@ -1401,17 +1401,27 @@ impl PageView {
             }
     }
 
+    #[cfg(test)]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, FlowError> {
         if bytes.len() > MAX_FRAME {
             return Err(FlowError::Protocol("view exceeds 65536 bytes".into()));
         }
-        let wire: WireView = if bytes.len() <= MAX_PI_UI.min(32_768) {
-            // Compact re-encoding never grows a value, so no projection inside a frame this
-            // small can pass its 32 KiB limit: parse once, straight into the typed view.
-            serde_json::from_slice(bytes).map_err(|error| FlowError::Protocol(error.to_string()))?
-        } else {
-            let value: serde_json::Value = serde_json::from_slice(bytes)
-                .map_err(|error| FlowError::Protocol(error.to_string()))?;
+        if bytes.len() <= MAX_PI_UI.min(32_768) {
+            let wire = serde_json::from_slice(bytes).map_err(|error| FlowError::Protocol(error.to_string()))?;
+            return Self::from_wire(wire);
+        }
+        let value = serde_json::from_slice(bytes).map_err(|error| FlowError::Protocol(error.to_string()))?;
+        Self::decode_value(&value)
+    }
+
+    pub(crate) fn decode_value(value: &serde_json::Value) -> Result<Self, FlowError> {
+        let size = serde_json::to_vec(value)
+            .map_err(|error| FlowError::Protocol(error.to_string()))?
+            .len();
+        if size > MAX_FRAME {
+            return Err(FlowError::Protocol("view exceeds 65536 bytes".into()));
+        }
+        if size > MAX_PI_UI.min(32_768) {
             if value.get("pi_ui").is_some_and(|pi_ui| {
                 serde_json::to_vec(pi_ui).map_or(true, |encoded| encoded.len() > MAX_PI_UI)
             }) {
@@ -1426,8 +1436,12 @@ impl PageView {
                     "Codex input projection exceeds 32768 bytes".into(),
                 ));
             }
-            serde_json::from_value(value).map_err(|error| FlowError::Protocol(error.to_string()))?
-        };
+        }
+        let wire = WireView::deserialize(value).map_err(|error| FlowError::Protocol(error.to_string()))?;
+        Self::from_wire(wire)
+    }
+
+    fn from_wire(wire: WireView) -> Result<Self, FlowError> {
         if wire.store.len() != 32
             || !wire.store.bytes().all(|byte| byte.is_ascii_hexdigit())
             || wire.runs.len() > MAX_RUNS
