@@ -227,13 +227,13 @@ async fn word_answer(msg: &Value) -> Value {
 }
 
 async fn global_chat_answer(msg: &Value) -> Value {
-    if msg["messages"].as_array().is_none_or(Vec::is_empty) {
+    let Some(messages) = msg["messages"].as_array().filter(|m| !m.is_empty()) else {
         return json!({"ok": false, "error": "no messages provided"});
-    }
+    };
     if let Err(error) = cache_ready().await {
         return json!({"ok": false, "error": error});
     }
-    let mut result = from_js(&global_chat::gateway_global_chat(to_js(&msg["messages"])).await);
+    let mut result = global_chat::gateway_global_chat(messages).await;
     if let Some(object) = result.as_object_mut() {
         object.entry("timing").or_insert(Value::Null);
     }

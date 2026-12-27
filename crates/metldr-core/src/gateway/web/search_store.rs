@@ -44,80 +44,28 @@ struct SearchIndex {
 
 impl SearchIndex {
     /// Takes the search model fetched by `search_model_fetch`; false when none is ready.
-    pub fn use_search_model(&mut self) -> bool {
+    fn use_search_model(&mut self) -> bool {
         model::take_search_model().is_some_and(|bytes| self.dense.load_model(bytes))
     }
 
-    pub fn has_model(&self) -> bool {
-        self.dense.has_model()
-    }
-
-    /// Embeds an already added chunk, for chunks added before the model was ready.
-    pub fn embed(&mut self, id: &str, content: &str) {
-        self.dense.add(id, content);
-    }
-
-    /// Keeps a saved vector blob for the chunks added next (see `Dense::restore`).
-    pub fn restore_vectors(&mut self, blob: &[u8]) {
-        self.dense.restore(blob);
-    }
-
-    /// Whether the saved vectors no longer match the added chunks (see `Dense::settle`).
-    pub fn settle(&mut self) -> bool {
-        self.dense.settle()
-    }
-
-    /// Every chunk's vector, to save.
-    pub fn vectors(&self) -> Vec<u8> {
-        self.dense.blob()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn add(
-        &mut self,
-        id: &str,
-        kind: &str,
-        title: &str,
-        content: &str,
-        source_url: &str,
-        source_id: &str,
-        summary: bool,
-    ) {
+    fn add(&mut self, entry: &Value) {
+        let meta = &entry["metadata"];
         let chunk = metldr_retrieval::Chunk {
-            id,
-            kind,
-            title,
-            content,
-            source_url,
-            source_id,
-            summary,
+            id: entry["id"].as_str().unwrap_or_default(),
+            kind: entry["type"].as_str().unwrap_or_default(),
+            title: meta["title"].as_str().unwrap_or_default(),
+            content: entry["content"].as_str().unwrap_or_default(),
+            source_url: meta["sourceUrl"].as_str().unwrap_or_default(),
+            source_id: meta["sourceId"].as_str().unwrap_or_default(),
+            summary: meta["isSummary"] == true,
         };
         self.keywords.add(&chunk);
-        self.dense.add(id, content);
+        self.dense.add(chunk.id, chunk.content);
     }
 
-    pub fn remove(&mut self, id: &str) {
+    fn remove(&mut self, id: &str) {
         self.keywords.remove(id);
         self.dense.remove(id);
-    }
-
-    /// The ids of the `limit` chunks nearest `query` by meaning, nearest first.
-    pub fn dense(&mut self, query: &str, limit: u32) -> Vec<String> {
-        self.dense.search(query, limit as usize)
-    }
-
-    /// `{context, sources: [{index, title, url, type, score, snippet}]}` as JSON.
-    pub fn sources(
-        &self,
-        question: &str,
-        focused: &str,
-        dense: Vec<String>,
-        limit: u32,
-    ) -> Option<String> {
-        let sources = self
-            .keywords
-            .sources(question, focused, &dense, limit as usize);
-        serde_json::to_string(&sources).ok()
     }
 }
 
@@ -173,20 +121,6 @@ fn fingerprint(text: &str) -> String {
     let head = String::from_utf16_lossy(&units[..units.len().min(200)]);
     let tail = String::from_utf16_lossy(&units[units.len().saturating_sub(200)..]);
     format!("{}:{head}:{tail}", units.len())
-}
-
-fn remember(index: &mut SearchIndex, entry: &Value) {
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-    let meta = &entry["metadata"];
-    index.add(
-        &text(&entry["id"]),
-        &text(&entry["type"]),
-        &text(&meta["title"]),
-        &text(&entry["content"]),
-        &text(&meta["sourceUrl"]),
-        &text(&meta["sourceId"]),
-        meta["isSummary"] == true,
-    );
 }
 
 /// The keys from `from` up to, not including, `to`.
@@ -352,12 +286,12 @@ async fn load() -> Rc<Store> {
             && let Ok(value) = js_sys::Reflect::get(&vectors, &"value".into())
             && let Ok(blob) = value.dyn_into::<js_sys::Uint8Array>()
         {
-            store.index.borrow_mut().restore_vectors(&blob.to_vec());
+            store.index.borrow_mut().dense.restore(&blob.to_vec());
         }
         db.close();
     }
-    each_stored(|entry| remember(&mut store.index.borrow_mut(), entry)).await;
-    if store.index.borrow_mut().settle() {
+    each_stored(|entry| store.index.borrow_mut().add(entry)).await;
+    if store.index.borrow_mut().dense.settle() {
         save_soon(&store);
     }
     store
@@ -376,14 +310,14 @@ async fn store() -> Rc<Store> {
             store
         }
     };
-    if !store.index.borrow().has_model() && now() - store.model_tried.get() > MODEL_RETRY_MS {
+    if !store.index.borrow().dense.has_model() && now() - store.model_tried.get() > MODEL_RETRY_MS {
         store.model_tried.set(now());
         let later = Rc::clone(&store);
         spawn_local(async move {
             if fetch_model().await && later.index.borrow_mut().use_search_model() {
                 each_stored(|entry| {
                     let text = |key: &str| entry[key].as_str().unwrap_or_default();
-                    later.index.borrow_mut().embed(text("id"), text("content"));
+                    later.index.borrow_mut().dense.add(text("id"), text("content"));
                 })
                 .await;
                 save_soon(&later);
@@ -404,7 +338,7 @@ async fn save(store: &Store) {
     let Some(db) = page_summary::cache().await else {
         return;
     };
-    let blob = js_sys::Uint8Array::from(store.index.borrow().vectors().as_slice());
+    let blob = js_sys::Uint8Array::from(store.index.borrow().dense.blob().as_slice());
     let record = js_sys::Object::new();
     for (key, value) in [
         ("url", JsValue::from(VECTORS)),
@@ -489,7 +423,7 @@ async fn keep(
     }
     for part in entries.chunks(BATCH) {
         for entry in part {
-            remember(&mut store.index.borrow_mut(), entry);
+            store.index.borrow_mut().add(entry);
         }
         sleep(0).await;
     }
@@ -627,7 +561,7 @@ async fn found(store: &Store, query: &str, candidates: u32, early: Option<js_sys
         Some(early) => JsFuture::from(early).await.ok().and_then(|text| text.as_string()).unwrap_or_default(),
         None => focus(query).await,
     };
-    let dense = store.index.borrow_mut().dense(&focused, candidates * 5);
+    let dense = store.index.borrow_mut().dense.search(&focused, (candidates * 5) as usize);
     let found = Found { focused, dense };
     let mut queries = store.queries.borrow_mut();
     queries.retain(|(k, at, _)| *k != key && fresh(*at));
@@ -648,7 +582,7 @@ pub(super) async fn sources(query: &str, limit: u32) -> Value {
     });
     let store = store().await;
     let Found { focused, dense } = found(&store, query, limit * 4, early).await;
-    let sources = store.index.borrow().sources(query, &focused, dense, limit);
-    let sources = sources.and_then(|json| serde_json::from_str(&json).ok());
-    sources.unwrap_or_else(|| json!({"context": "", "sources": []}))
+    let index = store.index.borrow();
+    serde_json::to_value(index.keywords.sources(query, &focused, &dense, limit as usize))
+        .unwrap_or_else(|_| json!({"context": "", "sources": []}))
 }

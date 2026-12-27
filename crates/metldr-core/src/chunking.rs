@@ -7,19 +7,6 @@ pub enum ContentType {
     Pdf,
 }
 
-impl TryFrom<&str> for ContentType {
-    type Error = &'static str;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        match value {
-            "email" => Ok(Self::Email),
-            "article" => Ok(Self::Article),
-            "pdf" => Ok(Self::Pdf),
-            _ => Err("unknown content type"),
-        }
-    }
-}
-
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Chunk {

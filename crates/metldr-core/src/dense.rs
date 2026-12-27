@@ -106,14 +106,6 @@ impl Dense {
         }
     }
 
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.vectors.clear();
-        self.scales.clear();
-        self.owners.clear();
-        self.free.clear();
-    }
-
     /// The ids of the `limit` chunks nearest `query`, nearest first.
     pub fn search(&mut self, query: &str, limit: usize) -> Vec<String> {
         let Some(model) = &self.model else {

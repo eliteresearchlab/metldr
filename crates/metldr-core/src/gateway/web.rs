@@ -846,15 +846,12 @@ pub fn gateway_accept(port: Port, early: js_sys::Array) {
 }
 
 fn handle(connection: u32, message: Value) {
-    let request: Request = match serde_json::from_value(message.clone()) {
-        Ok(request) => request,
-        Err(_) => {
-            let id = message["id"].as_u64().unwrap_or(0);
-            return send(
-                connection,
-                json!({"id": id, "ok": false, "error": "That gateway request is not valid."}),
-            );
-        }
+    let id = message["id"].as_u64().unwrap_or(0);
+    let Ok(request) = serde_json::from_value::<Request>(message) else {
+        return send(
+            connection,
+            json!({"id": id, "ok": false, "error": "That gateway request is not valid."}),
+        );
     };
     let id = request.id();
     if let Request::Stop { id } = request {
