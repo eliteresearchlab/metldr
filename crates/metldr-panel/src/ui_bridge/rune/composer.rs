@@ -324,6 +324,40 @@ pub(super) fn menu_row(
         })
 }
 
+fn selection_chip(state: &State) -> Option<El> {
+    let (words, cut) = state.gateway()?.selection_preview()?;
+    let p = palette(state);
+    let typography = state.preferences.typography();
+    let notice = "First 1,000 characters only";
+    let label = if cut { format!("Remove selection: {words}. {notice}") } else { format!("Remove selection: {words}") };
+    let mut excerpt = col().shrink().child(typography.text(words).color(p.ink_2).truncate());
+    if cut {
+        excerpt = excerpt.child(typography.text(notice).color(p.ink));
+    }
+    let chip = row()
+        .key("rune-selection")
+        .self_start()
+        .center_y()
+        .min_h(44.0)
+        .min_w(44.0)
+        .px(10.0)
+        .gap(6.0)
+        .radius(key_radius(p))
+        .fill(p.field)
+        .hover(p.hover)
+        .press(p.line_strong)
+        .press_scale(super::theme::PRESS_SCALE)
+        .label(label)
+        .child(excerpt)
+        .child(::rune::el::icon(&super::conversations::CLOSE, 14.0).color(p.ink_2));
+    Some(metldr_ui::button::button(chip, Default::default(), |state: &mut State, tx| {
+        if let Some(gateway) = state.gateway() {
+            gateway.remove_selection();
+        }
+        tx.focus("rune-composer-field");
+    }))
+}
+
 pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
     let selected = state.selected_choice();
     let can_start = state.can_start_with(running, |_| selected.as_ref().is_some_and(|choice| choice.enabled));
@@ -536,6 +570,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
                 ]),
         )
         .child(add.pin(Some(INSET), None, None, Some(INSET)))
+        .children(selection_chip(state))
         .child(field)
         .child(
             row()

@@ -1,3 +1,4 @@
+export function capturePage(limit: number): { url: string; text: string };
 export function capturePage(find?: string | null, about?: boolean): {
   url: string;
   title: string;

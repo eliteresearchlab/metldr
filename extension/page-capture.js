@@ -4,6 +4,23 @@ export function capturePage(find, about) {
   // Given words to find instead, it selects their first match and scrolls it into view. With
   // `about`, it also returns what the page tools' summary settings judge a page by (`signals`)
   // and the article's byline (`meta`).
+  // A numeric limit asks only for selected page text. Leave edits and private form values out.
+  if (typeof find === "number") {
+    const selection = getSelection();
+    const editable = "input,textarea,select,[contenteditable],[role='textbox']";
+    let text = "";
+    if (selection && !selection.isCollapsed && !document.activeElement?.closest(editable)) {
+      const range = selection.getRangeAt(0);
+      const root = range.commonAncestorContainer;
+      const element = root.nodeType === Node.ELEMENT_NODE ? root : root.parentElement;
+      if (element && !element.closest(editable) &&
+          !Array.from(element.querySelectorAll(editable)).some(node => range.intersectsNode(node))) {
+        // Two UTF-16 units per code point, plus one more character to detect truncation.
+        text = selection.toString().trim().slice(0, 2 * (find + 1));
+      }
+    }
+    return { url: location.href, text };
+  }
   if (typeof find === "string") {
     // Letters and digits alone are compared, across elements: markdown marks, links and the space
     // between a heading and its paragraph differ between the page and the words.

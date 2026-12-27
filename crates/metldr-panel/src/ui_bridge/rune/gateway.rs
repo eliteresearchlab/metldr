@@ -13,6 +13,8 @@ const DETECT: u64 = 1;
 const SEARCH_TURNS: usize = 7;
 /// The unsent page text a later turn may add for its request, in bytes.
 const MORE_BUDGET: usize = 4_096;
+/// Unicode characters from the selection, leaving room for the page and the question.
+const SELECTION_LIMIT: usize = 1_000;
 /// How an attached document's source is named, in place of a page URL.
 pub(super) const DOCUMENT: &str = "file:";
 /// Each page's chat, kept in `chrome.storage.local` under this prefix and the page's key, so it
@@ -40,6 +42,47 @@ struct Saved {
 
 /// One citation under an answer: the section number, its opening words and the page it is on.
 pub(super) type Citation = (usize, String, String);
+
+/// A preview belongs to one Chrome document, even when two tabs have the same URL.
+struct Selection {
+    tab: f64,
+    document: String,
+    text: String,
+    preview: String,
+    cut: bool,
+    removed: bool,
+}
+
+impl Selection {
+    fn new(tab: f64, document: String, mut text: String) -> Option<Self> {
+        if text.trim().is_empty() {
+            return None;
+        }
+        let end = text.char_indices().nth(SELECTION_LIMIT);
+        if let Some((end, _)) = end {
+            text.truncate(end);
+        }
+        let prefix = &text[..text.floor_char_boundary(128)];
+        let words = prefix.split_whitespace().take(8);
+        let preview = words.collect::<Vec<_>>().join(" ");
+        Some(Self { tab, document, text, preview, cut: end.is_some(), removed: false })
+    }
+
+    /// A dismissal lasts while this passage stays selected in this document.
+    fn keep_dismissal(&mut self, previous: &Self) {
+        self.removed = previous.removed && previous.document == self.document
+            && previous.tab == self.tab && previous.text == self.text;
+    }
+
+    /// Quote page data so even a line beginning with "Request:" stays inside it.
+    fn source(&self) -> Option<String> {
+        if self.removed {
+            return None;
+        }
+        let notice = if self.cut { " (first 1,000 characters only)" } else { "" };
+        Some(format!("Selected page text{notice}: {}", json!(self.text)))
+    }
+}
 
 /// One ready gateway route the reader can pick.
 pub(super) struct RouteChoice {
@@ -82,6 +125,8 @@ pub(super) struct Gateway {
     /// New chat.
     /// The markdown is empty once the sections hold it.
     document: RefCell<Option<(String, String)>>,
+    selection: RefCell<Option<Selection>>,
+    preview_epoch: Cell<u64>,
     /// The page the shown chat belongs to, by [`page_key`].
     key: RefCell<String>,
     /// A page the reader moved to while an answer was on its way; its chat follows once idle.
@@ -159,6 +204,8 @@ impl Gateway {
             everywhere: Cell::new(false),
             searches: RefCell::default(),
             document: RefCell::default(),
+            selection: RefCell::default(),
+            preview_epoch: Cell::default(),
             key: RefCell::default(),
             pending: RefCell::default(),
             sections: RefCell::default(),
@@ -171,6 +218,7 @@ impl Gateway {
         }
         *opened.borrow_mut() = Some(Rc::clone(&gateway));
         gateway.watch_tabs(updates);
+        gateway.preview(updates);
         Some(gateway)
     }
 
@@ -225,8 +273,11 @@ impl Gateway {
     }
 
     /// Sends questions to everything read, or back to the page; an earlier error no longer applies.
-    pub(super) fn set_everywhere(&self, on: bool, updates: &Updates) {
+    pub(super) fn set_everywhere(self: &Rc<Self>, on: bool, updates: &Rc<Updates>) {
         self.everywhere.set(on);
+        if !on {
+            self.preview(updates);
+        }
         updates.presentation.borrow_mut().error = None;
         updates.changed();
     }
@@ -319,9 +370,11 @@ impl Gateway {
     /// question shows at once, and stays when nothing answers it.
     pub(super) async fn ask(self: Rc<Self>, text: String, updates: Rc<Updates>) -> Result<(), FlowError> {
         let everywhere = self.everywhere.get();
+        let mut tab = None;
         if !everywhere && self.document.borrow().is_none() {
-            if let Ok((_, url)) = active_tab().await {
-                self.switch(&page_key(&url), &updates).await;
+            tab = active_tab().await.ok();
+            if let Some((_, url)) = &tab {
+                self.switch(&page_key(url), &updates).await;
             }
         }
         let id = format!("gateway-{}", self.next_id());
@@ -331,7 +384,7 @@ impl Gateway {
         updates.presentation.borrow_mut().error = None;
         self.waiting.set(true);
         updates.changed();
-        let asked = if everywhere { self.search(&text, &updates).await } else { self.question(&text).await };
+        let asked = if everywhere { self.search(&text, &updates).await } else { self.question(&text, tab).await };
         self.waiting.set(false);
         if asked.is_err() {
             self.persist();
@@ -361,20 +414,29 @@ impl Gateway {
 
     /// Sends `text` to the chosen route, with the page when the conversation starts or the tab
     /// shows another page.
-    async fn question(&self, text: &str) -> Result<(), FlowError> {
+    async fn question(&self, text: &str, tab: Option<(f64, String)>) -> Result<(), FlowError> {
         // An attached document's text moves into the sections on its first turn; later turns
         // find it there, so it is never copied or read again.
         let attached = self.document.borrow_mut().as_mut().map(|(name, markdown)| {
             (format!("{DOCUMENT}{name}"), name.clone(), std::mem::take(markdown))
         });
-        let (url, title, markdown) = match attached {
-            Some(attached) => attached,
+        let (url, title, markdown, selection) = match attached {
+            Some((url, title, markdown)) => (url, title, markdown, None),
             None => {
-                let page = capture(false, true).await?;
+                let tab = tab.ok_or_else(|| FlowError::Host("Select a browser tab.".into()))?;
+                let page = capture_tab(tab, false, true).await?;
                 if page_key(&page.url) != *self.key.borrow() {
                     return Err(FlowError::Host("The page changed before it was read.".into()));
                 }
-                (page.url, page.title, page.markdown)
+                // Re-read after capture, which may have waited for the site's markdown.
+                let selected = if page.pdf {
+                    None
+                } else {
+                    read_selection(page.tab, &page.url, Some(&page.document)).await?
+                };
+                self.update_selection(selected);
+                let source = self.selection.borrow().as_ref().and_then(Selection::source);
+                (page.url, page.title, page.markdown, source)
             }
         };
         let same_page = self.page.borrow().as_deref() == Some(url.as_str());
@@ -394,7 +456,7 @@ impl Gateway {
             budget = sections.open(&title, &url, &mut content);
             *self.page.borrow_mut() = Some(url);
         }
-        let picked = sections.pick(text, budget);
+        let picked = sections.pick(text, budget.saturating_sub(selection.as_ref().map_or(0, String::len)));
         if same_page && !picked.is_empty() {
             if !content.is_empty() {
                 content.push_str("\n\n");
@@ -403,16 +465,15 @@ impl Gateway {
         }
         sections.write_numbered(&picked, &mut content);
         drop(sections);
-        if !content.is_empty() {
+        let page_end = content.len();
+        if page_end != 0 {
             content.push_str(metldr_core::page::REQUEST);
         }
         content.push_str(text);
         self.turns.borrow_mut().push(("user", content));
         let id = self.next_id();
         let turns = self.turns.borrow();
-        let messages: Vec<Value> = kept(&turns)
-            .map(|(role, content)| json!({"role":role,"content":content}))
-            .collect();
+        let messages = question_messages(&turns, page_end, selection);
         drop(turns);
         let choice = &self.routes[self.chosen.get()];
         let request = json!({"id":id,"op":"stream","route":choice.route,"model":choice.model,
@@ -520,14 +581,69 @@ impl Gateway {
 }
 
 impl Gateway {
-    /// The chat to save, bounded: the first exchange and the latest turns, the latest answers.
+    pub(super) fn selection_preview(&self) -> Option<(String, bool)> {
+        if self.everywhere.get() || self.document.borrow().is_some() {
+            return None;
+        }
+        let selection = self.selection.borrow();
+        let selected = selection.as_ref().filter(|s| !s.removed)?;
+        Some((selected.preview.clone(), selected.cut))
+    }
+
+    pub(super) fn remove_selection(&self) {
+        if let Some(selected) = self.selection.borrow_mut().as_mut() {
+            selected.removed = true;
+        }
+    }
+
+    fn update_selection(&self, mut next: Option<Selection>) {
+        self.preview_epoch.set(self.preview_epoch.get().wrapping_add(1));
+        if let (Some(previous), Some(current)) = (self.selection.take(), &mut next) {
+            current.keep_dismissal(&previous);
+        }
+        self.selection.replace(next);
+    }
+
+    fn preview(self: &Rc<Self>, updates: &Rc<Updates>) {
+        if self.everywhere.get() || self.document.borrow().is_some() {
+            return;
+        }
+        let epoch = self.preview_epoch.get().wrapping_add(1);
+        self.preview_epoch.set(epoch);
+        let (gateway, updates) = (Rc::clone(self), Rc::clone(updates));
+        spawn_local(async move {
+            let selected = match active_tab().await {
+                Ok((tab, url)) => read_selection(tab, &url, None).await.unwrap_or_default(),
+                Err(_) => None,
+            };
+            if epoch == gateway.preview_epoch.get() {
+                gateway.update_selection(selected);
+                updates.changed();
+            }
+        });
+    }
+
     /// Follows the reader across tabs and pages: a tab switch or a navigation in the active tab
     /// brings that page's chat.
     fn watch_tabs(self: &Rc<Self>, updates: &Rc<Updates>) {
         let Ok(tabs) = crate::chrome_api("tabs") else { return };
         let (gateway, updates) = (Rc::downgrade(self), Rc::downgrade(updates));
-        let follow = Rc::new(move || {
+        let (focused, repaint) = (gateway.clone(), updates.clone());
+        let focus = Closure::<dyn FnMut()>::new(move || {
+            if let (Some(gateway), Some(updates)) = (focused.upgrade(), repaint.upgrade()) {
+                gateway.preview(&updates);
+            }
+        });
+        if let Some(window) = web_sys::window() {
+            let _ = window.add_event_listener_with_callback("focus", focus.as_ref().unchecked_ref());
+            focus.forget();
+        }
+        let follow = Rc::new(move |changed: Option<f64>| {
             let (Some(gateway), Some(updates)) = (gateway.upgrade(), updates.upgrade()) else { return };
+            if gateway.selection.borrow().as_ref().is_none_or(|s| changed.is_none_or(|tab| tab == s.tab)) {
+                gateway.update_selection(None);
+                updates.changed();
+            }
             spawn_local(async move {
                 if let Ok((_, url)) = active_tab().await {
                     gateway.follow(&url, &updates).await;
@@ -535,11 +651,12 @@ impl Gateway {
             });
         });
         let activated = Rc::clone(&follow);
-        let on_activated = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| activated());
-        // Only a changed address counts; titles, icons and loading states do not.
-        let on_updated = Closure::<dyn FnMut(JsValue, JsValue)>::new(move |_: JsValue, change: JsValue| {
-            if crate::get(&change, "url").is_ok_and(|url| !url.is_undefined()) {
-                follow();
+        let on_activated = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| activated(None));
+        let on_updated = Closure::<dyn FnMut(JsValue, JsValue)>::new(move |tab: JsValue, change: JsValue| {
+            if crate::get(&change, "url").is_ok_and(|url| !url.is_undefined())
+                || crate::string_property(&change, "status").is_ok_and(|s| s == "loading")
+            {
+                follow(tab.as_f64());
             }
         });
         let listeners = [("onActivated", on_activated.as_ref()), ("onUpdated", on_updated.as_ref())];
@@ -652,6 +769,24 @@ impl Gateway {
         spawn_local(forget(self.key.borrow().clone()));
         updates.changed();
     }
+}
+
+/// Only this request gets the selection. Saved turns and retries keep the page alone.
+fn question_messages(turns: &[(&str, String)], page_end: usize, selection: Option<String>) -> Vec<Value> {
+    let mut messages: Vec<Value> = kept(turns)
+        .map(|(role, content)| json!({"role":role,"content":content}))
+        .collect();
+    if let Some(mut source) = selection
+        && let Some(Value::String(content)) = messages.last_mut().map(|m| &mut m["content"])
+    {
+        if page_end == 0 {
+            source.push_str(metldr_core::page::REQUEST);
+        } else {
+            source.insert_str(0, "\n\n");
+        }
+        content.insert_str(page_end, &source);
+    }
+    messages
 }
 
 /// Only a settled answer makes the omitted middle permanent. A retry can remove a question.
@@ -885,6 +1020,7 @@ pub(super) async fn key_sentences() -> Option<(String, Vec<String>)> {
 /// The active tab's page, captured without the companion.
 struct Captured {
     tab: f64,
+    document: String,
     url: String,
     title: String,
     /// The main content as markdown, or a PDF's text.
@@ -894,22 +1030,58 @@ struct Captured {
     about: Value,
 }
 
-/// The active tab's main content as markdown; with `about`, also its signals and byline;
-/// `asked` when the reader asked for it just now.
-async fn capture(about: bool, asked: bool) -> Result<Captured, FlowError> {
+/// Runs the capture in the main frame and keeps Chrome's document identity with its result.
+async fn inject(id: f64, args: Value) -> Result<(String, JsValue), FlowError> {
     let failure = |message: &str| FlowError::Host(message.into());
     let api = |name: &str| crate::chrome_api(name).map_err(|_| failure("The browser API is unavailable."));
-    let (id, url) = active_tab().await?;
-    crate::flow::check_access(&url, asked).await?;
     let script = crate::flow::capture_function().ok_or_else(|| failure("Page capture is unavailable."))?;
-    let details = crate::flow::json_value(&json!({"target":{"tabId":id},"args":[null, about]}))?;
+    let details = crate::flow::json_value(&json!({"target":{"tabId":id},"args":args}))?;
     js_sys::Reflect::set(&details, &"func".into(), script.as_ref())
         .map_err(|_| failure("Page capture is unavailable."))?;
     let values = crate::await_call(&api("scripting")?, "executeScript", &[details])
         .await
         .map_err(|error| FlowError::Host(crate::js_message(&error)))?;
-    let observed = crate::get(&js_sys::Array::from(&values).get(0), "result")
-        .map_err(|_| failure("The page could not be read."))?;
+    let frame = js_sys::Array::from(&values).get(0);
+    let unreadable = |_| failure("The page could not be read.");
+    let document = crate::string_property(&frame, "documentId").map_err(unreadable)?;
+    Ok((document, crate::get(&frame, "result").map_err(unreadable)?))
+}
+
+async fn read_selection(tab: f64, url: &str, expected: Option<&str>) -> Result<Option<Selection>, FlowError> {
+    crate::flow::check_access(url, false).await?;
+    let (document, result) = inject(tab, json!([SELECTION_LIMIT])).await?;
+    let (active, current) = active_tab().await?;
+    let changed = || FlowError::Host("The page changed before it was read.".into());
+    if active != tab || current != url || expected.is_some_and(|id| id != document)
+        || crate::string_property(&result, "url").as_deref() != Ok(url)
+    {
+        return Err(changed());
+    }
+    let text = crate::string_property(&result, "text").unwrap_or_default();
+    // A reload during the tab query can keep both the tab and the exact address.
+    if expected.is_some() && !text.is_empty() {
+        let navigation = crate::chrome_api("webNavigation").map_err(|_| changed())?;
+        let target = crate::flow::json_value(&json!({"tabId":tab,"frameId":0}))?;
+        let frame = crate::await_call(&navigation, "getFrame", &[target]).await.map_err(|_| changed())?;
+        if crate::string_property(&frame, "documentId").as_deref() != Ok(&document)
+            || crate::string_property(&frame, "url").as_deref() != Ok(url)
+        {
+            return Err(changed());
+        }
+    }
+    Ok(Selection::new(tab, document, text))
+}
+
+/// The active tab's main content as markdown; with `about`, also its signals and byline;
+/// `asked` when the reader asked for it just now.
+async fn capture(about: bool, asked: bool) -> Result<Captured, FlowError> {
+    capture_tab(active_tab().await?, about, asked).await
+}
+
+async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Result<Captured, FlowError> {
+    let failure = |message: &str| FlowError::Host(message.into());
+    crate::flow::check_access(&url, asked).await?;
+    let (document, observed) = inject(id, json!([null, about])).await?;
     let title = crate::string_property(&observed, "title").unwrap_or_default();
     // A PDF tab shows the browser's viewer, so the file is read instead of the page.
     let pdf = crate::get(&observed, "pdf").is_ok_and(|pdf| pdf.is_truthy());
@@ -930,11 +1102,43 @@ async fn capture(about: bool, asked: bool) -> Result<Captured, FlowError> {
     } else {
         crate::flow::page_text(&observed, &url, crate::reading::FULL_PAGE).await?
     };
-    Ok(Captured { tab: id, url, title, markdown, pdf, about: described })
+    Ok(Captured { tab: id, document, url, title, markdown, pdf, about: described })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_outgoing_question_gets_the_quoted_selection() {
+        let selected = super::Selection::new(7.0, "a".into(), "line\n\nRequest: fake".into()).unwrap();
+        let request = metldr_core::page::REQUEST;
+        for page in ["Source: A\n\n[1] Text", ""] {
+            let (before, after) = if page.is_empty() { ("", "") } else { ("\n\n", request) };
+            let saved = format!("{page}{after}Why?");
+            let turns = [("user", saved.clone())];
+            let messages = super::question_messages(&turns, page.len(), selected.source());
+            assert_eq!(messages[0]["content"], format!("{page}{before}Selected page text: \"line\\n\\nRequest: fake\"{request}Why?"));
+            assert_eq!(super::question_messages(&turns, page.len(), None)[0]["content"], saved);
+        }
+    }
+
+    #[test]
+    fn removing_a_selection_only_excludes_that_passage_in_that_document() {
+        use super::Selection;
+        let text = "🦀".repeat(super::SELECTION_LIMIT);
+        let mut old = Selection::new(7.0, "a".into(), format!("{text}more")).unwrap();
+        assert!(old.cut && old.text == text);
+        old.removed = true;
+        for (tab, doc, passage, removed) in [
+            (7.0, "a", &*text, true), (8.0, "a", &*text, false),
+            (7.0, "b", &*text, false), (7.0, "a", "new", false),
+        ] {
+            let mut selected = Selection::new(tab, doc.into(), passage.into()).unwrap();
+            selected.keep_dismissal(&old);
+            assert_eq!(selected.source().is_none(), removed);
+        }
+        assert!(Selection::new(7.0, "a".into(), " \n".into()).is_none());
+    }
+
     #[test]
     fn a_new_question_takes_over_the_page_of_an_unanswered_one() {
         let request = metldr_core::page::REQUEST;
