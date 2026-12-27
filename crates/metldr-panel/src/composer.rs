@@ -9,7 +9,6 @@ use crate::model::{
 pub(crate) mod choices;
 
 pub(crate) enum Destination {
-    Model,
     Browser {
         fingerprint: Option<String>,
     },
@@ -139,8 +138,6 @@ fn page_route(view: &PageView, protocol: Protocol) -> Option<(&str, &str, &str)>
 pub(crate) fn resolve(view: &PageView, value: &str) -> Result<Destination, String> {
     match value {
         "" => Err("Choose a destination before sending.".into()),
-        "model" if view.fixture_available => Ok(Destination::Model),
-        "model" => Err("The test model is unavailable. Choose a configured destination.".into()),
         "browser" => match view.browser_route.as_ref() {
             Some(BrowserRouteView::Messages { .. }) => {
                 Ok(Destination::Browser { fingerprint: None })
@@ -264,7 +261,6 @@ pub(crate) async fn dispatch(
     summary: bool,
 ) -> Result<RunId, FlowError> {
     match destination {
-        Destination::Model => flow.ask(scope, source, text).await,
         Destination::Browser { fingerprint } => {
             flow.browser_task(scope, source, text, fingerprint).await
         }

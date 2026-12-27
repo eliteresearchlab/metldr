@@ -162,7 +162,6 @@ impl fmt::Display for RunKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PageView {
     pub(crate) sequence: u64,
-    pub(crate) fixture_available: bool,
     pub(crate) store: String,
     pub(crate) selection: metldr_history_pages::Scope,
     pub(crate) source: Option<SourceView>,
@@ -1225,8 +1224,6 @@ pub(crate) struct AgentSessionView {
 #[serde(deny_unknown_fields)]
 struct WireView {
     sequence: u64,
-    #[serde(default)]
-    fixture_available: bool,
     store: String,
     selection: metldr_history_pages::Scope,
     #[serde(deserialize_with = "Option::deserialize")]
@@ -1890,7 +1887,6 @@ impl PageView {
         }
         Ok(Self {
             sequence: wire.sequence,
-            fixture_available: wire.fixture_available,
             store: wire.store,
             selection: wire.selection,
             source,

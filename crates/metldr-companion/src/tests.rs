@@ -305,7 +305,6 @@ mod tests {
         let receipt = replies.last().unwrap();
         assert_eq!(receipt["kind"], "view");
         assert_eq!(receipt["view"]["source"]["url"], page.url);
-        assert_eq!(receipt["view"]["fixture_available"], false);
         let source_id = owner.state.view.source.as_ref().unwrap().id.clone();
         let next = owner.state.next;
         assert!(owner.state.view.runs.is_empty());

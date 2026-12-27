@@ -17,7 +17,6 @@ pub(crate) struct View<'a> {
     responses_route: Option<&'a crate::https_profile::Profile>,
     google_route: Option<&'a crate::https_profile::Profile>,
     chat_route: Option<&'a crate::https_profile::Profile>,
-    fixture: bool,
     settings: &'a crate::provider_settings::Runtime,
     agent_runtime: &'a crate::agent_settings::Runtime,
     operations: &'a BTreeMap<String, Operation>,
@@ -37,7 +36,6 @@ impl Owner {
                 responses_route: self.responses_route.as_ref(),
                 google_route: self.google_route.as_ref(),
                 chat_route: self.chat_route.as_ref(),
-                fixture: self.fixture.is_some(),
                 settings: &self.settings,
                 agent_runtime: &self.agent_runtime,
                 operations: &self.operations,
@@ -81,7 +79,6 @@ impl View<'_> {
             self.responses_route,
             self.google_route,
             self.chat_route,
-            self.fixture,
             Some(choices),
         )?;
         if browser_actions.is_empty() {

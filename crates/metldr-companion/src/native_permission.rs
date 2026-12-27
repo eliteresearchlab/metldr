@@ -113,7 +113,6 @@ impl Owner {
             self.responses_route.as_ref(),
             self.google_route.as_ref(),
             self.chat_route.as_ref(),
-            self.fixture.is_some(),
             None,
         ) {
             Ok(view) => view,
