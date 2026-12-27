@@ -154,7 +154,7 @@ mod openrouter;
 mod pictures;
 mod stats;
 mod global_chat;
-mod idb;
+use super::idb;
 mod page_summary;
 mod search_store;
 mod summary_gate;
@@ -717,10 +717,13 @@ async fn reply(
         .iter()
         .position(|m| m.role == Role::User)
         .unwrap_or(0)..];
-    let pictures = messages.iter().any(|m| !m.pictures.is_empty());
-    if pictures && pictures::supported(&target, stop).await == Some(false) {
-        return Err(pictures::UNSUPPORTED.into());
-    }
+    let supported = if messages.iter().any(|m| !m.pictures.is_empty()) {
+        pictures::supported(&target, stop).await
+    } else {
+        None
+    };
+    let name = if target.route.kind == Kind::Builtin { "Chrome built-in AI" } else { &target.model };
+    let pictures = super::send_pictures(messages, supported, name)?;
     if stop.load(Ordering::Acquire) {
         return Err("stopped".into());
     }
@@ -729,7 +732,7 @@ async fn reply(
         .map(|m| Turn {
             assistant: m.role == Role::Assistant,
             text: &m.content,
-            pictures: &m.pictures,
+            pictures: if pictures { &m.pictures } else { &[] },
             shared: 0,
         })
         .collect();
@@ -758,8 +761,7 @@ async fn reply(
     let usage = match route.protocol {
         Protocol::SystemOne => return Err("A decision route cannot answer.".into()),
         Protocol::ChromeAi => {
-            chrome_ai(system, messages, schema, stop, &mut on_event).await
-                .map_err(|error| if pictures { pictures::UNSUPPORTED.into() } else { error })?;
+            chrome_ai(system, messages, pictures, schema, stop, &mut on_event).await?;
             None
         }
         Protocol::ChatCompletions => {
@@ -792,12 +794,12 @@ async fn provider_reply<W: Wire>(
 ) -> Result<Usage, Error> {
     let client = metldr_sse::Client::<W>::new(url, model, key.as_deref(), None, None);
     let client = client.map_err(|e| e.to_string())?;
-    let usage = client.turns(system, turns, stop, emit).await;
-    usage.map_err(|e| {
-        if turns.iter().any(|t| !t.pictures.is_empty()) {
-            pictures::refusal(e.to_string())
+    client.turns(system, turns, stop, emit).await.map_err(|e| {
+        let message = e.to_string();
+        if key.as_ref().is_some_and(|key| message.contains(key)) {
+            "The service refused the request.".into()
         } else {
-            e.to_string()
+            message
         }
     })
 }
@@ -806,27 +808,23 @@ async fn provider_reply<W: Wire>(
 async fn chrome_ai(
     system: &str,
     messages: &[Message],
+    pictures: bool,
     schema: Option<&Value>,
     stop: &AtomicBool,
     emit: &mut impl FnMut(TextEvent) -> metldr_sse::Result<()>,
 ) -> Result<(), Error> {
     let model = language_model().ok_or("Chrome's built-in AI is not available in this browser.")?;
     let (last, earlier) = messages.split_last().ok_or("Nothing to answer.")?;
-    let pictures = messages.iter().any(|m| !m.pictures.is_empty());
-    let inputs = if pictures { json!([{"type":"text"},{"type":"image"}]) } else { json!([{"type":"text"}]) };
-    let options = to_js(&json!({"expectedInputs":inputs,"expectedOutputs":[{"type":"text"}]}));
-    if pictures && chrome_ai_state(&options).await != "ready" {
-        return Err(pictures::UNSUPPORTED.into());
-    }
+    let options = pictures::chrome_options(pictures);
     let prompts = js_sys::Array::of1(&to_js(&json!({"role":"system","content":system})));
     for message in earlier {
-        prompts.push(&pictures::prompt(message)?);
+        prompts.push(&pictures::prompt(message, pictures)?);
     }
     js_sys::Reflect::set(&options, &"initialPrompts".into(), &prompts).map_err(err)?;
     let input = if last.pictures.is_empty() {
         JsValue::from_str(&last.content)
     } else {
-        js_sys::Array::of1(&pictures::prompt(last)?).into()
+        js_sys::Array::of1(&pictures::prompt(last, pictures)?).into()
     };
     let create: js_sys::Function = get(&model, "create").unchecked_into();
     let session = JsFuture::from(
@@ -947,6 +945,10 @@ fn handle(connection: u32, message: Value) {
     spawn_local(async move {
         let answer = match request {
             Request::Detect { chrome, quick, .. } => Ok(detect(chrome, quick.then_some((connection, id))).await),
+            Request::Pictures { route, model, .. } => match target(Some(&route), model).await {
+                Ok(target) => Ok(json!({"supported":pictures::supported(&target, &AtomicBool::new(false)).await})),
+                Err(error) => Err(error),
+            },
             Request::Dictation { .. } => Ok(dictation::offer().await),
             Request::Transcribe { route, endpoint, model, language, audio, .. } => {
                 dictation::transcribe(connection, route, endpoint, model, language, audio).await

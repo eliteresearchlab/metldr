@@ -99,7 +99,7 @@ const readTabPdf = async url => (await pdfReader()).readPdfAt(url);
 
 // Decode one still frame from a byte-checked raster. Drawing into a new canvas discards
 // camera and location metadata. The small RGBA preview is ready for Rune even after a reload.
-async function picture(file, type, chat) {
+async function picture(file, type, chat, budget) {
   if (file.size > 16 * 1024 * 1024) throw "Choose a picture no larger than 16 MiB.";
   const url = URL.createObjectURL(file.slice(0, file.size, type));
   const image = new Image();
@@ -115,20 +115,32 @@ async function picture(file, type, chat) {
     const width = Math.max(1, Math.round(w * scale));
     const height = Math.max(1, Math.round(h * scale));
     const frame = await createImageBitmap(image, { resizeWidth: width, resizeHeight: height, resizeQuality: "high" });
-    const canvas = Object.assign(document.createElement("canvas"), { width, height });
-    const ctx = canvas.getContext("2d");
-    // Composite transparency against the JPEG paper before encoding.
-    ctx.fillStyle = chat.rune_picture_paper();
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(frame, 0, 0);
-    frame.close();
-    const jpeg = canvas.toDataURL("image/jpeg", 0.88).split(",")[1];
-    const thumb = new OffscreenCanvas(64, 64).getContext("2d");
-    const ratio = 64 / Math.max(width, height);
-    const x = width * ratio, y = height * ratio;
-    thumb.drawImage(canvas, (64 - x) / 2, (64 - y) / 2, x, y);
-    const rgba = thumb.getImageData(0, 0, 64, 64).data;
-    chat.rune_chat_picture(file.name || "Screenshot", jpeg, new Uint8Array(rgba.buffer).toBase64());
+    try {
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      // Try a smaller JPEG at the original resolution before losing fine detail.
+      for (let factor = 1; factor >= 0.125; factor /= 2) {
+        canvas.width = Math.max(1, Math.round(width * factor));
+        canvas.height = Math.max(1, Math.round(height * factor));
+        ctx.fillStyle = chat.rune_picture_paper();
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        for (const quality of [0.88, 0.71, 0.5]) {
+          const jpeg = canvas.toDataURL("image/jpeg", quality).split(",")[1];
+          if (jpeg.length > budget) continue;
+          const thumb = new OffscreenCanvas(32, 32).getContext("2d");
+          const ratio = 32 / Math.max(width, height);
+          const x = width * ratio, y = height * ratio;
+          thumb.drawImage(canvas, (32 - x) / 2, (32 - y) / 2, x, y);
+          const rgba = thumb.getImageData(0, 0, 32, 32).data;
+          chat.rune_chat_picture(file.name || "Screenshot", jpeg, new Uint8Array(rgba.buffer).toBase64());
+          return jpeg.length;
+        }
+      }
+      throw "There is no room for this picture, so remove one or start a new chat.";
+    } finally {
+      frame.close();
+    }
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -146,13 +158,16 @@ function documents(chat) {
     busy = true;
     chat.rune_picture_loading(true);
     try {
-      for (const file of files) {
+      let room = chat.rune_picture_room(files.length);
+      for (const [index, file] of files.entries()) {
         const type = chat.rune_picture_type(new Uint8Array(await file.slice(0, 12).arrayBuffer()));
-        if (!paste && type === "application/pdf") {
+        const pdf = type === "application/pdf" || (!type && (file.type === "application/pdf" || /\.pdf$/i.test(file.name)));
+        if (!paste && pdf) {
           if (files.length !== 1) return refuse("Choose one PDF by itself.");
           await attach(file, chat);
         } else if (type.startsWith("image/")) {
-          await picture(file, type, chat);
+          const remaining = files.length - index;
+          room -= await picture(file, type, chat, Math.floor(room / remaining));
         } else {
           refuse("Choose a PNG, JPEG, WebP or GIF picture.");
         }
@@ -174,10 +189,12 @@ function documents(chat) {
     event.preventDefault();
     read([...event.dataTransfer.files]);
   });
-  // Let Rune handle the text from this same paste, including its current selection and undo.
+  // Spreadsheet cells often include a PNG copy. Leave the whole paste to Rune when there is text.
   window.addEventListener("paste", event => {
-    if (event.target instanceof HTMLInputElement || !event.clipboardData) return;
-    read([...event.clipboardData.files], true);
+    const data = event.clipboardData;
+    if (!data?.files.length || event.target !== document.activeElement ||
+        !(event.target instanceof HTMLTextAreaElement) || !chat.rune_picture_paste(!!data.getData("text/plain"))) return;
+    read([...data.files], true);
   }, true);
   return () => input.click();
 }

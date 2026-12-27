@@ -6,6 +6,7 @@ use super::*;
 use crate::ag_ui::AgUiMessage;
 use crate::reading::PageText;
 use js_sys::Promise;
+use metldr_core::gateway::idb::in_line;
 use serde_json::{Value, json};
 use wasm_bindgen::closure::Closure;
 
@@ -190,6 +191,7 @@ impl Gateway {
             }
             let gateway = slot.borrow().clone();
             if let (Some(gateway), Some(updates)) = (gateway, weak.upgrade()) {
+                if gateway.pictures.probe.take().is_some() { updates.changed(); }
                 gateway.fail(Some("The answer was interrupted."), &updates);
             }
         });
@@ -284,6 +286,25 @@ impl Gateway {
             routes[index] = choice;
         }
         self.chosen.set(index);
+        drop(routes);
+        self.check_pictures();
+    }
+
+    /// Ask about the selected model without sending the draft or any picture.
+    pub(super) fn check_pictures(&self) {
+        self.pictures.probe.set(None);
+        self.pictures.supported.set(None);
+        let routes = self.routes.borrow();
+        let choice = &routes[self.chosen.get()];
+        if self.pictures.draft.borrow().is_empty()
+            || !matches!(choice.route.as_str(), "ollama" | "openrouter" | "chrome-ai")
+        {
+            return;
+        }
+        let id = self.next_id();
+        if self.post(&json!({"id":id,"op":"pictures","route":choice.route,"model":choice.model})).is_ok() {
+            self.pictures.probe.set(Some(id));
+        }
     }
 
     pub(super) fn chosen(&self) -> usize {
@@ -321,6 +342,7 @@ impl Gateway {
         let routes = self.routes.borrow();
         let Some(choice) = routes.get(index) else { return Ok(()) };
         self.chosen.set(index);
+        self.check_pictures();
         let id = self.next_id();
         let model = choice.model.clone().unwrap_or_default();
         self.post(&json!({"id":id,"op":"prefer","route":choice.route,"model":model}))
@@ -434,17 +456,35 @@ impl Gateway {
     pub(super) async fn ask(
         self: Rc<Self>,
         text: String,
-        files: Rc<Vec<pictures::Picture>>,
+        files: Option<Rc<Vec<pictures::Picture>>>,
         updates: Rc<Updates>,
     ) -> Result<(), FlowError> {
+        self.waiting.set(true);
         let everywhere = self.everywhere.get();
         let mut tab = None;
         if !everywhere && self.document.borrow().is_none() {
             tab = active_tab().await.ok();
             if let Some((_, url)) = &tab {
-                self.switch(&page_key(url), &updates).await;
+                in_line(&SAVES, self.switch(&page_key(url), &updates)).await;
             }
         }
+        // Check the destination chat after following the tab. Leave both drafts in
+        // place on failure, and never clear text the reader has since changed.
+        let files = match files {
+            Some(files) => files,
+            None => {
+                let files = self.pictures.take().inspect_err(|_| self.waiting.set(false))?;
+                let submitted = text.clone();
+                HOST.with_borrow(|host| {
+                    if let Some(host) = host {
+                        host.update(move |state, _| {
+                            if state.draft.text.trim() == submitted { state.clear_draft(); }
+                        });
+                    }
+                });
+                files
+            }
+        };
         let id = format!("gateway-{}", self.next_id());
         let shown = self.shown.borrow().len();
         let with_pictures = !files.is_empty();
@@ -455,7 +495,6 @@ impl Gateway {
         self.shown.borrow_mut().push((text.clone(), String::new()));
         self.shown_ids.borrow_mut().push(id);
         updates.presentation.borrow_mut().error = None;
-        self.waiting.set(true);
         updates.changed();
         let asked = if everywhere { self.search(&text, &updates).await } else { self.question(&text, tab).await };
         self.waiting.set(false);
@@ -476,6 +515,11 @@ impl Gateway {
         if !self.unanswered() {
             return Ok(());
         }
+        if self.pictures.history.borrow().last().is_some_and(|batch| {
+            batch.shown + 1 == self.shown.borrow().len() && batch.missing()
+        }) {
+            return Err(FlowError::Host("Attach the picture again to ask this question.".into()));
+        }
         let Some((text, _)) = self.shown.borrow_mut().pop() else { return Ok(()) };
         self.shown_ids.borrow_mut().pop();
         let shown = self.shown.borrow().len();
@@ -486,7 +530,7 @@ impl Gateway {
             let shown = &mut updates.presentation.borrow_mut().messages.messages;
             shown.truncate(shown.len().saturating_sub(2));
         }
-        self.ask(text, files, Rc::clone(&updates)).await
+        self.ask(text, Some(files), Rc::clone(&updates)).await
     }
 
     /// Sends `text` to the chosen route, with the page when the conversation starts or the tab
@@ -584,7 +628,7 @@ impl Gateway {
     ) -> Result<(), FlowError> {
         self.everywhere.set(false);
         *self.document.borrow_mut() = Some((name, markdown));
-        self.ask("Summarize this document.".into(), Rc::default(), updates).await
+        self.ask("Summarize this document.".into(), Some(Rc::default()), updates).await
     }
 
     pub(super) fn stop(&self) -> Result<(), FlowError> {
@@ -600,6 +644,12 @@ impl Gateway {
 
     /// One stream event: a delta grows the answer, done settles it, an error says why.
     fn event(&self, value: &Value, updates: &Updates) {
+        if self.pictures.probe.get().is_some_and(|id| value["id"] == id) {
+            self.pictures.probe.set(None);
+            self.pictures.supported.set(value["supported"].as_bool());
+            updates.changed();
+            return;
+        }
         if self.streaming.get().is_none_or(|id| value["id"] != id) {
             return;
         }
@@ -767,7 +817,7 @@ impl Gateway {
     fn persist(&self) {
         let key = self.key.borrow().clone();
         if !key.is_empty() {
-            spawn_local(save(key, self.saved()));
+            spawn_local(in_line(&SAVES, save(key, self.saved())));
         }
     }
 
@@ -778,7 +828,7 @@ impl Gateway {
             *self.pending.borrow_mut() = Some(url.to_owned());
             return;
         }
-        self.switch(&page_key(url), updates).await;
+        in_line(&SAVES, self.switch(&page_key(url), updates)).await;
     }
 
     fn busy(&self) -> bool {
@@ -837,6 +887,7 @@ impl Gateway {
         let key = self.key.borrow().clone();
         updates.restore_rows(&key);
         let Some(saved) = load(&key).await else { return };
+        if *self.key.borrow() != key { return; }
         let turns = saved.turns.into_iter().map(|(name, text)| Some((role(&name)?, text)));
         let Some(turns) = turns.collect::<Option<Vec<_>>>() else { return };
         *self.turns.borrow_mut() = turns;
@@ -871,7 +922,7 @@ impl Gateway {
         self.document.take();
         updates.presentation.borrow_mut().messages.messages.clear();
         updates.forget_rows();
-        spawn_local(forget(self.key.borrow().clone()));
+        spawn_local(in_line(&SAVES, forget(self.key.borrow().clone())));
         updates.changed();
     }
 }
@@ -938,22 +989,33 @@ pub(super) fn page_key(url: &str) -> String {
 
 async fn write(pairs: &[(&str, &str)], gone: &[String]) -> Result<(), JsValue> {
     let pairs: Vec<_> = pairs.iter().map(|(key, value)| (*key, JsValue::from_str(value))).collect();
-    store::keep(&pairs).await?;
-    if !gone.is_empty() && let Ok(local) = store::local() {
+    let written = store::keep(&pairs).await;
+    if !gone.is_empty() {
+        let local = store::local()?;
         let gone: js_sys::Array = gone.iter().map(|key| JsValue::from_str(key)).collect();
-        crate::await_call(&local, "remove", &[gone.into()]).await?;
+        let removed = crate::await_call(&local, "remove", &[gone.into()]).await;
+        return written.and(removed.map(|_| ()));
     }
-    Ok(())
+    written
 }
 
 thread_local! {
+    static SAVES: RefCell<Option<Promise>> = const { RefCell::new(None) };
     /// The saved pages' keys, read once when the gateway opens; every save updates it before it
     /// writes, so two saves never race on the stored copy.
     static KEYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 async fn load_index() {
-    let keys = store::text(INDEX).await.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+    let Ok(value) = store::value(INDEX).await else { return };
+    let keys = match value.as_string() {
+        Some(raw) => match serde_json::from_str::<Vec<String>>(&raw) {
+            Ok(keys) => keys,
+            Err(_) => return,
+        },
+        None => Vec::new(),
+    };
+    let _ = pictures::archive::update(&keys, None).await;
     KEYS.with_borrow_mut(|k| *k = keys);
 }
 
@@ -971,7 +1033,11 @@ fn reindex(key: &str, keep: bool) -> (String, Vec<String>) {
 }
 
 async fn load(key: &str) -> Option<Saved> {
-    serde_json::from_str(&store::text(&format!("{SAVED}{key}")).await?).ok()
+    let mut chat: Saved = serde_json::from_str(&store::text(&format!("{SAVED}{key}")).await?).ok()?;
+    if !chat.pictures.is_empty() && pictures::archive::restore(key, &mut chat.pictures).await.is_err() {
+        storage_error(key.to_owned(), "Chrome could not load the pictures in this chat.");
+    }
+    Some(chat)
 }
 
 /// Saves page `key`'s chat in one write with the index, the page now most recent; past
@@ -979,24 +1045,41 @@ async fn load(key: &str) -> Option<Saved> {
 async fn save(key: String, saved: Saved) {
     let Ok(raw) = serde_json::to_string(&saved) else { return };
     let (keys, gone) = reindex(&key, true);
-    if write(&[(&format!("{SAVED}{key}"), &raw), (INDEX, &keys)], &gone).await.is_err() {
-        HOST.with_borrow(|host| {
-            if let Some(host) = host {
-                host.update(move |state, _| {
-                    if state.gateway().is_some_and(|g| *g.key.borrow() == key) {
-                        state.fail(FlowError::Host("Chrome could not save this chat, so check your storage space.".into()));
-                    }
-                });
-            }
-        });
+    let written = write(&[(&format!("{SAVED}{key}"), &raw), (INDEX, &keys)], &gone).await;
+    let pages = KEYS.with_borrow(Clone::clone);
+    let page = written.is_ok().then_some((key.as_str(), saved.pictures.as_slice()));
+    let pictures = pictures::archive::update(&pages, page).await;
+    if written.is_err() {
+        storage_error(key, "Chrome could not save this chat, so check your storage space.");
+    } else if pictures.is_err() && !saved.pictures.is_empty() {
+        storage_error(key, "Chrome saved the chat text but could not save its pictures.");
     }
+}
+
+fn storage_error(key: String, message: &'static str) {
+    HOST.with_borrow(|host| {
+        if let Some(host) = host {
+            host.update(move |state, _| {
+                if state.gateway().is_some_and(|g| *g.key.borrow() == key) {
+                    state.fail(FlowError::Host(message.into()));
+                }
+            });
+        }
+    });
 }
 
 /// Deletes page `key`'s chat.
 async fn forget(key: String) {
     let (keys, mut gone) = reindex(&key, false);
     gone.push(format!("{SAVED}{key}"));
-    let _ = write(&[(INDEX, &keys)], &gone).await;
+    let written = write(&[(INDEX, &keys)], &gone).await;
+    let pages = KEYS.with_borrow(Clone::clone);
+    let pictures = pictures::archive::update(&pages, None).await;
+    if written.is_err() {
+        storage_error(key, "Chrome could not finish deleting this chat.");
+    } else if pictures.is_err() {
+        storage_error(key, "Chrome could not delete the pictures in this chat.");
+    }
 }
 
 /// The ready routes, named for people, and the preferred one (else the first).

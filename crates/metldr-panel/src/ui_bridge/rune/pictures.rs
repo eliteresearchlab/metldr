@@ -1,8 +1,32 @@
 //! The file name and preview stay in the panel. Only the re-encoded JPEG goes to the gateway.
 use super::*;
+pub(super) mod archive;
 use metldr_core::gateway::{PICTURE_BYTES, PICTURE_LIMIT, PICTURES};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
+
+thread_local! {
+    // JS receives only the current prompt's focus and remaining JPEG budget.
+    static FOCUSED: Cell<bool> = const { Cell::new(false) };
+    static ROOM: Cell<(usize, usize)> = const { Cell::new((PICTURE_BYTES, STORED)) };
+}
+
+pub(super) fn input(state: &State) {
+    FOCUSED.set(state.gateway().is_some() && state.draft.focused && !state.settings_open && !state.stats_open && !state.tasks.open());
+    ROOM.set(state.gateway().map_or((PICTURE_BYTES, STORED), |g| g.pictures.room()));
+}
+
+#[wasm_bindgen]
+pub fn rune_picture_paste(has_text: bool) -> bool {
+    FOCUSED.get() && !has_text
+}
+
+#[wasm_bindgen]
+pub fn rune_picture_room(files: usize) -> usize {
+    let (request, stored) = ROOM.get();
+    let preview = (32_usize * 32 * 4).div_ceil(3) * 4;
+    request.min(stored.saturating_sub(files.saturating_mul(preview)))
+}
 
 const STORED: usize = 4 << 20;
 const FULL: &str = "A chat can keep up to 4 MiB of pictures.";
@@ -28,8 +52,11 @@ extern "C" {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Picture {
+    id: String,
     name: String,
+    #[serde(skip)]
     data: String,
+    #[serde(skip)]
     preview: String,
     #[serde(skip)]
     pixels: std::cell::OnceCell<::rune::Pixels>,
@@ -37,12 +64,16 @@ pub(super) struct Picture {
 
 impl Picture {
     fn row(&self, state: &State) -> El {
+        if self.data.is_empty() {
+            return state.preferences.typography().text(format!("Picture no longer kept · {}", self.name))
+                .color(state.preferences.palette().ink_2).wrap();
+        }
         let pixels = self.pixels.get_or_init(|| {
             let pixels = ::rune::Pixels::new();
             if let Ok(bytes) = decode(&self.preview)
-                && bytes.length() == 64 * 64 * 4
+                && bytes.length() == 32 * 32 * 4
             {
-                pixels.set(64, 64, bytes.to_vec());
+                pixels.set(32, 32, bytes.to_vec());
             }
             pixels
         });
@@ -57,7 +88,7 @@ impl Picture {
     }
 
     fn bytes(&self) -> usize {
-        self.data.len() + self.preview.len() + self.name.len()
+        self.data.len() + self.preview.len()
     }
 }
 
@@ -71,6 +102,10 @@ pub(super) struct Batch {
 }
 
 impl Batch {
+    pub fn missing(&self) -> bool {
+        self.files.iter().any(|file| file.data.is_empty())
+    }
+
     pub fn kept_turn(&self, removed: &Range<usize>) -> Option<usize> {
         let n = self.turn?;
         // The opening page stays pinned when the window moves, but its pictures expire.
@@ -87,6 +122,7 @@ fn window<'a>(batches: &'a [Batch], removed: Range<usize>) -> impl Iterator<Item
     batches
         .iter()
         .rev()
+        .filter(|batch| !batch.missing())
         .filter_map(move |batch| Some((batch.kept_turn(&removed)?, batch.files.as_slice())))
         .take_while(move |(_, files)| {
             let size = files.iter().map(|p| p.data.len()).sum::<usize>();
@@ -104,9 +140,34 @@ pub(super) struct Pictures {
     pub draft: RefCell<Vec<Picture>>,
     pub history: RefCell<Vec<Batch>>,
     pub loading: Cell<bool>,
+    pub probe: Cell<Option<u64>>,
+    pub supported: Cell<Option<bool>>,
 }
 
 impl Pictures {
+    pub fn ready(&self) -> bool {
+        !self.loading.get() && (self.draft.borrow().is_empty()
+            || (self.probe.get().is_none() && self.supported.get() != Some(false)))
+    }
+
+    fn used(&self) -> usize {
+        self.history.borrow().iter().flat_map(|b| b.files.iter()).map(Picture::bytes).sum()
+    }
+
+    fn room(&self) -> (usize, usize) {
+        let draft = self.draft.borrow();
+        let request = PICTURE_BYTES.saturating_sub(draft.iter().map(|p| p.data.len()).sum());
+        let stored = STORED.saturating_sub(self.used() + draft.iter().map(Picture::bytes).sum::<usize>());
+        (request, stored)
+    }
+
+    pub fn take(&self) -> Result<Rc<Vec<Picture>>, FlowError> {
+        if self.used() + self.draft.borrow().iter().map(Picture::bytes).sum::<usize>() > STORED {
+            return Err(FlowError::Host(FULL.into()));
+        }
+        Ok(Rc::new(self.draft.take()))
+    }
+
     fn add(&self, file: Picture) -> Result<(), &'static str> {
         let mut draft = self.draft.borrow_mut();
         if draft.len() >= PICTURES
@@ -114,9 +175,7 @@ impl Pictures {
         {
             return Err(PICTURE_LIMIT);
         }
-        let history = self.history.borrow();
-        let kept = history.iter().flat_map(|b| b.files.iter()).chain(draft.iter());
-        if kept.map(Picture::bytes).sum::<usize>() + file.bytes() > STORED {
+        if self.used() + draft.iter().map(Picture::bytes).sum::<usize>() + file.bytes() > STORED {
             return Err(FULL);
         }
         draft.push(file);
@@ -147,6 +206,9 @@ impl Pictures {
                 batch.turn = Some(at);
             }
         }
+        if self.supported.get() == Some(false) && !history.iter().any(|batch| batch.turn == Some(at)) {
+            return Ok(());
+        }
         for (index, files) in window(&history, removed) {
             let message = messages.get(index as u32);
             let data: js_sys::Array = files.iter().map(|p| JsValue::from_str(&p.data)).collect();
@@ -157,7 +219,7 @@ impl Pictures {
 
     pub fn pending(&self, state: &State) -> Vec<El> {
         let p = state.preferences.palette();
-        self.draft
+        let mut rows: Vec<_> = self.draft
             .borrow()
             .iter()
             .enumerate()
@@ -190,13 +252,21 @@ impl Pictures {
                 });
                 row().w_full().child(chip)
             })
-            .collect()
+            .collect();
+        if !rows.is_empty() && self.supported.get() == Some(false) && let Some(gateway) = state.gateway() {
+            let warning = format!("{} cannot read pictures, so choose another model.", gateway.route());
+            rows.push(state.preferences.typography().text(warning).wrap().color(p.ink).role("status"));
+        }
+        rows
     }
 
     pub fn question(&self, state: &State, shown: usize, body: El) -> El {
         let history = self.history.borrow();
         let Some(batch) = history.iter().find(|b| b.shown == shown) else { return body };
-        let previews = batch.files.iter().map(|file| file.row(state).label(file.name.clone()));
+        let previews = batch.files.iter().map(|file| {
+            let row = file.row(state);
+            if file.data.is_empty() { row } else { row.label(file.name.clone()) }
+        });
         col().shrink().gap(6.0).children(previews).child(body)
     }
 }
@@ -226,9 +296,14 @@ pub fn rune_chat_picture(name: String, data: String, preview: String, error: Opt
                 if let Some(error) = error {
                     return state.fail(FlowError::Host(error));
                 }
-                let file = Picture { name, data, preview, pixels: Default::default() };
+                let Ok(id) = identity() else {
+                    return state.fail(FlowError::Host("The picture could not be attached.".into()));
+                };
+                let file = Picture { id, name, data, preview, pixels: Default::default() };
                 if let Err(reason) = gateway.pictures.add(file) {
                     state.fail(FlowError::Host(reason.into()));
+                } else if gateway.pictures.draft.borrow().len() == 1 {
+                    gateway.check_pictures();
                 }
             });
         }
@@ -245,7 +320,7 @@ mod tests {
             shown: n / 2,
             turn: Some(n),
             files: Rc::new(vec![Picture {
-                name: "a".into(),
+                id: "a".into(), name: "a".into(),
                 data: "a".repeat(bytes),
                 preview: String::new(),
                 pixels: Default::default(),
@@ -259,7 +334,7 @@ mod tests {
     #[test]
     fn checks_the_draft_and_stored_previews_before_adding_a_picture() {
         let picture = || Picture {
-            name: "a".into(),
+            id: "a".into(), name: "a".into(),
             data: "a".repeat(PICTURE_BYTES / 4),
             preview: "b".repeat(64),
             pixels: Default::default(),
@@ -270,6 +345,22 @@ mod tests {
         chat.history.borrow_mut().push(Batch { shown: 0, turn: Some(0), files: Rc::new(chat.draft.take()) });
         for _ in 1..PICTURES { chat.add(picture()).unwrap(); }
         assert_eq!(chat.add(picture()), Err(FULL));
+        let raw = serde_json::to_string(&*chat.history.borrow()).unwrap();
+        assert!(raw.len() < 256 && !raw.contains("data") && !raw.contains("preview"));
+        // The destination tab has less room than the one where the draft began.
+        let previous = chat.history.borrow()[0].clone();
+        chat.history.borrow_mut().push(previous);
+        assert!(chat.take().is_err());
+        assert_eq!(chat.draft.borrow().len(), PICTURES - 1);
+    }
+
+    #[test]
+    fn pasted_cells_keep_only_the_text_and_a_blurred_prompt_takes_nothing() {
+        FOCUSED.set(true);
+        assert!(!rune_picture_paste(true));
+        assert!(rune_picture_paste(false));
+        FOCUSED.set(false);
+        assert!(!rune_picture_paste(false));
     }
 
     #[test]

@@ -159,7 +159,7 @@ impl<W: Wire> Client<W> {
         self.http.set_timeout(self.timeout_secs.unwrap_or(bounds.secs));
         let pictures = turns.iter().flat_map(|t| t.pictures).map(String::len).sum::<usize>();
         let request = W::text(&self.model, bounds.tokens, system, turns);
-        let reply = self.send(&request, REQUEST_MAX + pictures, bounds, stop, &mut emit).await?;
+        let reply = self.send(&request, pictures, bounds, stop, &mut emit).await?;
         if !reply.calls.is_empty() {
             return Err(format!("{} text request returned a tool call", W::NAME).into());
         }
@@ -172,13 +172,13 @@ impl<W: Wire> Client<W> {
     async fn send(
         &self,
         request: &Value,
-        limit: usize,
+        pictures: usize,
         bounds: Bounds,
         stop: &AtomicBool,
         mut emit: impl FnMut(TextEvent) -> Result<()>,
     ) -> Result<Reply> {
         let body = serde_json::to_vec(request)?;
-        let events = self.http.events(body, limit, stop).await?;
+        let events = self.http.open_events(body, REQUEST_MAX + pictures, stop, pictures > 0).await?;
         let mut wire = W::new(bounds);
         events
             .frames(
@@ -223,7 +223,7 @@ impl<W: Wire> Conversation<W> {
     ) -> Result<Option<Invocation>> {
         let calls = match std::mem::replace(&mut self.phase, Phase::Closed) {
             Phase::Ready => {
-                let reply = self.client.send(&self.request, REQUEST_MAX, W::STEP, stop, emit).await?;
+                let reply = self.client.send(&self.request, 0, W::STEP, stop, emit).await?;
                 self.usage = reply.usage;
                 if reply.calls.is_empty() {
                     return Ok(None);

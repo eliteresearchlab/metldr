@@ -39,7 +39,7 @@ The extension keeps these in your browser:
 | --- | --- |
 | Settings, saved prompts, your notes, saved chats and downloaded dictionaries | Until you remove them or the extension. Page chats keep the 50 most recent. |
 | Taught tasks | The current steps and the version number last run, until you delete the task or remove the extension. |
-| Pictures in page chats | The resized picture, its name and its preview stay with the question until it leaves the saved history or you delete the chat. |
+| Pictures in page chats | The file name and a reference stay with the question in Chrome’s local extension storage. The resized picture and preview stay in the extension’s IndexedDB until you delete the chat, the question leaves the saved history or the extension is removed. Pictures are limited to 4 MiB per chat and 64 MiB in total. At the total limit, metldr removes pictures from the oldest chats first and keeps their text. |
 | Page summaries | 7 days |
 | Email summaries and suggested replies | 30 days |
 | The text of pages you summarized, with its search index | 60 days |

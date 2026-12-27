@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 pub mod web;
+#[cfg(feature = "idb")]
+pub mod idb;
 
 #[cfg(any(test, feature = "sign-in", all(target_arch = "wasm32", feature = "web")))]
 mod sign_in;
@@ -344,6 +346,7 @@ pub enum Request {
         #[serde(default)]
         quick: bool,
     },
+    Pictures { id: u64, route: String, model: Option<String> },
     Dictation { id: u64 },
     Transcribe {
         id: u64,
@@ -414,6 +417,7 @@ impl Request {
     pub fn id(&self) -> u64 {
         match self {
             Self::Detect { id, .. }
+            | Self::Pictures { id, .. }
             | Self::Dictation { id }
             | Self::Transcribe { id, .. }
             | Self::Connect { id, .. }
@@ -424,6 +428,26 @@ impl Request {
             | Self::Stop { id } => *id,
         }
     }
+}
+
+/// A text-only route can continue a conversation that used pictures on another route.
+pub fn send_pictures(messages: &[Message], supported: Option<bool>, model: &str) -> Result<bool, String> {
+    if supported == Some(false) {
+        if messages.last().is_some_and(|m| !m.pictures.is_empty()) {
+            return Err(format!("{model} cannot read pictures, so choose another model."));
+        }
+        return Ok(false);
+    }
+    Ok(messages.iter().any(|m| !m.pictures.is_empty()))
+}
+
+#[test]
+fn a_text_only_model_can_answer_after_a_picture() {
+    let mut messages = vec![Message { role: Role::User, content: "What?".into(), pictures: vec!["/9j/".into()] }];
+    assert!(send_pictures(&messages, Some(false), "test").unwrap_err().contains("test"));
+    messages.push(Message { role: Role::User, content: "And the page?".into(), pictures: vec![] });
+    assert_eq!(send_pictures(&messages, Some(false), "test"), Ok(false));
+    assert_eq!(send_pictures(&messages, None, "test"), Ok(true));
 }
 
 /// Up to 64 turns ending with the reader's, within the text and picture budgets.
