@@ -125,27 +125,11 @@ impl Settings {
         if let Some(completed) = completed {
             self.pending = None;
             self.message_for = Some(completed.target);
-            self.message = if completed.success {
-                None
-            } else {
-                Some("Couldn’t update settings. Refresh before trying again.")
-            };
+            self.message = (!completed.success).then_some("Couldn’t update settings. Refresh before trying again.");
             if completed.success {
                 match completed.target {
-                    Target::Provider(i) => {
-                        if let Some(d) = self.providers.get_mut(i)
-                            && d.version == completed.version
-                        {
-                            d.dirty = false;
-                        }
-                    }
-                    Target::Agent(i) => {
-                        if let Some(d) = self.agents.get_mut(i)
-                            && d.version == completed.version
-                        {
-                            d.dirty = false;
-                        }
-                    }
+                    Target::Provider(i) if self.providers[i].version == completed.version => self.providers[i].dirty = false,
+                    Target::Agent(i) if self.agents[i].version == completed.version => self.agents[i].dirty = false,
                     _ => {}
                 }
             }
@@ -326,12 +310,7 @@ impl Settings {
 
     /// Fills the Chat Completions endpoint from a known provider; the user still saves.
     fn chat_preset(state: &mut State, index: usize, expected_version: u64, preset: usize) {
-        let Some(core) = state.core().cloned() else {
-            return;
-        };
-        if !core.page.controls_ready() || core.page.settings_blocked() {
-            return;
-        }
+        if !editable(state) { return; }
         let (Some(draft), Some(route)) = (
             state.settings.providers.get_mut(index),
             metldr_core::gateway::chat_routes().nth(preset),
@@ -351,12 +330,7 @@ impl Settings {
 
     /// Fills the executable with the one the companion found; the user still saves.
     fn use_found(state: &mut State, index: usize, expected_version: u64, path: &str) {
-        let Some(core) = state.core().cloned() else {
-            return;
-        };
-        if !core.page.controls_ready() || core.page.settings_blocked() {
-            return;
-        }
+        if !editable(state) { return; }
         let Some(draft) = state.settings.agents.get_mut(index) else {
             return;
         };
@@ -626,8 +600,7 @@ impl Settings {
             let error = if timeout {
                 control = control.placeholder("45", s.preferences.palette().ink_2);
                 self.error(page).filter(|e| *e == TIMEOUT_ERROR)
-            } else if label == "API key" {
-                control = control.secure();
+            } else if edit.is_secure() {
                 if saved_key(saved) { control = control.description("Leave blank to keep the saved key."); }
                 self.error(page).filter(|e| *e == KEY_ERROR)
             } else { None };

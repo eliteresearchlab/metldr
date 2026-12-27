@@ -617,7 +617,10 @@ impl State {
             .and_then(|runtime| crate::call(&runtime, "getURL", &[page.into()]));
         let opened = url.and_then(|url| crate::open_tab(&url.as_string().unwrap_or_default(), true));
         spawn_local(async move {
-            if let Ok(tab) = opened && wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&tab)).await.is_ok() { return; }
+            if let Ok(tab) = opened {
+                let created = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&tab));
+                if created.await.is_ok() { return; }
+            }
             HOST.with(|host| {
                 if let Some(host) = host.borrow().as_ref() {
                     host.update(|s, _| {
@@ -1887,7 +1890,11 @@ fn settings_view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(page) = page {
         let editor = (page == Prompts).then(|| s.page_tools.prompts.editor()).flatten();
         let title = editor.unwrap_or_else(|| page.title());
-        let w = if wide { (width - d::INDEX).min(d::DETAIL) - d::LEAD - d::SIDE } else { width.min(d::SINGLE) - 2.0 * d::INSET };
+        let w = if wide {
+            (width - d::INDEX).min(d::DETAIL) - d::LEAD - d::SIDE
+        } else {
+            width.min(d::SINGLE) - 2.0 * d::INSET
+        };
         let body = match page {
             Summaries => s.page_tools.summaries.view(s, w),
             Dictionaries => s.page_tools.dictionaries(s),

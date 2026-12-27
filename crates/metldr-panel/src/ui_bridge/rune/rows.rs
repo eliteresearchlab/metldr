@@ -21,7 +21,8 @@ pub(super) fn chevron(p: &Palette, back: bool) -> El {
 
 pub(super) fn group(s: &State, name: &str, level: u32, body: El) -> El {
     let t = s.preferences.typography();
-    col().w_full().gap(d::HINT).child(t.text(name).font(d::group(t)).role("heading").level(level)).child(body)
+    let heading = t.text(name).font(d::group(t)).role("heading").level(level);
+    col().w_full().gap(d::HINT).child(heading).child(body)
 }
 
 pub(super) fn list(s: &State, items: impl IntoIterator<Item=El>) -> El {
@@ -145,8 +146,9 @@ pub(super) fn danger(s: &State, key: impl Into<String>, label: &str, enabled: bo
     run: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let p = s.preferences.palette();
     let t = s.preferences.typography();
+    let ink = if enabled { p.red } else { p.ink_2 };
     let el = row().key(key).label(label).min_h(d::ROW).min_w(d::TARGET).items_center()
-        .child(t.legend(label).font(d::label(t)).color(if enabled { p.red } else { p.ink_2 }).wrap());
+        .child(t.legend(label).font(d::label(t)).color(ink).wrap());
     button(s, el, enabled, Cue::Release, run)
 }
 

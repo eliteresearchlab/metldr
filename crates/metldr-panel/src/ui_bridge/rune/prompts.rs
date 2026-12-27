@@ -152,7 +152,9 @@ impl Prompts {
                 }
                 Ok(None) => if visible { tx.focus("prompt-undo"); },
                 Err(why) => {
-                    if self.editing.is_none() && self.deleted.as_ref().is_some_and(|p| self.get(&p.name).is_some()) { self.deleted = None; }
+                    if let Some(p) = &self.deleted && self.get(&p.name).is_some() {
+                        self.deleted = None;
+                    }
                     if visible && self.editing.is_some() { tx.focus("prompt-name"); }
                     self.error = Some(why);
                 }
@@ -323,8 +325,8 @@ impl Prompts {
                 .on_input_change(|s: &mut State, _| s.page_tools.prompts.error = None)
         };
         let error = self.error.as_deref();
-        let body = error.is_some() && (self.text.text.trim().is_empty() || self.text.text.trim().len() > MAX_QUESTION_BYTES)
-            && slug(&self.name.text).is_ok();
+        let len = self.text.text.trim().len();
+        let body = !(1..=MAX_QUESTION_BYTES).contains(&len) && slug(&self.name.text).is_ok();
         let name = rows::field(s, "Name", input("prompt-name", &self.name, d::TARGET, |s| &mut s.page_tools.prompts.name),
             d::TARGET, Some(title), error.filter(|_| !body));
         let text = rows::field(s, "Prompt", input("prompt-text", &self.text, d::PROMPT, |s| &mut s.page_tools.prompts.text),
