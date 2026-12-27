@@ -33,7 +33,7 @@ mod conversation_checks;
 #[cfg(test)]
 mod edit_checks;
 #[cfg(test)]
-mod fixture;
+pub(crate) mod fixture;
 #[cfg(test)]
 mod load_checks;
 #[cfg(test)]

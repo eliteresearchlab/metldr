@@ -11,14 +11,12 @@ use std::{
 const STORE: &str = "0123456789abcdef0123456789abcdef";
 
 /// A folder of its own for one check, deleted when the check ends.
-pub(super) struct Directory(pub(super) PathBuf);
+pub(crate) struct Directory(pub(crate) PathBuf);
 
 impl Directory {
-    pub(super) fn new(label: &str) -> crate::Result<Self> {
+    pub(crate) fn new(label: &str) -> crate::Result<Self> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(".tmp")
-            .join(format!("{label}-{}-{since}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("metldr-{label}-{}-{since}", std::process::id()));
         std::fs::create_dir_all(&path)?;
         Ok(Self(path))
     }

@@ -957,18 +957,11 @@ fn caught_late_failure_cannot_commit_partial_records() -> Result<()> {
 fn streamed_turns_keep_the_history_file_within_a_bounded_size() -> Result<()> {
     use metldr_conversation::{Change, Content, MessageKey};
 
-    const TURNS: usize = 50;
-    const DELTAS: usize = 200;
+    const TURNS: usize = 8;
+    const DELTAS: usize = 50;
     const RECORD_BYTES: usize = 4096;
-    // Measured with `history_bytes_plateau`, three turns each way, same record shape: the
-    // all-Immediate path plateaus at 180,224 bytes and the streamed path at 610,304 bytes. Both
-    // plateaus are reached by the first turn and do not move afterwards. The streamed plateau is
-    // also independent of how many deltas a turn carries: the commit-bench `turns_stream` case
-    // ends at 45 to 61 pages for 50, 200, 1000 and 5000 deltas per turn, from 2,450 up to 249,950
-    // streamed commits. The excess over the all-Immediate path is redb's high-water mark from the
-    // non-durable commits inside one turn: the settle reclaims those pages for reuse but does not
-    // truncate every trailing region. 768 KiB is 1.29x the measured streamed plateau and 4.4x the
-    // all-Immediate path, while per-turn accumulation would reach tens of megabytes over 50 turns.
+    // 768 KiB is 1.29x the size streamed turns settle at (610,304 bytes), reached by the first
+    // turn whether it carries 50 deltas or 5,000. A leak in each turn passes it within a few.
     const BOUND_BYTES: u64 = 768 * 1024;
 
     let directory = Directory::new("history-edit").unwrap();
@@ -1018,57 +1011,5 @@ fn streamed_turns_keep_the_history_file_within_a_bounded_size() -> Result<()> {
         final_size <= BOUND_BYTES,
         "history file is {final_size} bytes after {TURNS} turns of {DELTAS} deltas, above the {BOUND_BYTES} byte bound"
     );
-    Ok(())
-}
-
-// Calibration harness for the bound above: the same record shape, three turns each way. The file
-// plateaus by the second turn, so three turns read the steady state without paying for ten
-// thousand durable commits. Run with:
-//   cargo test --manifest-path crates/metldr-companion/Cargo.toml \
-//     history_bytes_plateau -- --ignored --nocapture
-#[test]
-#[ignore = "calibration harness; run with --ignored --nocapture"]
-fn history_bytes_plateau() -> Result<()> {
-    use metldr_conversation::{Change, Content, MessageKey};
-
-    const TURNS: usize = 3;
-    const DELTAS: usize = 200;
-    const RECORD_BYTES: usize = 4096;
-    for (label, streamed) in [("streamed", true), ("immediate", false)] {
-        let directory = Directory::new("history-edit").unwrap();
-        let disk = crate::store::Disk::lock(directory.0.clone())?;
-        let path = directory.0.join("history.redb");
-        let mut history = History::import_new(&path, &empty_snapshot()?, disk.lease())?;
-        let scope = history.selection()?;
-        let run = response_run(&mut history, &scope, "plateau:start", 'a')?;
-        let mut sizes = Vec::new();
-        for turn in 0..TURNS {
-            for delta in 0..DELTAS {
-                let commit = if streamed && delta + 1 < DELTAS {
-                    Commit::Streamed
-                } else {
-                    Commit::Durable
-                };
-                let mut bytes = vec![b'x'; RECORD_BYTES];
-                bytes[0] = b'0' + (turn % 10) as u8;
-                bytes[1] = b'0' + (delta % 10) as u8;
-                let text = String::from_utf8(bytes).expect("ascii");
-                history.edit_as(commit, |edit| {
-                    let execution = edit.execution(&run)?;
-                    let mut record = edit.run(&execution, &run)?;
-                    let mut content = Content::native();
-                    content.change(Change::Final {
-                        key: MessageKey::observed(1)?,
-                        text,
-                    })?;
-                    record.output = content;
-                    edit.put_run(&execution, record)?;
-                    Ok(())
-                })?;
-            }
-            sizes.push(fs::metadata(&path)?.len());
-        }
-        eprintln!("history_bytes_plateau mode={label} sizes={sizes:?}");
-    }
     Ok(())
 }

@@ -493,11 +493,7 @@ impl Owner {
 mod checks {
     use super::*;
     use crate::{flow::Owner, history::History};
-    use std::{
-        fs,
-        sync::mpsc,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::sync::mpsc;
 
     fn make_owner(directory: &std::path::Path) -> Owner {
         let (disk, mut history) = History::load(directory.to_path_buf()).unwrap();
@@ -510,15 +506,8 @@ mod checks {
 
     #[test]
     fn save_receipt_cas_busy_refusal_and_restart() {
-        let root = std::env::temp_dir().join(format!(
-            "metldr-agent-settings-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&root).unwrap();
+        let directory = crate::history::fixture::Directory::new("agent-settings").unwrap();
+        let root = &directory.0;
         let state_dir = root.join("state");
         let mut owner = make_owner(&state_dir);
         let profile = Profile::Codex {
@@ -609,7 +598,6 @@ mod checks {
         );
         assert_eq!(owner.state.agent_settings.slot(Kind::Codex).revision, 2);
         drop(owner);
-        fs::remove_dir_all(root).unwrap();
     }
 }
 

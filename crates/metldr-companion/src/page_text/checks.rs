@@ -76,19 +76,11 @@ fn stored_context(
     protocol: Protocol,
     fingerprint: &str,
 ) -> Vec<Run> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(".tmp")
-        .join(format!(
-            "page-context-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
-        ));
-    let (disk, _) = crate::store::Disk::open(directory.clone()).unwrap();
+    let directory = crate::history::fixture::Directory::new("page-context").unwrap();
+    let (disk, _) = crate::store::Disk::open(directory.0.clone()).unwrap();
     disk.save(state).unwrap();
     let mut history = crate::history::History::import_new(
-        &directory.join("history.redb"),
+        &directory.0.join("history.redb"),
         &serde_json::to_vec(state).unwrap(),
         disk.lease(),
     )
@@ -97,7 +89,6 @@ fn stored_context(
     let result = history.edit(|edit| edit.text_context(&scope, &source.id, protocol, fingerprint));
     drop(history);
     drop(disk);
-    std::fs::remove_dir_all(directory).unwrap();
     result.unwrap()
 }
 
