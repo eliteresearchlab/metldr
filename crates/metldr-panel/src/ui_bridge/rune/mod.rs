@@ -911,17 +911,6 @@ impl Drop for State {
         }
         if let Some(core) = self.core() {
             core.page.changed.borrow_mut().take();
-            let ui = match &*core.owner.borrow() {
-                Owner::Starting { ui, .. } | Owner::Running { ui, .. } => Some(ui.clone()),
-                _ => None,
-            };
-            if let Some(ui) = ui
-                && let Ok(stopping) = core.stop(&ui)
-            {
-                spawn_local(async move {
-                    let _ = stopping.await;
-                });
-            }
         }
     }
 }
