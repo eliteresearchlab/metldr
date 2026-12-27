@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::{page, stats as counts};
-use web_sys::{IdbDatabase, IdbOpenDbRequest, IdbTransactionMode};
+use web_sys::{IdbDatabase, IdbTransactionMode};
 
 pub(super) const CACHE: &str = "metldr_cache";
 const PAGES: &str = "page_cache";
@@ -34,18 +34,7 @@ struct Page {
 
 /// The cache, when the extension has made it; opening never creates it.
 pub(super) async fn cache() -> Option<IdbDatabase> {
-    let factory: web_sys::IdbFactory = get(&js_sys::global(), "indexedDB").dyn_into().ok()?;
-    let open: IdbOpenDbRequest = factory.open(CACHE).ok()?;
-    let refuse = Closure::once_into_js({
-        let open = open.clone();
-        move || {
-            if let Some(tx) = open.transaction() {
-                let _ = tx.abort();
-            }
-        }
-    });
-    open.set_onupgradeneeded(Some(refuse.unchecked_ref()));
-    let db: IdbDatabase = keys::done(&open).await.ok()?.dyn_into().ok()?;
+    let db = idb::existing(CACHE).await?;
     if db.object_store_names().contains(PAGES) {
         Some(db)
     } else {
@@ -61,7 +50,7 @@ async fn cached(url: &str) -> Option<Value> {
             .transaction_with_str(PAGES)
             .and_then(|tx| tx.object_store(PAGES))
             .ok()?;
-        let mut entry = from_js(&keys::done(&store.get(&url.into()).ok()?).await.ok()?);
+        let mut entry = from_js(&idb::done(&store.get(&url.into()).ok()?).await.ok()?);
         let at = entry["timestamp"].as_f64()?;
         let keep = entry["ttl"].as_f64().unwrap_or(KEEP_MS).min(KEEP_MS);
         (js_sys::Date::now() - at <= keep).then(|| entry["summary"].take()).filter(Value::is_object)
@@ -82,7 +71,7 @@ async fn keep(url: &str, summary: &Value) {
         tx.object_store(PAGES)
             .and_then(|store| store.put(&to_js(&entry)))
             .map_err(err)?;
-        dictionary::finished(&tx).await
+        idb::finished(&tx).await
     };
     let _ = written.await;
     db.close();
@@ -168,7 +157,7 @@ pub(super) async fn summary_cache_clear() -> Result<(), JsValue> {
         tx.object_store(PAGES)
             .and_then(|s| s.clear())
             .map_err(err)?;
-        dictionary::finished(&tx).await
+        idb::finished(&tx).await
     };
     let cleared = cleared.await;
     db.close();

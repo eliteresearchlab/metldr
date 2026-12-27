@@ -215,7 +215,7 @@ async fn stored() -> Vec<Value> {
             .transaction_with_str(PAGES)
             .and_then(|tx| tx.object_store(PAGES))
             .ok()?;
-        let all = keys::done(&store.get_all_with_key(&keys_between("rag:", "rag;")?).ok()?)
+        let all = idb::done(&store.get_all_with_key(&keys_between("rag:", "rag;")?).ok()?)
             .await
             .ok()?;
         from_js(&all).as_array().cloned()
@@ -241,7 +241,7 @@ async fn prune() {
         let tx = db.transaction_with_str_sequence_and_mode(&names, IdbTransactionMode::Readwrite).ok()?;
         let pages = tx.object_store(PAGES).ok()?;
         for range in [keys_between("", "rag:")?, keys_between("rag;", "system:")?, IdbKeyRange::lower_bound(&"system;".into()).ok()?.into()] {
-            let found = keys::done(&pages.get_all_with_key(&range).ok()?).await.ok()?;
+            let found = idb::done(&pages.get_all_with_key(&range).ok()?).await.ok()?;
             for record in from_js(&found).as_array().into_iter().flatten() {
                 if expired(record, record["ttl"].as_f64()) {
                     let _ = pages.delete(&record["url"].as_str().unwrap_or_default().into());
@@ -249,7 +249,7 @@ async fn prune() {
             }
         }
         let hashes = tx.object_store(HASHES).ok()?;
-        let dated = from_js(&keys::done(&hashes.get_all().ok()?).await.ok()?);
+        let dated = from_js(&idb::done(&hashes.get_all().ok()?).await.ok()?);
         let dated: HashMap<&str, (bool, f64)> = dated
             .as_array()?
             .iter()
@@ -260,19 +260,19 @@ async fn prune() {
             })
             .collect();
         let range = keys_between("rag:", "rag;")?;
-        let count = keys::done(&pages.count_with_key(&range).ok()?).await.ok()?;
+        let count = idb::done(&pages.count_with_key(&range).ok()?).await.ok()?;
         // Every chunk belongs to a source still in its time, so there is nothing to look for.
         if !dated.values().any(|(gone, _)| *gone) && count.as_f64() == Some(dated.values().map(|(_, chunks)| chunks).sum()) {
-            return dictionary::finished(&tx).await.ok();
+            return idb::finished(&tx).await.ok();
         }
-        let chunks = keys::done(&pages.get_all_keys_with_key(&range).ok()?).await.ok()?;
+        let chunks = idb::done(&pages.get_all_keys_with_key(&range).ok()?).await.ok()?;
         let (mut kept, mut emptied) = (HashSet::new(), HashSet::new());
         for key in js_sys::Array::from(&chunks).iter().filter_map(|key| key.as_string()) {
             let source = source_of_key(&key).unwrap_or_default();
             let gone = match dated.get(source) {
                 Some((gone, _)) => *gone,
                 None => {
-                    let record = from_js(&keys::done(&pages.get(&key.as_str().into()).ok()?).await.ok()?);
+                    let record = from_js(&idb::done(&pages.get(&key.as_str().into()).ok()?).await.ok()?);
                     expired(&record, record["ttl"].as_f64())
                 }
             };
@@ -287,7 +287,7 @@ async fn prune() {
             let _ = hashes.delete(&source.as_str().into());
         }
         if !emptied.is_empty() {
-            let record = keys::done(&pages.get(&VECTORS.into()).ok()?).await.ok()?;
+            let record = idb::done(&pages.get(&VECTORS.into()).ok()?).await.ok()?;
             if let Ok(value) = js_sys::Reflect::get(&record, &"value".into())
                 && let Ok(blob) = value.dyn_into::<js_sys::Uint8Array>()
                 && let Some(blob) = crate::dense::retain(&blob.to_vec(), |id| kept.contains(&format!("rag:{id}")))
@@ -296,7 +296,7 @@ async fn prune() {
                 let _ = pages.put(&record);
             }
         }
-        dictionary::finished(&tx).await.ok()
+        idb::finished(&tx).await.ok()
     };
     let _ = run.await;
     db.close();
@@ -337,7 +337,7 @@ async fn load() -> Rc<Store> {
     if let Some(db) = page_summary::cache().await {
         let read = async {
             let pages = db.transaction_with_str(PAGES).and_then(|tx| tx.object_store(PAGES)).ok()?;
-            keys::done(&pages.get(&VECTORS.into()).ok()?).await.ok()
+            idb::done(&pages.get(&VECTORS.into()).ok()?).await.ok()
         };
         if let Some(vectors) = read.await
             && let Ok(value) = js_sys::Reflect::get(&vectors, &"value".into())
@@ -415,7 +415,7 @@ async fn save(store: &Store) {
         tx.object_store(PAGES)
             .and_then(|s| s.put(&record))
             .map_err(err)?;
-        dictionary::finished(&tx).await
+        idb::finished(&tx).await
     };
     let _ = written.await;
     db.close();
@@ -439,10 +439,10 @@ async fn kept_hash(db: &web_sys::IdbDatabase, source: &Source) -> Option<(Value,
     let names = js_sys::Array::of2(&PAGES.into(), &HASHES.into());
     let tx = db.transaction_with_str_sequence(&names).ok()?;
     let hash = tx.object_store(HASHES).ok()?.get(&source.source_id.as_str().into()).ok()?;
-    let hash = from_js(&keys::done(&hash).await.ok()?);
+    let hash = from_js(&idb::done(&hash).await.ok()?);
     let prefix = format!("rag:{}:{}:chunk", source.source_type, source.source_id);
     let chunks = keys_between(&format!("{prefix}:"), &format!("{prefix};"))?;
-    let chunks = keys::done(&tx.object_store(PAGES).ok()?.count_with_key(&chunks).ok()?).await.ok()?;
+    let chunks = idb::done(&tx.object_store(PAGES).ok()?.count_with_key(&chunks).ok()?).await.ok()?;
     let hash = if expired(&hash, Some(CHUNK_KEEP_MS)) { Value::Null } else { hash };
     Some((hash, chunks.as_f64()? as usize))
 }
@@ -472,7 +472,7 @@ async fn keep(
     tx.object_store(HASHES)
         .and_then(|s| s.put(&to_js(&record)))
         .map_err(err)?;
-    dictionary::finished(&tx).await?;
+    idb::finished(&tx).await?;
     keep_model();
     // A load that began before the write may have missed it.
     loaded().await;

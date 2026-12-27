@@ -61,9 +61,11 @@ extern "C" {
 
 type Error = String;
 
+/// The reason a rejected call gives.
 fn err(error: JsValue) -> Error {
     error
         .as_string()
+        .or_else(|| get(&error, "message").as_string())
         .unwrap_or_else(|| "The browser refused the request.".into())
 }
 
@@ -139,6 +141,7 @@ mod language;
 mod model;
 mod stats;
 mod global_chat;
+mod idb;
 mod page_summary;
 mod search_store;
 mod summary_gate;
@@ -148,48 +151,19 @@ mod word;
 
 mod keys {
     use super::*;
-    use web_sys::{IdbDatabase, IdbOpenDbRequest, IdbRequest, IdbTransactionMode};
+    use web_sys::{IdbDatabase, IdbTransactionMode};
 
     const DATABASE: &str = "metldr-gateway";
     const STORE: &str = "crypto";
     const KEY: &str = "aes";
 
-    pub(super) async fn done(request: &IdbRequest) -> Result<JsValue, Error> {
-        let promise = js_sys::Promise::new(&mut |resolve, reject| {
-            let ok = request.clone();
-            let success = Closure::once_into_js(move || {
-                let _ = resolve.call1(&JsValue::NULL, &ok.result().unwrap_or(JsValue::UNDEFINED));
-            });
-            let failure = Closure::once_into_js(move || {
-                let _ = reject.call1(&JsValue::NULL, &"The key store could not be opened.".into());
-            });
-            request.set_onsuccess(Some(success.unchecked_ref()));
-            request.set_onerror(Some(failure.unchecked_ref()));
-        });
-        JsFuture::from(promise).await.map_err(err)
-    }
-
     async fn database() -> Result<IdbDatabase, Error> {
-        let factory: web_sys::IdbFactory = get(&js_sys::global(), "indexedDB")
-            .dyn_into()
-            .map_err(|_| "No IndexedDB here.")?;
-        let open: IdbOpenDbRequest = factory.open_with_u32(DATABASE, 1).map_err(err)?;
-        let upgrade = Closure::once_into_js({
-            let open = open.clone();
-            move || {
-                if let Ok(result) = open.result()
-                    && let Ok(db) = result.dyn_into::<IdbDatabase>()
-                    && !db.object_store_names().contains(STORE)
-                {
-                    let _ = db.create_object_store(STORE);
-                }
+        idb::open(DATABASE, 1, |db, _| {
+            if !db.object_store_names().contains(STORE) {
+                let _ = db.create_object_store(STORE);
             }
-        });
-        open.set_onupgradeneeded(Some(upgrade.unchecked_ref()));
-        done(&open)
-            .await?
-            .dyn_into()
-            .map_err(|_| "The key store could not be opened.".into())
+        })
+        .await
     }
 
     fn subtle() -> Result<web_sys::SubtleCrypto, Error> {
@@ -207,7 +181,7 @@ mod keys {
                 .and_then(|tx| tx.object_store(STORE))
                 .map_err(err)
         };
-        if let Ok(key) = done(
+        if let Ok(key) = idb::done(
             &store(IdbTransactionMode::Readonly)?
                 .get(&KEY.into())
                 .map_err(err)?,
@@ -232,10 +206,10 @@ mod keys {
         let added = store(IdbTransactionMode::Readwrite)?
             .add_with_key(&key, &KEY.into())
             .map_err(err)?;
-        if done(&added).await.is_ok() {
+        if idb::done(&added).await.is_ok() {
             return Ok(key);
         }
-        done(
+        idb::done(
             &store(IdbTransactionMode::Readonly)?
                 .get(&KEY.into())
                 .map_err(err)?,
@@ -270,11 +244,8 @@ mod keys {
             .encrypt_with_object_and_buffer_source(&params(route, &iv), &key, &data)
             .map_err(err)?;
         let sealed = js_sys::Uint8Array::new(&JsFuture::from(sealed).await.map_err(err)?);
-        let mut all = read(KEYS)
-            .await
-            .ok()
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}));
+        // A read that failed is not an empty store: writing over it would lose the other keys.
+        let mut all = Some(read(KEYS).await?).filter(Value::is_object).unwrap_or_else(|| json!({}));
         all[route] = json!({"iv": js_sys::Uint8Array::from(&iv[..]).unchecked_ref::<Bytes>().to_base64(), "data": sealed.unchecked_ref::<Bytes>().to_base64()});
         write(KEYS, all).await
     }

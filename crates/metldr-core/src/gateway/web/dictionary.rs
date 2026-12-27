@@ -4,7 +4,7 @@
 use super::*;
 use crate::dictionary::{self, LANGUAGES, LETTERS};
 use std::collections::BTreeMap;
-use web_sys::{IdbDatabase, IdbOpenDbRequest, IdbTransaction, IdbTransactionMode};
+use web_sys::{IdbDatabase, IdbTransactionMode};
 
 /// The database the word lookup reads, one store per language and `meta`.
 pub(super) const DATABASE: &str = "metldr-dictionary";
@@ -211,7 +211,7 @@ async fn fill(db: &IdbDatabase, code: &'static str) -> Result<(), Error> {
         tx.object_store(META)
             .and_then(|s| s.put(&meta))
             .map_err(err)?;
-        finished(&tx).await?;
+        idb::finished(&tx).await?;
     }
     save().await
 }
@@ -229,7 +229,7 @@ async fn store(db: &IdbDatabase, code: &str, body: &[u8]) -> Result<u32, Error> 
     for record in records.iter() {
         store.put(&record).map_err(err)?;
     }
-    finished(&tx).await?;
+    idb::finished(&tx).await?;
     Ok(count as u32)
 }
 
@@ -255,7 +255,7 @@ async fn clear(db: &IdbDatabase, code: &str) -> Result<(), Error> {
     tx.object_store(META)
         .and_then(|s| s.delete(&format!("lang-{code}").into()))
         .map_err(err)?;
-    finished(&tx).await
+    idb::finished(&tx).await
 }
 
 /// The languages marked downloaded, in offered order.
@@ -268,7 +268,7 @@ async fn downloaded() -> Vec<String> {
         .and_then(|tx| tx.object_store(META))
         .and_then(|store| store.get_all());
     let marks = match all {
-        Ok(request) => from_js(&keys::done(&request).await.unwrap_or(JsValue::NULL)),
+        Ok(request) => from_js(&idb::done(&request).await.unwrap_or(JsValue::NULL)),
         Err(_) => Value::Null,
     };
     db.close();
@@ -290,52 +290,11 @@ async fn downloaded() -> Vec<String> {
 
 /// The dictionary database, with a store for every offered language and `meta`.
 async fn database() -> Result<IdbDatabase, Error> {
-    let factory: web_sys::IdbFactory = get(&js_sys::global(), "indexedDB")
-        .dyn_into()
-        .map_err(|_| "No IndexedDB here.")?;
-    let open: IdbOpenDbRequest = factory.open_with_u32(DATABASE, VERSION).map_err(err)?;
-    let upgrade = Closure::once_into_js({
-        let open = open.clone();
-        move || {
-            let Some(db) = open
-                .result()
-                .ok()
-                .and_then(|r| r.dyn_into::<IdbDatabase>().ok())
-            else {
-                return;
-            };
-            let names = db.object_store_names();
-            let params = web_sys::IdbObjectStoreParameters::new();
-            params.set_key_path(&"word".into());
-            for (code, ..) in LANGUAGES.iter().filter(|(code, ..)| !names.contains(code)) {
-                let _ = db.create_object_store_with_optional_parameters(code, &params);
-            }
-            if !names.contains(META) {
-                let meta = web_sys::IdbObjectStoreParameters::new();
-                meta.set_key_path(&"key".into());
-                let _ = db.create_object_store_with_optional_parameters(META, &meta);
-            }
+    idb::open(DATABASE, VERSION, |db, _| {
+        for (code, ..) in LANGUAGES.iter() {
+            idb::add_store(db, code, "word");
         }
-    });
-    open.set_onupgradeneeded(Some(upgrade.unchecked_ref()));
-    keys::done(&open)
-        .await?
-        .dyn_into()
-        .map_err(|_| "The dictionaries could not be opened.".into())
-}
-
-/// Waits for `tx` to commit.
-pub(super) async fn finished(tx: &IdbTransaction) -> Result<(), Error> {
-    let promise = js_sys::Promise::new(&mut |resolve, reject| {
-        let complete = Closure::once_into_js(move || {
-            let _ = resolve.call0(&JsValue::NULL);
-        });
-        let failed = Closure::once_into_js(move || {
-            let _ = reject.call1(&JsValue::NULL, &"The dictionary could not be saved.".into());
-        });
-        tx.set_oncomplete(Some(complete.unchecked_ref()));
-        tx.set_onerror(Some(failed.unchecked_ref()));
-        tx.set_onabort(Some(failed.unchecked_ref()));
-    });
-    JsFuture::from(promise).await.map(|_| ()).map_err(err)
+        idb::add_store(db, META, "key");
+    })
+    .await
 }

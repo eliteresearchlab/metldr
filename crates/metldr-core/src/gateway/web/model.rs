@@ -3,7 +3,7 @@
 //! compressed and expand on load). A new version of a model replaces its old one in the same write.
 
 use super::*;
-use web_sys::{IdbDatabase, IdbOpenDbRequest, IdbTransactionMode};
+use web_sys::{IdbDatabase, IdbTransactionMode};
 
 const DATABASE: &str = "metldr-models";
 const STORE: &str = "files";
@@ -168,7 +168,7 @@ async fn has(db: &IdbDatabase, key: &str) -> bool {
     let count = async {
         let tx = db.transaction_with_str(STORE).ok()?;
         let count = tx.object_store(STORE).ok()?.count_with_key(&key.into()).ok()?;
-        keys::done(&count).await.ok()?.as_f64()
+        idb::done(&count).await.ok()?.as_f64()
     };
     count.await > Some(0.0)
 }
@@ -178,7 +178,7 @@ async fn stored(db: &IdbDatabase, key: &str) -> Option<Vec<u8>> {
         .transaction_with_str(STORE)
         .and_then(|tx| tx.object_store(STORE))
         .ok()?;
-    let found = keys::done(&store.get(&key.into()).ok()?).await.ok()?;
+    let found = idb::done(&store.get(&key.into()).ok()?).await.ok()?;
     found
         .dyn_ref::<js_sys::Uint8Array>()
         .map(js_sys::Uint8Array::to_vec)
@@ -198,30 +198,14 @@ async fn store(db: &IdbDatabase, name: &str, key: &str, bytes: &js_sys::Uint8Arr
     files
         .put_with_key(bytes, &key.into())
         .map_err(err)?;
-    dictionary::finished(&tx).await
+    idb::finished(&tx).await
 }
 
 async fn database() -> Result<IdbDatabase, Error> {
-    let factory: web_sys::IdbFactory = get(&js_sys::global(), "indexedDB")
-        .dyn_into()
-        .map_err(|_| "No IndexedDB here.")?;
-    let open: IdbOpenDbRequest = factory.open_with_u32(DATABASE, 1).map_err(err)?;
-    let upgrade = Closure::once_into_js({
-        let open = open.clone();
-        move || {
-            if let Some(db) = open
-                .result()
-                .ok()
-                .and_then(|r| r.dyn_into::<IdbDatabase>().ok())
-                && !db.object_store_names().contains(STORE)
-            {
-                let _ = db.create_object_store(STORE);
-            }
+    idb::open(DATABASE, 1, |db, _| {
+        if !db.object_store_names().contains(STORE) {
+            let _ = db.create_object_store(STORE);
         }
-    });
-    open.set_onupgradeneeded(Some(upgrade.unchecked_ref()));
-    keys::done(&open)
-        .await?
-        .dyn_into()
-        .map_err(|_| "The model store could not be opened.".into())
+    })
+    .await
 }

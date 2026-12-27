@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::word::{self, Context, Lookup};
-use web_sys::{IdbDatabase, IdbOpenDbRequest};
+use web_sys::IdbDatabase;
 
 const API_MS: u32 = 8_000;
 
@@ -87,18 +87,7 @@ async fn model(word: &str, language: &str, context: &Context) -> Option<Lookup> 
 /// Reads the downloaded dictionaries in place. It never creates the database: when none was
 /// downloaded the open is aborted before the database exists.
 async fn local(word: &str, languages: &[String]) -> Option<Lookup> {
-    let factory: web_sys::IdbFactory = get(&js_sys::global(), "indexedDB").dyn_into().ok()?;
-    let open: IdbOpenDbRequest = factory.open(super::dictionary::DATABASE).ok()?;
-    let refuse = Closure::once_into_js({
-        let open = open.clone();
-        move || {
-            if let Some(tx) = open.transaction() {
-                let _ = tx.abort();
-            }
-        }
-    });
-    open.set_onupgradeneeded(Some(refuse.unchecked_ref()));
-    let db: IdbDatabase = keys::done(&open).await.ok()?.dyn_into().ok()?;
+    let db = idb::existing(super::dictionary::DATABASE).await?;
     let names = db.object_store_names();
     let mut found = None;
     for language in languages.iter().filter(|code| names.contains(code)) {
@@ -117,6 +106,6 @@ async fn read(db: &IdbDatabase, language: &str, word: &str) -> Option<Lookup> {
         .transaction_with_str(language)
         .and_then(|tx| tx.object_store(language))
         .ok()?;
-    let record = keys::done(&store.get(&word.into()).ok()?).await.ok()?;
+    let record = idb::done(&store.get(&word.into()).ok()?).await.ok()?;
     word::from_local(&from_js(&record), language)
 }
