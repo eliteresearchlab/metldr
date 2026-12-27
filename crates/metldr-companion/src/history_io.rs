@@ -1,7 +1,7 @@
 use crate::{
     Result,
     flow::Owner,
-    history::{ConversationBusy, ConversationChange, Cursor, Selection},
+    history::{ConversationBusy, ConversationChange, Cursor, Edit, Selection},
 };
 pub(crate) use metldr_history_pages::Scope;
 use metldr_history_pages::{Counter, DocumentKind, Identity};
@@ -44,22 +44,44 @@ impl Owner {
     }
 
     fn history_context(&mut self) -> Result<(Selection, String)> {
-        let (selection, _) = self.persist_records(|_, scope| Ok((scope.clone(), None)))?;
+        let selection = self.record_history.selection()?;
         let generation = self.history_pins.context(&selection, Instant::now())?;
         Ok((selection, generation))
     }
 
     fn check_history(&mut self, scope: &Scope, generation: &str) -> Result<Selection> {
-        let (current, _) = self.history_context()?;
+        let current = self.record_history.selection()?;
+        Self::check_scope(&mut self.history_pins, &current, scope, generation)?;
+        Ok(current)
+    }
+
+    fn check_scope(
+        pins: &mut Pins,
+        current: &Selection,
+        scope: &Scope,
+        generation: &str,
+    ) -> Result<()> {
+        pins.context(current, Instant::now())?;
         if current.store != scope.store
             || current.conversation != scope.conversation
             || current.epoch != scope.epoch.0
         {
             return Err(ReadError::Stale.into());
         }
-        self.history_pins
-            .accept(&current, generation, Instant::now())?;
-        Ok(current)
+        pins.accept(current, generation, Instant::now())
+    }
+
+    fn history_list<T>(
+        &mut self,
+        scope: &Scope,
+        generation: &str,
+        read: impl FnOnce(&Edit<'_>, &Selection) -> Result<T>,
+    ) -> Result<T> {
+        self.record_history.edit(|edit| {
+            let current = edit.checked_selection()?;
+            Self::check_scope(&mut self.history_pins, &current, scope, generation)?;
+            read(edit, &current)
+        })
     }
 
     pub(super) fn history_current(&mut self, request: &str) -> Result<()> {
@@ -118,13 +140,10 @@ impl Owner {
         query: Option<String>,
         unfinished: bool,
     ) -> Result<()> {
-        let scope = self.check_history(&scope, generation)?;
-        let (page, _) = self.persist_records(|edit, _| match &query {
-            Some(query) if cursor.is_none() => {
-                Ok((edit.search_conversations(&scope, query, unfinished)?, None))
-            }
+        let page = self.history_list(&scope, generation, |edit, current| match &query {
+            Some(query) if cursor.is_none() => edit.search_conversations(current, query, unfinished),
             Some(_) => Err("a saved chat search has no pages".into()),
-            None => Ok((edit.conversations_page(&scope, cursor.as_ref(), unfinished)?, None)),
+            None => edit.conversations_page(current, cursor.as_ref(), unfinished),
         })?;
         self.emit(json!({"v":crate::WIRE_VERSION,"request":request,"kind":"history_conversations","generation":generation,"page":page}))
     }
@@ -136,9 +155,9 @@ impl Owner {
         generation: &str,
         cursor: Option<Cursor>,
     ) -> Result<()> {
-        let scope = self.check_history(&scope, generation)?;
-        let (page, _) =
-            self.persist_records(|edit, _| Ok((edit.runs_page(&scope, cursor.as_ref())?, None)))?;
+        let page = self.history_list(&scope, generation, |edit, current| {
+            edit.runs_page(current, cursor.as_ref())
+        })?;
         self.emit(json!({"v":crate::WIRE_VERSION,"request":request,"kind":"history_runs","generation":generation,"page":page}))
     }
 

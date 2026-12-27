@@ -287,6 +287,11 @@ impl Edit<'_> {
         selection(&self.profile)
     }
 
+    pub(crate) fn checked_selection(&self) -> Result<Selection> {
+        self.checked(self.conversation())?;
+        Ok(self.selection())
+    }
+
     pub(crate) fn require_selection(&self, expected: &Selection) -> Result<()> {
         self.checked(self.selection_inner(expected))
     }
@@ -429,17 +434,17 @@ impl Edit<'_> {
     }
 
     pub(crate) fn run(&self, expected: &Execution, id: &str) -> Result<Run> {
-        self.checked(self.run_inner(expected, id))
+        self.checked(self.run_record(expected, id)).map(|run| run.value)
     }
 
-    fn run_inner(&self, expected: &Execution, id: &str) -> Result<Run> {
+    fn run_record(&self, expected: &Execution, id: &str) -> Result<Record<Run>> {
         self.require_execution(expected, id)?;
         let run = self.saved_run(id)?.ok_or("unknown history run")?;
         if run.conversation != expected.conversation {
             return Err("run belongs to a different conversation".into());
         }
-        self.validate_artifacts(expected, &run.value)?;
-        Ok(run.value)
+        self.validate_artifact_refs(expected, &run.value)?;
+        Ok(run)
     }
 
     pub(crate) fn admit(
@@ -573,9 +578,11 @@ impl Edit<'_> {
             Ok(())
         })?;
         if launch.value.native_workflow().is_some() {
-            let mut task = self.native_task(expected, &run.id)?;
-            task.run = run;
-            return self.put_native(expected, task);
+            self.change_native(expected, |task| {
+                task.run = run;
+                Ok(true)
+            })?;
+            return Ok(());
         }
         let source = self.source_in(&expected.conversation, &run.source)?;
         storage(|| self.validate_flat(&before.value, &launch.value, source.clone()))?;

@@ -16,14 +16,12 @@ impl Owner {
             return Err("native callback came from a stale operation".into());
         }
         self.record_execution(run, |edit, execution| {
-            let mut task = edit.native_task(execution, run)?;
-            if task.run.status != Status::Running
-                || !change(&mut task.run, &mut task.launch, &mut task.workflow)?
-            {
-                return Ok(false);
-            }
-            edit.put_native(execution, task)?;
-            Ok(true)
+            edit.change_native(execution, |task| {
+                if task.run.status != Status::Running {
+                    return Ok(false);
+                }
+                change(&mut task.run, &mut task.launch, &mut task.workflow)
+            })
         })
     }
 }

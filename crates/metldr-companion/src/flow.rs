@@ -259,12 +259,8 @@ impl Owner {
         ended: bool,
     ) -> Result<()> {
         let (history, view) = self.view_parts();
-        let selection = history.selection()?;
-        let choices = history.native_choices(
-            &selection,
-            view.state.view.source.as_ref(),
-            &view.native_fingerprints()?,
-        )?;
+        let (selection, choices) =
+            history.current_choices(view.state.view.source.as_ref(), &view.native_fingerprints()?)?;
         let (plan, mode) = history.edit(|edit| {
             Ok((
                 edit.plan_view(&selection, view.state)?,

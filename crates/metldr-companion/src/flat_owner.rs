@@ -95,49 +95,46 @@ impl Owner {
         change: impl FnOnce(&mut Edit<'_>, &Selection) -> Result<(T, RecordProjection)>,
     ) -> Result<(T, bool)> {
         let (history, view) = self.view_parts();
-        let result = (|| {
-            let selection = history.selection()?;
-            history.edit_as(commit, |edit| {
-                let (result, request) = change(edit, &selection)?;
-                let current = edit.selection();
-                let projection = match request {
-                    RecordProjection::View(projection) => {
-                        if edit.changed() && projection.is_none() {
-                            return Err(io::Error::other(
-                                "record change has no publication projection",
-                            )
-                            .into());
-                        }
-                        projection
+        let (result, projection, changed, selection_changed) = history.edit_as(commit, |edit| {
+            let selection = edit.checked_selection()?;
+            let (result, request) = change(edit, &selection)?;
+            let current = edit.selection();
+            let projection = match request {
+                RecordProjection::View(projection) => {
+                    if edit.changed() && projection.is_none() {
+                        return Err(io::Error::other(
+                            "record change has no publication projection",
+                        )
+                        .into());
                     }
-                    RecordProjection::Execution(execution) => {
-                        if edit.changed() && execution.conversation() == current.conversation {
-                            Some(edit.project(&current, Some(execution.run()))?)
-                        } else {
-                            None
-                        }
+                    projection
+                }
+                RecordProjection::Execution(execution) => {
+                    if edit.changed() && execution.conversation() == current.conversation {
+                        Some(edit.project(&current, Some(execution.run()))?)
+                    } else {
+                        None
                     }
-                };
-                let publish = edit.changed() && projection.is_some();
-                let projection = projection
-                    .map(|state| -> Result<_> {
-                        let run_ids: Vec<_> =
-                            state.view.runs.iter().map(|run| run.id.as_str()).collect();
-                        let browser_view = edit.browser_view(&current, &run_ids)?;
-                        let choices = edit.native_choices(
-                            &current,
-                            state.view.source.as_ref(),
-                            &view.native_fingerprints()?,
-                        )?;
-                        let plan = edit.plan_view(&current, &state)?;
-                        view.preflight(&state, &browser_view, &current, &choices, plan)?;
-                        Ok((state, browser_view))
-                    })
-                    .transpose()?;
-                Ok((result, projection, publish, current != selection))
-            })
-        })();
-        let (result, projection, changed, selection_changed) = result?;
+                }
+            };
+            let publish = edit.changed() && projection.is_some();
+            let projection = projection
+                .map(|state| -> Result<_> {
+                    let run_ids: Vec<_> =
+                        state.view.runs.iter().map(|run| run.id.as_str()).collect();
+                    let browser_view = edit.browser_view(&current, &run_ids)?;
+                    let choices = edit.native_choices(
+                        &current,
+                        state.view.source.as_ref(),
+                        &view.native_fingerprints()?,
+                    )?;
+                    let plan = edit.plan_view(&current, &state)?;
+                    view.preflight(&state, &browser_view, &current, &choices, plan)?;
+                    Ok((state, browser_view))
+                })
+                .transpose()?;
+            Ok((result, projection, publish, current != selection))
+        })?;
         if let Some((state, browser_view)) = projection {
             self.state = state;
             self.browser_view = browser_view;

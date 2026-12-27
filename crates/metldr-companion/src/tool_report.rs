@@ -170,17 +170,18 @@ pub(super) fn coalesce(activity: &mut [crate::agent_model::Activity], update: Ca
         return false;
     };
     let call = report.call.as_mut().expect("matched call");
-    let before = call.clone();
+    let mut changed = false;
     for (current, supplied) in [
         (&mut call.title, update.title),
         (&mut call.input, update.input),
         (&mut call.output, update.output),
     ] {
-        if supplied.is_some() {
+        if supplied.is_some() && *current != supplied {
             *current = supplied;
+            changed = true;
         }
     }
-    *call != before
+    changed
 }
 
 pub(super) fn send_progress(

@@ -1,18 +1,44 @@
-use super::{Edit, Execution, Selection, record, storage};
+use super::{Edit, Execution, NativeTask, Selection, record, storage};
 use crate::{
-    Result, agent_model::Launch, browser_action::Target, history::schema::*, model::Source,
+    Result,
+    agent_model::Launch,
+    browser_action::Target,
+    history::schema::*,
+    model::{Run, Store},
 };
 use redb::ReadableTable;
 
+pub(super) struct NativeRead {
+    pub(super) task: NativeTask,
+    pub(super) state: Store,
+    target: NativeTarget,
+}
+
 impl Edit<'_> {
     pub(crate) fn native_initial_target(&self, expected: &Execution, run: &str) -> Result<Target> {
+        Ok(self.native_read(expected, run)?.target.initial)
+    }
+
+    pub(super) fn native_read(&self, expected: &Execution, run: &str) -> Result<NativeRead> {
+        let record = self.checked(self.run_record(expected, run))?;
+        self.native_read_record(expected, record, None)
+    }
+
+    pub(super) fn native_read_record(
+        &self,
+        expected: &Execution,
+        record: Record<Run>,
+        launch: Option<Record<Launch>>,
+    ) -> Result<NativeRead> {
         let result = (|| {
-            if self.run(expected, run)?.kind != "agent" {
+            if record.value.kind != "agent" {
                 return Err("browser target requires a native agent run".into());
             }
             storage(|| {
-                let (saved, source) = self.native_target_record(expected, run)?;
-                let number = run
+                let saved = self.native_target_record(expected, record, launch)?;
+                let source = saved.task.workflow.source();
+                let number = expected
+                    .run()
                     .rsplit(':')
                     .next()
                     .ok_or("invalid native run identity")?
@@ -21,8 +47,8 @@ impl Edit<'_> {
                     let table = self.write.open_table(WORKFLOW_RUNS)?;
                     table
                         .range(
-                            (saved.value.workflow.as_str(), 0)
-                                ..(saved.value.workflow.as_str(), number),
+                            (saved.target.workflow.as_str(), 0)
+                                ..(saved.target.workflow.as_str(), number),
                         )?
                         .next_back()
                         .transpose()?
@@ -34,38 +60,48 @@ impl Edit<'_> {
                         if prior_execution.conversation != expected.conversation {
                             return Err("preceding native workflow ownership differs".into());
                         }
-                        let (previous, _) = self.native_target_record(&prior_execution, &prior)?;
-                        if previous.value.workflow != saved.value.workflow
+                        let record = self
+                            .saved_run(&prior)?
+                            .ok_or("native target run is absent")?;
+                        let previous = self.native_target_record(&prior_execution, record, None)?;
+                        if previous.target.workflow != saved.target.workflow
                             || prior.rsplit(':').next().unwrap().parse::<u64>()? != number
                         {
                             return Err("preceding native workflow index differs".into());
                         }
                         // A session that moved with its chat starts on the newly captured page.
-                        let run_source = |id: &str| -> Result<String> {
-                            Ok(self.saved_run(id)?.ok_or("native run is absent")?.value.source)
-                        };
-                        if run_source(&prior)? == run_source(run)? {
-                            previous.value.current
+                        if previous.task.run.source == saved.task.run.source {
+                            previous.target.current
                         } else {
                             Target::from(&source.page)
                         }
                     }
                     None => Target::from(&source.page),
                 };
-                if saved.value.initial != initial {
+                if saved.target.initial != initial {
                     return Err("native initial target differs from preceding destination".into());
                 }
-                Ok(initial)
+                Ok(saved)
             })
         })();
         self.checked(result)
     }
 
+    #[cfg(test)]
     pub(crate) fn native_latest(
         &self,
         expected: &Selection,
         workflow: &str,
     ) -> Result<(String, Target)> {
+        let (task, target) = self.latest_native_task(expected, workflow)?;
+        Ok((task.run.id, target))
+    }
+
+    pub(super) fn latest_native_task(
+        &self,
+        expected: &Selection,
+        workflow: &str,
+    ) -> Result<(NativeTask, Target)> {
         let result = (|| {
             self.require_selection(expected)?;
             let entry = storage(|| {
@@ -95,12 +131,11 @@ impl Edit<'_> {
                     return Err("latest native run order differs".into());
                 }
                 let execution = self.current_execution(expected, &id)?;
-                self.native_initial_target(&execution, &id)?;
-                let (saved, _) = self.native_target_record(&execution, &id)?;
-                if saved.value.workflow != workflow {
+                let saved = self.native_read(&execution, &id)?;
+                if saved.target.workflow != workflow {
                     return Err("native workflow index differs".into());
                 }
-                Ok((id, saved.value.current))
+                Ok((saved.task, saved.target.current))
             })
         })();
         self.checked(result)
@@ -109,11 +144,14 @@ impl Edit<'_> {
     fn native_target_record(
         &self,
         expected: &Execution,
-        id: &str,
-    ) -> Result<(Record<NativeTarget>, Source)> {
-        let run = self.saved_run(id)?.ok_or("native target run is absent")?;
-        let launch: Record<Launch> =
-            record(self.write, LAUNCHES, id)?.ok_or("native target launch is absent")?;
+        run: Record<Run>,
+        launch: Option<Record<Launch>>,
+    ) -> Result<NativeRead> {
+        let id = run.value.id.as_str();
+        let launch = match launch {
+            Some(launch) => launch,
+            None => record(self.write, LAUNCHES, id)?.ok_or("native target launch is absent")?,
+        };
         let target: Record<NativeTarget> =
             record(self.write, NATIVE_TARGETS, id)?.ok_or("native target is absent")?;
         if run.conversation != expected.conversation
@@ -157,11 +195,11 @@ impl Edit<'_> {
         } else if target.value.current != target.value.initial {
             return Err("native destination changed without navigation".into());
         }
-        let task = self.native_task_data(expected, id)?;
-        if super::native_task::workflow_id(&task.launch)? != target.value.workflow {
+        let name = super::native_task::workflow_id(&launch.value)?;
+        let workflow = self.load_native_workflow(&expected.conversation, name, &launch.value)?;
+        if name != target.value.workflow {
             return Err("native target workflow differs".into());
         }
-        let source = task.workflow.source().clone();
         let number = id
             .rsplit(':')
             .next()
@@ -175,6 +213,17 @@ impl Edit<'_> {
         {
             return Err("native target order differs".into());
         }
-        Ok((target, source))
+        let task = NativeTask {
+            run: run.value,
+            launch: launch.value,
+            workflow: workflow.value,
+            versions: [run.revision, launch.revision, workflow.revision],
+            execution: expected.clone(),
+        };
+        Ok(NativeRead {
+            state: self.native_state(&task)?,
+            task,
+            target: target.value,
+        })
     }
 }

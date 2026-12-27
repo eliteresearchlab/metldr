@@ -303,9 +303,14 @@ impl Edit<'_> {
         })())
     }
 
-    pub(crate) fn validate_artifacts(&self, execution: &Execution, run: &Run) -> Result<()> {
+    pub(super) fn validate_artifacts(&self, execution: &Execution, run: &Run) -> Result<()> {
+        self.require_execution(execution, &run.id)?;
+        self.validate_artifact_refs(execution, run)
+    }
+
+    /// The caller has checked this execution against the run in the same read.
+    pub(super) fn validate_artifact_refs(&self, execution: &Execution, run: &Run) -> Result<()> {
         self.checked((|| {
-            self.require_execution(execution, &run.id)?;
             let refs = artifact_refs(run);
             if refs.is_empty() {
                 return Ok(());

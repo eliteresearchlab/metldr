@@ -37,11 +37,7 @@ impl Edit<'_> {
         scope: &Selection,
         workflow: &str,
     ) -> Result<NativeWorkflow> {
-        let result = (|| {
-            let (run, _) = self.native_latest(scope, workflow)?;
-            let execution = self.current_execution(scope, &run)?;
-            Ok(self.native_task(&execution, &run)?.workflow)
-        })();
-        self.checked(result)
+        let (task, _) = self.latest_native_task(scope, workflow)?;
+        Ok(task.workflow)
     }
 }

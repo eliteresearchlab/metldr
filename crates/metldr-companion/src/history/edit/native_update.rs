@@ -8,14 +8,41 @@ use crate::{
 use metldr_conversation::MAX_REPORTS;
 
 impl Edit<'_> {
-    pub(crate) fn put_native(&mut self, execution: &Execution, mut task: NativeTask) -> Result<()> {
+    pub(crate) fn change_native(
+        &mut self,
+        execution: &Execution,
+        change: impl FnOnce(&mut NativeTask) -> Result<bool>,
+    ) -> Result<bool> {
+        // The callback can only edit its draft. No write can intervene before validation.
+        let before = self.native_task(execution, execution.run())?;
+        let mut task = before.clone();
+        if !change(&mut task)? {
+            return Ok(false);
+        }
+        self.save_native(execution, task, Some(before))?;
+        Ok(true)
+    }
+
+    pub(crate) fn put_native(&mut self, execution: &Execution, task: NativeTask) -> Result<()> {
+        self.save_native(execution, task, None)
+    }
+
+    fn save_native(
+        &mut self,
+        execution: &Execution,
+        mut task: NativeTask,
+        current: Option<NativeTask>,
+    ) -> Result<()> {
         let result = (|| {
             self.require_execution(execution, &task.run.id)?;
             if task.execution != *execution {
                 return Err("native task draft execution changed".into());
             }
             self.require_browser_finalized(execution, &task.run)?;
-            let before = self.native_task(execution, &task.run.id)?;
+            let before = match current {
+                Some(before) => before,
+                None => self.native_task(execution, &task.run.id)?,
+            };
             crate::native_correction::validate_update(&before.run, &task.run)?;
             crate::native_correction::validate_route(&task.run, &task.launch)?;
             if task.versions != before.versions {
@@ -167,13 +194,53 @@ fn validate_launch(before: &Launch, after: &Launch) -> Result<()> {
 /// Saved reports stay as they are: a running tool may gain progress and new reports follow them.
 /// Only a full list gives up its oldest report.
 fn continues(before: &[Activity], after: &[Activity]) -> bool {
-    after.len() >= before.len()
-        && before.iter().zip(after).enumerate().all(|(at, (old, new))| {
-            old == new
-                || new.call.as_ref().is_some_and(|call| {
-                    let mut expected = before[at..].to_vec();
-                    crate::tool_report::coalesce(&mut expected, call.clone());
-                    expected[0] == *new
-                })
-        })
+    if after.len() < before.len() {
+        return false;
+    }
+    for (at, old) in before.iter().enumerate() {
+        let new = &after[at];
+        if old == new {
+            continue;
+        }
+        let Some(call) = &new.call else { return false };
+        // A later report for this call owns progress or has already closed it.
+        if before[at + 1..].iter().any(|report| {
+            report
+                .call
+                .as_ref()
+                .is_some_and(|later| later.id == call.id)
+        }) {
+            return false;
+        }
+        let mut expected = old.clone();
+        crate::tool_report::coalesce(std::slice::from_mut(&mut expected), call.clone());
+        if expected != *new {
+            return false;
+        }
+    }
+    true
+}
+
+#[test]
+fn only_the_last_report_for_a_call_can_gain_progress() -> Result<()> {
+    use crate::tool_report::{Call, Preview, coalesce};
+    let started = Activity {
+        tool: "search".into(),
+        phase: "started".into(),
+        outcome: None,
+        call: Some(Call::new("one")?),
+    };
+    let mut before = [started.clone(), started];
+    before[1].call = Some(Call::new("two")?);
+    let mut after = before.clone();
+    let mut progress = Call::new("one")?;
+    progress.output = Some(Preview::text("partial", 2048));
+    assert!(coalesce(&mut after, progress));
+    assert!(continues(&before, &after));
+
+    before[1].phase = "completed".into();
+    before[1].call = before[0].call.clone();
+    after[1] = before[1].clone();
+    assert!(!continues(&before, &after));
+    Ok(())
 }
