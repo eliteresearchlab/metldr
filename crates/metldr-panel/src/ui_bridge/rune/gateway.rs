@@ -102,7 +102,7 @@ pub(super) struct Gateway {
     pub(super) routes: RefCell<Vec<RouteChoice>>,
     /// Ready routes the first check did not wait for; the model menu takes them as it opens, so
     /// an open one never moves.
-    late: RefCell<Vec<RouteChoice>>,
+    late: Rc<RefCell<Vec<RouteChoice>>>,
     chosen: Cell<usize>,
     next: Cell<u64>,
     streaming: Cell<Option<u64>>,
@@ -160,6 +160,9 @@ impl Gateway {
         // The detect reply resolves this promise; stream events go to the opened gateway.
         let resolve: Rc<RefCell<Option<js_sys::Function>>> = Rc::default();
         let promise = Promise::new(&mut |done, _| *resolve.borrow_mut() = Some(done));
+        // The final list can arrive while the saved conversation is still loading.
+        let late = Rc::new(RefCell::new(Vec::new()));
+        let pending = Rc::clone(&late);
         let opened: Rc<RefCell<Option<Rc<Self>>>> = Rc::default();
         let (weak, slot, unresolved) = (Rc::downgrade(updates), Rc::clone(&opened), Rc::clone(&resolve));
         let on_message = Closure::<dyn FnMut(JsValue)>::new(move |message: JsValue| {
@@ -167,8 +170,8 @@ impl Gateway {
             if value["id"] == DETECT {
                 if let Some(done) = resolve.borrow_mut().take() {
                     let _ = done.call1(&JsValue::NULL, &message);
-                } else if let (Some(gateway), Some((routes, _))) = (&*slot.borrow(), ready_routes(&value)) {
-                    *gateway.late.borrow_mut() = routes;
+                } else if let Some((routes, _)) = ready_routes(&value) {
+                    *pending.borrow_mut() = routes;
                 }
                 return;
             }
@@ -198,7 +201,7 @@ impl Gateway {
             port: RefCell::new(port),
             listeners,
             routes: RefCell::new(routes),
-            late: RefCell::default(),
+            late,
             chosen: Cell::new(chosen),
             next: Cell::new(DETECT + 1),
             streaming: Cell::new(None),
@@ -226,10 +229,6 @@ impl Gateway {
         *opened.borrow_mut() = Some(Rc::clone(&gateway));
         gateway.watch_tabs(updates);
         gateway.preview(updates);
-        if reply["partial"] == true {
-            // A slow local server still joins the menu.
-            let _ = gateway.post(&json!({"id":DETECT,"op":"detect","chrome":true}));
-        }
         Some(gateway)
     }
 
@@ -252,7 +251,7 @@ impl Gateway {
         self.routes.borrow()[self.chosen.get()].label.clone()
     }
 
-    /// Adds the routes a second check found after the ones already listed.
+    /// Appends late routes without moving an open menu or changing the chosen route.
     pub(super) fn take_late(&self) {
         let mut routes = self.routes.borrow_mut();
         for late in self.late.take() {
