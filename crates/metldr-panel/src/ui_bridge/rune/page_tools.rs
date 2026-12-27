@@ -41,7 +41,7 @@ struct Inbox {
     routes: Option<Value>,
     popup: Option<bool>,
     popup_result: Option<Result<bool, bool>>,
-    reply: Option<Result<(), Value>>,
+    reply: Option<(Value, bool)>,
     dictionaries: Option<Dictionaries>,
     cleared: Option<bool>,
 }
@@ -145,8 +145,8 @@ impl PageTools {
         self.wake.clone()
     }
 
-    pub(super) fn poll(&mut self, tx: &mut Tx, prompts_open: bool) -> bool {
-        let forms = self.summaries.poll() | self.prompts.poll(tx, prompts_open);
+    pub(super) fn poll(&mut self, tx: &mut Tx, page: Option<Destination>) -> bool {
+        let forms = self.summaries.poll() | self.prompts.poll(tx, page == Some(Destination::Prompts));
         let mut inbox = self.inbox.borrow_mut();
         let changed = inbox.popup.is_some() || inbox.dictionaries.is_some() || inbox.cleared.is_some()
             || inbox.popup_result.is_some() || inbox.reply.is_some();
@@ -156,9 +156,15 @@ impl PageTools {
             self.retry_popup = result.err();
             self.popup = result.ok().or(self.popup);
         }
-        if let Some(result) = inbox.reply.take() {
+        if let Some((request, ok)) = inbox.reply.take() {
             self.changing = false;
-            self.failed = result.err();
+            if request["action"] == "delete" && page == Some(Destination::Dictionaries) {
+                let found = inbox.dictionaries.as_ref().or(self.dictionaries.as_ref());
+                if let Some(lang) = found.and_then(|d| d.languages.iter().find(|l| request["code"] == l.code)) {
+                    tx.focus(format!("page-tools-language-{}", lang.code));
+                } else { tx.focus("settings-up"); }
+            }
+            self.failed = (!ok).then_some(request);
         }
         if let Some(dictionaries) = inbox.dictionaries.take() {
             if let Some(old) = &self.dictionaries {
@@ -198,7 +204,7 @@ impl PageTools {
             !self.saving && self.popup.is_some(), |s, on, _| {
                 s.sound(Cue::Press);
                 s.page_tools.update_popup(Some(on));
-            });
+            }).busy(self.saving);
         let Some(on) = self.retry_popup else { return toggle; };
         col().w_full().child(toggle).child(rows::status(s, "Couldn’t change word lookup.", true))
             .child(rows::action(s, "lookup-retry", "Retry", false, !self.saving, Cue::Press,
@@ -280,8 +286,8 @@ impl PageTools {
                 !self.changing, move |s, on, _| {
                     s.sound(Cue::Press);
                     s.page_tools.dictionary(json!({"type":"DICTIONARY", "action":"select", "code":code, "on":on}));
-                });
-            if !ready { return switch; }
+                }).busy(self.changing);
+            if !ready { return ::rune::row().w_full().child(switch.grow(1.0)); }
             let key = format!("page-tools-delete-{}", l.code);
             let title = format!("Delete the {} dictionary?", l.name);
             let code = l.code.clone();
@@ -289,7 +295,10 @@ impl PageTools {
                 let code = code.clone();
                 s.confirm = Some(rows::Confirm {
                     key: key.clone(), title: title.clone(), detail: None, verb: "Delete",
-                    run: Box::new(move |s, _| s.page_tools.dictionary(json!({"type":"DICTIONARY", "action":"delete", "code":code, "on":false}))),
+                    run: Box::new(move |s, tx| {
+                        tx.focus(format!("page-tools-language-{code}"));
+                        s.page_tools.dictionary(json!({"type":"DICTIONARY", "action":"delete", "code":code, "on":false}));
+                    }),
                 });
             }).label(format!("Delete {} dictionary", l.name)).has_popup("dialog");
             rows::entry(switch, delete)
@@ -305,9 +314,9 @@ fn ask(inbox: &Rc<RefCell<Inbox>>, wake: Option<::rune::Waker>, request: Value) 
         let mut inbox = inbox.borrow_mut();
         if let Some(found) = reply {
             inbox.dictionaries = Some(found);
-            if request["action"] != "state" { inbox.reply = Some(Ok(())); }
+            if request["action"] != "state" { inbox.reply = Some((request, true)); }
         } else {
-            inbox.reply = Some(Err(request));
+            inbox.reply = Some((request, false));
         }
         drop(inbox);
         if let Some(wake) = wake { wake(); }

@@ -5,6 +5,7 @@
 use super::*;
 use ::rune::{El, TextEdit, col, row};
 use metldr_conversation::MAX_QUESTION_BYTES;
+use std::collections::BTreeMap;
 use wasm_bindgen::closure::Closure;
 
 /// The prompts as one JSON list, in `chrome.storage.local`.
@@ -105,7 +106,7 @@ impl Loader {
 }
 
 async fn stored() -> Result<Vec<Prompt>, String> {
-    let error = "Couldn’t load your prompts. Try again.";
+    let error = "Couldn’t load your prompts.";
     let raw = store::value(KEY).await.map_err(|_| error)?;
     if raw.is_undefined() { return Ok(Vec::new()); }
     serde_json::from_str(&raw.as_string().ok_or(error)?).map_err(|_| error.into())
@@ -117,9 +118,10 @@ pub(super) struct Prompts {
     pub(super) list: Vec<Prompt>,
     /// The form is open, for the prompt of this name or a new one.
     editing: Option<Option<String>>,
+    drafts: BTreeMap<Option<String>, Prompt>,
     busy: bool,
     imported: bool,
-    loaded: bool,
+    load: Option<Result<(), String>>,
     name: TextEdit,
     text: TextEdit,
     error: Option<String>,
@@ -137,10 +139,8 @@ impl Prompts {
     pub(super) fn poll(&mut self, tx: &mut Tx, visible: bool) -> bool {
         let Inbox { list, changed, file } = std::mem::take(&mut *self.inbox.borrow_mut());
         let any = list.is_some() || changed.is_some() || file.is_some();
-        match list {
-            Some(Ok(list)) => { self.list = list; self.loaded = true; }
-            Some(Err(why)) => self.error = Some(why),
-            None => {}
+        if let Some(result) = list {
+            self.load = Some(result.map(|list| self.list = list));
         }
         if let Some(result) = changed {
             self.busy = false;
@@ -187,8 +187,9 @@ impl Prompts {
 
     /// Opens the form with `name` and `text`, for the prompt `was` or a new one.
     pub(super) fn edit(&mut self, was: Option<String>, name: &str, text: &str) {
-        self.name.replace_text(name);
-        self.text.replace_text(text);
+        let draft = if was.is_none() && (!name.is_empty() || !text.is_empty()) { None } else { self.drafts.remove(&was) };
+        self.name.replace_text(draft.as_ref().map_or(name, |p| &p.name));
+        self.text.replace_text(draft.as_ref().map_or(text, |p| &p.text));
         self.editing = Some(was);
         self.imported = false;
         self.error = None;
@@ -248,8 +249,16 @@ impl Prompts {
         self.editing.as_ref().map(|was| if was.is_some() { "Edit prompt" } else { "New prompt" })
     }
 
-    pub(super) fn cancel(&mut self, tx: &mut Tx) {
-        if let Some(Some(name)) = self.editing.take() { tx.focus(format!("prompt-edit-{name}")); }
+    pub(super) fn leave(&mut self, tx: &mut Tx, cancel: bool) {
+        if self.busy { return; }
+        let Some(was) = self.editing.take() else { return; };
+        if !cancel {
+            let draft = Prompt { name: self.name.text.clone(), text: self.text.text.clone() };
+            if was.as_deref().and_then(|name| self.get(name)) != Some(&draft) {
+                self.drafts.insert(was.clone(), draft);
+            }
+        }
+        if let Some(name) = was { tx.focus(format!("prompt-edit-{name}")); }
         else { tx.focus(if self.imported { "prompt-import" } else { "prompt-new" }); }
         self.error = None;
         self.name.clear();
@@ -258,8 +267,9 @@ impl Prompts {
 
     pub(super) fn index(&self, s: &State, selected: Option<Destination>) -> El {
         let page = Destination::Prompts;
+        if matches!(self.load, Some(Err(_))) { return page.row(s, selected, "Unavailable"); }
         let Some(first) = self.list.first() else {
-            return page.row(s, selected, if self.loaded { "None" } else { "Loading…" });
+            return page.row(s, selected, if self.load.is_some() { "None" } else { "Loading…" });
         };
         let n = self.list.len();
         let mut value = format!("/{}", first.name);
@@ -278,6 +288,14 @@ impl Prompts {
         });
         let mut out = col().key("prompts").role("region").label("Saved prompts").w_full().gap(d::GROUP)
             .child(rows::actions(import, add));
+        if let Some(Err(why)) = &self.load {
+            let retry = rows::action(s, "prompt-retry", "Retry", false, true, Cue::Press, |s, tx| {
+                s.page_tools.prompts.load = None;
+                s.page_tools.prompts.loader().load(s.page_tools.wake());
+                tx.focus("prompt-new");
+            });
+            return out.child(rows::actions(rows::status(s, why, true).shrink(), retry));
+        }
         if let Some(gone) = &self.deleted && self.get(&gone.name).is_none() {
             let undo = rows::action(s, "prompt-undo", "Undo", false, !self.busy, Cue::Press, |s, _| {
                 let wake = s.page_tools.wake();
@@ -288,7 +306,7 @@ impl Prompts {
         }
         out = out.children(self.error.as_ref().map(|e| rows::status(s, e, true)));
         if self.list.is_empty() && self.error.is_none() {
-            return out.child(rows::hint(s, if self.loaded { "Type / in chat to use a saved prompt." } else { "Loading…" }));
+            return out.child(rows::hint(s, if self.load.is_some() { "Type / in chat to use a saved prompt." } else { "Loading…" }));
         }
         let t = s.preferences.typography();
         out.child(rows::list(s, self.list.iter().map(|prompt| {
@@ -333,7 +351,7 @@ impl Prompts {
             d::PROMPT, None, error.filter(|_| body));
         let save = rows::pending(rows::action(s, "prompt-save", if self.busy { "Saving…" } else { "Save" }, true, !self.busy,
             Cue::Press, |s, tx| s.page_tools.prompts.save(s.page_tools.wake(), tx)).label("Save prompt"), self.busy);
-        let cancel = rows::action(s, "prompt-cancel", "Cancel", false, !self.busy, Cue::Press, |s, tx| s.page_tools.prompts.cancel(tx));
+        let cancel = rows::action(s, "prompt-cancel", "Cancel", false, !self.busy, Cue::Press, |s, tx| s.page_tools.prompts.leave(tx, true));
         col().w_full().gap(d::GROUP).child(col().w_full().gap(d::FIELD_GAP).child(name).child(text)).child(rows::actions(cancel, save))
     }
 }

@@ -105,7 +105,7 @@ impl Default for Settings {
 
 impl Settings {
     /// Call from the shared poll after accepting page updates.
-    pub(super) fn sync(&mut self, core: &Rc<Core>) {
+    pub(super) fn sync(&mut self, core: &Rc<Core>) -> Option<Target> {
         if self.owner.as_ptr() != Rc::as_ptr(core) {
             *self = Self::default();
             self.owner = Rc::downgrade(core);
@@ -121,8 +121,13 @@ impl Settings {
             self.clear_keys();
         }
         self.flow = Some(flow);
+        let mut removed = None;
         let completed = self.completed.borrow_mut().take();
         if let Some(completed) = completed {
+            let target = completed.target;
+            if completed.success && target != target.parent() && self.pending == Some((target, false)) {
+                removed = Some(target);
+            }
             self.pending = None;
             self.message_for = Some(completed.target);
             self.message = (!completed.success).then_some("Couldn’t update settings. Refresh before trying again.");
@@ -173,10 +178,20 @@ impl Settings {
                 draft.load(row.profile.as_ref());
             }
         }
+        removed
     }
 
     pub(super) fn clear_keys(&mut self) {
-        for draft in &mut self.providers {
+        for (i, draft) in self.providers.iter_mut().enumerate() {
+            if !draft.key.text.is_empty() || draft.key.preedit.is_some() {
+                draft.dirty = false;
+                draft.version = draft.version.wrapping_add(1);
+                draft.endpoint.clear();
+                draft.model.clear();
+                draft.timeout.clear();
+                draft.keyless = false;
+                if self.message_for == Some(Target::Provider(i)) { self.message = None; }
+            }
             draft.key.clear();
         }
     }
@@ -261,7 +276,7 @@ impl Settings {
             .iter()
             .find(|row| row.protocol == draft.protocol && row.revision == draft.revision)
             .cloned();
-        if save && !draft.keyless && draft.key.text.trim().is_empty() && !saved_key(row.as_ref()) {
+        if save && !draft.keyless && draft.key.text.trim().is_empty() && !saved_key(row.as_ref(), draft) {
             draft.key.clear();
             state.settings.message = Some(KEY_ERROR);
             tx.focus(format!("settings-provider-{index}-API key"));
@@ -494,8 +509,9 @@ fn replace_if_changed(edit: &mut TextEdit, value: &str) {
 const TIMEOUT_ERROR: &str = "Enter a whole number from 5 to 600.";
 const KEY_ERROR: &str = "Enter an API key.";
 
-fn saved_key(row: Option<&ProviderConnectionView>) -> bool {
-    row.is_some_and(|r| !r.keyless && r.state == ProviderConnectionState::Ready)
+fn saved_key(row: Option<&ProviderConnectionView>, draft: &ProviderDraft) -> bool {
+    row.is_some_and(|r| !r.keyless && r.state == ProviderConnectionState::Ready
+        && r.endpoint.as_deref() == Some(draft.endpoint.text.trim()))
 }
 
 impl Settings {
@@ -603,7 +619,7 @@ impl Settings {
                 control = control.placeholder("45", s.preferences.palette().ink_2);
                 self.error(page).filter(|e| *e == TIMEOUT_ERROR)
             } else if edit.is_secure() {
-                if saved_key(saved) { control = control.description("Leave blank to keep the saved key."); }
+                if saved_key(saved, draft) { control = control.description("Leave blank to keep the saved key."); }
                 self.error(page).filter(|e| *e == KEY_ERROR)
             } else { None };
             rows::field(s, label, control, if timeout { d::NUMBER } else { d::TARGET }, None, error)
@@ -626,7 +642,7 @@ impl Settings {
         if !chat || !draft.keyless {
             let key = field("API key", |d| &mut d.key, &draft.key);
             fields = fields.child(col().w_full().gap(d::HINT).child(key)
-                .children(saved_key(saved).then(|| rows::hint(s, "Leave blank to keep the saved key."))));
+                .children(saved_key(saved, draft).then(|| rows::hint(s, "Leave blank to keep the saved key."))));
         }
         if chat { fields = fields.child(field("Timeout in seconds", |d| &mut d.timeout, &draft.timeout)); }
         let revision = saved.map(|r| r.revision);
@@ -752,6 +768,7 @@ fn current(s: &State, page: Target, version: u64, revision: Option<u64>) -> bool
 }
 
 fn submit(s: &mut State, page: Target, version: u64, revision: Option<u64>, save: bool, tx: &mut Tx) {
+    if !save { tx.focus("settings-up"); }
     if !current(s, page, version, revision) {
         s.settings.clear_keys();
         s.settings.message_for = Some(page);
@@ -811,7 +828,7 @@ mod tests {
     fn back_returns_to_the_destination_row() {
         let mut state = State::default();
         state.session = Session::Failed;
-        let mut rt = Runtime::new(state, settings_view, (390.0, 820.0), Env::default());
+        let mut rt = Runtime::new(state, settings_view, (195.0, 820.0), Env::default());
         rt.frame(0.0);
         for page in [Target::Summaries, Target::Dictionaries, Target::Prompts, Target::OpenRouter] {
             rt.update(|_, tx| tx.focus(page.key()));
@@ -819,10 +836,26 @@ mod tests {
             rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
             rt.frame(0.0);
             assert!(rt.state.destination == Some(page), "{}", page.title());
+            let [x, _, w, _] = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-back")).unwrap().rect;
+            assert!(x + w <= 195.0, "{}", page.title());
             rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
             rt.frame(0.0);
             assert!(rt.elements().iter().any(|el| el.focused && el.key.as_ref() == Some(&page.key())), "{}", page.title());
         }
+        rt.update(|s, tx| {
+            s.destination = Some(Target::Prompts);
+            s.page_tools.prompts.edit(None, "brief", "unsaved draft");
+            s.settings_back(tx);
+        });
+        rt.frame(0.0);
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        rt.frame(0.0);
+        assert!(rt.a11y_json().contains("unsaved draft"));
+        rt.update(|s, tx| s.page_tools.prompts.leave(tx, true));
+        rt.frame(0.0);
+        rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+        rt.frame(0.0);
+        assert!(!rt.a11y_json().contains("unsaved draft"));
     }
 
     #[test]
@@ -834,6 +867,7 @@ mod tests {
             s.settings.provider(s, 1, Some(&row), true, &mut None)
         }
         let mut s = State::default();
+        s.settings.providers[1].endpoint.replace_text("https://new.example.org");
         s.settings.providers[1].key.replace_text("private fixture");
         s.settings.providers[1].dirty = true;
         let mut rt = Runtime::new(s, editor, (390.0, 1200.0), Env::default());
@@ -843,7 +877,8 @@ mod tests {
             assert!(!rt.elements().iter().find(|el| el.key.as_deref() == Some(key)).unwrap().focusable);
         }
         rt.update(State::close_settings);
-        assert!(rt.state.settings.providers[1].key.text.is_empty());
+        let draft = &rt.state.settings.providers[1];
+        assert!(draft.key.text.is_empty() && draft.endpoint.text.is_empty() && !draft.dirty);
     }
 
     #[test]

@@ -1110,7 +1110,8 @@ async fn connect(updates: &Rc<Updates>) {
 }
 
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
-    let mut appearance_changed = state.preferences.poll() | state.page_tools.poll(tx, state.settings_open && state.destination == Some(Destination::Prompts)) | state.stats.poll();
+    let page = state.destination.filter(|_| state.settings_open);
+    let mut appearance_changed = state.preferences.poll() | state.page_tools.poll(tx, page) | state.stats.poll();
     if let Some(preferred) = state.page_tools.take_preferred() {
         if matches!(state.session, Session::Failed) {
             state.review(tx);
@@ -1294,7 +1295,11 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     corrections::sync(state);
     secrets::sync(state);
     if let Some(core) = state.core().cloned() {
-        state.settings.sync(&core);
+        if let Some(removed) = state.settings.sync(&core)
+            && state.settings_open && state.destination == Some(removed)
+        {
+            state.settings_back(tx);
+        }
         state.sources.sync(&core, &updates);
         let presentation = updates.presentation.borrow();
         state
@@ -1794,7 +1799,7 @@ impl State {
         if self.confirm.take().is_some() || self.picker.take().is_some() { return; }
         let Some(page) = self.destination else { return self.close_settings(tx); };
         if page == Destination::Prompts && self.page_tools.prompts.editor().is_some() {
-            self.page_tools.prompts.cancel(tx);
+            self.page_tools.prompts.leave(tx, false);
             return;
         }
         self.settings.clear_keys();
@@ -1858,7 +1863,7 @@ fn settings_pane(s: &State, title: &str, body: El, wide: bool, index: bool, back
         head = head.child(rows::button(s, up, true, Cue::Press, State::settings_back));
     }
     head = head.child(t.text(title).role("heading").level(if wide && !index { 2 } else { 1 })
-        .font(d::title(t)).grow(1.0).wrap());
+        .font(d::title(t)).grow(1.0).min_w(0.0).wrap_anywhere());
     if !wide || !index {
         let close = icon().key("settings-back").label("Back to chat")
             .child(::rune::el::icon(&conversations::CLOSE, d::ICON).color(p.ink_2));
