@@ -118,6 +118,23 @@ fn close(state: &mut State, _: &mut Tx) {
     close_menu(state);
 }
 
+/// Which of the chat's `questions`, newest first, Up or Down brings back; `None` empties the prompt
+/// again. The outer `None` leaves the key to the text: something else was typed, or the caret has
+/// another line to go to.
+pub(super) fn recalled(questions: &[&str], draft: &str, caret: usize, older: bool) -> Option<Option<usize>> {
+    let at = questions.iter().position(|question| *question == draft);
+    let edge = if older { &draft[..caret] } else { &draft[caret..] };
+    if edge.contains('\n') || (at.is_none() && !draft.is_empty()) {
+        return None;
+    }
+    match (at, older) {
+        (None, true) => (!questions.is_empty()).then_some(Some(0)),
+        (None, false) => None,
+        (Some(at), true) => Some(Some((at + 1).min(questions.len() - 1))),
+        (Some(at), false) => Some(at.checked_sub(1)),
+    }
+}
+
 pub(super) fn enter<S>(
     state: &mut S,
     key: &KeyEvent,
@@ -369,6 +386,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
             state.source_engaged = false;
             true
         }
+        Key::Up | Key::Down if state.menu.is_none() && key.mods == Default::default() => state.recall(key.key == Key::Up),
         Key::Enter if !key.mods.shift && source_menu_owns_enter(state) => {
             capture(state, tx);
             true
@@ -1068,5 +1086,22 @@ mod tests {
         });
         rt.frame(0.0);
         assert_eq!(focused(&rt).as_deref(), Some("field"));
+    }
+}
+
+#[cfg(test)]
+mod recall_checks {
+    use super::recalled;
+
+    #[test]
+    fn up_and_down_walk_the_questions_and_leave_a_typed_draft_alone() {
+        let questions = ["newest", "two\nlines", "oldest"];
+        let step = |draft: &str, older| recalled(&questions, draft, draft.len(), older);
+        assert_eq!([step("", true), step("", false)], [Some(Some(0)), None]);
+        assert_eq!([step("newest", true), step("newest", false)], [Some(Some(1)), Some(None)]);
+        assert_eq!([step("oldest", true), step("oldest", false)], [Some(Some(2)), Some(Some(1))]);
+        assert_eq!([step("my own words", true), step("two\nlines", true)], [None, None]);
+        assert_eq!(recalled(&questions, "two\nlines", 0, true), Some(Some(2)));
+        assert_eq!(recalled(&[], "", 0, true), None);
     }
 }
