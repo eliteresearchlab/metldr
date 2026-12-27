@@ -97,6 +97,7 @@ pub(super) fn load() {
 
 pub(super) fn teach(state: &mut State, tx: &mut Tx) {
     composer::close_menu(state);
+    state.dictation.cancel();
     let t = &mut state.tasks;
     t.reset(Screen::Starting);
     t.start(None, tx);

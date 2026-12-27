@@ -248,7 +248,10 @@ fn choose_command(state: &mut State, name: &str, tx: &mut Tx) {
     match name {
         MANAGE => state.open_prompts(false, tx),
         USAGE => state.open_stats(tx),
-        _ if prompt.is_none() => state.tasks.choose(name, tx),
+        _ if prompt.is_none() => {
+            state.dictation.cancel();
+            state.tasks.choose(name, tx);
+        }
         _ => tx.focus("rune-composer-field"),
     }
 }

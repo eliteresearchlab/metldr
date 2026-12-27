@@ -139,17 +139,19 @@ function taskPage({ listen, origin, action, label, role, choice, apply, fields, 
     if (action === "Type" && el.value !== value) {
       const before = amount(value), after = amount(el.value);
       const letters = text => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-      if (before && after ? before !== after : letters(value) !== letters(el.value)) return {refused:true};
+      // One separator before three digits can group or be the decimal point, so losing it is unclear.
+      const unclear = /^\D*\d{1,3}[.,]\d{3}\D*$/.test(value) && !/[.,]/.test(el.value);
+      if (unclear || (before && after ? before !== after : letters(value) !== letters(el.value))) return {refused:true};
     }
   }
   return true;
 
   function amount(text) {
     // Keep the sign and decimal point. Compare digits directly, without rounding large amounts.
-    const s = text.trim().replace(/^−/, "-").replace(/\s/g, " ").replace(/^[+-]?(?=[.,]\d)/, "$&0");
+    const s = text.replace(/[\p{Sc}%]/gu, "").trim().replace(/^−/, "-").replace(/^([+-])\s+/, "$1").replace(/\s/g, " ").replace(/^[+-]?(?=[.,]\d)/, "$&0");
     const n = /^([+-]?)([1-9]\d{0,2}([.,' ])\d{3}(?:\3\d{3})*|\d+)(?:([.,])(\d+))?$/.exec(s);
     if (n && (!n[3] || n[3] !== n[4])) {
-      const whole = n[2].replace(/\D/g, "").replace(/^0+(?=\d)/, "");
+      const whole = n[2].replace(/\D/g, "");
       return (n[1] === "-" ? "-" : "") + whole + "." + (n[5] || "").replace(/0+$/, "");
     }
   }
