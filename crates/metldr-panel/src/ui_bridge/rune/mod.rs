@@ -1886,13 +1886,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 } else {
                     col().w_full().child(body)
                 };
-                let gateway = state.gateway().filter(|_| !user);
-                let cites = gateway.map(|g| g.citations(id)).unwrap_or_default();
-                let message = if cites.is_empty() {
-                    message
-                } else {
+                let cites = state.gateway().filter(|_| !user).and_then(|g| g.citations(id));
+                let message = if let Some(cites) = cites.filter(|rows| !rows.is_empty()) {
                     // The sections the answer cites: each scrolls the page to its words.
-                    let chips = cites.into_iter().map(|(n, words, page)| {
+                    let chips = cites.iter().enumerate().map(|(index, (n, words, _))| {
+                        let cites = Rc::clone(&cites);
                         typography
                             .text(format!("[{n}] {words}"))
                             .font(typography.font(12.0, 400.0))
@@ -1908,10 +1906,15 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                             .label(format!("Show section {n} on the page: {words}"))
                             .focusable(true)
                             .native_activation()
-                            .on_press_tx(move |state: &mut State, _| state.show_on_page(&page, &words))
+                            .on_press_tx(move |state: &mut State, _| {
+                                let (_, words, page) = &cites[index];
+                                state.show_on_page(page, words);
+                            })
                     });
                     let chips = row().w_full().flex_wrap().gap(6.0).children(chips);
                     col().w_full().gap(6.0).child(message).child(chips)
+                } else {
+                    message
                 };
                 let message = message.key(id);
                 thread = thread.child(if user {

@@ -69,7 +69,7 @@ pub(super) struct Gateway {
     /// The current page's sections, numbered from one in what the model saw.
     sections: RefCell<metldr_core::page::Sections>,
     /// Citations by answer message id.
-    citations: RefCell<std::collections::HashMap<String, Vec<Citation>>>,
+    citations: RefCell<std::collections::HashMap<String, Rc<Vec<Citation>>>>,
     /// A page summary or a search answer is on its way.
     waiting: Cell<bool>,
     /// The page's automatic summary is being written; a question does not wait for it.
@@ -206,8 +206,8 @@ impl Gateway {
     }
 
     /// The citations under answer `id`.
-    pub(super) fn citations(&self, id: &str) -> Vec<Citation> {
-        self.citations.borrow().get(id).cloned().unwrap_or_default()
+    pub(super) fn citations(&self, id: &str) -> Option<Rc<Vec<Citation>>> {
+        self.citations.borrow().get(id).cloned()
     }
 
     /// Answers with route `index` from now on, and keeps it as the gateway's preferred route.
@@ -495,7 +495,12 @@ impl Gateway {
 
     /// Settles the model's answer, for the reader and for its next turn.
     fn answer(&self, answer: &str, updates: &Updates) {
-        self.turns.borrow_mut().push(("assistant", answer.to_owned()));
+        {
+            let mut turns = self.turns.borrow_mut();
+            turns.push(("assistant", answer.to_owned()));
+            let omitted = omitted_middle(turns.len());
+            turns.drain(omitted);
+        }
         self.settle(answer, self.cite(answer), updates);
     }
 
@@ -505,7 +510,7 @@ impl Gateway {
             updates.presentation.borrow_mut().messages.messages.last_mut()
         {
             answer.clone_into(content);
-            self.citations.borrow_mut().insert(id.clone(), cites);
+            self.citations.borrow_mut().insert(id.clone(), Rc::new(cites));
         }
         if let Some(last) = self.shown.borrow_mut().last_mut() {
             answer.clone_into(&mut last.1);
@@ -604,7 +609,9 @@ impl Gateway {
             turns,
             shown: shown[start..].to_vec(),
             sections: self.sections.borrow().clone(),
-            cited: ids[start..].iter().map(|id| citations.get(id).cloned()).map(Option::unwrap_or_default).collect(),
+            cited: ids[start..].iter()
+                .map(|id| citations.get(id).map_or_else(Vec::new, |rows| (**rows).clone()))
+                .collect(),
         }
     }
 
@@ -617,10 +624,11 @@ impl Gateway {
         *self.turns.borrow_mut() = turns;
         *self.page.borrow_mut() = saved.page;
         let mut citations = self.citations.borrow_mut();
+        let mut cited = saved.cited.into_iter();
         for (n, (question, answer)) in saved.shown.iter().enumerate() {
             let id = format!("gateway-saved-{n}");
             show(updates, &id, question.clone(), answer.clone());
-            citations.insert(id.clone(), saved.cited.get(n).cloned().unwrap_or_default());
+            citations.insert(id.clone(), Rc::new(cited.next().unwrap_or_default()));
             self.shown_ids.borrow_mut().push(id);
         }
         *self.shown.borrow_mut() = saved.shown;
@@ -646,15 +654,17 @@ impl Gateway {
     }
 }
 
+/// Only a settled answer makes the omitted middle permanent. A retry can remove a question.
+fn omitted_middle(len: usize) -> std::ops::Range<usize> {
+    let first = len.min(2);
+    first..first + len.saturating_sub(KEPT_TURNS)
+}
+
 /// The turns the model sees: all of a short chat, else the first exchange (it holds the page)
 /// and the latest turns.
 fn kept<T>(turns: &[T]) -> impl Iterator<Item = &T> {
-    let (head, tail) = if turns.len() > KEPT_TURNS {
-        (&turns[..2], &turns[turns.len() - (KEPT_TURNS - 2)..])
-    } else {
-        (turns, &turns[..0])
-    };
-    head.iter().chain(tail)
+    let middle = omitted_middle(turns.len());
+    turns[..middle.start].iter().chain(&turns[middle.end..])
 }
 
 /// Takes an unanswered last turn off `turns` and gives the page text it carried, without its
@@ -952,5 +962,8 @@ mod tests {
         assert_eq!(&kept[..3], &[0, 1, 8]);
         assert_eq!(kept.last(), Some(&29));
         assert_eq!(super::kept(&turns[..5]).count(), 5);
+        let mut settled = turns;
+        settled.drain(super::omitted_middle(settled.len()));
+        assert_eq!(settled, kept);
     }
 }
