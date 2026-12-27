@@ -89,7 +89,7 @@ pub enum Action {
     Manual,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Step {
     pub origin: String,
     pub action: Action,
@@ -133,7 +133,7 @@ impl Step {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Task {
     pub name: String,
     pub version: u32,

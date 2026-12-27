@@ -30,6 +30,13 @@ enum Screen {
     Finished,
 }
 
+enum Change {
+    Run(bool),
+    Save(Task),
+    Delete,
+    Undo(Saved),
+}
+
 #[derive(Default)]
 pub(super) struct Tasks {
     pub list: Vec<Saved>,
@@ -145,23 +152,59 @@ impl Tasks {
             .collect();
     }
 
-    fn write(&mut self, list: Vec<Saved>, undo: Option<Saved>, launch: Option<bool>, tx: &mut Tx) {
+    fn write(&mut self, at: Option<usize>, change: Change, tx: &mut Tx) {
         if self.writing {
             return;
         }
         self.writing = true;
         self.error.clear();
         let id = self.id;
-        let before = serde_json::to_string(&self.list).unwrap();
+        let original = at.map(|i| self.list[i].current.clone());
         spawn_local(async move {
             let result = async {
-                let value = store::value(KEY).await.map_err(|_| "Could not read your tasks.")?;
-                if !(value.is_undefined() && before == "[]") && value.as_string().as_deref() != Some(before.as_str()) {
-                    return Err("Your tasks changed in another panel. Reopen this panel.");
+                // Another panel may have run this version or changed unrelated tasks.
+                let mut list = stored().await?;
+                let at = original
+                    .map(|task| {
+                        list.iter()
+                            .position(|s| s.current == task)
+                            .ok_or("This task changed in another panel. Reopen this panel.")
+                    })
+                    .transpose()?;
+                let mut undo = None;
+                let mut launch = None;
+                let insert = match change {
+                    Change::Run(new) => {
+                        let i = at.unwrap();
+                        let saved = &mut list[i];
+                        saved.last_run = Some(saved.current.version);
+                        launch = Some((i, new));
+                        None
+                    }
+                    Change::Delete => {
+                        undo = Some(list.remove(at.unwrap()));
+                        None
+                    }
+                    Change::Save(task) => {
+                        let mut saved = at.map(|i| list.remove(i)).unwrap_or_default();
+                        saved.save(task);
+                        Some(saved)
+                    }
+                    Change::Undo(saved) => Some(saved),
+                };
+                if let Some(saved) = insert {
+                    if list.len() >= MAX_TASKS {
+                        return Err("You have 100 tasks. Delete one first.");
+                    }
+                    if list.iter().any(|s| s.current.name == saved.current.name) {
+                        return Err("That shortcut is already in use.");
+                    }
+                    list.insert(0, saved);
                 }
                 store::keep(&[(KEY, serde_json::to_string(&list).unwrap().into())])
                     .await
-                    .map_err(|_| "Could not save your tasks. Check available storage.")
+                    .map_err(|_| "Could not save your tasks. Check available storage.")?;
+                Ok((list, undo, launch))
             }
             .await;
             update(move |t, tx| {
@@ -169,12 +212,16 @@ impl Tasks {
                     return;
                 }
                 t.writing = false;
-                if let Err(why) = result {
-                    t.error = why.into();
-                    return;
-                }
+                let (list, undo, launch) = match result {
+                    Ok(saved) => saved,
+                    Err(why) => {
+                        t.error = why.into();
+                        return;
+                    }
+                };
                 t.list = list;
-                if let Some(new) = launch {
+                if let Some((i, new)) = launch {
+                    t.at = Some(i);
                     t.start(Some(new), tx);
                 } else {
                     t.reset(Screen::List);
@@ -219,11 +266,7 @@ impl Tasks {
                     step.value.clone_from(&field.text);
                 }
             }
-            let mut list = self.list.clone();
-            let mut saved = self.at.map(|at| list.remove(at)).unwrap_or_default();
-            saved.save(self.run.task.clone());
-            list.insert(0, saved);
-            return self.write(list, None, None, tx);
+            return self.write(self.at, Change::Save(self.run.task.clone()), tx);
         }
         tx.focus("task-name");
     }
@@ -250,9 +293,7 @@ impl Tasks {
             tx.focus(format!("answer-{i}"));
             return;
         }
-        let mut list = self.list.clone();
-        list[self.at.unwrap()].last_run = Some(self.run.task.version);
-        self.write(list, None, Some(new), tx);
+        self.write(self.at, Change::Run(new), tx);
     }
 
     fn start(&mut self, new: Option<bool>, tx: &mut Tx) {
@@ -525,9 +566,7 @@ impl View<'_> {
         if let Some(item) = &tasks.undone {
             let undo = self.button("task-undo", "Undo", |s, tx| {
                 let t = &mut s.tasks;
-                let mut list = t.list.clone();
-                list.insert(0, t.undone.clone().unwrap());
-                t.write(list, None, None, tx);
+                t.write(None, Change::Undo(t.undone.clone().unwrap()), tx);
             });
             out = out.child(
                 row()
@@ -573,10 +612,7 @@ impl View<'_> {
                 .label(format!("Edit {name}"));
             let delete = self
                 .button(format!("task-delete-{i}"), "Delete", move |s, tx| {
-                    let t = &mut s.tasks;
-                    let mut list = t.list.clone();
-                    let old = list.remove(i);
-                    t.write(list, Some(old), None, tx);
+                    s.tasks.write(Some(i), Change::Delete, tx);
                 })
                 .label(format!("Delete {name}"));
             out = out.child(
