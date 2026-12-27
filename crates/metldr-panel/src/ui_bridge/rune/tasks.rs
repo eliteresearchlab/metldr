@@ -1,5 +1,5 @@
-//! The task screen owns unsaved edits, answers and the current run. Only saved
-//! versions and the version last used survive closing the panel.
+//! The task screen owns unsaved edits, answers and the current run. Only current
+//! tasks and the version number last used survive closing the panel.
 use super::preferences::{Palette, Typography};
 use super::theme::ThemeCaret;
 use super::*;
@@ -273,6 +273,9 @@ impl Tasks {
 
     fn command(&self, mut cmd: Value) {
         cmd["id"] = self.id.into();
+        if cmd["start"] == true {
+            cmd["fields"] = PRIVATE_FIELDS.into();
+        }
         BRIDGE.with(|bridge| {
             if let Some(send) = bridge.borrow().as_ref() {
                 let _ = send.call1(&JsValue::UNDEFINED, &cmd.to_string().into());
@@ -354,6 +357,7 @@ impl Tasks {
         self.answers.clear();
         self.error = why.into();
         self.screen = if self.at.is_none() && !self.run.task.url.is_empty() {
+            self.fields(true);
             Screen::Review
         } else {
             Screen::Finished
@@ -392,7 +396,12 @@ impl Tasks {
         if let Some(why) = e["error"].as_str() {
             return self.end(why);
         }
-        if let Some(origin) = e["watching"].as_str() {
+        if e["waiting"] == true {
+            if self.screen == Screen::Starting {
+                self.screen = Screen::Teaching;
+            }
+            self.watching.clear();
+        } else if let Some(origin) = e["watching"].as_str() {
             if !matches!(self.screen, Screen::Starting | Screen::Teaching | Screen::Showing) {
                 return;
             }
@@ -422,7 +431,7 @@ impl Tasks {
                     {
                         return;
                     }
-                    step.ask = self.run.next().is_some_and(|s| s.ask) && step.action == Action::Type;
+                    step.ask |= self.run.next().is_some_and(|s| s.ask) && step.action == Action::Type;
                     step.clean();
                     self.replacement = Some(step);
                 }
@@ -433,7 +442,10 @@ impl Tasks {
                 return self.advance();
             }
             if e["performed"] == false {
-                return self.missing("The control or its options changed.", tx);
+                return self.missing(
+                    e["reason"].as_str().unwrap_or("The control or its options changed."),
+                    tx,
+                );
             }
             let Some(site) = e["origin"].as_str().map(str::to_owned) else {
                 return self.end("The page is unavailable.");
@@ -467,6 +479,7 @@ impl Tasks {
     }
 
     fn missing(&mut self, why: &str, tx: &mut Tx) {
+        self.approved = None;
         self.screen = Screen::Missing;
         self.error = format!("Step {}. {why}", self.run.done + 1);
         tx.focus("task-show");
@@ -581,10 +594,7 @@ impl View<'_> {
             );
         }
         if tasks.list.is_empty() {
-            out = out.child(
-                self.text("Teach a task once, then run it here.")
-                    .color(self.p.ink_2),
-            );
+            out = out.child(self.text("Teach a task once, then run it here.").color(self.p.ink_2));
         }
         for (i, item) in tasks.list.iter().enumerate() {
             let task = &item.current;
@@ -635,7 +645,7 @@ impl View<'_> {
         let task = &t.run.task;
         let mut list = col().w_full().gap(6.0).role("list");
         let steps = task.steps.iter().map(|step| {
-            if review && t.at.is_some() && step.action == Action::Type && !step.ask {
+            if review && step.action == Action::Type && !step.ask && (t.at.is_some() || step.value.is_empty()) {
                 format!("Type in {}", step.target.label)
             } else {
                 step.words()
@@ -665,12 +675,19 @@ impl View<'_> {
                     })
                     .label(format!("Delete step {}", i + 1));
                 line = line.child(delete);
-                if step.action == Action::Type || step.search() {
+                if step.action == Action::Type || step.can_skip(&step.target) {
                     let is_type = step.action == Action::Type;
                     let (on, title) = if is_type {
                         (step.ask, "Ask each time")
                     } else {
-                        (step.skip, "Search without asking")
+                        (
+                            step.skip,
+                            if step.search() {
+                                "Search without asking"
+                            } else {
+                                "Run without asking"
+                            },
+                        )
                     };
                     let switch = row()
                         .w_full()
@@ -688,7 +705,7 @@ impl View<'_> {
                         if is_type { step.ask = on } else { step.skip = on }
                     });
                     let mut options = col().w_full().pl(30.0).child(switch);
-                    if is_type && !on && t.at.is_some() {
+                    if is_type && !on && (t.at.is_some() || step.value.is_empty()) {
                         options = options.child(self.field(
                             format!("value-{index}"),
                             "Saved value",
@@ -747,6 +764,7 @@ pub(super) fn view(state: &State) -> El {
     match &t.screen {
         List => body = body.child(v.list(t)),
         Starting => body = body.child(v.text("Checking site access…").role("status")),
+        Teaching if t.watching.is_empty() => body = body.child(v.text("Waiting for the page…").role("status")),
         Teaching => {
             body = body.child(
                 v.text(format!("Recording only this tab on {}", t.watching))
@@ -813,10 +831,12 @@ pub(super) fn view(state: &State) -> El {
             foot = foot.child(row().child(v.primary("task-show", "Show me again", |s, _| {
                 let t = &mut s.tasks;
                 t.error.clear();
+                t.watching.clear();
                 t.screen = Showing;
                 t.command(json!({"watch":true}));
             })));
         }
+        Showing if t.watching.is_empty() => foot = foot.child(v.text("Waiting for the page…").role("status")),
         Showing => {
             foot = foot.child(
                 v.text(format!(

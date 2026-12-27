@@ -1,7 +1,7 @@
 import { capturePage } from "./page-capture.js";
 
 // Chrome runs this function in the isolated world of one top-level document.
-function taskPage({ listen, origin, action, label, role, apply }) {
+function taskPage({ listen, origin, action, label, role, apply, fields, key, approved }) {
   if (document.hidden || location.origin !== origin) return null;
   const controls = "button,a[href],input,textarea,select,[role=button],[role=link]";
   const clean = text => text?.replace(/[\u202a-\u202e\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim().slice(0, 160) || "";
@@ -9,38 +9,57 @@ function taskPage({ listen, origin, action, label, role, apply }) {
     || clean(el.ariaLabelledByElements?.map(n => n.innerText).join(" "))
     || clean(el.labels?.[0]?.innerText?.replace(el.innerText || "\0", "")) || clean(el.placeholder)
     || clean(el.matches("button,a,[role=button],[role=link]") ? el.innerText : "")
-    || clean(el.matches("input[type=submit],input[type=button]") ? el.value : "")
+    || clean(!passwords.has(el) && el.matches("input[type=submit],input[type=button]") ? el.value : "")
     || clean(el.title || el.name || el.id);
-  const submitter = form => form && Array.from(form.elements).find(el => el.type === "submit");
+  // Named controls can shadow any property of a form.
+  const read = (form, prop) => Reflect.get(HTMLFormElement.prototype, prop, form);
+  const elements = form => Array.from(read(form, "elements"));
+  const submitter = form => form && elements(form).find(el => el.type === "submit");
+  const passwords = globalThis.metldrPasswordFields ??= new WeakSet();
+  const rules = fields.trim().split(/\s+/);
+  function sensitive(text) {
+    const lower = text.toLowerCase();
+    const compact = lower.replace(/[^a-z0-9]/g, "");
+    const words = lower.split(/[^a-z0-9]+/);
+    return rules.some(part => part.startsWith("=") ? words.includes(part.slice(1)) : compact.includes(part));
+  }
   function describe(el, kind) {
     const label = name(el);
     const field = el.matches("input,textarea,select");
     const hint = [el.dataset.testid, el.name, el.id].find(s => s && /^[a-z][\w-]{0,63}$/i.test(s) && !/\d{3}/.test(s)) || "";
     // Classify before touching a field value, including when a password has been revealed.
-    const secret = field && (/^(password|file|hidden)$/.test(el.type)
-      || /password|passwd|passcode|pwd|one.?time|otp|(?:^|\W)pin|2fa|mfa|verification.?code|security.?code|auth.?code|card|cc-|cc[-_ ]?(num|exp|name|csc|type|month|year)|cv[vcd]|cvc|csc|credit|debit/i
-        .test([el.autocomplete, el.name, el.id, el.placeholder, label].join(" ")));
+    if (el.type === "password") passwords.add(el);
+    const secret = field && (passwords.has(el) || el.type === "file" || el.type === "hidden"
+      || [el.autocomplete, el.name, el.id, el.placeholder, label, hint].some(s => s && sensitive(s)));
     const button = kind === "Enter" ? submitter(el.form) : el;
     const submit = kind === "Enter" ? !!el.form : el.matches("[type=submit],[type=image]") || !!el.form && el.type === "submit";
-    // The words that mean an effect are English: on a page in another language, every button asks.
-    const unread = kind === "Click" && !el.matches("a") && !/^en\b/i.test(document.documentElement.lang || "en");
     const form = submit && el.form;
-    const dest = form ? button?.hasAttribute("formaction") ? button.formAction : form.action : el.href;
-    const method = button?.hasAttribute("formmethod") ? button.formMethod : form?.method;
-    const get = !!form && method === "get" && !!form.querySelector("input[type=search],input[name=q],input[name=search]")
-      && Array.from(form.elements).every(e => ["submit","hidden","search"].includes(e.type) || e.type === "text" && ["search","q"].includes(e.name));
-    const visible = clean(button?.matches("input[type=submit],input[type=button]") ? button.value : button?.innerText);
+    const dest = form ? button?.hasAttribute("formaction") ? button.formAction : read(form, "action") : el.href;
+    const method = form && (button?.hasAttribute("formmethod") ? button.formMethod : read(form, "method"));
+    const inputs = method === "get" && elements(form);
+    const get = !!inputs && inputs.some(e => e.matches("input[type=search],input[name=q],input[name=search]"))
+      && inputs.every(e => ["submit","hidden","search"].includes(e.type) || e.type === "text" && ["search","q"].includes(e.name));
+    const visible = clean(!passwords.has(button) && button?.matches("input[type=submit],input[type=button]") ? button.value : button?.innerText);
     const control = button && (submit || kind === "Click") ? [name(button), visible].filter((s,i,a) => s && a.indexOf(s) === i).join(" / ") : "";
-    return { role: field ? el.type : el.getAttribute("role") || el.localName, label: label || el.type || el.localName,
-      hint, private: secret, submit: submit || unread, get, control, destination: dest ? new URL(dest, location.href).origin : "" };
+    return { role: field ? el.type : el.localName === "button" ? "button" : el.getAttribute("role") || el.localName, label: label || el.type || el.localName,
+      hint, private: secret, submit, get, control, destination: dest ? URL.parse(dest, location.href)?.origin ?? "null" : "" };
   }
   if (listen) {
     // Hand the naming functions to the recorder in this isolated world only.
-    globalThis[listen] = {controls, describe, clean};
+    for (const field of document.querySelectorAll("input[type=password]")) passwords.add(field);
+    globalThis[listen] = {controls, describe, clean, passwords};
     setTimeout(() => delete globalThis[listen], 3000);
     return true;
   }
 
+  // Keep page addresses and node identities in the isolated document, never in a saved task.
+  const state = globalThis[key] ??= {};
+  clearTimeout(state.timer);
+  state.timer = setTimeout(() => delete globalThis[key], 120000);
+  const last = state.last;
+  const now = performance.now();
+  if (last && (now - last.time < (last.changed ? 180 : 800))) return {pending:true};
+  if (!action) return {candidates:[]};
   const found = [];
   for (const el of document.querySelectorAll(controls)) {
     if (el.matches(":disabled,[aria-disabled=true],[readonly]") || !el.checkVisibility({visibilityProperty:true,opacityProperty:true})) continue;
@@ -49,40 +68,71 @@ function taskPage({ listen, origin, action, label, role, apply }) {
     if (found.length > 100) return null;
   }
   const candidates = found.map(item => item.target);
-  if (!apply) return candidates;
+  if (last && location.href === last.href && action === "Click" && (!last.changed || now - last.start < 800)
+      && found.some(item => item.el === last.node.deref())) return {pending:true};
+  if (approved || apply) {
+    const match = state.match;
+    if (!match || match.href !== location.href || found.length !== match.nodes.length ||
+        found.some(({el}, i) => el !== match.nodes[i].deref())) return {changed:true};
+  }
+  if (!apply) {
+    if (!approved) state.match = {href:location.href, nodes:found.map(({el}) => new WeakRef(el))};
+    return {candidates};
+  }
+  delete state.match;
   if (candidates.length !== apply.candidates.length ||
       candidates.some((c, i) => Object.keys(c).some(k => c[k] !== apply.candidates[i][k]))) return false;
   const {el, target} = found[apply.index];
   if (target.private) return false;
   const {value} = apply;
-  if (action === "Click") el.click();
-  else if (action === "Tick") {
+  if (action === "Click") {
+    const click = state.last = {node:new WeakRef(el), href:location.href, start:now, time:now, changed:false};
+    const changes = new MutationObserver(() => {
+      click.changed = true;
+      click.time = performance.now();
+    });
+    changes.observe(document, {subtree:true, childList:true, characterData:true});
+    setTimeout(() => changes.disconnect(), 4000);
+    el.click();
+  } else if (action === "Tick") {
     if (String(el.checked) !== value) el.click();
     return String(el.checked) === value;
   } else if (action === "Enter") {
-    if (el.form) el.form.requestSubmit(submitter(el.form));
+    if (el.form) HTMLFormElement.prototype.requestSubmit.call(el.form, submitter(el.form));
     else for (const type of ["keydown","keyup"]) el.dispatchEvent(new KeyboardEvent(type, {key:"Enter", code:"Enter", bubbles:true}));
   } else {
     if (action === "Choose") {
       const options = Array.from(el.options).filter(o => !o.disabled && clean(o.label) === value);
       if (options.length !== 1) return false;
       el.selectedIndex = options[0].index;
-    } else if (action === "Type") el.value = value;
-    else return false;
+    } else if (action === "Type") {
+      el.value = value;
+      if (el.value !== value) return {refused:true};
+    } else return false;
     el.dispatchEvent(new Event("input", {bubbles:true}));
     el.dispatchEvent(new Event("change", {bubbles:true}));
+    if (action === "Type" && el.value !== value) return {refused:true};
   }
   return true;
 }
 
 function recordTask({listen, origin}) {
-  const {controls, describe, clean} = globalThis[listen];
+  const {controls, describe, clean, passwords} = globalThis[listen];
   delete globalThis[listen];
   const connect = port => {
     if (port.name !== listen) return;
     remove();
     const scope = new AbortController();
     const options = {capture:true, signal:scope.signal};
+    // A reveal toggle changes the type, not the privacy of the input.
+    const remember = records => {
+      for (const {oldValue, target} of records) {
+        if (oldValue?.toLowerCase() === "password" || target.type === "password") passwords.add(target);
+      }
+    };
+    const types = new MutationObserver(remember);
+    types.observe(document, {subtree:true, attributes:true, attributeFilter:["type"], attributeOldValue:true});
+    scope.signal.addEventListener("abort", () => types.disconnect());
     let enter = false;
     function record(event) {
       if (!event.isTrusted || document.hidden || event.isComposing || event.repeat) return;
@@ -102,17 +152,19 @@ function recordTask({listen, origin}) {
         action = el.matches("select") ? "Choose" : el.matches("[type=checkbox],[type=radio]") ? "Tick" : "Type";
         if (event.type !== (action === "Type" ? "input" : "change")) return;
       }
+      remember(types.takeRecords());
       const target = describe(el, action);
       if (target.private || !el.checkVisibility({visibilityProperty:true,opacityProperty:true})) action = "Manual";
       let value = "";
-      if (action === "Type") value = el.value;
+      const ask = action === "Type" && !/^en(?:-|$)/i.test(document.documentElement.lang);
+      if (action === "Type" && !ask) value = el.value;
       if (action === "Tick") value = String(el.checked);
       if (action === "Choose") value = clean(el.selectedOptions[0]?.label);
       if (value.length > 4096) {
         action = "Manual";
         value = "";
       }
-      port.postMessage({step:{origin, action, target, value}});
+      port.postMessage({step:{origin, action, target, value, ask}});
     }
     for (const type of ["click", "input", "change", "keydown"]) addEventListener(type, record, options);
     port.onDisconnect.addListener(() => scope.abort());
@@ -149,20 +201,20 @@ export function taskBridge(chat) {
     return frame;
   }
   async function watch(session, url) {
-    const origin = new URL(url).origin;
+    const origin = URL.parse(url)?.origin;
     if (session !== live || !session.teaching) return;
     if (session.sites && !session.sites.includes(origin)) return fail(session, "The tab left the recorded sites.");
     const listen = crypto.randomUUID();
     session.port?.disconnect();
     session.listen = listen;
-    const frame = await inject(session, taskPage, [{listen,origin}]);
+    const frame = await inject(session, taskPage, [{listen,origin,fields:session.fields}]);
     if (!session.teaching || session !== live || session.listen !== listen) return;
     await inject(session, recordTask, [{listen,origin}], frame.documentId);
     if (!session.teaching || session !== live || session.listen !== listen) return;
     const port = chrome.tabs.connect(session.tab, {name:listen, documentId:frame.documentId});
     session.port = port;
     port.onMessage.addListener(event => {
-      if (session.teaching && session.port === port) report(session, event);
+      if (session.teaching && session.port === port && session.listen === listen) report(session, event);
     });
     port.onDisconnect.addListener(() => {
       if (chrome.runtime.lastError && session.port === port && session.teaching) fail(session, unavailable);
@@ -170,6 +222,7 @@ export function taskBridge(chat) {
   }
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function scan(session, command) {
+    let started;
     await wait(100);
     for (let i = 0; i < 100 && live === session; ++i) {
       const tab = await chrome.tabs.get(session.tab);
@@ -181,8 +234,19 @@ export function taskBridge(chat) {
       if (command.approved && session.match?.documentId !== documentId) return fail(session, "The page changed before approval.");
       if (result.instead || result.pdf) return fail(session, result.instead === "sign-in" ? "Sign in yourself before running this task."
         : result.instead === "check" ? "The site needs a robot check." : "The page is unavailable.");
-      const query = {...command.scan, origin};
-      const candidates = command.scan ? (await inject(session, taskPage, [query], documentId)).result : [];
+      const query = {...command.scan, origin, fields:session.fields, key:session.key, approved:command.approved};
+      const match = (await inject(session, taskPage, [query], documentId)).result;
+      if (match.changed) {
+        session.match = null;
+        return report(session, {performed:false, reason:"The page changed before approval."});
+      }
+      const candidates = match.candidates;
+      started ??= performance.now();
+      if (match.pending || command.scan && !candidates.length && !command.approved) {
+        if (performance.now() - started < 3500) {await wait(150); continue}
+        if (match.pending && !command.scan) return fail(session, "The page did not settle.");
+        if (match.pending) return report(session, {performed:false, reason:"The page did not settle after the click."});
+      }
       session.match = {query, candidates, documentId};
       report(session, {origin, candidates});
       return;
@@ -206,13 +270,18 @@ export function taskBridge(chat) {
       const tab = await chrome.tabs.get(session.tab);
       if (!tab.active || command.urlAtStart && tab.url !== command.urlAtStart) return fail(session, unavailable);
       session.teaching = true;
-      return watch(session, tab.url);
+      if (tab.status === "complete" && !tab.pendingUrl) return watch(session, tab.url);
+      return report(session, {waiting:true});
     }
     if (command.apply) {
       const {query, candidates, documentId} = session.match;
       session.match = null;
+      const destination = candidates[command.apply.index]?.destination;
+      if (destination && !session.sites.includes(destination)) return fail(session, "This control leads outside the recorded sites.");
       const {result} = await inject(session, taskPage, [{...query, apply:{...command.apply, candidates}}], documentId);
-      report(session, {performed:result});
+      const reason = result.refused ? "The field did not accept this value."
+        : result.changed ? "The page or control changed." : undefined;
+      report(session, {performed:result === true, reason});
       return;
     }
     session.teaching = false;
@@ -233,6 +302,12 @@ export function taskBridge(chat) {
     const s = live;
     if (!s || s.tab !== id) return;
     if (s.sites && change.url && !s.sites.includes(new URL(change.url).origin)) return fail(s, "The tab left the recorded sites.");
+    if (s.teaching && change.status === "loading") {
+      s.listen = null;
+      s.port?.disconnect();
+      s.port = null;
+      report(s, {waiting:true});
+    }
     if (s.teaching && change.status === "complete") watch(s, tab.url).catch(() => fail(s, unavailable));
   });
   window.addEventListener("pagehide", stop);
@@ -240,7 +315,7 @@ export function taskBridge(chat) {
     const command = JSON.parse(raw);
     if (command.stop || command.start) stop();
     if (command.stop) return;
-    if (command.start) live = {id:command.id};
+    if (command.start) live = {id:command.id, fields:command.fields, key:crypto.randomUUID()};
     const s = live;
     if (s && s.id === command.id) dispatch(s, command).catch(() => fail(s, unavailable));
   };

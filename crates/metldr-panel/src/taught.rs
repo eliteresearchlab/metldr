@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_TASKS: usize = 100;
 pub const MAX_STEPS: usize = 200;
-const MAX_VERSIONS: usize = 5;
+// A leading '=' matches one word. Other entries also match within a compact field name.
+pub const PRIVATE_FIELDS: &str = include_str!("private-fields.txt");
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -26,48 +27,32 @@ impl Control {
         if matches!(self.role.as_str(), "button" | "link" | "a" | "submit") {
             return false;
         }
-        let name = format!("{} {}", self.hint, self.label).to_ascii_lowercase();
-        [
-            "password",
-            "passwd",
-            "passcode",
-            "one-time",
-            "one time",
-            "otp",
-            "verification code",
-            "security code",
-            "card",
-            "cc-",
-            "cc_",
-            "ccnum",
-            "cvv",
-            "cvc",
-        ]
-        .iter()
-        .any(|part| name.contains(part))
+        [&self.hint, &self.label].into_iter().any(|name| {
+            let name = name.to_ascii_lowercase();
+            let compact: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+            PRIVATE_FIELDS
+                .split_ascii_whitespace()
+                .any(|part| match part.strip_prefix('=') {
+                    Some(word) => name.split(|c: char| !c.is_ascii_alphanumeric()).any(|s| s == word),
+                    None => compact.contains(part),
+                })
+        })
+    }
+
+    fn link(&self) -> bool {
+        matches!(self.role.as_str(), "a" | "link") && !self.destination.is_empty()
     }
 
     fn consequential(&self) -> bool {
+        const WORDS: &str = "send buy purchase delete remove post publish submit pay order checkout confirm
+            transfer subscribe unsubscribe donate book bid accept cancel deactivate reply share withdraw
+            merge approve erase sign enviar senden löschen";
         [&self.label, &self.control].into_iter().any(|name| {
-            name.split(|c: char| !c.is_alphabetic()).any(|word| {
-                matches!(
-                    word.to_ascii_lowercase().as_str(),
-                    "send"
-                        | "buy"
-                        | "purchase"
-                        | "delete"
-                        | "remove"
-                        | "post"
-                        | "publish"
-                        | "submit"
-                        | "pay"
-                        | "order"
-                        | "checkout"
-                        | "confirm"
-                        | "transfer"
-                        | "subscribe"
-                )
-            })
+            let lower = name.to_lowercase();
+            lower.contains("check out")
+                || lower
+                    .split(|c: char| !c.is_alphabetic())
+                    .any(|word| WORDS.split_ascii_whitespace().any(|w| word == w))
         })
     }
 
@@ -111,7 +96,14 @@ impl Step {
         if self.ask || !matches!(self.action, Action::Type | Action::Choose | Action::Tick) {
             self.value.clear();
         }
-        self.skip &= self.search();
+        self.skip &= self.can_skip(&self.target);
+    }
+
+    pub fn can_skip(&self, control: &Control) -> bool {
+        if control.submit {
+            return self.search() && control.search() && control.destination == self.origin;
+        }
+        self.action == Action::Click && !self.target.submit && !control.link() && !control.consequential()
     }
 
     pub fn search(&self) -> bool {
@@ -164,7 +156,6 @@ impl Task {
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Saved {
     pub current: Task,
-    pub earlier: Vec<Task>,
     pub last_run: Option<u32>,
 }
 
@@ -174,11 +165,7 @@ impl Saved {
             step.clean();
         }
         edit.version = self.current.version + 1;
-        let old = std::mem::replace(&mut self.current, edit);
-        if old.version != 0 {
-            self.earlier.truncate(MAX_VERSIONS - 2);
-            self.earlier.insert(0, old);
-        }
+        self.current = edit;
     }
 }
 
@@ -222,6 +209,9 @@ impl Run {
                 continue;
             }
             let exact = !c.hint.is_empty() && c.hint == step.target.hint;
+            if !exact && !c.hint.is_empty() && !step.target.hint.is_empty() {
+                continue;
+            }
             match best {
                 Some((_, true)) if !exact => continue,
                 Some((_, previous)) if previous == exact => tied = true,
@@ -244,12 +234,13 @@ impl Run {
         if !c.destination.is_empty() && !self.task.sites.contains(&c.destination) {
             return Stop("This control leads outside the recorded sites.");
         }
-        let effect = step.action == Action::Enter
+        let effect = (step.action == Action::Click && (!c.link() || !step.target.link()))
+            || step.action == Action::Enter
             || c.submit
             || c.consequential()
             || step.target.submit
             || step.target.consequential();
-        if effect && !(step.skip && step.search() && c.search() && c.destination == site) && approved != Some(c) {
+        if effect && !(step.skip && step.can_skip(&step.target) && step.can_skip(c)) && approved != Some(c) {
             return Ask(c.clone());
         }
         Perform(index)
@@ -287,22 +278,81 @@ mod tests {
     }
 
     #[test]
-    fn private_fields_and_questions_keep_no_answer_in_any_version() {
+    fn edits_drop_old_values_and_keep_only_the_version_number() {
         let mut task = run().task;
         let mut saved = Saved::default();
-        for n in 1..=6 {
-            let step = &mut task.steps[0];
-            step.action = Action::Type;
-            step.target.private = n % 2 == 0;
-            step.ask = !step.target.private;
-            step.value = "never save this".into();
-            saved.save(task.clone());
+        let step = &mut task.steps[0];
+        step.action = Action::Type;
+        step.target.role = "text".into();
+        step.value = "old answer".into();
+        saved.save(task.clone());
+        task.steps[0].ask = true;
+        saved.save(task.clone());
+        assert_eq!(saved.current.version, 2);
+        assert!(!serde_json::to_string(&saved).unwrap().contains("old answer"));
+        let step = &mut task.steps[0];
+        step.ask = false;
+        for label in [
+            "Passwort",
+            "Kennwort",
+            "Mot de passe",
+            "Kartennummer",
+            "IBAN",
+            "SSN",
+            "API key",
+            "Authentication code",
+            "otc",
+            "Digit 2",
+            "expiry",
+            "number",
+        ] {
+            step.target.label = label.into();
+            assert!(step.target.sensitive(), "{label}");
         }
-        assert_eq!(saved.current.version, 6);
-        assert_eq!(saved.earlier.len(), 4);
-        assert_eq!(saved.earlier[0].version, 5);
+        saved.save(task);
         assert_eq!(saved.current.steps[0].action, Action::Manual);
-        assert!(!serde_json::to_string(&saved).unwrap().contains("never save this"));
+        assert!(saved.current.steps[0].value.is_empty());
+    }
+
+    #[test]
+    fn ordinary_clicks_need_consent_and_a_different_hint_never_matches() {
+        let mut r = run();
+        let site = "https://shop.test";
+        let mut c = r.next().unwrap().target.clone();
+        c.label = "Next".into();
+        c.hint = "next".into();
+        r.task.steps[0].target = c.clone();
+        let one = std::slice::from_ref(&c);
+        assert_eq!(r.decide(site, one, None), Decision::Ask(c.clone()));
+        r.task.steps[0].skip = true;
+        assert_eq!(r.decide(site, one, None), Decision::Perform(0));
+        r.task.steps[0].target.hint = "other".into();
+        assert!(matches!(r.decide(site, one, None), Decision::Correct(_)));
+        c.role = "a".into();
+        c.destination = site.into();
+        r.task.steps[0].target = c.clone();
+        r.task.steps[0].skip = false;
+        assert_eq!(r.decide(site, std::slice::from_ref(&c), None), Decision::Perform(0));
+        for label in [
+            "Unsubscribe",
+            "Donate",
+            "Book now",
+            "Check out",
+            "Enviar",
+            "Konto löschen",
+        ] {
+            c.label = label.into();
+            r.task.steps[0].target = c.clone();
+            assert!(matches!(
+                r.decide(site, std::slice::from_ref(&c), None),
+                Decision::Ask(_)
+            ));
+            let button = Control {
+                role: "button".into(),
+                ..c.clone()
+            };
+            assert!(!r.task.steps[0].can_skip(&button));
+        }
     }
 
     #[test]

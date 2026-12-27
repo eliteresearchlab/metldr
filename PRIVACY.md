@@ -38,7 +38,7 @@ The extension keeps these in your browser:
 | What | How long |
 | --- | --- |
 | Settings, saved prompts, your notes, saved chats and downloaded dictionaries | Until you remove them or the extension. Page chats keep the 50 most recent. |
-| Taught tasks | Up to five versions of each task and the version last run, until you delete the task or remove the extension. |
+| Taught tasks | The current steps and the version number last run, until you delete the task or remove the extension. |
 | Page summaries | 7 days |
 | Email summaries and suggested replies | 30 days |
 | The text of pages you summarized, with its search index | 60 days |
@@ -48,7 +48,7 @@ The totals hold site names, never page addresses or what you read or asked.
 
 Chrome asks for microphone access when you set up dictation. You can revoke it in Chrome’s site settings for metldr. Recording starts only when you press a dictation control and stops after one minute at most. Press Escape or close the panel to discard a recording. metldr keeps audio only in memory and never saves it. The transcript goes into your editable draft. You decide when to send it.
 
-When you choose Teach a task, metldr watches the selected tab until you stop, leave the tab or close the panel. You review the steps before saving. Saved steps include the starting address, sites, control names and values you keep. Choose Ask each time to leave a value out of that version. When you run the task, metldr enters the values on the recorded sites. The task itself stays in this browser.
+When you choose Teach a task, metldr watches the selected tab until you stop, leave the tab or close the panel. You review the steps before saving. Saved steps include the starting address, sites, control names and values you keep. Saving an edit replaces the previous steps. Choose Ask each time to remove a saved value. When you run the task, metldr enters the values on the recorded sites. The task itself stays in this browser.
 
 An unsent question stays on this device until you send or clear it.
 
