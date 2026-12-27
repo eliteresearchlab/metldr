@@ -90,11 +90,11 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
     let tab = sender["tab"]["id"].as_i64().map(|id| id as i32);
     let text = |key: &str| msg[key].as_str().unwrap_or_default().to_owned();
     let answer = match msg["type"].as_str().unwrap_or_default() {
-        "SUMMARIZE_EMAIL" => email_summary_answer(&msg).await,
+        "SUMMARIZE_EMAIL" => email_summary_answer(msg).await,
         "GET_REPLY_SUGGESTIONS" => kept_replies_answer(&text("emailId")).await,
         "GENERATE_REPLY_SUGGESTIONS" => replies_answer(&msg, tab).await,
         "SUMMARIZE_PAGE" => match msg["tabId"].as_i64().map(|id| id as i32).or(tab) {
-            Some(tab) => in_line(summarize(tab, &msg)).await,
+            Some(tab) => in_line(summarize(tab, msg)).await,
             None => json!({"success": false, "error": "no tab"}),
         },
         "INPAGE_PULL" => return inpage_pull(&sender, tab).await,
@@ -103,7 +103,7 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
             return dictionary::dictionary_request(message).await.unwrap_or_else(|e| to_js(&json!({"error": err(e)})));
         }
         "STATS_RECORD" => {
-            stats::stats_record(to_js(&msg["event"])).await;
+            stats::stats_record(&msg["event"]).await;
             json!(true)
         }
         "STATS_SUMMARY" => return stats::stats_summary(msg["days"].as_u64().unwrap_or(7) as u32).await,
@@ -121,16 +121,19 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
     to_js(&answer)
 }
 
-async fn email_summary_answer(msg: &Value) -> Value {
+async fn email_summary_answer(mut msg: Value) -> Value {
     let id = msg["emailId"].as_str().map(str::to_owned);
-    let content = msg["emailContent"].as_str().unwrap_or_default().to_owned();
+    let content = match msg["emailContent"].take() {
+        Value::String(text) => text,
+        _ => String::new(),
+    };
     let force = msg["forceRegenerate"].as_bool().unwrap_or(false);
     let summary = match cache_ready().await {
-        Ok(()) => email::email_summary(content, id, to_js(&msg["metadata"]), force).await.map_err(err),
+        Ok(()) => email::email_summary(content, id, msg["metadata"].take(), force).await,
         Err(error) => Err(error),
     };
     match summary {
-        Ok(summary) => json!({"summary": from_js(&summary)}),
+        Ok(summary) => json!({"summary": summary}),
         Err(error) => json!({
             "error": error,
             "summary": {"summary": format!("error: {error}"), "action_items": [], "dates": [], "confidence": "low"},
@@ -145,9 +148,9 @@ async fn kept_replies_answer(id: &str) -> Value {
     if let Err(error) = cache_ready().await {
         return json!({"success": false, "error": error});
     }
-    match from_js(&email::email_kept_replies(id.to_owned()).await) {
-        Value::Array(suggestions) if !suggestions.is_empty() => json!({"success": true, "suggestions": suggestions}),
-        _ => json!({"success": false, "error": "no suggestions available"}),
+    match email::kept_replies(id).await {
+        Some(suggestions) => json!({"success": true, "suggestions": suggestions}),
+        None => json!({"success": false, "error": "no suggestions available"}),
     }
 }
 
@@ -161,7 +164,7 @@ async fn replies_answer(msg: &Value, sender_tab: Option<i32>) -> Value {
         return json!({"success": false, "error": error});
     }
     let force = msg["forceRegenerate"].as_bool().unwrap_or(false);
-    if !force && let Value::Array(kept) = from_js(&email::email_kept_replies(id.to_owned()).await) {
+    if !force && let Some(kept) = email::kept_replies(id).await {
         return json!({"success": true, "suggestions": kept});
     }
     let tab = match sender_tab {
@@ -178,13 +181,14 @@ async fn replies_answer(msg: &Value, sender_tab: Option<i32>) -> Value {
     };
     let asked = to_js(&json!({"type": "GET_EMAIL_CONTENT", "emailId": id}));
     let read = promise(tabs_send(tab, &asked, &JsValue::UNDEFINED)).await.map(|r| from_js(&r)).unwrap_or_default();
-    let (content, metadata) = match read["success"].as_bool() {
-        Some(true) => (read["content"].as_str().unwrap_or_default().to_owned(), read["metadata"].clone()),
-        _ => (String::new(), Value::Null),
+    let (content, metadata) = if read["success"] == true {
+        (read["content"].as_str().unwrap_or_default(), &read["metadata"])
+    } else {
+        ("", &Value::Null)
     };
-    match from_js(&email::email_replies(id.to_owned(), content, to_js(&metadata), force).await) {
-        Value::Null => json!({"success": false, "error": "no valid suggestions generated"}),
-        suggestions => json!({"success": true, "suggestions": suggestions}),
+    match email::email_replies(id, content, metadata, force).await {
+        Some(suggestions) => json!({"success": true, "suggestions": suggestions}),
+        None => json!({"success": false, "error": "no valid suggestions generated"}),
     }
 }
 
@@ -213,27 +217,23 @@ async fn word_answer(msg: &Value) -> Value {
     let Some(word) = msg["word"].as_str() else {
         return json!({"success": false, "error": "invalid word"});
     };
-    let context = match &msg["context"] {
-        Value::Null => json!({}),
-        context => context.clone(),
-    };
-    match word::gateway_word_lookup(word.to_owned(), to_js(&context)).await {
+    match word::gateway_word_lookup(word, &msg["context"]).await {
         Ok(result) => {
-            spawn_local(stats::stats_record(to_js(&json!({"kind": "lookup"}))));
-            json!({"success": true, "result": from_js(&result)})
+            spawn_local(stats::record(&crate::stats::Event::Lookup));
+            json!({"success": true, "result": result})
         }
-        Err(error) => json!({"success": false, "error": err(error)}),
+        Err(error) => json!({"success": false, "error": error}),
     }
 }
 
 async fn global_chat_answer(msg: &Value) -> Value {
-    if msg["messages"].as_array().is_none_or(Vec::is_empty) {
+    let Some(messages) = msg["messages"].as_array().filter(|m| !m.is_empty()) else {
         return json!({"ok": false, "error": "no messages provided"});
-    }
+    };
     if let Err(error) = cache_ready().await {
         return json!({"ok": false, "error": error});
     }
-    let mut result = from_js(&global_chat::gateway_global_chat(to_js(&msg["messages"])).await);
+    let mut result = global_chat::gateway_global_chat(messages).await;
     if let Some(object) = result.as_object_mut() {
         object.entry("timing").or_insert(Value::Null);
     }
@@ -243,35 +243,35 @@ async fn global_chat_answer(msg: &Value) -> Value {
 /// The page tools' summary of tab `tab`'s page, as an extension page read it (`page`: its main
 /// content as markdown, or a PDF's text, with the summary settings' signals and byline). The
 /// address is the tab's own. Gated by the reader's settings, cached by address, indexed for search.
-async fn summarize(tab: i32, msg: &Value) -> Value {
+async fn summarize(tab: i32, mut msg: Value) -> Value {
     let force = msg["force"].as_bool().unwrap_or(false);
     let manual = force || msg["trigger"].as_str() == Some("manual");
-    let Some(page) = page_of(tab, &msg["page"]).await else {
+    let Some(page) = page_of(tab, msg["page"].take()).await else {
         return json!({"success": false, "error": "That page is not valid."});
     };
-    let gate = from_js(&summary_gate::summary_gate(to_js(&page), manual).await);
-    match gate["action"].as_str() {
-        Some("skip") => return json!({"success": false, "skip": true, "reason": gate["reason"]}),
-        Some("prompt") => return json!({"success": false, "prompt": true, "reason": gate["reason"]}),
+    let gate = summary_gate::summary_gate(&page, manual).await;
+    match gate.action {
+        "skip" => return json!({"success": false, "skip": true, "reason": gate.reason}),
+        "prompt" => return json!({"success": false, "prompt": true, "reason": gate.reason}),
         _ => {}
     }
     if let Err(error) = cache_ready().await {
         return json!({"success": false, "error": error});
     }
-    let url = page["url"].as_str().unwrap_or_default().to_owned();
-    let title = page["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(&url).to_owned();
+    let url = page["url"].as_str().unwrap_or_default();
+    let title = page["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(url);
     let kind = if page["contentType"] == "application/pdf" { "pdf" } else { "article" };
-    let source = json!({"sourceId": url, "sourceUrl": url, "sourceType": kind, "title": title});
+    let source = search_store::Source { id: url.into(), url: url.into(), kind, title: title.into() };
     if let Some(content) = page["content"].as_str().filter(|c| !url.is_empty() && !c.is_empty()) {
-        spawn_local(index(search_store::search_index(content.to_owned(), to_js(&source))));
+        spawn_local(index(search_store::search_index(content.to_owned(), source.clone())));
     }
-    let summary = match page_summary::gateway_page_summary(to_js(&page), force).await {
-        Ok(summary) => from_js(&summary),
-        Err(error) => return json!({"success": false, "error": err(error)}),
+    let summary = match page_summary::gateway_page_summary(page, force).await {
+        Ok(summary) => summary,
+        Err(error) => return json!({"success": false, "error": error}),
     };
-    if !url.is_empty() && summary["timing"]["cached"] != true {
+    if !source.url.is_empty() && summary["timing"]["cached"] != true {
         let bullets: Vec<&str> = summary["bullets"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        spawn_local(index(search_store::search_index_summary(bullets.join("\n"), to_js(&source))));
+        spawn_local(index(search_store::search_index_summary(bullets.join("\n"), source)));
     }
     json!({"success": true, "summary": summary})
 }
@@ -285,9 +285,8 @@ async fn index(task: impl std::future::Future<Output = Result<(), JsValue>>) {
 
 /// `page` as tab `tab` shows it: its address from the tab, its title from the page or else the
 /// tab (a PDF's file name at worst), and its word count and reading time.
-async fn page_of(tab: i32, page: &Value) -> Option<Value> {
-    let text = page["content"].as_str()?;
-    let mut page = page.clone();
+async fn page_of(tab: i32, mut page: Value) -> Option<Value> {
+    let words = page["content"].as_str()?.split_whitespace().count();
     let tab = promise(tabs_get(tab)).await.map(|t| from_js(&t)).unwrap_or_default();
     let url = tab["url"].as_str().unwrap_or_default();
     if page["title"].as_str().is_none_or(str::is_empty) {
@@ -296,7 +295,6 @@ async fn page_of(tab: i32, page: &Value) -> Option<Value> {
         let title = tab["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned);
         page["title"] = json!(title.unwrap_or(if named.is_empty() { "Untitled".into() } else { named }));
     }
-    let words = text.split_whitespace().count();
     page["url"] = json!(url);
     page["wordCount"] = json!(words);
     page["readTime"] = json!(format!("{} min", words.div_ceil(200).max(1)));

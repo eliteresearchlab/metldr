@@ -78,10 +78,9 @@ async fn keep(url: &str, summary: &Value) {
 }
 
 /// The summary of `page`: `{title, bullets, timing, ...}`, the cached one unless `force`.
-pub(super) async fn gateway_page_summary(page: JsValue, force: bool) -> Result<JsValue, JsValue> {
+pub(super) async fn gateway_page_summary(page: Value, force: bool) -> Result<Value, Error> {
     let started = js_sys::Date::now();
-    let page: Page =
-        serde_json::from_value(from_js(&page)).map_err(|_| js_error("That page is not valid."))?;
+    let page: Page = serde_json::from_value(page).map_err(|_| "That page is not valid.")?;
     let url = page.url.as_deref().filter(|url| !url.is_empty());
     if !force
         && let Some(mut summary) = match url {
@@ -91,7 +90,7 @@ pub(super) async fn gateway_page_summary(page: JsValue, force: bool) -> Result<J
     {
         summary["timing"]["cached"] = json!(true);
         summary["timing"]["total"] = json!((js_sys::Date::now() - started).round());
-        return Ok(to_js(&summary));
+        return Ok(summary);
     }
     let asked = js_sys::Date::now();
     let written = summarized(&page.content, &page.title, url.unwrap_or_default()).await;
@@ -102,22 +101,22 @@ pub(super) async fn gateway_page_summary(page: JsValue, force: bool) -> Result<J
         Err(error) if error == NO_ROUTE => {
             let picked = page::extract::first_summary(&page.content, FIRST_SUMMARY_WORDS);
             if picked.is_empty() {
-                return Err(js_error(error));
+                return Err(error);
             }
             let timing = json!({"extraction": page.extraction_time.unwrap_or(0.0), "llm": 0,
                 "total": (js_sys::Date::now() - started).round(), "cached": false, "model": ""});
-            return Ok(to_js(&json!({"title": page.title, "author": page.author,
+            return Ok(json!({"title": page.title, "author": page.author,
                 "publishDate": page.publish_date, "publication": page.publication, "bullets": picked,
                 "readTime": page.read_time, "wordCount": page.word_count, "quick": true,
-                "timestamp": js_sys::Date::now(), "timing": timing})));
+                "timestamp": js_sys::Date::now(), "timing": timing}));
         }
-        Err(error) => return Err(js_error(error)),
+        Err(error) => return Err(error),
     };
     let llm = (js_sys::Date::now() - asked).round();
     // An empty reply is an error to try again, not a summary to keep for a week.
     let bullets = page::bullets(&text);
     if bullets.is_empty() {
-        return Err(js_error("The model wrote no summary."));
+        return Err("The model wrote no summary.".into());
     }
     let words_out = bullets
         .iter()
@@ -142,7 +141,7 @@ pub(super) async fn gateway_page_summary(page: JsValue, force: bool) -> Result<J
         site: counts::site(url.unwrap_or_default()),
     };
     stats::record(&event).await;
-    Ok(to_js(&summary))
+    Ok(summary)
 }
 
 /// Clears the cached page summaries. It never creates the cache.

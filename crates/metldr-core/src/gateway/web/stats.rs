@@ -67,8 +67,7 @@ pub(super) async fn record(event: &stats::Event<'_>) {
 /// Counts what the extension's page tools did: `{kind: "summary", email, wordsIn, wordsOut,
 /// tokensOut, ms, model, url}`, `{kind: "lookup"}` or `{kind: "replies", count}`; and a finished
 /// companion run, `{kind: "run", input, output, ms, model}`, as one chat.
-pub(super) async fn stats_record(event: JsValue) {
-    let event = from_js(&event);
+pub(super) async fn stats_record(event: &Value) {
     let number = |key: &str| event[key].as_f64().unwrap_or(0.0);
     let text = |key: &str| event[key].as_str().unwrap_or_default();
     match text("kind") {

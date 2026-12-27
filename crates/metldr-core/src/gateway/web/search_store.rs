@@ -44,92 +44,37 @@ struct SearchIndex {
 
 impl SearchIndex {
     /// Takes the search model fetched by `search_model_fetch`; false when none is ready.
-    pub fn use_search_model(&mut self) -> bool {
+    fn use_search_model(&mut self) -> bool {
         model::take_search_model().is_some_and(|bytes| self.dense.load_model(bytes))
     }
 
-    pub fn has_model(&self) -> bool {
-        self.dense.has_model()
-    }
-
-    /// Embeds an already added chunk, for chunks added before the model was ready.
-    pub fn embed(&mut self, id: &str, content: &str) {
-        self.dense.add(id, content);
-    }
-
-    /// Keeps a saved vector blob for the chunks added next (see `Dense::restore`).
-    pub fn restore_vectors(&mut self, blob: &[u8]) {
-        self.dense.restore(blob);
-    }
-
-    /// Whether the saved vectors no longer match the added chunks (see `Dense::settle`).
-    pub fn settle(&mut self) -> bool {
-        self.dense.settle()
-    }
-
-    /// Every chunk's vector, to save.
-    pub fn vectors(&self) -> Vec<u8> {
-        self.dense.blob()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn add(
-        &mut self,
-        id: &str,
-        kind: &str,
-        title: &str,
-        content: &str,
-        source_url: &str,
-        source_id: &str,
-        summary: bool,
-    ) {
+    fn add(&mut self, entry: &Value) {
+        let meta = &entry["metadata"];
         let chunk = metldr_retrieval::Chunk {
-            id,
-            kind,
-            title,
-            content,
-            source_url,
-            source_id,
-            summary,
+            id: entry["id"].as_str().unwrap_or_default(),
+            kind: entry["type"].as_str().unwrap_or_default(),
+            title: meta["title"].as_str().unwrap_or_default(),
+            content: entry["content"].as_str().unwrap_or_default(),
+            source_url: meta["sourceUrl"].as_str().unwrap_or_default(),
+            source_id: meta["sourceId"].as_str().unwrap_or_default(),
+            summary: meta["isSummary"] == true,
         };
         self.keywords.add(&chunk);
-        self.dense.add(id, content);
+        self.dense.add(chunk.id, chunk.content);
     }
 
-    pub fn remove(&mut self, id: &str) {
+    fn remove(&mut self, id: &str) {
         self.keywords.remove(id);
         self.dense.remove(id);
     }
-
-    /// The ids of the `limit` chunks nearest `query` by meaning, nearest first.
-    pub fn dense(&mut self, query: &str, limit: u32) -> Vec<String> {
-        self.dense.search(query, limit as usize)
-    }
-
-    /// `{context, sources: [{index, title, url, type, score, snippet}]}` as JSON.
-    pub fn sources(
-        &self,
-        question: &str,
-        focused: &str,
-        dense: Vec<String>,
-        limit: u32,
-    ) -> Option<String> {
-        let sources = self
-            .keywords
-            .sources(question, focused, &dense, limit as usize);
-        serde_json::to_string(&sources).ok()
-    }
 }
 
-/// A source as the extension names it.
-#[derive(Clone, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Source {
-    source_id: String,
-    source_url: String,
-    source_type: String,
-    #[serde(default)]
-    title: Option<String>,
+#[derive(Clone)]
+pub(super) struct Source {
+    pub id: String,
+    pub url: String,
+    pub kind: &'static str,
+    pub title: String,
 }
 
 #[derive(Clone)]
@@ -173,20 +118,6 @@ fn fingerprint(text: &str) -> String {
     let head = String::from_utf16_lossy(&units[..units.len().min(200)]);
     let tail = String::from_utf16_lossy(&units[units.len().saturating_sub(200)..]);
     format!("{}:{head}:{tail}", units.len())
-}
-
-fn remember(index: &mut SearchIndex, entry: &Value) {
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-    let meta = &entry["metadata"];
-    index.add(
-        &text(&entry["id"]),
-        &text(&entry["type"]),
-        &text(&meta["title"]),
-        &text(&entry["content"]),
-        &text(&meta["sourceUrl"]),
-        &text(&meta["sourceId"]),
-        meta["isSummary"] == true,
-    );
 }
 
 /// The keys from `from` up to, not including, `to`.
@@ -352,12 +283,12 @@ async fn load() -> Rc<Store> {
             && let Ok(value) = js_sys::Reflect::get(&vectors, &"value".into())
             && let Ok(blob) = value.dyn_into::<js_sys::Uint8Array>()
         {
-            store.index.borrow_mut().restore_vectors(&blob.to_vec());
+            store.index.borrow_mut().dense.restore(&blob.to_vec());
         }
         db.close();
     }
-    each_stored(|entry| remember(&mut store.index.borrow_mut(), entry)).await;
-    if store.index.borrow_mut().settle() {
+    each_stored(|entry| store.index.borrow_mut().add(entry)).await;
+    if store.index.borrow_mut().dense.settle() {
         save_soon(&store);
     }
     store
@@ -376,14 +307,14 @@ async fn store() -> Rc<Store> {
             store
         }
     };
-    if !store.index.borrow().has_model() && now() - store.model_tried.get() > MODEL_RETRY_MS {
+    if !store.index.borrow().dense.has_model() && now() - store.model_tried.get() > MODEL_RETRY_MS {
         store.model_tried.set(now());
         let later = Rc::clone(&store);
         spawn_local(async move {
             if fetch_model().await && later.index.borrow_mut().use_search_model() {
                 each_stored(|entry| {
                     let text = |key: &str| entry[key].as_str().unwrap_or_default();
-                    later.index.borrow_mut().embed(text("id"), text("content"));
+                    later.index.borrow_mut().dense.add(text("id"), text("content"));
                 })
                 .await;
                 save_soon(&later);
@@ -404,7 +335,7 @@ async fn save(store: &Store) {
     let Some(db) = page_summary::cache().await else {
         return;
     };
-    let blob = js_sys::Uint8Array::from(store.index.borrow().vectors().as_slice());
+    let blob = js_sys::Uint8Array::from(store.index.borrow().dense.blob().as_slice());
     let record = js_sys::Object::new();
     for (key, value) in [
         ("url", JsValue::from(VECTORS)),
@@ -443,9 +374,10 @@ fn save_soon(store: &Rc<Store>) {
 async fn kept_hash(db: &web_sys::IdbDatabase, source: &Source) -> Option<(Value, usize)> {
     let names = js_sys::Array::of2(&PAGES.into(), &HASHES.into());
     let tx = db.transaction_with_str_sequence(&names).ok()?;
-    let hash = tx.object_store(HASHES).ok()?.get(&source.source_id.as_str().into()).ok()?;
+    let hashes = tx.object_store(HASHES).ok()?;
+    let hash = hashes.get(&source.id.as_str().into()).ok()?;
     let hash = from_js(&idb::done(&hash).await.ok()?);
-    let prefix = format!("rag:{}:{}:chunk", source.source_type, source.source_id);
+    let prefix = format!("rag:{}:{}:chunk", source.kind, source.id);
     let chunks = keys_between(&format!("{prefix}:"), &format!("{prefix};"))?;
     let chunks = idb::done(&tx.object_store(PAGES).ok()?.count_with_key(&chunks).ok()?).await.ok()?;
     let hash = if expired(&hash, Some(CHUNK_KEEP_MS)) { Value::Null } else { hash };
@@ -489,7 +421,7 @@ async fn keep(
     }
     for part in entries.chunks(BATCH) {
         for entry in part {
-            remember(&mut store.index.borrow_mut(), entry);
+            store.index.borrow_mut().add(entry);
         }
         sleep(0).await;
     }
@@ -498,25 +430,25 @@ async fn keep(
 }
 
 fn entry(id: String, source: &Source, content: &str, meta: Value) -> Value {
-    json!({"url": format!("rag:{id}"), "id": id, "type": source.source_type, "content": content,
+    json!({"url": format!("rag:{id}"), "id": id, "type": source.kind, "content": content,
         "metadata": meta, "timestamp": now(), "ttl": CHUNK_KEEP_MS})
 }
 
 /// Stores `text` from `source` for search unless the same text is stored already.
 async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result<(), Error> {
-    let id = &source.source_id;
+    let id = &source.id;
     let hash = fingerprint(text);
     let (known, before) = kept_hash(db, source).await.unwrap_or_default();
     let whole = known["chunkCount"].as_u64().unwrap_or(0).max(1) as usize;
     if known["contentHash"] == *hash && before >= whole {
         return Ok(());
     }
-    let kind = match source.source_type.as_str() {
+    let kind = match source.kind {
         "email" => crate::ContentType::Email,
         "pdf" => crate::ContentType::Pdf,
         _ => crate::ContentType::Article,
     };
-    let chunk_id = |n| format!("{}:{id}:chunk:{n}", source.source_type);
+    let chunk_id = |n| format!("{}:{id}:chunk:{n}", source.kind);
     let chunks = crate::chunk_for_embedding(text, kind);
     let total = chunks.len();
     if total == 0 {
@@ -525,8 +457,8 @@ async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result
     let entries: Vec<Value> = chunks
         .iter()
         .map(|chunk| {
-            let meta = json!({"sourceId": id, "sourceUrl": source.source_url,
-                "title": source.title.as_deref().unwrap_or_default(),
+            let meta = json!({"sourceId": id, "sourceUrl": source.url,
+                "title": source.title,
                 "chunkIndex": chunk.index, "totalChunks": total});
             entry(chunk_id(chunk.index), source, &chunk.text, meta)
         })
@@ -536,15 +468,9 @@ async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result
     keep(db, id, &hash, &entries, &stale).await
 }
 
-fn source(value: JsValue) -> Result<Source, JsValue> {
-    serde_json::from_value(from_js(&value)).map_err(|_| js_error("That source is not valid."))
-}
-
-/// Indexes `text` from `source` `{sourceId, sourceUrl, sourceType, title?}` for search. A second
-/// call for a source being indexed waits for the first.
-pub(super) async fn search_index(text: String, source_of: JsValue) -> Result<(), JsValue> {
-    let source = source(source_of)?;
-    let id = &source.source_id;
+/// A second call for a source being indexed waits for the first.
+pub(super) async fn search_index(text: String, source: Source) -> Result<(), JsValue> {
+    let id = &source.id;
     if INDEXING.with_borrow(|all| all.contains(id)) {
         while INDEXING.with_borrow(|all| all.contains(id)) {
             sleep(100).await;
@@ -563,31 +489,23 @@ pub(super) async fn search_index(text: String, source_of: JsValue) -> Result<(),
 }
 
 /// Indexes a source's summary as its own searchable entry, in place of an earlier one.
-pub(super) async fn search_index_summary(text: String, source_of: JsValue) -> Result<(), JsValue> {
-    let mut source = source(source_of)?;
+pub(super) async fn search_index_summary(text: String, mut source: Source) -> Result<(), JsValue> {
     if text.trim().is_empty() {
         return Ok(());
     }
     let Some(db) = page_summary::cache().await else {
         return Ok(());
     };
-    let id = format!("{}:summary", source.source_id);
-    let title = format!(
-        "Summary: {}",
-        source
-            .title
-            .as_deref()
-            .filter(|t| !t.is_empty())
-            .unwrap_or(&source.source_url)
-    );
-    let meta = json!({"sourceId": id, "sourceUrl": source.source_url, "sourceType": source.source_type,
-        "title": title, "isSummary": true});
-    source.source_id = id.clone();
+    source.id.push_str(":summary");
+    let id = &source.id;
+    let title = if source.title.is_empty() { &source.url } else { &source.title };
+    let meta = json!({"sourceId": id, "sourceUrl": source.url, "sourceType": source.kind,
+        "title": format!("Summary: {title}"), "isSummary": true});
     let mut done = Ok(());
     let hash = fingerprint(&text);
     if kept_hash(&db, &source).await.is_none_or(|(kept, _)| kept["contentHash"] != *hash) {
-        let summary = entry(format!("{}:{id}", source.source_type), &source, &text, meta);
-        done = keep(&db, &id, &hash, &[summary], &[]).await;
+        let summary = entry(format!("{}:{id}", source.kind), &source, &text, meta);
+        done = keep(&db, id, &hash, &[summary], &[]).await;
     }
     db.close();
     prune().await;
@@ -627,7 +545,7 @@ async fn found(store: &Store, query: &str, candidates: u32, early: Option<js_sys
         Some(early) => JsFuture::from(early).await.ok().and_then(|text| text.as_string()).unwrap_or_default(),
         None => focus(query).await,
     };
-    let dense = store.index.borrow_mut().dense(&focused, candidates * 5);
+    let dense = store.index.borrow_mut().dense.search(&focused, (candidates * 5) as usize);
     let found = Found { focused, dense };
     let mut queries = store.queries.borrow_mut();
     queries.retain(|(k, at, _)| *k != key && fresh(*at));
@@ -648,7 +566,7 @@ pub(super) async fn sources(query: &str, limit: u32) -> Value {
     });
     let store = store().await;
     let Found { focused, dense } = found(&store, query, limit * 4, early).await;
-    let sources = store.index.borrow().sources(query, &focused, dense, limit);
-    let sources = sources.and_then(|json| serde_json::from_str(&json).ok());
-    sources.unwrap_or_else(|| json!({"context": "", "sources": []}))
+    let index = store.index.borrow();
+    serde_json::to_value(index.keywords.sources(query, &focused, &dense, limit as usize))
+        .unwrap_or_else(|_| json!({"context": "", "sources": []}))
 }

@@ -2,6 +2,7 @@
 //! with the numbered sources it cites.
 
 use super::*;
+use serde::Deserialize;
 use web_sys::IdbTransactionMode;
 
 const PAGES: &str = "page_cache";
@@ -77,19 +78,16 @@ async fn summaries(sources: &[Value]) -> Vec<String> {
 
 /// Answers the last user message of `messages` `[{role, content}]` from the search store:
 /// `{ok, content, sources, timing: {total, model}}`, or `{ok: false, error}`.
-pub(super) async fn gateway_global_chat(messages: JsValue) -> JsValue {
+pub(super) async fn gateway_global_chat(messages: &[Value]) -> Value {
     let started = js_sys::Date::now();
     let elapsed = || (js_sys::Date::now() - started).round();
-    let messages = from_js(&messages);
-    let messages = messages.as_array().map(Vec::as_slice).unwrap_or_default();
-    let is_user = |m: &&Value| m["role"] == "user";
     let Some(question) = messages
         .iter()
         .rev()
-        .find(is_user)
+        .find(|m| m["role"] == "user")
         .and_then(|m| m["content"].as_str())
     else {
-        return to_js(&json!({"ok": false, "error": "no user message"}));
+        return json!({"ok": false, "error": "no user message"});
     };
     let mut found = search_store::sources(question, SOURCES).await;
     // The sources move out of the search result; only the context text stays borrowed.
@@ -99,8 +97,8 @@ pub(super) async fn gateway_global_chat(messages: JsValue) -> JsValue {
     };
     let context = found["context"].as_str().unwrap_or_default();
     if context.is_empty() {
-        return to_js(&json!({"ok": true, "content": NOTHING, "sources": [],
-            "timing": {"total": elapsed(), "model": "none"}}));
+        return json!({"ok": true, "content": NOTHING, "sources": [],
+            "timing": {"total": elapsed(), "model": "none"}});
     }
     let summaries = summaries(&sources).await;
     let context = match summaries.is_empty() {
@@ -110,16 +108,15 @@ pub(super) async fn gateway_global_chat(messages: JsValue) -> JsValue {
             summaries.join("\n")
         ),
     };
-    let earlier = messages
-        .iter()
-        .filter(|m| m["content"].as_str() != Some(question));
-    let earlier: Vec<&Value> = earlier.collect();
-    let mut turns: Vec<Message> = earlier[earlier.len().saturating_sub(HISTORY)..]
-        .iter()
-        .filter_map(|m| {
-            serde_json::from_value(json!({"role": m["role"], "content": m["content"]})).ok()
-        })
+    let mut turns: Vec<Message> = messages.iter().rev()
+        .filter(|m| m["content"].as_str() != Some(question))
+        .take(HISTORY)
+        .filter_map(|m| Some(Message {
+            role: Role::deserialize(&m["role"]).ok()?,
+            content: m["content"].as_str()?.to_owned(),
+        }))
         .collect();
+    turns.reverse();
     turns.push(Message {
         role: Role::User,
         content: format!("SOURCES:\n{context}\n\nRequest: {question}"),
@@ -133,8 +130,8 @@ pub(super) async fn gateway_global_chat(messages: JsValue) -> JsValue {
         Ok::<_, Error>((text, model))
     };
     match answered.await {
-        Ok((text, model)) => to_js(&json!({"ok": true, "content": text, "sources": sources,
-            "timing": {"total": elapsed(), "model": model}})),
-        Err(error) => to_js(&json!({"ok": false, "error": error})),
+        Ok((text, model)) => json!({"ok": true, "content": text, "sources": sources,
+            "timing": {"total": elapsed(), "model": model}}),
+        Err(error) => json!({"ok": false, "error": error}),
     }
 }
