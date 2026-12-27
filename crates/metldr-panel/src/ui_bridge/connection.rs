@@ -109,6 +109,19 @@ impl Recovery {
         self.install(flow, view)
     }
 
+    /// Asks up to three times while the companion starts again. This only reads the page and the
+    /// saved chat, so nothing that was sent before is sent again.
+    pub(super) async fn retry(self) -> Result<(), FlowError> {
+        for wait in [1_000, 3_000] {
+            match self.exact().await {
+                Err(FlowError::HistoryStale) => return Err(FlowError::HistoryStale),
+                Err(_) => crate::pause(wait).await,
+                Ok(_) => return Ok(()),
+            }
+        }
+        self.exact().await.map(|_| ())
+    }
+
     pub(super) fn navigation(
         &self,
         flow: FlowClient,

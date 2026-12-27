@@ -145,6 +145,8 @@ impl Updates {
 struct State {
     session: Session,
     updates: Option<Rc<Updates>>,
+    /// When a lost companion was last asked for without the button.
+    reconnected: f64,
     observation: Option<Rc<active::Active>>,
     draft: TextEdit,
     draft_version: u64,
@@ -192,6 +194,7 @@ impl Default for State {
         Self {
             session: Session::Connecting,
             updates: None,
+            reconnected: 0.0,
             observation: None,
             draft: TextEdit::default(),
             draft_version: 0,
@@ -828,6 +831,17 @@ impl State {
         }
     }
 
+    /// A lost companion is asked for by itself, once a minute at most; the button stays for the rest.
+    fn reconnect_lost(&mut self, tx: &mut Tx) {
+        let Some(core) = self.core() else { return };
+        let connection = connection::UiConnectionSnapshot::read(core);
+        let now = js_sys::Date::now();
+        if !connection.connected() && connection.can_reconnect() && now - self.reconnected > 60_000.0 {
+            self.reconnected = now;
+            self.reconnect(tx);
+        }
+    }
+
     fn reconnect(&mut self, _: &mut Tx) {
         let Some(core) = self.core() else { return };
         let Some(updates) = self.updates.clone() else {
@@ -842,7 +856,7 @@ impl State {
         })();
         match recovery {
             Ok(recovery) => spawn_local(async move {
-                updates.finish(recovery.exact().await.map(|_| ()));
+                updates.finish(recovery.retry().await);
             }),
             Err(error) => self.fail(error),
         }
@@ -1176,6 +1190,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     } else {
         state.settings.clear_keys();
     }
+    state.reconnect_lost(tx);
     let followup = updates.presentation.borrow_mut().followup.take();
     if let Some(followup) = followup {
         state.proposed_followup = Some(followup);

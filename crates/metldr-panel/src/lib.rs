@@ -66,6 +66,13 @@ fn promise(value: JsValue) -> Result<JsFuture, JsValue> {
 async fn await_call(object: &JsValue, method: &str, args: &[JsValue]) -> Result<JsValue, JsValue> {
     promise(call(object, method, args)?)?.await
 }
+#[cfg(feature = "rune-ui")]
+async fn pause(ms: i32) {
+    let timer = Promise::new(&mut |done, _| {
+        let _ = call(&js_sys::global(), "setTimeout", &[done.into(), ms.into()]);
+    });
+    let _ = JsFuture::from(timer).await;
+}
 #[cfg(any(feature = "worker", test))]
 fn listen(
     target: &JsValue,
