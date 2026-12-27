@@ -223,7 +223,6 @@ fn commands<'a>(state: &'a State, query: &str) -> Vec<&'a str> {
         .filter(|name| name.contains(&query) && state.page_tools.prompts.get(name).is_none()));
     found.sort_by_key(|name| (!name.starts_with(&query), *name != query));
     found.truncate(COMMANDS);
-    found.push(tasks::LIST);
     found.push(MANAGE);
     found
 }
@@ -232,7 +231,7 @@ fn commands<'a>(state: &'a State, query: &str) -> Vec<&'a str> {
 /// highlights nothing, so Enter sends it as text.
 fn command_at(state: &State) -> Option<usize> {
     let rows = commands(state, slash(state)?).len();
-    state.page_tools.prompts.at.map(|at| at.min(rows - 1)).or((rows > 2).then_some(0))
+    state.page_tools.prompts.at.map(|at| at.min(rows - 1)).or((rows > 1).then_some(0))
 }
 
 /// Puts a saved prompt in place of the typed name, or opens what the row names.
@@ -744,7 +743,6 @@ fn menu(state: &State, running: bool) -> Option<El> {
                 for (index, name) in commands(state, query).into_iter().enumerate() {
                     let (title, said) = match name {
                         MANAGE => (MANAGE.to_owned(), "Add, edit or import"),
-                        tasks::LIST => (name.to_owned(), ""),
                         USAGE => ("/usage".to_owned(), "Tokens and time saved"),
                         name => {
                             let hint = state.page_tools.prompts.get(name).map_or("Run task", |prompt| prompt.opening());

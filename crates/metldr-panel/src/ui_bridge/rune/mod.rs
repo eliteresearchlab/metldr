@@ -1690,7 +1690,7 @@ fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
     }
     if state.tasks.open() {
         if key.key == ::rune::Key::Escape {
-            state.tasks.close(tx);
+            state.tasks.close(state.settings_open, tx);
             return true;
         }
         return false;
@@ -1746,6 +1746,7 @@ enum Destination {
     Dictionaries,
     Prompts,
     Notes,
+    Tasks,
     OpenRouter,
     Providers,
     Agents,
@@ -1768,6 +1769,7 @@ impl Destination {
             Self::Dictionaries => "Dictionaries",
             Self::Prompts => "Saved prompts",
             Self::Notes => "Your notes",
+            Self::Tasks => tasks::LIST,
             Self::OpenRouter => "OpenRouter",
             Self::Providers => "Providers",
             Self::Agents => "Agents",
@@ -1782,6 +1784,7 @@ impl Destination {
             Self::Dictionaries => "settings-dictionaries",
             Self::Prompts => "settings-section-prompts",
             Self::Notes => "settings-notes",
+            Self::Tasks => "settings-section-tasks",
             Self::OpenRouter => "settings-openrouter",
             Self::Providers => "settings-section-providers",
             Self::Agents => "settings-section-agents",
@@ -1792,9 +1795,12 @@ impl Destination {
 
     fn row(self, s: &State, selected: Option<Self>, value: &str) -> El {
         rows::value(s, self.key(), self.title(), value, selected == Some(self), move |s, tx| {
-            s.destination = Some(self);
             s.setup_error = false;
             s.settings.clear_keys();
+            if self == Self::Tasks {
+                return s.tasks.choose("", tx);
+            }
+            s.destination = Some(self);
             if selected.is_none() { tx.focus("settings-up"); return; }
             match self {
                 Self::Summaries => tx.focus(format!("summary-mode-{}", s.page_tools.summaries.mode)),
@@ -1844,7 +1850,13 @@ fn settings_index(s: &State, selected: Option<Destination>, popup: &mut Option<E
         s.page_tools.lookup(s),
         Dictionaries.row(s, selected, &s.page_tools.selection()),
     ]);
-    let mut chat = vec![s.page_tools.prompts.index(s, selected), Notes.row(s, selected, s.page_tools.notes.value())];
+    let count = s.tasks.list.len();
+    let tasks = if count == 0 { "None".into() } else { count.to_string() };
+    let mut chat = vec![
+        s.page_tools.prompts.index(s, selected),
+        Notes.row(s, selected, s.page_tools.notes.value()),
+        Tasks.row(s, selected, &tasks),
+    ];
     match &s.session {
         Session::Ready(core) => {
             let view = core.page.view.borrow();

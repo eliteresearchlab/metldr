@@ -366,7 +366,7 @@ impl Tasks {
         };
     }
 
-    pub fn close(&mut self, tx: &mut Tx) {
+    pub fn close(&mut self, settings: bool, tx: &mut Tx) {
         if self.writing {
             return;
         }
@@ -389,7 +389,11 @@ impl Tasks {
             }
             _ => {
                 self.reset(Screen::Chat);
-                tx.focus("rune-composer-field");
+                tx.focus(if settings {
+                    Destination::Tasks.key()
+                } else {
+                    "rune-composer-field".into()
+                });
             }
         }
     }
@@ -754,7 +758,7 @@ pub(super) fn view(state: &State) -> El {
         .items_center()
         .justify_between()
         .child(font.text(title).font(font.font(21.0, 600.0)).role("heading").level(1))
-        .child(v.button("task-close", close, |s, tx| s.tasks.close(tx)));
+        .child(v.button("task-close", close, |s, tx| s.tasks.close(s.settings_open, tx)));
     let mut body = col().w_full().gap(12.0).pb(24.0);
     let mut foot = col().w_full().gap(8.0).pb(16.0);
     if t.at.is_some() && t.screen != Review {
