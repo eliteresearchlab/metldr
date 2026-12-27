@@ -1,7 +1,7 @@
 //! The service worker's relay between the chat page and the companion.
-use std::{cell::RefCell, collections::BTreeSet};
+use std::{cell::{Cell, RefCell}, collections::BTreeSet, rc::Rc};
 
-use js_sys::{Object, Reflect};
+use js_sys::Object;
 use serde_json::{Value, json};
 use wasm_bindgen::{closure::Closure, prelude::*};
 
@@ -19,11 +19,26 @@ thread_local! {
     static BACKGROUND: RefCell<Background> = RefCell::new(Background::default());
 }
 
+struct Panel {
+    port: JsValue,
+    disconnected: Cell<Option<u8>>,
+}
+
+impl Panel {
+    fn disconnect(&self, version: u8) {
+        self.disconnected.set(Some(version));
+        let frame = json!({"v":version,"request":null,"kind":"disconnected"});
+        if let Ok(value) = js_sys::JSON::parse(&frame.to_string()) {
+            let _ = call(&self.port, "postMessage", &[value]);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Background {
     native: Option<JsValue>,
     readiness: readiness::Gate,
-    panels: Vec<JsValue>,
+    panels: Vec<Rc<Panel>>,
     watches: Vec<PanelWatch>,
     next_cleanup: u64,
     stop_requests: BTreeSet<String>,
@@ -144,18 +159,26 @@ pub fn accept_panel(port: JsValue) {
             let _ = call(&port, "disconnect", &[]);
             return Ok(());
         }
-        BACKGROUND.with(|state| state.borrow_mut().panels.push(port.clone()));
-        let reply_port = port.clone();
+        if BACKGROUND.with(|state| state.borrow().native.is_none()) {
+            connect_native()?;
+        }
+        let panel = Rc::new(Panel { port: port.clone(), disconnected: Cell::new(None) });
+        BACKGROUND.with(|state| state.borrow_mut().panels.push(panel.clone()));
         listen(&port, "onMessage", move |message| {
+            // A fast rejection can beat this panel's first view. Reconnecting opens a new port.
+            if let Some(version) = panel.disconnected.get() {
+                return panel.disconnect(version);
+            }
+            let reply_port = &panel.port;
             let request = get(&message, "request").ok().and_then(|v| v.as_string());
-            if let Err(error) = forward_request(&reply_port, message)
+            if let Err(error) = forward_request(reply_port, message)
                 && let Some(request) = request {
                     let message: String = js_message(&error).chars().take(64).collect();
                     if let Ok(raw) = serde_json::to_string(
                         &json!({"v":WIRE_VERSION,"request":request,"kind":"error","message":message}),
                     )
                         && let Ok(value) = js_sys::JSON::parse(&raw) {
-                            let _ = call(&reply_port, "postMessage", &[value]);
+                            let _ = call(reply_port, "postMessage", &[value]);
                         }
                 }
         })?;
@@ -200,22 +223,8 @@ fn forward_request(panel: &JsValue, message: JsValue) -> Result<(), JsValue> {
             "Native watch capacity reached or watch ID is already active.",
         ));
     }
-    let native = match BACKGROUND.with(|b| b.borrow().native.clone()) {
-        Some(native) => native,
-        None => {
-            let command = Reflect::get(&parsed, &JsValue::from_str("command"))?;
-            let op = Reflect::get(&command, &JsValue::from_str("op"))?.as_string();
-            if op.as_deref() != Some("view") {
-                return Err(err(
-                    "Native host is disconnected. Reconnect before starting work.",
-                ));
-            }
-            connect_native()?;
-            BACKGROUND
-                .with(|b| b.borrow().native.clone())
-                .ok_or_else(|| err("Native host did not connect."))?
-        }
-    };
+    let native = BACKGROUND.with(|b| b.borrow().native.clone())
+        .ok_or_else(|| err("Native host is disconnected. Reconnect before starting work."))?;
     let queued = BACKGROUND.with(|b| {
         let mut background = b.borrow_mut();
         if background
@@ -272,8 +281,8 @@ fn forward_panel(message: &Value) {
     let Ok(value) = js_sys::JSON::parse(&raw) else {
         return;
     };
-    for port in BACKGROUND.with(|b| b.borrow().panels.clone()) {
-        let _ = call(&port, "postMessage", std::slice::from_ref(&value));
+    for panel in BACKGROUND.with(|b| b.borrow().panels.clone()) {
+        let _ = call(&panel.port, "postMessage", std::slice::from_ref(&value));
     }
 }
 fn connect_native() -> Result<(), JsValue> {
@@ -310,7 +319,11 @@ fn connect_native() -> Result<(), JsValue> {
 fn disconnected(version: u8) {
     set_background_native(JsValue::NULL);
     browser_background::disconnect();
-    forward_panel(&json!({"v":version,"request":null,"kind":"disconnected"}));
+    for panel in BACKGROUND.with(|b| b.borrow().panels.clone()) {
+        if panel.disconnected.get().is_none() {
+            panel.disconnect(version);
+        }
+    }
 }
 
 fn set_background_native(native: JsValue) {
@@ -328,7 +341,7 @@ fn set_background_native(native: JsValue) {
 fn remove_panel(port: &JsValue) {
     let (watches, native, ready) = BACKGROUND.with(|b| {
         let mut background = b.borrow_mut();
-        background.panels.retain(|p| !Object::is(p, port));
+        background.panels.retain(|p| !Object::is(&p.port, port));
         let watches: Vec<_> = background
             .watches
             .iter()

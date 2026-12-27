@@ -223,8 +223,8 @@ pub(super) fn native_message(message: JsValue) {
         return;
     };
     let panels = BACKGROUND.with(|b| b.borrow().panels.clone());
-    for port in panels {
-        let _ = call(&port, "postMessage", std::slice::from_ref(&value));
+    for panel in panels.iter().filter(|panel| panel.disconnected.get().is_none()) {
+        let _ = call(&panel.port, "postMessage", std::slice::from_ref(&value));
     }
 }
 
