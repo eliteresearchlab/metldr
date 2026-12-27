@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use crate::{Prompt, Result, TextEvent, sse, stream};
 use metldr_browser_tools::{BROWSER_POLICY, definitions};
@@ -18,39 +18,18 @@ impl Client {
         api_key: &str,
         trust_ca_pem: Option<&[u8]>,
     ) -> Result<Self> {
-        let url = reqwest::Url::parse(endpoint).map_err(|_| "invalid Messages endpoint")?;
-        if endpoint.len() > 1024
-            || url.scheme() != "https"
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || url.port() == Some(0)
-        {
-            return Err("invalid Messages endpoint".into());
-        }
-        if model.is_empty() || model.len() > 128 || !model.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("invalid Messages model".into());
-        }
-        if api_key.is_empty()
-            || api_key.len() > 4096
-            || !api_key.bytes().all(|b| b.is_ascii_graphic())
-        {
-            return Err("invalid Messages credential".into());
-        }
         let http = sse::http::Http::new(sse::http::Options {
             provider: "Messages",
-            url: url.as_str(),
+            endpoint,
+            loopback: false,
             timeout_secs: sse::Bounds::STEP.secs,
-            localhost_port: None,
             trust_ca_pem,
             headers: &[("anthropic-version", "2023-06-01")],
-            secret: Some(("x-api-key", api_key)),
+            credential: Some(sse::http::Credential::Header("x-api-key", api_key)),
         })?;
         Ok(Self {
             http,
-            model: model.into(),
+            model: sse::http::model("Messages", model)?,
             bounds: sse::Bounds::STEP,
         })
     }
@@ -149,12 +128,10 @@ impl Client {
         stop: &AtomicBool,
         mut emit: impl FnMut(TextEvent) -> Result<()>,
     ) -> Result<Turn> {
-        cancelled(stop)?;
-        let body = serde_json::to_vec(request)?;
-        if body.len() > 131_072 {
-            return Err("Messages request exceeds bound".into());
-        }
-        let events = self.http.events(body, stop).await?;
+        let events = self
+            .http
+            .events(serde_json::to_vec(request)?, 131_072, stop)
+            .await?;
         let sse = sse::Sse::new("Messages");
         let mut state = stream::State::new(&self.model);
         state.bounds = self.bounds;
@@ -184,12 +161,4 @@ impl Client {
 /// Marks where the service saves the prompt so far; it stays for five minutes after each use.
 fn saved() -> Value {
     json!({"type":"ephemeral"})
-}
-
-fn cancelled(stop: &AtomicBool) -> Result<()> {
-    if stop.load(Ordering::Acquire) {
-        Err("Messages request cancelled".into())
-    } else {
-        Ok(())
-    }
 }

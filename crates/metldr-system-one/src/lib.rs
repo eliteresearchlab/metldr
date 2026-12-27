@@ -35,37 +35,18 @@ impl Client {
         api_key: &str,
         trust_ca_pem: Option<&[u8]>,
     ) -> Result<Self> {
-        let url = reqwest::Url::parse(endpoint).map_err(|_| "invalid System One endpoint")?;
-        if endpoint.len() > 1024
-            || url.scheme() != "https"
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || url.port() == Some(0)
-        {
-            return Err("invalid System One endpoint".into());
-        }
-        if model.is_empty() || model.len() > 128 || !model.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("invalid System One model".into());
-        }
-        if api_key.is_empty() || !api_key.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("invalid System One credential".into());
-        }
-        let bearer = format!("Bearer {api_key}");
         let http = metldr_sse::http::Http::new(metldr_sse::http::Options {
             provider: "System One",
-            url: url.as_str(),
+            endpoint,
+            loopback: false,
             timeout_secs: TIMEOUT_SECS,
-            localhost_port: None,
             trust_ca_pem,
             headers: &[],
-            secret: Some(("authorization", &bearer)),
+            credential: Some(metldr_sse::http::Credential::Bearer(api_key)),
         })?;
         Ok(Self {
             http,
-            model: model.into(),
+            model: metldr_sse::http::model("System One", model)?,
         })
     }
 

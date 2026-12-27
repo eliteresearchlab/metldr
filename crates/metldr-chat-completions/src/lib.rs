@@ -10,11 +10,11 @@ mod stream;
 #[cfg(test)]
 mod stream_checks;
 
-pub use client::{Client, DEFAULT_TIMEOUT_SECS, TIMEOUT_SECS, loopback_host};
+pub use client::{Client, DEFAULT_TIMEOUT_SECS, TIMEOUT_SECS};
 use metldr_browser_tools::Call;
 pub use metldr_browser_tools::{Invocation, Prompt};
 pub use metldr_conversation::{TextEvent, Usage};
-pub use metldr_sse::Turn;
+pub use metldr_sse::{Turn, http::loopback_host};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},

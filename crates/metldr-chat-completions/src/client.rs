@@ -26,56 +26,22 @@ impl Client {
         trust_ca_pem: Option<&[u8]>,
         timeout_secs: u16,
     ) -> Result<Self> {
-        let url = reqwest::Url::parse(endpoint).map_err(|_| "invalid Chat endpoint")?;
-        let loopback = url.scheme() == "http" && loopback_host(&url);
-        if endpoint.len() > 1024
-            || (url.scheme() != "https" && !loopback)
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || url.port() == Some(0)
-        {
-            return Err("invalid Chat endpoint".into());
-        }
-        if model.is_empty() || model.len() > 128 || !model.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("invalid Chat model".into());
-        }
         if !TIMEOUT_SECS.contains(&timeout_secs) {
             return Err("invalid Chat response timeout".into());
         }
-        // A compatible endpoint may run without a key; then no authorization header is sent.
-        let authorization = bearer_token
-            .map(|token| {
-                if token.is_empty()
-                    || token.len() > 4096
-                    || !token.bytes().all(|b| b.is_ascii_graphic())
-                {
-                    return Err("invalid Chat credential");
-                }
-                Ok(format!("Bearer {token}"))
-            })
-            .transpose()?;
-        let localhost = loopback && url.host_str() == Some("localhost");
         let http = sse::http::Http::new(sse::http::Options {
             provider: "Chat",
-            url: url.as_str(),
+            endpoint,
+            loopback: true,
             timeout_secs,
-            localhost_port: if localhost {
-                url.port_or_known_default()
-            } else {
-                None
-            },
             trust_ca_pem,
             headers: &[],
-            secret: authorization
-                .as_deref()
-                .map(|value| ("authorization", value)),
+            // A compatible endpoint may run without a key; then no authorization header is sent.
+            credential: bearer_token.map(sse::http::Credential::Bearer),
         })?;
         Ok(Self {
             http,
-            model: model.into(),
+            model: sse::http::model("Chat", model)?,
             bounds: sse::Bounds {
                 tokens: 4_096,
                 ..sse::Bounds::STEP
@@ -182,31 +148,22 @@ impl Client {
         stop: &AtomicBool,
         mut emit: impl FnMut(TextEvent) -> Result<()>,
     ) -> Result<Turn> {
-        cancelled(stop)?;
-        let body = serde_json::to_vec(request)?;
-        if body.len() > 131_072 {
-            return Err("Chat request exceeds bound".into());
-        }
-        let events = self.http.events(body, stop).await?;
+        let events = self
+            .http
+            .events(serde_json::to_vec(request)?, 131_072, stop)
+            .await?;
         let sse = sse::Sse::new("Chat");
         let mut state = stream::State::default();
         state.bounds = self.bounds;
-        let mut rendered = String::new();
         events
             .frames(stop, sse, self.bounds.stream, |event, data| -> Result<()> {
                 if let Some(event) = state.frame(event, data)? {
-                    if let TextEvent::Delta(text) = &event {
-                        rendered.push_str(text);
-                    }
                     emit(event)?;
                 }
                 Ok(())
             })
             .await?;
         let turn = state.finish()?;
-        if rendered != turn.text {
-            return Err("Chat streamed text differs from completed output".into());
-        }
         if !turn.text.is_empty() {
             emit(TextEvent::Final(turn.text.clone()))?;
         }
@@ -219,18 +176,5 @@ pub(super) fn cancelled(stop: &AtomicBool) -> Result<()> {
         Err("Chat request cancelled".into())
     } else {
         Ok(())
-    }
-}
-
-/// True for `localhost` and loopback IP literals: the only hosts plain HTTP may reach.
-pub fn loopback_host(url: &reqwest::Url) -> bool {
-    match url.host_str() {
-        Some(host) if host.eq_ignore_ascii_case("localhost") => true,
-        Some(host) => host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback()),
-        None => false,
     }
 }

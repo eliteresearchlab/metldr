@@ -559,7 +559,6 @@ dependencies = [
  "metldr-browser-tools",
  "metldr-conversation",
  "metldr-sse",
- "reqwest",
  "serde_json",
  "tokio",
 ]
