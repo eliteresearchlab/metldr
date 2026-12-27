@@ -5,7 +5,6 @@
 WORKSPACE := --locked --manifest-path crates/Cargo.toml
 ALL := $(WORKSPACE) --workspace --exclude metldr-pdf --features metldr-panel/rune-ui
 
-# Type-check every crate without linking or running tests.
 check:
 	cargo check $(ALL)
 
