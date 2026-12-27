@@ -1,5 +1,5 @@
 use super::{Cursor, Edit, Selection, selection, storage};
-use crate::{Result, history::schema::*, model::valid_request_id, tool_report::Preview};
+use crate::{Result, history::schema::*, model::{Status, valid_request_id}, tool_report::Preview};
 use metldr_history_pages::Counter;
 use redb::{ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,8 @@ impl std::error::Error for ConversationBusy {}
 pub(crate) struct ConversationSummary {
     pub id: String,
     pub title: Preview,
+    /// How the chat's last run ended, or that it still runs.
+    pub status: Option<Status>,
 }
 
 /// The most saved chats one search reads, newest first.
@@ -48,7 +50,7 @@ const PAGE: usize = 16;
 const TITLE: usize = 256;
 // A full page stays under the panel's 32 KB page bound even when JSON escapes every title byte
 // to six, so no page needs measuring.
-const _: () = assert!(PAGE * (TITLE * 6 + 128) + 512 < 32_768);
+const _: () = assert!(PAGE * (TITLE * 6 + 160) + 512 < 32_768);
 
 #[derive(Serialize)]
 pub(crate) struct ConversationPage {
@@ -241,10 +243,7 @@ impl Edit<'_> {
                 if storage(|| conversation_number(&self.profile, id))? != *number {
                     return storage(|| Err("conversation order differs".into()));
                 }
-                page.conversations.push(ConversationSummary {
-                    id: id.clone(),
-                    title: Preview::text(&conversation.title, TITLE),
-                });
+                page.conversations.push(self.conversation_summary(id, &conversation.title)?);
             }
             if order.len() > PAGE {
                 page.next = Some(Cursor {
@@ -314,13 +313,29 @@ impl Edit<'_> {
             };
             for found in matches.iter().take(PAGE) {
                 let (id, title) = &chats[found.index as usize];
-                page.conversations.push(ConversationSummary {
-                    id: id.clone(),
-                    title: Preview::text(title, TITLE),
-                });
+                page.conversations.push(self.conversation_summary(id, title)?);
             }
             Ok(page)
         })())
+    }
+
+    fn conversation_summary(&self, id: &str, title: &str) -> Result<ConversationSummary> {
+        let status = storage(|| {
+            let last = self
+                .write
+                .open_table(RUN_ORDER)?
+                .range((id, 0)..=(id, u64::MAX))?
+                .next_back()
+                .transpose()?
+                .map(|(_, run)| run.value().to_owned());
+            let Some(last) = last else { return Ok(None) };
+            let run = self.saved_run_header(&last)?.ok_or("listed run is absent")?;
+            if run.conversation != id {
+                return Err("listed run ownership differs".into());
+            }
+            Ok(Some(run.status))
+        })?;
+        Ok(ConversationSummary { id: id.to_owned(), title: Preview::text(title, TITLE), status })
     }
 
     pub(super) fn require_run_request(&self, request: &str) -> Result<()> {

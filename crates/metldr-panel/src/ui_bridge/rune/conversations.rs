@@ -1,6 +1,6 @@
 use super::theme::ThemeCaret;
 use super::*;
-use crate::history::Change;
+use crate::{history::Change, model::RunStatus};
 use ::rune::Icon;
 
 #[derive(Default)]
@@ -437,6 +437,7 @@ impl Conversations {
                     p,
                     typography,
                     title,
+                    item.status,
                     format!("saved-chat-{}", item.id),
                     available,
                     move |state, tx| {
@@ -915,11 +916,28 @@ fn sheet_button(
 fn chat_row(
     p: &super::preferences::Palette,
     typography: super::preferences::Typography,
-    label: &str,
+    title: &str,
+    status: Option<RunStatus>,
     key: String,
     enabled: bool,
     action: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
+    // Only a chat whose last run did not finish says so.
+    let ended = status.and_then(|status| match status {
+        RunStatus::Complete => None,
+        RunStatus::Running | RunStatus::StopRequested => Some(("Running", p.orange)),
+        RunStatus::Cancelled => Some(("Stopped", p.ink_3)),
+        RunStatus::Failed => Some(("Failed", p.red)),
+        RunStatus::Interrupted => Some(("Interrupted", p.red)),
+    });
+    let label = ended.map_or_else(|| title.to_owned(), |(words, _)| format!("{title}, {words}"));
+    let words = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(typography.text(title).color(p.ink).wrap())
+        .children(ended.map(|(words, lamp)| super::cards::state(p, typography, lamp, words)));
     let el = row()
         .key(key)
         .w_full()
@@ -927,8 +945,8 @@ fn chat_row(
         .px(12.0)
         .py(8.0)
         .items_center()
-        .child(typography.text(label).color(p.ink).wrap().grow(1.0));
-    pressable(el, p, label, enabled, false, false, Rc::new(action))
+        .child(words);
+    pressable(el, p, &label, enabled, false, false, Rc::new(action))
 }
 
 /// The outlined field surface, button semantics and Enter or press handling shared by every
