@@ -13,6 +13,7 @@ mod composer;
 mod conversations;
 mod corrections;
 mod data_use;
+mod draft;
 use metldr_ui::fonts;
 mod gateway;
 mod gmail_replies;
@@ -263,11 +264,14 @@ impl State {
             .draft_version
             .checked_add(1)
             .expect("draft version exhausted");
+        if let Some(core) = self.core() {
+            draft::changed(&core.scope, &self.draft.text);
+        }
     }
 
     fn replace_draft(&mut self, text: impl Into<String>) {
-        self.draft_changed();
         self.draft.replace_text(text);
+        self.draft_changed();
     }
 
     /// Up and Down in the prompt walk through the questions of this chat, each once.
@@ -290,8 +294,8 @@ impl State {
     }
 
     fn clear_draft(&mut self) {
-        self.draft_changed();
         self.draft.clear();
+        self.draft_changed();
     }
 
     fn open_settings(&mut self, tx: &mut Tx) {
@@ -366,8 +370,9 @@ impl State {
         self.settings_open = false;
         self.selection.clear();
         self.mode = Mode::Configured;
-        self.clear_draft();
+        draft::flush();
         self.session = Session::Connecting;
+        self.clear_draft();
         let updates = Updates::new(previous.wake.clone(), self.conversations.archive_epoch());
         self.updates = Some(Rc::clone(&updates));
         spawn_local(async move {
@@ -877,25 +882,9 @@ impl State {
     }
 
     fn review(&mut self, _: &mut Tx) {
-        let result = (|| {
-            let window = web_sys::window().ok_or(())?;
-            if let Some(core) = self.core() {
-                window
-                    .session_storage()
-                    .map_err(|_| ())?
-                    .ok_or(())?
-                    .set_item(
-                        &format!("metldr:review-draft:{}", core.scope.conversation),
-                        &self.draft.text,
-                    )
-                    .map_err(|_| ())?;
-            }
-            window.location().reload().map_err(|_| ())
-        })();
-        if result.is_err() {
-            self.fail(FlowError::Host(
-                "Your draft could not be kept. Copy it before reloading.".into(),
-            ));
+        draft::flush();
+        if web_sys::window().is_none_or(|window| window.location().reload().is_err()) {
+            self.fail(FlowError::Host("The chat could not reload.".into()));
         }
     }
 }
@@ -997,36 +986,16 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     if let Some(connected) = connected {
         match connected {
             Ok(core) => {
+                if let Some(closing) = state.tabs.closing() {
+                    draft::remove(&core.scope.store, closing);
+                }
                 let (draft, focus_tab) = state.tabs.arrive(&core.scope.conversation);
                 state.conversations.update_titles(&mut state.tabs);
                 state
                     .conversations
                     .set_older_cursor(updates.presentation.borrow_mut().older_cursor.take(), false);
-                let key = format!("metldr:review-draft:{}", core.scope.conversation);
-                let restored = web_sys::window()
-                    .ok_or(())
-                    .and_then(|window| window.session_storage().map_err(|_| ())?.ok_or(()))
-                    .and_then(|storage| {
-                        let draft = storage.get_item(&key).map_err(|_| ())?;
-                        Ok((storage, draft))
-                    });
-                match restored {
-                    Ok((storage, Some(draft))) => {
-                        state.replace_draft(draft);
-                        if storage.remove_item(&key).is_err() {
-                            state.fail(FlowError::Host(
-                                "Your draft is shown, but its saved copy could not be cleared."
-                                    .into(),
-                            ));
-                        }
-                    }
-                    Ok((_, None)) => {}
-                    Err(()) => state.fail(FlowError::Host(
-                        "Your saved draft could not be opened.".into(),
-                    )),
-                }
-                if let Some(draft) = draft.filter(|draft| !draft.is_empty()) {
-                    state.replace_draft(draft);
+                if let Some(text) = draft.filter(|text| !text.is_empty()).or_else(|| draft::restore(&core.scope)) {
+                    state.replace_draft(text);
                 }
                 state.selection = core
                     .page
@@ -2385,6 +2354,7 @@ pub fn rune_chat_attach(name: String, markdown: String, error: Option<String>) {
 
 #[wasm_bindgen]
 pub fn stop_rune_chat() {
+    draft::flush();
     HOST.with(|host| {
         if let Some(host) = host.borrow().as_ref() {
             host.quit();
