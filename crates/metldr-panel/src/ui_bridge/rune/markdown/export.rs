@@ -9,6 +9,7 @@ const LIMIT: usize = 1_048_576;
 
 #[derive(Clone, Copy)]
 enum Format {
+    Copy,
     Csv,
     Json,
 }
@@ -47,7 +48,7 @@ pub(super) fn actions(tables: Tables<'_>, index: usize, rows: &[Vec<Inline>], t:
     if !open {
         return actions;
     }
-    // Only the open menu keeps a copy, shared by both choices.
+    // Only the open menu keeps a copy, shared by all choices.
     let text = rows.iter().map(|row| row.iter().map(|cell| cell.text.clone()).collect());
     let cells = Rc::new(text.collect::<Vec<Vec<String>>>());
     let item = |key: &str, label: &str, format| {
@@ -62,13 +63,14 @@ pub(super) fn actions(tables: Tables<'_>, index: usize, rows: &[Vec<Inline>], t:
         .key("table-formats")
         .w(132.0)
         .child(item("table-csv", "CSV", Format::Csv))
+        .child(item("table-copy", "Copy table", Format::Copy))
         .child(item("table-json", "JSON", Format::Json));
     actions.child(menu::popup(options, "Save table as", &key, ::rune::Side::Top, theme::pop_in(p), composer::close_menu))
 }
 
 fn save(state: &State, rows: &[Vec<String>], format: Format) {
     let (extension, mime) = match format {
-        Format::Csv => ("csv", "text/csv"),
+        Format::Copy | Format::Csv => ("csv", "text/csv"),
         Format::Json => ("json", "application/json"),
     };
     let Some(text) = encode(rows, format) else {
@@ -79,6 +81,12 @@ fn save(state: &State, rows: &[Vec<String>], format: Format) {
     let gateway = state.gateway().cloned();
     let updates = state.updates.clone();
     wasm_bindgen_futures::spawn_local(async move {
+        if matches!(format, Format::Copy) {
+            if activities::copy_text(text.trim_start_matches('\u{feff}')).await.is_err() && let Some(updates) = updates {
+                updates.finish(Err(FlowError::Host("The table could not be copied.".into())));
+            }
+            return;
+        }
         let title = match gateway {
             Some(chat) => chat.file_title().await,
             None => title,
@@ -93,7 +101,7 @@ fn save(state: &State, rows: &[Vec<String>], format: Format) {
 fn encode(rows: &[Vec<String>], format: Format) -> Option<String> {
     let mut out = Output(Vec::with_capacity(256));
     match format {
-        Format::Csv => csv(&mut out, rows).ok()?,
+        Format::Copy | Format::Csv => csv(&mut out, rows).ok()?,
         Format::Json => json(&mut out, rows).ok()?,
     }
     String::from_utf8(out.0).ok()
