@@ -509,29 +509,14 @@ impl Protocol {
                 }
                 Err(error) => return self.fail_request(request_id, error),
             },
-            (ReplyKind::Stop(expected_scope, expected_run), "stopping") => {
+            (ReplyKind::Stop(expected_scope, expected_run), "stopping" | "already_terminal") => {
                 match (parse_run(&value), parse_scope(&value)) {
                     (Ok(run), Ok(scope)) if run == expected_run && scope == expected_scope => (
-                        Reply::Stop(StopReceipt::Requested),
-                        &["v", "request", "kind", "scope", "run"][..],
-                    ),
-                    (Ok(_), Ok(_)) => {
-                        return self.fail_request(
-                            request_id,
-                            FlowError::Protocol(
-                                "stop receipt scope or run does not match request".into(),
-                            ),
-                        );
-                    }
-                    (Err(error), _) | (_, Err(error)) => {
-                        return self.fail_request(request_id, error);
-                    }
-                }
-            }
-            (ReplyKind::Stop(expected_scope, expected_run), "already_terminal") => {
-                match (parse_run(&value), parse_scope(&value)) {
-                    (Ok(run), Ok(scope)) if run == expected_run && scope == expected_scope => (
-                        Reply::Stop(StopReceipt::AlreadyTerminal),
+                        Reply::Stop(if kind == "stopping" {
+                            StopReceipt::Requested
+                        } else {
+                            StopReceipt::AlreadyTerminal
+                        }),
                         &["v", "request", "kind", "scope", "run"][..],
                     ),
                     (Ok(_), Ok(_)) => {
