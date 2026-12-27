@@ -1835,6 +1835,7 @@ dependencies = [
  "metldr-core",
  "metldr-harness",
  "metldr-history-pages",
+ "metldr-sound",
  "metldr-ui",
  "rune",
  "rune-markdown",
@@ -1863,6 +1864,15 @@ version = "0.1.0"
 dependencies = [
  "neo_frizbee",
  "serde",
+]
+
+[[package]]
+name = "metldr-sound"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

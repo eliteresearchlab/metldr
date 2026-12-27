@@ -235,7 +235,9 @@ impl Default for State {
 
 impl State {
     fn sound(&self, cue: crate::interaction_audio::Cue) {
-        let _ = crate::interaction_audio::rune(cue, self.preferences.snapshot());
+        if let Some(set) = self.preferences.snapshot().filter(|set| set.sounds_enabled()) {
+            let _ = crate::interaction_audio::play(cue, set.theme_key());
+        }
     }
 
     fn preference(&mut self, action: preferences::Action, tx: &mut Tx) {
