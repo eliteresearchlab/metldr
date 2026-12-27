@@ -571,6 +571,55 @@ impl Typography {
     }
 }
 
+/// Geometry and type shared by the reading panel's settings.
+pub mod settings {
+    use super::{Typography, TextStyle};
+    pub const WIDE: f32 = 880.0;
+    pub const VALUE: f32 = 0.52;
+    pub const SINGLE: f32 = 580.0;
+    pub const INDEX: f32 = 368.0;
+    pub const DETAIL: f32 = 648.0;
+    pub const INSET: f32 = 16.0;
+    pub const SIDE: f32 = 24.0;
+    pub const LEAD: f32 = 48.0;
+    pub const HEADER: f32 = 68.0;
+    pub const TARGET: f32 = 44.0;
+    pub const ROW: f32 = 48.0;
+    pub const LIST_ROW: f32 = 64.0;
+    pub const GROUP: f32 = 28.0;
+    pub const FIELD_GAP: f32 = 18.0;
+    pub const GAP: f32 = 10.0;
+    pub const HINT: f32 = 6.0;
+    pub const PAD: f32 = 8.0;
+    pub const EDGE: f32 = 12.0;
+    pub const FOOT: f32 = 32.0;
+    pub const GLYPH: f32 = 16.0;
+    pub const ICON: f32 = 20.0;
+    pub const RADIUS: f32 = 6.0;
+    pub const RULE: f32 = 1.0;
+    pub const FOCUS: f32 = 2.0;
+    pub const NUMBER: f32 = 92.0;
+    pub const SITES: f32 = 140.0;
+    pub const SITE_COLUMNS: f32 = 484.0;
+    pub const PROMPT: f32 = 180.0;
+    pub const MENU: f32 = 176.0;
+    pub const MENU_PAD: f32 = 4.0;
+    pub const MENU_RADIUS: f32 = 10.0;
+    pub const RADIO: f32 = 5.0;
+    pub const SWITCH: (f32, f32, f32, f32) = (28.0, 12.0, 12.0, 12.0);
+    pub const SLIDER: (f32, f32, f32, f32) = (44.0, 20.0, 16.0, 20.0);
+
+    pub fn title(t: Typography) -> TextStyle { t.font(21.0, 600.0).lh(26.0 * t.scale) }
+    pub fn group(t: Typography) -> TextStyle { t.font(16.0, 600.0).lh(20.0 * t.scale) }
+    pub fn label(t: Typography) -> TextStyle { t.font(15.0, 400.0).lh(23.0 * t.scale) }
+    pub fn action(t: Typography) -> TextStyle { t.font(15.0, 500.0).lh(23.0 * t.scale) }
+    pub fn hint(t: Typography) -> TextStyle { t.font(13.0, 400.0).lh(20.0 * t.scale) }
+    pub fn code(t: Typography) -> TextStyle { t.font(14.0, 400.0).mono().lh(21.0 * t.scale).features("'tnum' 1") }
+    pub fn input(t: Typography, sites: bool) -> TextStyle {
+        t.input().lh((if sites { 25.0 } else { 24.0 }) * t.scale.max(1.0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
