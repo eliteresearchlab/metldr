@@ -653,3 +653,58 @@ fn actual_owner_native_start_admission_and_failure_boundaries() -> crate::Result
     native_start_publication_failure_and_corrupt_followup_never_dispatch()?;
     Ok(())
 }
+
+#[test]
+fn claude_keeps_the_saved_id_on_provider_error_but_retires_failed_starts() -> crate::Result<()> {
+    check_claude_failure(None, false)?;
+    check_claude_failure(Some(("error_during_execution", 0)), false)?;
+    check_claude_failure(Some(("success", 1)), true)
+}
+
+fn check_claude_failure(result: Option<(&str, u32)>, reusable: bool) -> crate::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = Directory::new("early-exit")?;
+    let (mut owner, rx, _, _) = setup(Engine::Codex, &directory)?;
+    let executable = if result.is_some() {
+        let path = directory.0.join("claude");
+        fs::write(&path, "#!/bin/sh\nread -r prompt\ncat result\nexit 1\n")?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        path
+    } else {
+        fs::canonicalize("/usr/bin/true")?
+    };
+    owner.agent_save("save", 0, Profile::Claude {
+        executable,
+        workspace: directory.0.join("workspace"),
+    })?;
+    let source = owner.state.view.source.as_ref().unwrap().id.clone();
+    let scope = owner.record_history.selection()?;
+    owner.harness_start("start", &scope, crate::model::ConversationAction::HarnessPrompt {
+        harness: "claude".into(), source, text: "hello".into(), mode: None,
+    })?;
+    let next = || rx.recv_timeout(std::time::Duration::from_secs(3));
+    let Event::HarnessBound { run, workflow, session, ack, .. } = next()? else {
+        panic!("expected binding");
+    };
+    if let Some((subtype, turns)) = result {
+        let line = serde_json::json!({
+            "type":"result", "subtype":subtype, "is_error":true, "num_turns":turns, "session_id":session
+        });
+        fs::write(directory.0.join("workspace/result"), format!("{line}\n"))?;
+    }
+    owner.harness_bound(&run, &workflow, session.clone(), None, None, false, ack)?;
+    let Event::HarnessSettled { result, released, .. } = next()? else {
+        panic!("expected settlement");
+    };
+    owner.agent_settled(&run, result, false, released)?;
+    let saved = task(&mut owner, &run)?;
+    assert_eq!(saved.run.status, Status::Failed);
+    let resume = saved.workflow.binding.resume("claude");
+    if reusable {
+        assert_eq!(resume?, Some(session.as_str()));
+    } else {
+        assert!(resume.is_err());
+    }
+    Ok(())
+}

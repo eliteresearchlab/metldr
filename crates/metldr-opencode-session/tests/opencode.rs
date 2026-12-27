@@ -85,6 +85,12 @@ fn fixture() -> (u16, Arc<Mutex<Vec<Value>>>, mpsc::Receiver<()>) {
                 .map(Value::to_string)
                 .unwrap_or_default();
             seen.lock().unwrap().push(request);
+            if last.contains("reject this") {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{\"error\":{\"message\":\"unavailable\"}}",
+                );
+                continue;
+            }
             if last.contains("hold this") {
                 let _ = stream.write_all(
                     format!(
@@ -136,57 +142,55 @@ fn launcher(opencode: &Path, port: u16) -> (PathBuf, PathBuf) {
     (script, workspace)
 }
 
-async fn settle(session: &mut OpenCodeSession) -> (String, String) {
-    let mut text = String::new();
+async fn settle(session: &mut OpenCodeSession) -> metldr_opencode_session::Result<String> {
     loop {
-        match tokio::time::timeout(Duration::from_secs(30), session.next_event())
-            .await
-            .expect("OpenCode stalled")
-            .unwrap()
+        if let Event::Finished { stop_reason } =
+            tokio::time::timeout(Duration::from_secs(30), session.next_event())
+                .await
+                .expect("OpenCode stalled")?
         {
-            Event::Update(update) if update["sessionUpdate"] == "agent_message_chunk" => {
-                text.push_str(update["content"]["text"].as_str().unwrap_or_default());
-            }
-            Event::Finished { stop_reason } => return (stop_reason, text),
-            _ => {}
+            return Ok(stop_reason);
         }
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn opencode_stops_restarts_and_resumes() {
-    let Some(opencode) = executable() else { return };
+async fn opencode_stops_restarts_and_resumes() -> metldr_opencode_session::Result<()> {
+    let Some(opencode) = executable() else {
+        return Ok(());
+    };
     let (port, bodies, dropped) = fixture();
     let (script, workspace) = launcher(&opencode, port);
 
-    let mut session = OpenCodeSession::open(&script, &workspace, Session::New, &[])
-        .await
-        .unwrap();
-    session.prompt("remember north").await.unwrap();
-    assert_eq!(settle(&mut session).await.0, "end_turn");
+    let mut session = OpenCodeSession::open(&script, &workspace, Session::New, &[]).await?;
+    session.prompt("remember north").await?;
+    assert_eq!(settle(&mut session).await?, "end_turn");
 
-    session.prompt("hold this").await.unwrap();
+    session.prompt("hold this").await?;
     loop {
-        if let Event::Update(update) = session.next_event().await.unwrap()
+        if let Event::Update(update) = session.next_event().await?
             && update["content"]["text"] == "Working"
         {
             break;
         }
     }
-    session.cancel().await.unwrap();
-    assert_eq!(settle(&mut session).await.0, "cancelled");
-    dropped.recv_timeout(Duration::from_millis(200))
+    session.cancel().await?;
+    assert_eq!(settle(&mut session).await?, "cancelled");
+    dropped
+        .recv_timeout(Duration::from_millis(200))
         .expect("Stop left the model request open");
 
     let id = session.id().clone();
-    session.close().await.unwrap();
-    let mut session = OpenCodeSession::open(&script, &workspace, Session::Resume(id.clone()), &[])
-        .await
-        .unwrap();
+    session.prompt("reject this").await?;
+    assert!(settle(&mut session).await.is_err());
+    let exit = session.close().await?;
+    assert!(exit.code == Some(0) && exit.drained && !exit.forced);
+    let mut session =
+        OpenCodeSession::open(&script, &workspace, Session::Resume(id.clone()), &[]).await?;
     assert_eq!(session.id(), &id);
-    session.prompt("go on").await.unwrap();
-    assert_eq!(settle(&mut session).await.0, "end_turn");
-    session.close().await.unwrap();
+    session.prompt("go on").await?;
+    assert_eq!(settle(&mut session).await?, "end_turn");
+    session.close().await?;
 
     fs::remove_dir_all(script.parent().unwrap()).unwrap();
     let last = bodies.lock().unwrap().last().unwrap()["messages"].to_string();
@@ -194,4 +198,5 @@ async fn opencode_stops_restarts_and_resumes() {
         last.contains("remember north") && last.contains("go on"),
         "{last}"
     );
+    Ok(())
 }

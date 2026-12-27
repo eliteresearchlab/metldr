@@ -1,5 +1,6 @@
 use crate::{
     Result,
+    agent::Outcome,
     browser_owner::Budget,
     browser_worker::{Call, Tools, decode_call},
 };
@@ -68,7 +69,41 @@ impl Server {
         self.ready.clone()
     }
 
-    pub(super) async fn serve(
+    /// A browser release alone cannot confirm that the native session is safe to resume.
+    pub(super) async fn run(
+        self,
+        name: &str,
+        tools: Tools,
+        stop: &Arc<AtomicBool>,
+        failed: &Arc<AtomicBool>,
+        native: impl Future<Output = Result<Outcome>>,
+    ) -> (Outcome, bool) {
+        let done = Arc::new(AtomicBool::new(false));
+        let agent = async {
+            let result = native.await;
+            done.store(true, Ordering::Release);
+            result
+        };
+        let browser = async {
+            let (result, released) = self
+                .serve(tools, stop.clone(), done.clone(), failed.clone())
+                .await;
+            if result.is_err() || (!done.load(Ordering::Acquire) && !stop.load(Ordering::Acquire)) {
+                failed.store(true, Ordering::Release);
+            }
+            (result, released)
+        };
+        let (result, (browser, released)) = tokio::join!(agent, browser);
+        let reusable = released && result.is_ok();
+        let outcome = match (result, browser) {
+            (Ok(outcome), Ok(())) => outcome,
+            (Err(error), Ok(())) => Outcome::Failed(error.to_string()),
+            (_, Err(error)) => Outcome::Failed(format!("{name} browser task failed: {error}")),
+        };
+        (outcome, reusable)
+    }
+
+    async fn serve(
         self,
         mut tools: Tools,
         stop: Arc<AtomicBool>,

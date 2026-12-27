@@ -106,6 +106,12 @@ fn make_owner(directory: &Directory) -> crate::Result<(Owner, String)> {
     Ok((owner, run))
 }
 
+fn saved_binding(owner: &Owner) -> &harness_model::Binding {
+    let workflows = &owner.state.harness_workflows;
+    assert_eq!(workflows.len(), 1);
+    &workflows.first_key_value().unwrap().1.binding
+}
+
 pub(crate) fn approve_fixture_plan(history: &mut History, run: &str) -> crate::Result<()> {
     history.edit(|edit| {
         let execution = edit.execution(run)?;
@@ -397,7 +403,7 @@ fn actual_owner_browser_lifecycle_is_record_durable_and_fails_closed() -> crate:
     assert!(owner.browser_approval.is_none());
     owner.agent_settled(&run, AgentOutcome::Cancelled, false, true)?;
     assert!(matches!(
-        &owner.state.harness_workflows.values().next().unwrap().binding,
+        saved_binding(&owner),
         harness_model::Binding::Bound { .. }
     ));
 
@@ -445,13 +451,7 @@ fn actual_owner_browser_lifecycle_is_record_durable_and_fails_closed() -> crate:
         }
     ));
     assert!(matches!(
-        &stopped
-            .state
-            .harness_workflows
-            .values()
-            .next()
-            .unwrap()
-            .binding,
+        saved_binding(&stopped),
         harness_model::Binding::ReleaseUnknown { .. }
     ));
 
@@ -1012,5 +1012,19 @@ fn a_panicked_worker_releases_its_approval_and_ends_on_disconnect() -> crate::Re
     assert!(owner.operations.is_empty() && owner.browser_approval.is_none());
     assert!(reply.blocking_recv()?.is_err());
     assert_eq!(owner.state.view.runs[0].status, Status::Interrupted);
+    Ok(())
+}
+
+#[test]
+fn stopping_before_the_first_prompt_retires_only_the_new_session() -> crate::Result<()> {
+    for new in [true, false] {
+        let directory = Directory::new("stop-before-prompt")?;
+        let (mut owner, run) = make_owner_without_plan(&directory)?;
+        let before = if new { &harness_model::Binding::Pending } else { saved_binding(&owner) };
+        let result = AgentOutcome::stopped_before_prompt(before);
+        owner.agent_settled(&run, result, false, true)?;
+        assert_eq!(owner.state.view.runs[0].status, Status::Cancelled);
+        assert_eq!(saved_binding(&owner).resume("codex").is_err(), new);
+    }
     Ok(())
 }

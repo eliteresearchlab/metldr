@@ -65,7 +65,6 @@ async fn execute_inner(
         url: format!("http://{address}/mcp"),
         headers: vec![("Authorization".into(), format!("Bearer {token}"))],
     }];
-    let done = Arc::new(AtomicBool::new(false));
     let failed = Arc::new(AtomicBool::new(false));
     let tools = Tools::new(
         Client {
@@ -76,27 +75,8 @@ async fn execute_inner(
         events,
         stop.clone(),
     );
-    let native = async {
-        let result = native(job, &servers, &stop, &failed, tx).await;
-        done.store(true, Ordering::Release);
-        result
-    };
-    let browser = async {
-        let (result, released) = server
-            .serve(tools, stop.clone(), done.clone(), failed.clone())
-            .await;
-        if result.is_err() || (!done.load(Ordering::Acquire) && !stop.load(Ordering::Acquire)) {
-            failed.store(true, Ordering::Release);
-        }
-        (result, released)
-    };
-    let (native, (browser, released)) = tokio::join!(native, browser);
-    let outcome = match (native, browser) {
-        (Ok(outcome), Ok(())) => outcome,
-        (Err(error), Ok(())) => Outcome::Failed(error.to_string()),
-        (_, Err(error)) => Outcome::Failed(format!("Claude Code browser task failed: {error}")),
-    };
-    (outcome, released)
+    let task = native(job, &servers, &stop, &failed, tx);
+    server.run("Claude Code", tools, &stop, &failed, task).await
 }
 
 async fn native(
@@ -136,7 +116,7 @@ async fn native(
     .map_err(|_| "Claude Code binding owner is unavailable")?;
     if !agent::binding_ready(receipt, stop, failed, "Claude Code").await? {
         session.close().await?;
-        return Ok(Outcome::Cancelled);
+        return Ok(Outcome::stopped_before_prompt(&job.binding));
     }
     let message = agent::mcp_message(job)?;
     session.prompt(&message).await?;
@@ -144,7 +124,13 @@ async fn native(
     if result.is_err() {
         let _ = session.interrupt().await;
     }
-    session.close().await?;
+    let exit = session.close().await?;
+    if exit.code().is_none() {
+        return Err("Claude Code was killed".into());
+    }
+    if matches!(result, Ok(Outcome::Complete)) && !exit.success() {
+        return Err("Claude Code exited unsuccessfully after its answer".into());
+    }
     result
 }
 
@@ -302,7 +288,7 @@ async fn stream(
                     report(job, tx, &name, phase, call)?;
                 }
             }
-            NativeEvent::Finished { is_error, .. } => {
+            NativeEvent::Finished { is_error, finished_turn } => {
                 if !pending.is_empty() {
                     return Err("Claude Code settled with unanswered permissions".into());
                 }
@@ -312,6 +298,9 @@ async fn stream(
                 return match (is_error, interrupted) {
                     (_, true) => Ok(Outcome::Cancelled),
                     (false, false) => Ok(Outcome::Complete),
+                    (true, false) if finished_turn => {
+                        Ok(Outcome::Failed("Claude Code reported an error result".into()))
+                    }
                     (true, false) => Err("Claude Code reported an error result".into()),
                 };
             }

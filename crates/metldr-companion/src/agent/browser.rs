@@ -58,7 +58,6 @@ async fn execute_inner(
         Ok(registration) => registration,
         Err(error) => return (Outcome::Failed(error.to_string()), true),
     };
-    let done = Arc::new(AtomicBool::new(false));
     let failed = Arc::new(AtomicBool::new(false));
     let tools = Tools::new(
         Client {
@@ -71,7 +70,6 @@ async fn execute_inner(
     );
     let worker_stop = stop.clone();
     let worker_failed = failed.clone();
-    let worker_done = done.clone();
     let worker_tx = tx.clone();
     let worker = tokio::task::spawn_blocking(move || {
         let mut corrections = corrections;
@@ -84,39 +82,10 @@ async fn execute_inner(
             registration,
             &worker_tx,
         );
-        let result = match (result, corrections.close()) {
-            (Ok(result), Ok(())) => Ok(result),
-            (Err(error), _) => Err(error),
-            (Ok(_), Err(error)) => Err(error),
-        };
-        worker_done.store(true, Ordering::Release);
-        result
+        let close = corrections.close();
+        let outcome = result?;
+        close?;
+        Ok(outcome)
     });
-    let native = async {
-        match worker.await {
-            Ok(result) => result,
-            Err(error) => {
-                failed.store(true, Ordering::Release);
-                done.store(true, Ordering::Release);
-                Err(error.into())
-            }
-        }
-    };
-    let browser = async {
-        let result = server
-            .serve(tools, stop.clone(), done.clone(), failed.clone())
-            .await;
-        if result.0.is_err() || (!done.load(Ordering::Acquire) && !stop.load(Ordering::Acquire)) {
-            failed.store(true, Ordering::Release);
-        }
-        result
-    };
-    let (native, (browser, browser_released)) = tokio::join!(native, browser);
-    let released = browser_released && native.as_ref().is_ok_and(|(_, released)| *released);
-    let outcome = match (native, browser) {
-        (Ok((outcome, _)), Ok(())) => outcome,
-        (Err(error), Ok(())) => Outcome::Failed(error.to_string()),
-        (_, Err(error)) => Outcome::Failed(format!("Pi browser task failed: {error}")),
-    };
-    (outcome, released)
+    server.run("Pi", tools, &stop, &failed, async { worker.await? }).await
 }

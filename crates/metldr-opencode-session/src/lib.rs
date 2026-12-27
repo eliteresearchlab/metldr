@@ -194,6 +194,19 @@ impl OpenCodeSession {
     pub async fn next_event(&mut self) -> Result<Event> {
         loop {
             let mut value = self.rpc.next().await?;
+            // A provider rejection settles the prompt. Keep the connection alive for session/close.
+            if let Some(error) = value.get("error")
+                && self.active.is_some_and(|id| value["id"] == id)
+                && self.pending.is_empty()
+                && error["code"] == -32603
+                && error["data"]["service"] == "session"
+                && error["data"]["errorName"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("provider."))
+            {
+                self.active = None;
+                return Err(invalid("OpenCode provider request failed"));
+            }
             match self.decode(&mut value) {
                 Ok(Some(event)) => return Ok(event),
                 Ok(None) => {

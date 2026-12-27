@@ -87,7 +87,6 @@ async fn execute_inner(
         url: format!("http://{address}/mcp"),
         headers: vec![("Authorization".into(), format!("Bearer {token}"))],
     }];
-    let done = Arc::new(AtomicBool::new(false));
     let failed = Arc::new(AtomicBool::new(false));
     let tools = Tools::new(
         Client {
@@ -98,28 +97,8 @@ async fn execute_inner(
         events,
         stop.clone(),
     );
-    let native = async {
-        let result = native(job, &declarations, &stop, &failed, tx).await;
-        done.store(true, Ordering::Release);
-        result
-    };
-    let browser = async {
-        let (result, released) = server
-            .serve(tools, stop.clone(), done.clone(), failed.clone())
-            .await;
-        if result.is_err() || (!done.load(Ordering::Acquire) && !stop.load(Ordering::Acquire)) {
-            failed.store(true, Ordering::Release);
-        }
-        (result, released)
-    };
-    let (native, (browser, browser_released)) = tokio::join!(native, browser);
-    let released = browser_released && native.as_ref().is_ok_and(|(_, released)| *released);
-    let outcome = match (native, browser) {
-        (Ok((outcome, _)), Ok(())) => outcome,
-        (Err(error), Ok(())) => Outcome::Failed(error.to_string()),
-        (_, Err(error)) => Outcome::Failed(format!("OpenCode browser task failed: {error}")),
-    };
-    (outcome, released)
+    let task = native(job, &declarations, &stop, &failed, tx);
+    server.run("OpenCode", tools, &stop, &failed, task).await
 }
 
 async fn native(
@@ -128,7 +107,7 @@ async fn native(
     stop: &AtomicBool,
     failed: &AtomicBool,
     tx: &mpsc::SyncSender<Event>,
-) -> Result<(Outcome, bool)> {
+) -> Result<Outcome> {
     let session = match job.binding.resume("opencode")? {
         Some(id) => Session::Resume(SessionId::saved(id)?),
         None => Session::New,
@@ -157,7 +136,7 @@ async fn native(
         })
         .map_err(|_| "OpenCode binding owner is unavailable")?;
         if !agent::binding_ready(receipt, stop, failed, "OpenCode").await? {
-            return Ok(Outcome::Cancelled);
+            return Ok(Outcome::stopped_before_prompt(&job.binding));
         }
         let message = agent::mcp_message(job)?;
         session.prompt(&message).await?;
@@ -171,12 +150,9 @@ async fn native(
     if exit.code != Some(0) || exit.forced || !exit.drained {
         return Err("OpenCode shutdown was not confirmed with drained output".into());
     }
-    Ok((
-        result.unwrap_or_else(|error: Box<dyn std::error::Error + Send + Sync>| {
-            Outcome::Failed(error.to_string())
-        }),
-        true,
-    ))
+    Ok(result.unwrap_or_else(|error: Box<dyn std::error::Error + Send + Sync>| {
+        Outcome::Failed(error.to_string())
+    }))
 }
 
 #[cfg(test)]

@@ -58,7 +58,9 @@ impl Owner {
                     crate::native_correction::Phase::Uncertain { .. }
                 )
             });
-            if !released || disconnected || uncertain || correction_uncertain {
+            if !released || disconnected || uncertain || correction_uncertain
+                || matches!(result, Outcome::CancelledBeforeFirstPrompt)
+            {
                 task.workflow.binding.block_recovery();
             }
             task.run.status = if disconnected {
@@ -66,7 +68,7 @@ impl Owner {
             } else {
                 match &result {
                     Outcome::Complete => Status::Complete,
-                    Outcome::Cancelled => Status::Cancelled,
+                    Outcome::Cancelled | Outcome::CancelledBeforeFirstPrompt => Status::Cancelled,
                     Outcome::Failed(_) => Status::Failed,
                 }
             };

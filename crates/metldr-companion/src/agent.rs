@@ -33,7 +33,18 @@ pub(crate) use stop::StopWait;
 pub(super) enum Outcome {
     Complete,
     Cancelled,
+    CancelledBeforeFirstPrompt,
     Failed(String),
+}
+
+impl Outcome {
+    // A new id may be saved before the child creates a resumable session.
+    pub(super) fn stopped_before_prompt(binding: &Binding) -> Self {
+        match binding {
+            Binding::Pending => Self::CancelledBeforeFirstPrompt,
+            _ => Self::Cancelled,
+        }
+    }
 }
 
 /// Checks a saved Pi session id.
@@ -98,9 +109,9 @@ fn native(
     corrections: &mut Receiver,
     mcp: McpServer,
     tx: &mpsc::SyncSender<Event>,
-) -> Result<(Outcome, bool)> {
+) -> Result<Outcome> {
     if stop.load(Ordering::Acquire) {
-        return Ok((Outcome::Cancelled, true));
+        return Ok(Outcome::Cancelled);
     }
     let resume = job.binding.resume("pi")?.map(std::path::PathBuf::from);
     let selection = job.profile.selection.as_ref().ok_or("Pi profile has no model")?;
@@ -116,7 +127,7 @@ fn native(
     })?;
     let mut ui = ui::Ui::new(&job.run, tx);
     let result = session(job, &mut pi, &mut ui, stop, failed, ready, corrections, tx);
-    if result.is_err() {
+    if matches!(result, Err(_) | Ok(Outcome::Failed(_))) {
         let _ = pi.send(json!({"id":"cleanup-abort","type":"abort"}));
     }
     ui.cancel_pending(&mut pi)?;
@@ -124,10 +135,7 @@ fn native(
     if closed.code != Some(0) || closed.forced || !closed.drained {
         return Err("Pi did not close cleanly with drained pipes".into());
     }
-    Ok((
-        result.unwrap_or_else(|error| Outcome::Failed(error.to_string())),
-        true,
-    ))
+    result
 }
 
 fn session(
@@ -144,7 +152,7 @@ fn session(
     let mut deadline = Instant::now() + Duration::from_secs(10);
     let state = loop {
         if stop.load(Ordering::Acquire) {
-            return stop_idle(pi, ui);
+            return stop_idle(pi, ui, &job.binding);
         }
         let Some(v) = setup_event(pi, ui, &mut deadline, false)? else {
             continue;
@@ -194,16 +202,13 @@ fn session(
         sticky: false,
         ack: crate::flow::BindingReply::Blocking(ack),
     })?;
-    if !committed.recv_timeout(Duration::from_secs(5))?? {
-        return stop_idle(pi, ui);
-    }
-    if stop.load(Ordering::Acquire) {
-        return stop_idle(pi, ui);
+    if !committed.recv_timeout(Duration::from_secs(5))?? || stop.load(Ordering::Acquire) {
+        return stop_idle(pi, ui, &job.binding);
     }
     let mut deadline = Instant::now() + Duration::from_secs(10);
     while !ready.load(Ordering::Acquire) {
         if stop.load(Ordering::Acquire) {
-            return stop_idle(pi, ui);
+            return stop_idle(pi, ui, &job.binding);
         }
         if failed.load(Ordering::Acquire) {
             return Err("Pi browser tools were not discovered before its prompt".into());
@@ -218,7 +223,8 @@ fn session(
     }
     let message = prompt_message(&job.text, &job.source, &browser::name(&job.run))?;
     pi.send(json!({"id":"native-prompt","type":"prompt","message":message}))?;
-    stream(job, pi, ui, stop, failed, corrections, tx)
+    Ok(stream(job, pi, ui, stop, failed, corrections, tx)
+        .unwrap_or_else(|error| Outcome::Failed(error.to_string())))
 }
 
 fn prompt_message(text: &str, source: &Source, server: &str) -> Result<String> {
@@ -691,7 +697,7 @@ fn setup_event(
     Ok(Some(event))
 }
 
-fn stop_idle(pi: &mut PiSession, ui: &mut ui::Ui) -> Result<Outcome> {
+fn stop_idle(pi: &mut PiSession, ui: &mut ui::Ui, binding: &Binding) -> Result<Outcome> {
     pi.send(json!({"id":"native-idle-abort","type":"abort"}))?;
     ui.cancel_pending(pi)?;
     pi.send(json!({"id":"native-idle-state","type":"get_state"}))?;
@@ -729,5 +735,5 @@ fn stop_idle(pi: &mut PiSession, ui: &mut ui::Ui) -> Result<Outcome> {
                 event["data"]["isStreaming"] == false && event["data"]["pendingMessageCount"] == 0;
         }
     }
-    Ok(Outcome::Cancelled)
+    Ok(Outcome::stopped_before_prompt(binding))
 }
