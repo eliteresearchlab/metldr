@@ -3,7 +3,8 @@ use serde_json::json;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
-use crate::{BACKGROUND, MAX_FRAME, browser_background, call, flow, forward_panel, get, profile};
+use super::{BACKGROUND, forward_panel, profile, stop_report};
+use crate::{MAX_FRAME, browser_background, call, flow, get};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -186,12 +187,12 @@ pub(super) fn native_message(message: JsValue) {
                 .and_then(|value| value.as_f64());
             match (kind.as_str(), stopped, failed) {
                 ("stop_all", Some(count), Some(0.0)) if count >= 0.0 => {
-                    crate::stop_report(
+                    stop_report(
                         &format!("Companion stopped {count} runs."),
                         &format!("{count}"),
                     );
                 }
-                _ => crate::stop_report("Stop did not reach every run.", "ERR"),
+                _ => stop_report("Stop did not reach every run.", "ERR"),
             }
             return;
         }
