@@ -107,6 +107,14 @@ impl Panel {
         rows.iter_mut().find(|row| row["app"] == "cursor").expect("Cursor is found").take()
     }
 
+    /// Waits until no run of this chat goes on.
+    fn settle(&mut self) {
+        let live = |run: &Value| ["running", "stop_requested"].iter().any(|status| run["status"] == *status);
+        while self.view()["runs"].as_array().unwrap().iter().any(live) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn app(&mut self, op: &str) {
         self.command(json!({"op":op,"app":"cursor"}));
     }
@@ -194,6 +202,12 @@ impl App {
         (answer["result"]["isError"] == true, text.to_owned())
     }
 
+    /// Gives up on the last request, as an app does at its own time limit.
+    fn give_up(&mut self) {
+        let gone = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":self.next}});
+        writeln!(self.to.as_mut().unwrap(), "{gone}").unwrap();
+    }
+
     fn call(&mut self, tool: &str, arguments: Value) -> (bool, String) {
         self.ask("tools/call", json!({"name":tool,"arguments":arguments}));
         self.told()
@@ -240,7 +254,7 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     assert!(panel.asked.lock().unwrap().is_empty(), "the browser heard of none of this");
 
     let lend = json!({"op":"app_lend","app":"cursor","source":captured["view"]["source"]["id"]});
-    let run = panel.chat(lend)["run"].take();
+    let run = panel.chat(lend.clone())["run"].take();
     let (failed, text) = app.call("network_requests", json!({}));
     assert!(!failed && text.contains("marigold"), "{text}");
     let step = json!({"url":"https://shop.example/order"});
@@ -250,19 +264,29 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     assert!(!app.call("propose_task_plan", plan).0);
     app.ask("tools/call", json!({"name":"navigate_page","arguments":step}));
     std::thread::sleep(Duration::from_millis(500));
+    app.give_up();
+    let (failed, text) = app.call("network_requests", json!({}));
+    assert!(!failed && text.contains("marigold"), "a step the app gave up on ends only itself: {text}");
+    app.ask("tools/call", json!({"name":"navigate_page","arguments":step}));
+    std::thread::sleep(Duration::from_millis(500));
     let view = panel.view();
     assert_eq!((&view["task_plan"]["proposer"], &view["task_plan"]["run"]), (&json!("Cursor"), &run));
     assert_eq!(view["runs"][0]["route"], json!({"kind":"app","app":"cursor","label":"Cursor"}));
     panel.command(json!({"op":"stop_run","run":run}));
     let (failed, text) = app.told();
     assert!(failed && text.contains("no longer lent"), "{text}");
-    while panel.view()["runs"][0]["status"] == "running" {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    panel.settle();
     app.refused("No tab is lent");
     let asked = panel.asked.lock().unwrap().clone();
     assert_eq!(asked.last().map(String::as_str), Some("detach"));
     assert!(!asked.iter().any(|name| name == "navigate"), "the step waited for the reader: {asked:?}");
+
+    // Nobody watches the tab once the last side panel is closed.
+    panel.chat(lend);
+    assert!(!app.call("network_requests", json!({})).0);
+    panel.command(json!({"op":"app_return"}));
+    panel.settle();
+    app.refused("No tab is lent");
 
     panel.app("app_disconnect");
     assert_eq!(fs::read_to_string(&settings).unwrap(), first);

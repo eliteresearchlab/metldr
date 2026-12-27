@@ -251,6 +251,8 @@ pub(super) enum Command {
     AppDismiss {
         app: String,
     },
+    /// Ends the loan of a tab, when no side panel is left to watch it.
+    AppReturn,
     BrowserReply {
         call: u64,
         run: String,

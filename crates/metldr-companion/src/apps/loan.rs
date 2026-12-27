@@ -1,6 +1,6 @@
 //! One tab lent to one desktop app: a browser run whose calls come from the app.
 
-use super::{Loan, Receipt, label};
+use super::{Loan, label};
 use crate::{
     Result,
     agent::Outcome,
@@ -32,9 +32,8 @@ impl Owner {
         source_id: &str,
     ) -> Result<()> {
         let apps = &self.agent_runtime.apps;
-        let allowed = apps.root.as_ref().is_some_and(|root| {
-            matches!(Receipt::load(root, app), Ok(Some(receipt))
-                if receipt.allowed && !receipt.key.is_empty() && receipt.profile == apps.profile)
+        let allowed = apps.receipt(app).is_some_and(|receipt| {
+            receipt.allowed && !receipt.key.is_empty() && receipt.profile == apps.profile
         });
         if !allowed {
             return Err("this app is not allowed to use metldr".into());

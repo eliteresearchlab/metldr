@@ -32,7 +32,7 @@ impl std::error::Error for Refusal {}
 
 fn owner_error(error: String) -> Box<dyn std::error::Error + Send + Sync> {
     match error.as_str() {
-        "task plan declined" | "call propose_task_plan first" => Box::new(Refusal(error)),
+        "task plan declined" | "call propose_task_plan first" | browser_owner::WITHDRAWN => Box::new(Refusal(error)),
         _ => error.into(),
     }
 }
@@ -51,6 +51,9 @@ pub(crate) struct Tools {
 impl Tools {
     fn attached(&self) -> Result<&Engine> {
         Ok(self.engine.as_ref().ok_or("browser is not attached")?)
+    }
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
     }
     pub(crate) fn new(
         client: Client,

@@ -205,11 +205,13 @@ pub(super) struct Subscription {
 
 pub(super) struct Owner {
     pub(super) transport: crate::transport::Transport,
+    /// Before `disk` and `record_history`, which hold the writer lock: fields drop in this order,
+    /// and the next companion may open its app socket as soon as the lock is free.
+    pub(super) agent_runtime: crate::agent_settings::Runtime,
     pub(super) disk: Disk,
     pub(super) record_history: crate::history::History,
     pub(super) history_pins: crate::history_io::Pins,
     pub(super) settings: crate::provider_settings::Runtime,
-    pub(super) agent_runtime: crate::agent_settings::Runtime,
     pub(super) state: Store,
     pub(super) browser_view: BTreeMap<String, crate::browser_action::Action>,
     pub(super) fixture: Option<crate::native::Fixture>,
@@ -471,6 +473,7 @@ impl Owner {
             Command::AppDisconnect { app } => self.app_disconnect(id, &app),
             Command::AppAllow { app } => self.app_allow(id, &app),
             Command::AppDismiss { app } => self.app_dismiss(id, &app),
+            Command::AppReturn => self.app_return(id),
             Command::BrowserReply { call, run, result } => {
                 self.browser_io_reply(&run, call, result);
                 Ok(())

@@ -71,9 +71,9 @@ impl Format {
         }
     }
 
-    /// Whether `text` holds the entry metldr wrote for `app`.
-    pub(super) fn holds(self, text: &str, app: &str) -> bool {
-        self.parse(text).is_ok_and(|settings| self.ours(&settings, app))
+    /// Whether `text` holds the entry metldr wrote for `app`; `None` when it does not parse.
+    pub(super) fn holds(self, text: &str, app: &str) -> Option<bool> {
+        Some(self.ours(&self.parse(text).ok()?, app))
     }
 
     fn ours(self, settings: &Value, app: &str) -> bool {
@@ -361,7 +361,7 @@ mod checks {
         ];
         for (format, app, text) in files {
             let added = format.add(text, "/opt/me tldr/bin", app).unwrap();
-            assert!(format.holds(&added, app) && !format.holds(text, app), "{added}");
+            assert_eq!((format.holds(&added, app), format.holds(text, app)), (Some(true), Some(false)), "{added}");
             assert!(format.add(&added, "/other", app).is_err(), "never replaces an entry");
             let removed = format.remove(&added, app).unwrap().unwrap();
             assert_eq!(format.remove(&removed, app).unwrap(), None);

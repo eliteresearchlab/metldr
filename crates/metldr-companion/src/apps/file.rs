@@ -115,12 +115,13 @@ pub(super) fn publish(path: &Path, bytes: &[u8], mode: u32, ready: impl FnOnce()
         let _ = mode;
         file.sync_all()?;
         ready()?;
-        fs::rename(&incoming, path)?;
-        fs::File::open(folder)?.sync_all()?;
-        Ok(())
+        Ok(fs::rename(&incoming, path)?)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&incoming);
+    } else if let Ok(folder) = fs::File::open(folder) {
+        // The file is in place already; this only makes the new name outlast a power cut.
+        let _ = folder.sync_all();
     }
     written
 }

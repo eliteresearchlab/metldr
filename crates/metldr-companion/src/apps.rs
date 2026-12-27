@@ -108,6 +108,18 @@ impl Receipt {
     fn socket(&self, root: &Path) -> PathBuf {
         root.join(format!("{}.sock", self.profile))
     }
+
+    /// Whether the app's settings still hold the entry; `None` when they cannot be read now.
+    fn present(&self, app: &str) -> Option<bool> {
+        if !self.config.parent().is_some_and(Path::is_dir) {
+            return Some(false);
+        }
+        let settings = Settings::open(&self.config).ok()?;
+        match settings.text().ok()? {
+            Some(text) => Format::of(app)?.holds(text, app),
+            None => Some(false),
+        }
+    }
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -125,8 +137,7 @@ fn connect(root: &Path, profile: &str, app: &str, config: &Path, command: &str) 
     getrandom::fill(&mut key)?;
     let key = browser_mcp::hex(&key);
     if let Some(old) = Receipt::load(root, app)? {
-        let settings = Settings::open(&old.config)?;
-        if !old.key.is_empty() && settings.text()?.is_some_and(|text| format.holds(text, app)) {
+        if !old.key.is_empty() && old.present(app) == Some(true) {
             // The entry is in place; a connection made in another browser profile moves here.
             if old.profile != profile {
                 Receipt { profile: profile.into(), key, allowed: false, ..old }.save(root, app)?;
@@ -208,18 +219,29 @@ impl Runtime {
         Self { root, profile, ..Self::default() }
     }
 
+    /// What is remembered of the connection of `app`. An entry taken out by hand takes access away.
+    fn receipt(&self, app: &str) -> Option<Receipt> {
+        let root = self.root.as_ref()?;
+        let mut receipt = Receipt::load(root, app).ok()??;
+        // Only the profile that made it: another one may see a connection while it is being made.
+        if receipt.profile == self.profile && !receipt.key.is_empty() && receipt.present(app) == Some(false) {
+            receipt.key.clear();
+            receipt.allowed = false;
+            let _ = receipt.save(root, app);
+        }
+        Some(receipt)
+    }
+
     /// Where the row for `app` stands; `None` when it cannot be connected here.
     pub(super) fn state(&self, app: &metldr_harness::detect::AppInfo) -> Option<&'static str> {
-        let root = self.root.as_ref()?;
-        let format = Format::of(app.key)?;
-        let Ok(Some(receipt)) = Receipt::load(root, app.key) else {
+        self.root.as_ref()?;
+        Format::of(app.key)?;
+        let receipt = self.receipt(app.key).filter(|receipt| receipt.present(app.key) != Some(false));
+        let Some(receipt) = receipt else {
             return app.path.is_some().then_some("off");
         };
-        let present = Settings::open(&receipt.config)
-            .is_ok_and(|settings| settings.text().is_ok_and(|text| text.is_some_and(|text| format.holds(text, app.key))));
         Some(match &receipt {
             receipt if receipt.key.is_empty() => "revoked",
-            _ if !present => "off",
             receipt if receipt.profile != self.profile => "elsewhere",
             receipt if receipt.allowed => "allowed",
             _ => "connected",
@@ -252,7 +274,7 @@ impl Runtime {
                 return Ok(());
             };
             let mine = APPS.into_iter().any(|app| {
-                matches!(Receipt::load(root, app), Ok(Some(receipt)) if receipt.profile == self.profile && !receipt.key.is_empty())
+                self.receipt(app).is_some_and(|receipt| receipt.profile == self.profile && !receipt.key.is_empty())
             });
             if !mine {
                 self.listener = None;
@@ -269,7 +291,7 @@ impl Runtime {
     /// The connection a caller proved with its key.
     fn admitted(&self, app: &str, key: &str) -> Option<Receipt> {
         Format::of(app)?;
-        let receipt = Receipt::load(self.root.as_ref()?, app).ok()??;
+        let receipt = self.receipt(app)?;
         (receipt.profile == self.profile
             && receipt.key.len() == 64
             && browser_mcp::constant_time_eq(key.as_bytes(), receipt.key.as_bytes()))
@@ -360,6 +382,7 @@ impl crate::flow::Owner {
             let config = config.and_then(|found| found.path).ok_or("This app was not found.")?;
             let command = command.to_str().ok_or("The companion's folder has a name metldr cannot write.")?;
             crate::native::private_folder(root)?;
+            apps.asks.remove(app);
             connect(root, &apps.profile, app, &config, command)?;
             apps.listen(&tx).or_else(|error| disconnect(root, app).and(Err(error)))
         })
@@ -367,8 +390,20 @@ impl crate::flow::Owner {
 
     pub(super) fn app_disconnect(&mut self, id: &str, app: &str) -> Result<()> {
         self.agent_runtime.apps.asks.remove(app);
-        if let Some(loan) = self.agent_runtime.apps.loan.as_ref().filter(|loan| loan.app == app) {
-            let run = loan.run.clone();
+        if self.agent_runtime.apps.loan.as_ref().is_some_and(|loan| loan.app == app) {
+            self.end_loan(id)?;
+        }
+        self.change_app(id, app, |_, root| disconnect(root, app))
+    }
+
+    /// The last side panel closed: nobody is there to watch the lent tab or to press Stop.
+    pub(super) fn app_return(&mut self, id: &str) -> Result<()> {
+        self.end_loan(id)?;
+        self.reply_view(Some(id), "view", true)
+    }
+
+    fn end_loan(&mut self, id: &str) -> Result<()> {
+        if let Some(run) = self.agent_runtime.apps.loan.as_ref().map(|loan| loan.run.clone()) {
             let prefix: String = id.chars().take(40).collect();
             if let Err(error) = self.stop_run(&format!("{prefix}-loan"), &run) {
                 if crate::flow::fatal(error.as_ref()) {
@@ -379,12 +414,12 @@ impl crate::flow::Owner {
                 }
             }
         }
-        self.change_app(id, app, |_, root| disconnect(root, app))
+        Ok(())
     }
 
     pub(super) fn app_allow(&mut self, id: &str, app: &str) -> Result<()> {
         self.change_app(id, app, |apps, root| {
-            let mut receipt = Receipt::load(root, app)?.ok_or("This app is not connected.")?;
+            let mut receipt = apps.receipt(app).ok_or("This app is not connected.")?;
             if receipt.profile != apps.profile || receipt.key.is_empty() {
                 return Err("This app is not connected.".into());
             }
@@ -460,6 +495,30 @@ mod checks {
         fs::write(&config, changed).unwrap();
         disconnect(&root, "cursor").unwrap();
         assert_eq!(fs::read_to_string(&config).unwrap(), "{\n  // changed\n  \"mcpServers\": {\n  },\n}");
+        // An entry taken out by hand takes access away, and a new connection starts afresh.
+        connect(&root, "one", "cursor", &config, "/bin/metldr").unwrap();
+        let old = load().unwrap().key;
+        Receipt { allowed: true, ..load().unwrap() }.save(&root, "cursor").unwrap();
+        assert!(apps("one").admitted("cursor", &old).is_some());
+        fs::write(&config, first).unwrap();
+        assert!(apps("two").admitted("cursor", &old).is_none() && !load().unwrap().key.is_empty());
+        assert!(apps("one").admitted("cursor", &old).is_none());
+        assert!(load().is_some_and(|receipt| receipt.key.is_empty() && !receipt.allowed));
+        connect(&root, "one", "cursor", &config, "/bin/metldr").unwrap();
+        assert!(load().is_some_and(|receipt| receipt.key.len() == 64 && !receipt.allowed));
+        // Settings whose folder is gone do not keep the app from being connected again.
+        let gone = load().unwrap();
+        Receipt { config: home.join("gone/mcp.json"), ..gone }.save(&root, "cursor").unwrap();
+        fs::write(&config, first).unwrap();
+        connect(&root, "one", "cursor", &config, "/bin/metldr").unwrap();
+        assert_eq!(load().unwrap().present("cursor"), Some(true));
+        disconnect(&root, "cursor").unwrap();
+        assert_eq!(fs::read(&config).unwrap(), first);
+        // A folder that cannot be synced has the new file all the same.
+        let folder = config.parent().unwrap();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o300)).unwrap();
+        file::publish(&config, first, 0o600, || Ok(())).unwrap();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
         // A file that no longer reads is left alone, and access is gone all the same.
         connect(&root, "one", "cursor", &config, "/bin/metldr").unwrap();
         fs::write(&config, "{ broken").unwrap();

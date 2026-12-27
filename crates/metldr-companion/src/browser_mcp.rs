@@ -1,7 +1,8 @@
 use crate::{
     Result,
     agent::Outcome,
-    browser_owner::Budget,
+    browser_io::Client,
+    browser_owner::{self, Budget, WITHDRAWN},
     browser_worker::{Call, Tools, decode_call},
 };
 use serde_json::{Value, json};
@@ -205,6 +206,7 @@ impl Session {
             failed: failed.clone(),
             done: done.clone(),
             ready: self.ready.clone(),
+            lent: matches!(self.door, Door::App { .. }).then(|| tools.client().clone()),
             ..Calls::default()
         });
         let mut connections = JoinSet::new();
@@ -224,6 +226,10 @@ impl Session {
             }
             if !stop.load(Ordering::Acquire) && !failed.load(Ordering::Acquire) && !done.load(Ordering::Acquire) && !fatal_cancel && dispatch_error.is_none()
                 && let Some(request) = pending.pop_front() {
+                    if active.begin(&request)? {
+                        answer_tool(request, Err(WITHDRAWN.into()));
+                        continue;
+                    }
                     if request.budget.expired() {
                         answer_tool(request, Err("browser tool deadline expired".into()));
                         continue;
@@ -273,6 +279,7 @@ impl Session {
                         }
                     };
                     drop(call_future);
+                    active.running.lock().map_err(|_| "MCP cancellation state poisoned")?.take();
                     let refused = result.as_ref().is_err_and(|error| error.is::<crate::browser_worker::Refusal>());
                     let halts = expired || (result.is_err() && !refused);
                     if halts && !stop.load(Ordering::Acquire) && !done.load(Ordering::Acquire) {
@@ -398,9 +405,44 @@ struct Calls {
     failed: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
+    /// The owner to ask about a step, when the tab is lent to a desktop app.
+    lent: Option<Client>,
+    /// The call that has its turn.
+    running: Mutex<Option<String>>,
 }
 
 impl Calls {
+    /// Gives `request` its turn; true when its app already gave up on it.
+    fn begin(&self, request: &ToolRequest) -> Result<bool> {
+        let mut running = self.running.lock().map_err(|_| "MCP cancellation state poisoned")?;
+        *running = Some(request.identity.clone());
+        Ok(self.lent.is_some() && request.cancel.load(Ordering::Acquire))
+    }
+
+    /// A desktop app gave up on a call. One that waits, for its turn or for the reader, is only
+    /// dropped. One that works on the page ends the loan, since its effect is not known.
+    async fn give_up(&self, identity: &str) -> Result<()> {
+        if let Some(owner) = &self.lent {
+            let (ack, waited) = oneshot::channel();
+            let (run, tool) = (owner.run.clone(), identity.to_owned());
+            let withdraw = browser_owner::Event::Withdraw { run, tool, ack };
+            if owner.tx.try_send(crate::flow::Event::Browser(withdraw)).is_ok()
+                && let Ok(Ok(true)) = waited.await
+            {
+                return Ok(());
+            }
+        }
+        let running = self.running.lock().map_err(|_| "MCP cancellation state poisoned")?;
+        let pending = self.pending.lock().map_err(|_| "MCP cancellation state poisoned")?;
+        if let Some(flag) = pending.get(identity) {
+            flag.store(true, Ordering::Release);
+            if running.as_deref() == Some(identity) {
+                self.cancelled.store(true, Ordering::Release);
+            }
+        }
+        Ok(())
+    }
+
     fn stopping(&self) -> bool {
         self.stop.load(Ordering::Acquire)
             || self.failed.load(Ordering::Acquire)
@@ -452,12 +494,13 @@ async fn handle_app_call(
 ) {
     let crate::apps::Call { mut message, updates, mut reply, busy, .. } = call;
     message["id"] = json!(number);
-    let mut work = Box::pin(process_message(message, run, tx.clone(), active.clone(), Some(updates)));
+    let mut work = Box::pin(process_message(message, run, tx, active.clone(), Some(updates)));
     let answer = tokio::select! {
+        // First, so the call is known before the app can give it up.
+        biased;
         answer = &mut work => answer,
         () = reply.closed() => {
-            let gone = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":number}});
-            let _ = process_message(gone, run, tx, active.clone(), None).await;
+            let _ = active.give_up(&request_identity(run, &json!(number))).await;
             work.await
         }
     };
@@ -1207,7 +1250,7 @@ mod tests {
     #[tokio::test]
     async fn failed_browser_execution_halts_the_native_route_after_confirmed_detach() {
         use crate::{
-            browser_io::{Client, Operation},
+            browser_io::Operation,
             flow::Event,
             model::Page,
         };
