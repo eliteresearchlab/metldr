@@ -1,4 +1,21 @@
 import { capturePage } from "./page-capture.js";
+import { addressBarDraft } from "../src/omnibox";
+
+function listenForDrafts(chat) {
+  if (!globalThis.chrome?.storage?.session) return;
+  async function take() {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (document.hidden || tab?.id === undefined) return;
+    const draft = await addressBarDraft(tab.id);
+    if (draft) chat.rune_chat_draft(draft);
+  }
+  chrome.storage.session.onChanged.addListener(changes => {
+    if (Object.values(changes).some(change => change.newValue)) take();
+  });
+  chrome.tabs.onActivated.addListener(take);
+  document.addEventListener("visibilitychange", take);
+  take();
+}
 
 // The fonts ship beside the wasm, not inside it. The interface fonts load while the graphics check
 // runs; the italics and extended Latin, Greek and Cyrillic wait until the chat has drawn, and the
@@ -112,7 +129,8 @@ if (!(await canDraw())) {
   const [files] = await Promise.all([fonts, init()]);
   // The chat asks for the other scripts and symbols (about 2.6 MB), the CJK collection (about
   // 19.5 MB) and the colour emoji (about 10.5 MB) only once it lays out text that needs them.
-  start_rune_chat(capturePage, documents(chat), readTabPdf, files, group => addGroup(add_rune_chat_fonts, group));
+  start_rune_chat(capturePage, documents(chat), readTabPdf, files,
+    group => addGroup(add_rune_chat_fonts, group), () => listenForDrafts(chat));
   window.addEventListener("pagehide", stop_rune_chat, { once: true });
   // Two frames in, the chat has drawn; the italics and extended Latin follow.
   nextFrame().then(nextFrame).then(() => addGroup(add_rune_chat_fonts, "fallbacks"));
