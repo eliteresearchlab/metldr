@@ -166,6 +166,7 @@ fn sources(state: &mut State, _: &mut Tx) {
     state.menu = if state.menu == Some(Menu::Sources) {
         None
     } else {
+        state.check_collection_page();
         Some(Menu::Sources)
     };
 }
@@ -564,10 +565,13 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
     .on_press_tx(sources)
     .on_key(|state: &mut State, key, tx| {
         if matches!(&key.key, Key::Down | Key::Up) {
+            state.check_collection_page();
             state.menu = Some(Menu::Sources);
             state.source_engaged = false;
             if page_matches(&state.draft.text) && !state.capture_disabled() {
                 tx.focus("rune-current-page");
+            } else if state.gateway().is_some() {
+                tx.focus("rune-attach-document");
             }
             true
         } else {
@@ -744,6 +748,14 @@ fn menu(state: &State, running: bool) -> Option<El> {
                     if marker.is_none() && !state.draft.text.trim().is_empty() {
                         let save = menu_line(typography, p, "rune-save-prompt".into(), Some((&PLUS, 15.0)), "Save as a prompt", "", false);
                         rows = rows.child(metldr_ui::combobox::option(save, false, false, |state: &mut State, tx| state.open_prompts(true, tx)));
+                    } else if state.draft.text.is_empty() && state.updates.as_ref().is_some_and(|u| u.web_page.get()) {
+                        let label = "Collect rows from every page";
+                        let collect = menu_line(typography, p, "rune-collect-rows".into(), None, label, "", false).h(44.0);
+                        rows = rows.child(metldr_ui::combobox::option(collect, false, false, move |state: &mut State, tx| {
+                            close_menu(state);
+                            state.replace_draft(label.to_lowercase());
+                            tx.focus("rune-composer-field");
+                        }));
                     }
                 }
                 if !show_page {

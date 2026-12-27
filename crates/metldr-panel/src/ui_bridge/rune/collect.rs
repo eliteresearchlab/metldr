@@ -246,6 +246,23 @@ impl Updates {
 }
 
 impl State {
+    pub(super) fn check_collection_page(&self) {
+        let Some(updates) = self.updates.clone() else { return };
+        updates.web_page.set(false);
+        if !self.draft.text.is_empty() || self.gateway().is_some_and(|g| !g.uses_page()) {
+            return;
+        }
+        spawn_local(async move {
+            if let Ok((_, url)) = gateway::active_tab().await {
+                let path = url.split(['?', '#']).next().unwrap_or_default();
+                if crate::flow::validate_url(&url).is_ok() && !path.to_ascii_lowercase().ends_with(".pdf") {
+                    updates.web_page.set(true);
+                    updates.changed();
+                }
+            }
+        });
+    }
+
     pub(super) fn collect_rows(&mut self, tx: &mut Tx) -> bool {
         let Some(updates) = self.updates.clone() else { return false };
         let text = self.draft.text.trim();

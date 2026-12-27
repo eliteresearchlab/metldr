@@ -87,6 +87,7 @@ struct Presentation {
 
 struct Updates {
     collection: RefCell<Option<collect::Collection>>,
+    web_page: Cell<bool>,
     presentation: RefCell<Presentation>,
     dirty: Cell<bool>,
     closed: Cell<bool>,
@@ -104,6 +105,7 @@ impl Updates {
     fn new(wake: ::rune::Waker, archive_epoch: Rc<Cell<u64>>) -> Rc<Self> {
         Rc::new(Self {
             collection: RefCell::default(),
+            web_page: Cell::default(),
             presentation: RefCell::new(Presentation {
                 messages: Messages::new(),
                 older_cursor: None,

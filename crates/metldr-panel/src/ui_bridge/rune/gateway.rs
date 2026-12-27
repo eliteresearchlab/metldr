@@ -318,7 +318,10 @@ impl Gateway {
         self.post(&json!({"id":id,"op":"prefer","route":choice.route,"model":model}))
     }
 
-    /// Whether questions go to everything the reader has read, not the page.
+    pub(super) fn uses_page(&self) -> bool {
+        !self.everywhere() && self.document.borrow().is_none()
+    }
+
     pub(super) fn everywhere(&self) -> bool {
         self.everywhere.get()
     }
@@ -636,7 +639,7 @@ impl Gateway {
 
 impl Gateway {
     pub(super) fn selection_preview(&self) -> Option<(String, bool)> {
-        if self.everywhere.get() || self.document.borrow().is_some() {
+        if !self.uses_page() {
             return None;
         }
         let selection = self.selection.borrow();
@@ -659,7 +662,7 @@ impl Gateway {
     }
 
     fn preview(self: &Rc<Self>, updates: &Rc<Updates>) {
-        if self.everywhere.get() || self.document.borrow().is_some() {
+        if !self.uses_page() {
             return;
         }
         let epoch = self.preview_epoch.get().wrapping_add(1);
