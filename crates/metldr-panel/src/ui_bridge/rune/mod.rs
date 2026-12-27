@@ -464,7 +464,7 @@ impl State {
 
     /// Selects the cited `words` on `page` and scrolls them into view.
     fn show_on_page(&mut self, page: &str, words: &str) {
-        let (page, words) = (page.split('#').next().unwrap_or(page).to_owned(), words.to_owned());
+        let (page, words) = (page.to_owned(), words.to_owned());
         let updates = self.updates.clone();
         spawn_local(async move {
             if let (Err(error), Some(updates)) = (gateway::show_words(&page, &words).await, updates) {
@@ -494,14 +494,9 @@ impl State {
 
     /// Opens the extension's setup page, where routes are found and keys are added.
     pub(super) fn open_setup(&mut self) {
-        let runtime = crate::chrome_api("runtime");
-        let url = runtime.and_then(|runtime| crate::call(&runtime, "getURL", &["welcome.html".into()]));
-        let created = url.and_then(|url| {
-            let details = js_sys::Object::new();
-            js_sys::Reflect::set(&details, &"url".into(), &url)?;
-            crate::call(&crate::chrome_api("tabs")?, "create", &[details.into()])
-        });
-        if created.is_err() {
+        let url = crate::chrome_api("runtime")
+            .and_then(|runtime| crate::call(&runtime, "getURL", &["welcome.html".into()]));
+        if url.and_then(|url| crate::open_tab(&url.as_string().unwrap_or_default())).is_err() {
             self.fail(FlowError::Host("The setup page could not open.".into()));
         }
     }

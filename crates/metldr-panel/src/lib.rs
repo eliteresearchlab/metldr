@@ -79,6 +79,13 @@ fn listen(
     listener.forget();
     Ok(())
 }
+/// Opens `url` in a new tab.
+#[cfg(feature = "rune-ui")]
+fn open_tab(url: &str) -> Result<(), JsValue> {
+    let details = js_sys::Object::new();
+    Reflect::set(&details, &"url".into(), &url.into())?;
+    call(&chrome_api("tabs")?, "create", &[details.into()]).map(|_| ())
+}
 fn err(message: &str) -> JsValue {
     JsValue::from_str(message)
 }

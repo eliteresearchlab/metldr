@@ -4,6 +4,49 @@ use crate::ui_bridge::saved_source::{
 };
 use std::rc::Weak;
 
+/// Whether a saved address is one a reader can go back to.
+fn web(url: &str) -> bool {
+    ["https://", "http://", "file://"].iter().any(|scheme| url.starts_with(scheme))
+}
+
+/// Goes to the tab that shows `page`, or opens it in a new one. The whole address must match:
+/// on some sites the part after `#` names another page.
+pub(super) async fn show_page(page: &str) -> Result<(), FlowError> {
+    if !web(page) {
+        return Err(FlowError::Host("This page cannot be opened from here.".into()));
+    }
+    go_to(page).await.map_err(|_| FlowError::Host("The page could not be opened.".into()))
+}
+
+async fn go_to(page: &str) -> Result<(), JsValue> {
+    let api = crate::chrome_api("tabs")?;
+    let tabs = crate::await_call(&api, "query", &[js_sys::Object::new().into()]).await?;
+    let shows = |tab: &JsValue| crate::string_property(tab, "url").is_ok_and(|url| url == page);
+    let Some(tab) = js_sys::Array::from(&tabs).iter().find(shows) else {
+        return crate::open_tab(page);
+    };
+    let show = |key: &str| {
+        let change = js_sys::Object::new();
+        js_sys::Reflect::set(&change, &key.into(), &true.into()).map(|_| change.into())
+    };
+    crate::await_call(&api, "update", &[crate::get(&tab, "id")?, show("active")?]).await?;
+    let windows = crate::chrome_api("windows")?;
+    crate::await_call(&windows, "update", &[crate::get(&tab, "windowId")?, show("focused")?]).await.map(|_| ())
+}
+
+/// A quiet text action under the saved page.
+fn action(typography: super::preferences::Typography, label: &'static str, key: &'static str, enabled: bool, run: fn(&mut State, &mut Tx)) -> El {
+    let button = typography.text(label).key(key).role("button").min_h(44.0).padding(6.0).focusable(enabled).disabled(!enabled);
+    if !enabled {
+        return button;
+    }
+    button
+        .press(typography.press)
+        .press_scale(super::theme::PRESS_SCALE)
+        .on_press_tx(run)
+        .on_key(move |state: &mut State, key, tx| composer::enter(state, key, tx, run))
+}
+
 #[derive(Default)]
 struct Inbox {
     snapshot: Option<UiSourceSnapshot>,
@@ -103,6 +146,19 @@ impl Sources {
                 && !updates.closed.get()
             {
                 updates.changed();
+            }
+        });
+    }
+
+    fn open(state: &mut State, _: &mut Tx) {
+        let url = state.sources.snapshot.as_ref().and_then(UiSourceSnapshot::url);
+        let (Some(url), Some(updates)) = (url, state.updates.clone()) else {
+            return;
+        };
+        state.sound(crate::interaction_audio::Cue::Press);
+        spawn_local(async move {
+            if let Err(error) = show_page(&url).await {
+                updates.finish(Err(error));
             }
         });
     }
@@ -228,27 +284,14 @@ impl Sources {
             );
         }
         let enabled = !self.refreshing && self.owner.upgrade().is_some();
-        let mut check = typography
-            .text(if self.refreshing {
-                "Checking page"
-            } else {
-                "Check page"
-            })
-            .key("saved-source-refresh")
-            .role("button")
-            .min_h(44.0)
-            .focusable(enabled)
-            .disabled(!enabled)
-            .padding(6.0);
-        if enabled {
-            check = check
-                .press(typography.press)
-                .press_scale(super::theme::PRESS_SCALE)
-                .on_press_tx(Self::refresh)
-                .on_key(|state: &mut State, key, tx| {
-                    composer::enter(state, key, tx, Self::refresh)
-                });
-        }
-        result.child(check)
+        let check = if self.refreshing { "Checking page" } else { "Check page" };
+        let url = self.snapshot.as_ref().and_then(UiSourceSnapshot::url);
+        let open = url.is_some_and(|url| web(&url));
+        result.child(
+            row()
+                .gap(12.0)
+                .children(open.then(|| action(typography, "Open page", "saved-source-open", true, Self::open)))
+                .child(action(typography, check, "saved-source-refresh", enabled, Self::refresh)),
+        )
     }
 }
