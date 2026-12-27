@@ -415,7 +415,8 @@ export function syncA11y(h, json, revision) {
     h.a11yKeys = keys;
     for (const [key, el] of h.a11yNodes) {
         if (!seen.has(key)) {
-            if (document.activeElement === el) h.canvas.focus({ preventScroll: true });
+            // Removing a menu can detach its focused item before the item itself is visited.
+            if (el.contains(document.activeElement)) h.canvas.focus({ preventScroll: true });
             el.remove();
             h.a11yNodes.delete(key);
         }

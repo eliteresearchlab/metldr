@@ -51,6 +51,7 @@ Local changes:
 * On the web a WebGPU adapter is requested before the canvas surface is made, so a browser that has WebGPU but no adapter falls back to WebGL2 on the same canvas instead of finding it already claimed.
 * `text::emoji_seen` turns true once text laid out on the thread holds an emoji (U+1F000 to U+1FAFF, the emoji presentation selector, ⭐ or ⭕), beside `cjk_seen`, so an app adds its colour emoji font only when text needs it.
 * On the web a text field that takes focus without a gesture, such as from `Tx::focus`, also takes the browser's keyboard focus when the canvas or the empty page holds it, so typing goes into it at once. Touch waits for a tap.
+* When the web mirror removes a menu containing the focused item, focus goes back to the canvas so the trigger can take it.
 * On the web a focused text field leaves the browser's own shortcuts (address bar, reload, find, zoom) to the browser, as the canvas does.
 
 The MIT license and bundled Inter and IBM Plex Mono font licenses remain beside their source assets.

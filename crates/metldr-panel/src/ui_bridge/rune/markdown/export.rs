@@ -34,10 +34,13 @@ pub(super) fn actions(tables: Tables<'_>, index: usize, rows: &[Vec<Inline>], t:
         "table-formats",
         open,
         |_| ("table-csv".into(), "table-json".into()),
-        move |state: &mut State, open, _| {
+        move |state: &mut State, open, tx| {
             state.sound(crate::interaction_audio::Cue::Press);
             state.source_engaged = false;
             state.menu = open.map(|_| Menu::Table(id.clone(), index));
+            if open == Some(menu::Open::First) {
+                tx.focus("table-csv");
+            }
         },
     );
     let actions = row().w_full().justify_end().child(trigger);
