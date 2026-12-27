@@ -292,9 +292,9 @@ pub struct RouteState {
 pub enum Request {
     Detect {
         id: u64,
-        /// Reply once a route is ready, without waiting on a slow built-in model.
+        /// Also say whether Chrome's built-in AI is there, which can take seconds.
         #[serde(default)]
-        quick: bool,
+        chrome: bool,
     },
     Connect {
         id: u64,

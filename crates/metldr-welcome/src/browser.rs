@@ -65,7 +65,7 @@ pub async fn await_call(
     JsFuture::from(Promise::resolve(&call(object, method, args)?)).await
 }
 
-/// The panel theme saved in `chrome.storage.local`, when it is one of the four.
+/// The panel theme saved in `chrome.storage.local`, when it is one the panel has.
 pub async fn load_theme() -> Result<Option<String>, JsValue> {
     let storage = get(&get(&js_sys::global(), "chrome")?, "storage")?;
     let saved = await_call(&get(&storage, "local")?, "get", &["theme".into()]).await?;
@@ -75,7 +75,7 @@ pub async fn load_theme() -> Result<Option<String>, JsValue> {
 }
 
 pub fn valid_theme(value: &str) -> bool {
-    matches!(value, "catppuccin" | "gruvbox" | "cyberpunk" | "light")
+    matches!(value, "catppuccin" | "gruvbox" | "cyberpunk" | "light" | "hardware")
 }
 
 pub fn saved_destination() -> Result<Option<String>, JsValue> {

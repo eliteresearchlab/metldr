@@ -32,6 +32,12 @@ impl App {
         }
     }
 
+    /// Paints the controls and the models to choose from.
+    fn show(&self) {
+        let _ = dom::models(&self.document, &self.setup.models, &self.setup.model);
+        self.paint();
+    }
+
     pub fn notice(&self, message: &str) {
         let _ = dom::text(&self.document, "boot-status", message);
     }
@@ -192,83 +198,84 @@ fn open_panel(app: Shared) {
     });
 }
 
+/// How long setup waits for Chrome before it opens without its answer.
+const CHROME_GRACE_MS: f64 = 150.0;
+/// When a Chrome that has not answered counts as not offering its AI.
+const CHROME_WAIT_MS: f64 = 3_000.0;
+
+/// What Chrome says about its built-in AI, when it says so within `ms`.
+async fn chrome_answer(check: Option<&JsValue>, ms: f64) -> Option<String> {
+    let Some(check) = check else {
+        return Some("missing-api".into());
+    };
+    let answer = browser::within(check, ms).ok()?;
+    wasm_bindgen_futures::JsFuture::from(answer).await.ok()?.as_string()
+}
+
 async fn load(shared: Shared) {
     let destination = browser::saved_destination();
     // Chrome's check starts before the gateway's, so the two run at the same time.
-    let chrome = browser::summarizer()
-        .and_then(|api| browser::call(&api, "availability", &[]).ok())
-        .and_then(|value| browser::within(&value, 3_000.0).ok())
-        .map(wasm_bindgen_futures::JsFuture::from);
+    let chrome =
+        browser::summarizer().and_then(|api| browser::call(&api, "availability", &[]).ok());
     let gateway = shared.borrow().gateway.clone();
     let detected = match &gateway {
         Some(gateway) => gateway.detect().await,
         None => Err("The gateway is not reachable.".into()),
     };
     let theme = browser::load_theme().await;
-    let availability = match chrome {
-        Some(future) => future.await.ok().and_then(|value| value.as_string()),
-        None => Some("missing-api".into()),
-    };
-    let mut app = shared.borrow_mut();
-    if !app.alive {
-        return;
-    }
+    let answer = chrome_answer(chrome.as_ref(), CHROME_GRACE_MS).await;
     let preferred = detected
         .as_ref()
         .ok()
         .and_then(|found| browser::get(found, "preferred").ok())
         .filter(|preferred| preferred.is_object());
-    let preferred_route = preferred
-        .as_ref()
-        .and_then(|preferred| browser::get(preferred, "route").ok())
-        .and_then(|route| route.as_string());
-    let preferred_model = preferred
-        .as_ref()
-        .and_then(|preferred| browser::get(preferred, "model").ok())
-        .and_then(|model| model.as_string());
-    app.setup.servers = detected.as_ref().map(servers).unwrap_or_default();
-    let pick = Setup::recommend(availability.as_deref(), &app.setup.servers);
-    app.setup.recommended = Some(pick);
-    if app.setup.generation == 0 {
-        match &destination {
-            Ok(None) if preferred_route.is_none() => app.setup.choose(pick),
-            Ok(destination) => app
-                .setup
-                .restore_choice(destination.as_deref(), preferred_route.as_deref()),
-            Err(_) => {
-                app.setup.detail =
-                    "Your saved destination could not be read. Review it in the panel before connecting."
-                        .into();
+    let saved = |field| {
+        let preferred = preferred.as_ref()?;
+        browser::get(preferred, field).ok()?.as_string()
+    };
+    let route = saved("route");
+    let first_visit = route.is_none() && matches!(destination, Ok(None));
+    let generation = {
+        let mut app = shared.borrow_mut();
+        if !app.alive {
+            return;
+        }
+        app.setup.servers = detected.as_ref().map(servers).unwrap_or_default();
+        let open = app.setup.generation == 0;
+        if open && !first_visit {
+            // A destination that cannot be read is reviewed like one that is not known.
+            let destination = destination.unwrap_or(Some(String::new()));
+            app.setup.restore_choice(destination.as_deref(), route.as_deref());
+            if let Some(model) = saved("model").filter(|model| app.setup.models.contains(model)) {
+                app.setup.model = model;
             }
         }
-        if let Some(model) = preferred_model.filter(|model| app.setup.models.contains(model)) {
-            app.setup.model = model;
-        }
-        match app.setup.choice {
-            Choice::Chrome => app
-                .setup
-                .availability(availability.as_deref().unwrap_or("unknown")),
-            Choice::Provider if destination.as_ref().is_ok_and(Option::is_none) => {
-                if pick == Choice::Provider {
-                    app.setup.detail = "Chrome's built-in AI and local model servers were not found here. Paste a key from a service you use.".into();
-                }
+        app.setup.settle(answer.as_deref(), first_visit, open);
+        if !app.theme_changed {
+            if let Ok(Some(theme)) = theme {
+                app.setup.theme = theme;
             }
-            _ => {}
         }
+        app.notice(if detected.is_ok() {
+            ""
+        } else {
+            "metldr's model gateway did not answer. Reload this page to try again."
+        });
+        app.setup.loading = false;
+        app.show();
+        app.setup.generation
+    };
+    if answer.is_some() {
+        return;
     }
-    if !app.theme_changed {
-        if let Ok(Some(theme)) = theme {
-            app.setup.theme = theme;
-        }
+    let answer = chrome_answer(chrome.as_ref(), CHROME_WAIT_MS).await;
+    let mut app = shared.borrow_mut();
+    if app.alive {
+        // A choice made since then stays.
+        let open = app.setup.current(generation) && app.setup.choice == Choice::Chrome;
+        app.setup.settle(Some(answer.as_deref().unwrap_or("unknown")), first_visit, open);
+        app.show();
     }
-    app.notice(if detected.is_ok() {
-        "Choose a connection to get started."
-    } else {
-        "metldr's model gateway did not answer. Reload this page to try again."
-    });
-    app.setup.loading = false;
-    let _ = dom::models(&app.document, &app.setup.models, &app.setup.model);
-    app.paint();
 }
 
 /// The local servers in a gateway `detect` reply that answered, with their models.
@@ -317,8 +324,7 @@ fn handle_click(app: Shared, id: &str) {
         }
         app.cancel();
         app.setup.choose(choice);
-        let _ = dom::models(&app.document, &app.setup.models, &app.setup.model);
-        app.paint();
+        app.show();
         return;
     }
     if app.borrow().setup.preview {
