@@ -28,11 +28,13 @@ mod pi_replies;
 mod page_tools;
 mod pdf;
 mod preferences;
+mod prompts;
 mod replies;
 mod secrets;
 mod settings;
 mod sources;
 mod stats;
+mod store;
 mod summary_settings;
 mod theme;
 mod word;
@@ -348,6 +350,16 @@ impl State {
         self.source_engaged = false;
         self.settings_open = true;
         tx.focus("settings-back");
+    }
+
+    /// Opens the saved prompts, on a new one that starts as the draft when there is one.
+    fn open_prompts(&mut self, save_draft: bool, tx: &mut Tx) {
+        self.open_settings(tx);
+        self.settings_sections.insert(PROMPTS.key);
+        if save_draft {
+            self.page_tools.prompts.edit(None, "", self.draft.text.trim());
+            tx.focus("prompt-name");
+        }
     }
 
     fn open_stats(&mut self, tx: &mut Tx) {
@@ -1698,12 +1710,14 @@ fn settings_view(state: &State, cx: &mut Cx<State>, core: Option<&Rc<Core>>) -> 
     let providers = if browser { open(&PROVIDERS).then(|| openrouter_controls(state)) } else { providers };
     let appearance = open(&APPEARANCE).then(|| state.preferences.view(State::preference));
     let page_tools = open(&PAGE_TOOLS).then(|| state.page_tools.view(typography, palette));
+    let prompts = open(&PROMPTS).then(|| state.page_tools.prompts.view(typography, palette));
     let presets = open(&PROVIDERS).then(|| state.settings.preset_list(typography, palette)).flatten();
     let body = col()
         .w_full()
         .gap(10.0)
         .child(settings_section(state, &APPEARANCE, appearance))
         .child(settings_section(state, &PAGE_TOOLS, page_tools))
+        .child(settings_section(state, &PROMPTS, prompts))
         .children((core.is_some() || browser).then(|| settings_section(state, &PROVIDERS, providers)))
         .children(core.map(|_| settings_section(state, &AGENTS, agents)));
     screen(state, "Settings", "settings", body, State::close_settings).children(presets)
@@ -2307,6 +2321,12 @@ const PAGE_TOOLS: Section = Section {
     trigger: "settings-section-page-tools",
     panel: "settings-panel-page-tools",
     title: "Page tools",
+};
+const PROMPTS: Section = Section {
+    key: "prompts",
+    trigger: "settings-section-prompts",
+    panel: "settings-panel-prompts",
+    title: "Saved prompts",
 };
 const PROVIDERS: Section = Section {
     key: "providers",

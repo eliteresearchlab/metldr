@@ -875,10 +875,6 @@ fn show(updates: &Updates, key: &str, question: String, answer: String) {
     shown.push(AgUiMessage::Assistant { id: key.to_owned(), content: answer });
 }
 
-fn storage() -> Option<JsValue> {
-    crate::get(&crate::chrome_api("storage").ok()?, "local").ok()
-}
-
 /// A page as its chat is keyed: its URL without the fragment, except on Gmail, where the
 /// fragment names the open thread.
 fn page_key(url: &str) -> String {
@@ -888,21 +884,12 @@ fn page_key(url: &str) -> String {
     }
 }
 
-async fn read(key: &str) -> Option<String> {
-    let items = crate::await_call(&storage()?, "get", &[JsValue::from_str(key)]).await.ok()?;
-    crate::get(&items, key).ok()?.as_string()
-}
-
 async fn write(pairs: &[(&str, &str)], gone: &[String]) {
-    let Some(storage) = storage() else { return };
-    let items = js_sys::Object::new();
-    for (key, value) in pairs {
-        let _ = js_sys::Reflect::set(&items, &(*key).into(), &(*value).into());
-    }
-    let _ = crate::await_call(&storage, "set", &[items.into()]).await;
-    if !gone.is_empty() {
+    let pairs: Vec<_> = pairs.iter().map(|(key, value)| (*key, JsValue::from_str(value))).collect();
+    let _ = store::keep(&pairs).await;
+    if !gone.is_empty() && let Ok(local) = store::local() {
         let gone: js_sys::Array = gone.iter().map(|key| JsValue::from_str(key)).collect();
-        let _ = crate::await_call(&storage, "remove", &[gone.into()]).await;
+        let _ = crate::await_call(&local, "remove", &[gone.into()]).await;
     }
 }
 
@@ -913,7 +900,7 @@ thread_local! {
 }
 
 async fn load_index() {
-    let keys = read(INDEX).await.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+    let keys = store::text(INDEX).await.and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
     KEYS.with_borrow_mut(|k| *k = keys);
 }
 
@@ -931,7 +918,7 @@ fn reindex(key: &str, keep: bool) -> (String, Vec<String>) {
 }
 
 async fn load(key: &str) -> Option<Saved> {
-    serde_json::from_str(&read(&format!("{SAVED}{key}")).await?).ok()
+    serde_json::from_str(&store::text(&format!("{SAVED}{key}")).await?).ok()
 }
 
 /// Saves page `key`'s chat in one write with the index, the page now most recent; past

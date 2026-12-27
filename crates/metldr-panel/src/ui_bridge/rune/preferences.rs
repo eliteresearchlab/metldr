@@ -412,7 +412,7 @@ fn status(appearance: bool, status: UiPreferenceStatus) -> &'static str {
 
 pub(super) fn outlined(typography: Typography, label: impl Into<String>, key: impl Into<String>) -> El {
     let label = label.into();
-    keyed(typography, typography.legend(&label).label(label).key(key.into()))
+    keyed(typography, ::rune::row().items_center().child(typography.legend(&label)).label(label).key(key.into()))
 }
 
 /// `el` as an outlined control on the theme's material: a key on its lip, a neon key, or a field.
