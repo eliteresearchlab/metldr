@@ -66,6 +66,7 @@ struct Presentation {
     older_cursor: Option<String>,
     connected: Option<Result<Rc<Core>, FlowError>>,
     accepted_draft: Option<String>,
+    update_advice: Option<String>,
     error: Option<String>,
     followup: Option<answers::Followup>,
     /// The data notice has to be accepted before the chat starts (`true`), or was (`false`).
@@ -94,6 +95,7 @@ impl Updates {
                 older_cursor: None,
                 connected: None,
                 accepted_draft: None,
+                update_advice: None,
                 error: None,
                 followup: None,
                 notice: None,
@@ -116,7 +118,12 @@ impl Updates {
     fn finish(&self, result: Result<(), FlowError>) {
         if !self.closed.get() {
             if let Err(error) = result {
-                self.presentation.borrow_mut().error = Some(error.to_string());
+                let mut presentation = self.presentation.borrow_mut();
+                if matches!(error, FlowError::Incompatible(_)) {
+                    presentation.update_advice = Some(error.to_string());
+                } else {
+                    presentation.error = Some(error.to_string());
+                }
             }
             self.changed();
         }
@@ -835,6 +842,13 @@ impl State {
     fn reconnect_lost(&mut self, tx: &mut Tx) {
         let Some(core) = self.core() else { return };
         let connection = connection::UiConnectionSnapshot::read(core);
+        if let Some(updates) = &self.updates {
+            if connection.connected() {
+                updates.presentation.borrow_mut().update_advice = None;
+            } else if updates.presentation.borrow().update_advice.is_some() {
+                return;
+            }
+        }
         let now = js_sys::Date::now();
         if !connection.connected() && connection.can_reconnect() && now - self.reconnected > 60_000.0 {
             self.reconnected = now;
@@ -1831,7 +1845,8 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
         tools.push(conversations::tool_toggle(state, "Search everything", "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere));
     }
     tools.extend(screens(state));
-    let bar = bar(state, status, lamp, error.as_deref(), tools);
+    let advice = state.updates.as_ref().and_then(|u| u.presentation.borrow().update_advice.clone());
+    let bar = bar(state, status, lamp, error.as_deref().or(advice.as_deref()), tools);
     card(state, Vec::new(), page_body(state, Some(bar), Some(composer), head, thread)).children(theme::tooltip(state))
 }
 
@@ -1861,7 +1876,10 @@ fn setup_view(state: &State) -> El {
     let error = state
         .updates
         .as_ref()
-        .and_then(|updates| updates.presentation.borrow().error.clone())
+        .and_then(|updates| {
+            let presentation = updates.presentation.borrow();
+            presentation.update_advice.clone().or_else(|| presentation.error.clone())
+        })
         .filter(|error| error != "host disconnected");
     let set_up = conversations::button(p, typography, "Set up", "panel-setup-open".into(), true, |state: &mut State, _| state.open_setup());
     let retry = conversations::button(p, typography, "Try again", "panel-setup-retry".into(), true, |_: &mut State, _| retry_models());
@@ -2120,7 +2138,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         } else if connection.reconnecting() {
             ("Reconnecting", None)
         } else if !connection.connected() {
-            ("Connection lost", error)
+            ("Connection lost", presentation.as_ref().and_then(|p| p.update_advice.as_deref()).or(error))
         } else if connection.uncertain() {
             ("Needs a check", Some("Check saved work before starting again"))
         } else if error.is_some() {

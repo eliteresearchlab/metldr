@@ -114,7 +114,7 @@ impl Recovery {
     pub(super) async fn retry(self) -> Result<(), FlowError> {
         for wait in [1_000, 3_000] {
             match self.exact().await {
-                Err(FlowError::HistoryStale) => return Err(FlowError::HistoryStale),
+                Err(error @ (FlowError::HistoryStale | FlowError::Incompatible(_))) => return Err(error),
                 Err(_) => crate::pause(wait).await,
                 Ok(_) => return Ok(()),
             }

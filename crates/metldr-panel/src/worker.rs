@@ -295,22 +295,27 @@ fn connect_native() -> Result<(), JsValue> {
             forward_native(message);
         }
     })?;
-    let disconnected = native.clone();
+    let port = native.clone();
     listen(&native, "onDisconnect", move |_| {
         if !BACKGROUND.with(|b| {
             b.borrow()
                 .native
                 .as_ref()
-                .is_some_and(|current| Object::is(current, &disconnected))
+                .is_some_and(|current| Object::is(current, &port))
         }) {
             return;
         }
-        browser_background::disconnect();
-        forward_panel(&json!({"v":WIRE_VERSION,"request":null,"kind":"disconnected"}));
-        set_background_native(JsValue::NULL);
+        disconnected(WIRE_VERSION);
     })?;
     Ok(())
 }
+
+fn disconnected(version: u8) {
+    set_background_native(JsValue::NULL);
+    browser_background::disconnect();
+    forward_panel(&json!({"v":version,"request":null,"kind":"disconnected"}));
+}
+
 fn set_background_native(native: JsValue) {
     BACKGROUND.with(|b| {
         let mut background = b.borrow_mut();

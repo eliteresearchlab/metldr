@@ -3,7 +3,7 @@ use serde_json::json;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
-use super::{BACKGROUND, forward_panel, profile, stop_report};
+use super::{BACKGROUND, profile, stop_report};
 use crate::{MAX_FRAME, browser_background, call, flow, get};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,12 +96,28 @@ pub(super) fn native_message(message: JsValue) {
     let raw = js_sys::JSON::stringify(&message)
         .ok()
         .and_then(|value| value.as_string());
-    let Some(_raw) = raw.filter(|raw| raw.len() <= MAX_FRAME) else {
+    let Some(raw) = raw.filter(|raw| raw.len() <= MAX_FRAME) else {
         disconnect_current();
         return;
     };
-    match profile::is_profile_required(&message) {
-        Ok(true) => {
+    let kind = get(&message, "kind")
+        .ok()
+        .and_then(|value| value.as_string())
+        .unwrap_or_default();
+    if matches!(kind.as_str(), "profile_required" | "ready") {
+        let Ok(frame) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return disconnect_current();
+        };
+        let Some(version) = frame["v"].as_u64().and_then(|v| u8::try_from(v).ok()) else {
+            return disconnect_current();
+        };
+        if version != crate::WIRE_VERSION {
+            return reject(version);
+        }
+        if kind == "profile_required" {
+            if frame.as_object().is_none_or(|fields| fields.len() != 2) {
+                return disconnect_current();
+            }
             let native = BACKGROUND.with(|b| {
                 let mut background = b.borrow_mut();
                 if !background.readiness.select_profile() {
@@ -116,16 +132,7 @@ pub(super) fn native_message(message: JsValue) {
             }
             return;
         }
-        Ok(false) => {}
-        Err(_) => {
-            disconnect_current();
-            return;
-        }
     }
-    let kind = get(&message, "kind")
-        .ok()
-        .and_then(|value| value.as_string())
-        .unwrap_or_default();
     if kind == "ready" {
         if !flow::is_snapshot_frame(message.clone(), "ready") {
             disconnect_current();
@@ -196,12 +203,6 @@ pub(super) fn native_message(message: JsValue) {
             }
             return;
         }
-    let Ok(raw) = js_sys::JSON::stringify(&message) else {
-        return;
-    };
-    let Some(raw) = raw.as_string().filter(|raw| raw.len() <= MAX_FRAME) else {
-        return;
-    };
     if (kind == "error"
         || (kind == "view"
             && get(&message, "ended")
@@ -238,7 +239,6 @@ fn request_profile(native: JsValue) {
             return;
         }
         let Some(key) = key else {
-            forward_panel(&json!({"v":crate::WIRE_VERSION,"request":null,"kind":"disconnected"}));
             disconnect_current();
             return;
         };
@@ -282,13 +282,14 @@ fn is_current(native: &JsValue) -> bool {
     })
 }
 
-pub(super) fn disconnect_current() {
+fn disconnect_current() {
+    reject(crate::WIRE_VERSION);
+}
+
+// Chrome only notifies the other end when we disconnect the port ourselves.
+fn reject(version: u8) {
     if let Some(native) = BACKGROUND.with(|b| b.borrow().native.clone()) {
-        BACKGROUND.with(|b| {
-            let mut background = b.borrow_mut();
-            background.readiness.disconnect();
-            background.watches.clear();
-        });
+        super::disconnected(version);
         let _ = call(&native, "disconnect", &[]);
     }
 }
