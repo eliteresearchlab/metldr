@@ -253,20 +253,20 @@ impl Chart {
     }
 
     pub fn filename(&self) -> String {
-        let slug = self
-            .title
-            .to_ascii_lowercase()
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("-");
-        let slug = if slug.is_empty() {
-            "visualization"
-        } else {
-            &slug
-        };
-        format!("{}.html", &slug[..slug.len().min(100)])
+        file_name(&self.title, "visualization", "html")
     }
+}
+
+/// A safe name for a saved file: the ASCII words of `title`, or `fallback` when it has none.
+pub fn file_name(title: &str, fallback: &str, ending: &str) -> String {
+    let slug = title
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let slug = if slug.is_empty() { fallback } else { &slug };
+    format!("{}.{ending}", &slug[..slug.len().min(100)])
 }
 
 #[derive(Deserialize)]

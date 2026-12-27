@@ -474,7 +474,22 @@ impl Activities {
                 let corrections = details.corrections.iter().map(|receipt| {
                     fact("Correction", format!("{}: {}", receipt.state.label(), receipt.text.text))
                 });
-                out.child(cards::facts(palette, facts.chain(loose).chain(corrections)))
+                let save = details.finished().map(|(core, reference)| {
+                    let updates = Rc::downgrade(updates);
+                    let save = move |_: &mut State, _: &mut Tx| {
+                        let (core, reference, updates) = (Rc::clone(&core), reference.clone(), updates.clone());
+                        spawn_local(async move {
+                            let file = super::super::task_file::read(&core, &reference).await;
+                            let saved = file.is_ok_and(|(name, text)| download(&name, "text/markdown", &text).is_ok());
+                            if !saved && let Some(updates) = updates.upgrade() {
+                                updates.finish(Err(FlowError::Host("The task could not be saved.".into())));
+                            }
+                        });
+                    };
+                    let key = format!("activity:{id}:save");
+                    cards::choices([cards::press(cards::pill(palette, typography, "Save task", key, true, false), typography, true, save)])
+                });
+                out.child(cards::facts(palette, facts.chain(loose).chain(corrections))).children(save.map(|save| save.pt(8.0)))
             }
         }
     }
@@ -600,7 +615,7 @@ impl Activities {
                 let result = async {
                     let html = chart.html().map_err(|error| crate::err(&error))?;
                     if !copy {
-                        return download(&chart.filename(), &html);
+                        return download(&chart.filename(), "text/html", &html);
                     }
                     let navigator = crate::get(&js_sys::global(), "navigator")?;
                     let clipboard = crate::get(&navigator, "clipboard")?;
@@ -719,7 +734,7 @@ impl Activities {
                     let current = cache.upgrade().is_some_and(|cache| cache.borrow().entries.get(&id)
                         .is_some_and(|entry| matches!(&entry.value, Value::Generated(now) if Rc::ptr_eq(now, &frame))));
                     if !current { return Err(crate::err("Answer changed during export.")); }
-                    if let Some(html) = html { download("metldr-answer.html", &html)?; }
+                    if let Some(html) = html { download("metldr-answer.html", "text/html", &html)?; }
                     Ok::<(), JsValue>(())
                 }.await;
                 if let Some(cache) = cache.upgrade()
@@ -881,13 +896,13 @@ fn chart_view(chart: &Chart, typography: super::preferences::Typography, palette
         .child(typography.text(chart.source()).color(palette.ink_2).wrap())
 }
 
-fn download(filename: &str, html: &str) -> Result<(), JsValue> {
+fn download(filename: &str, kind: &str, text: &str) -> Result<(), JsValue> {
     let global = js_sys::global();
     let blob = js_sys::Reflect::get(&global, &"Blob".into())?.dyn_into::<js_sys::Function>()?;
     let parts = js_sys::Array::new();
-    parts.push(&html.into());
+    parts.push(&text.into());
     let options = js_sys::Object::new();
-    js_sys::Reflect::set(&options, &"type".into(), &"text/html;charset=utf-8".into())?;
+    js_sys::Reflect::set(&options, &"type".into(), &format!("{kind};charset=utf-8").into())?;
     let args = js_sys::Array::new();
     args.push(&parts);
     args.push(&options);
