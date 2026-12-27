@@ -131,7 +131,8 @@ pub(super) fn action(s: &State, key: impl Into<String>, label: &str, primary: bo
     } else {
         el = el.px(d::GAP).ml(-d::GAP);
     }
-    button(s, el, enabled, cue, run)
+    let action = button(s, el, enabled, cue, run);
+    if primary && enabled { action.hover(p.ink_2).press(p.ink_3) } else { action }
 }
 
 pub(super) fn pending(button: El, busy: bool) -> El {
