@@ -27,10 +27,10 @@ function sourceFiles(path, directories = false) {
 }
 
 function inputFiles() {
-  return ['rust-toolchain.toml', ...crates.flatMap(name => {
+  return ['rust-toolchain.toml', 'crates/Cargo.toml', 'crates/Cargo.lock', ...crates.flatMap(name => {
     const base = join('crates', name);
     const build = join(base, 'build.rs');
-    return [join(base, 'Cargo.toml'), join(base, 'Cargo.lock'),
+    return [join(base, 'Cargo.toml'),
       ...(existsSync(join(root, build)) ? [build] : []),
       ...sourceFiles(join(base, 'src')), ...sourceFiles(join(base, 'assets'))];
   })];

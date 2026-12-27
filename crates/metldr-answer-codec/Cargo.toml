@@ -6,25 +6,8 @@ rust-version = "1.99"
 license = "PolyForm-Noncommercial-1.0.0"
 publish = false
 
-[workspace]
-
 [lib]
 crate-type = ["rlib", "cdylib"]
-
-[profile.release]
-opt-level = "s"
-lto = true
-codegen-units = 1
-strip = true
-
-[profile.fast]
-# Edit and check builds (`METLDR_PROFILE=fast`): the release profile without LTO, with parallel
-# codegen and incremental compilation. Packaged and measured builds keep `release`.
-inherits = "release"
-lto = false
-codegen-units = 16
-incremental = true
-
 
 [features]
 default = []
@@ -38,9 +21,3 @@ wasm-bindgen = "=0.2.128"
 
 [lints.rust]
 unsafe_code = "forbid"
-
-[profile.dev]
-debug = "line-tables-only"
-
-[profile.test]
-debug = "line-tables-only"
