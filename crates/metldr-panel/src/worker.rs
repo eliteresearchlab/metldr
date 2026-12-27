@@ -43,6 +43,33 @@ struct Background {
     next_cleanup: u64,
     stop_requests: BTreeSet<String>,
     stop_badge_epoch: u64,
+    loan: Loan,
+}
+
+/// How long a loan of a tab outlives the last side panel, so a reload or a reconnect keeps it.
+const LOAN_GRACE_MS: i32 = 5_000;
+
+/// Whether a tab may be lent to a desktop app. A lent tab needs a side panel that shows it.
+#[derive(Default)]
+struct Loan {
+    lent: bool,
+    /// Counts the panels that closed, so only the wait of the last one ends the loan.
+    closed: u64,
+}
+
+impl Loan {
+    /// A panel closed: the wait to begin when it was the last one.
+    fn close(&mut self, panels: usize) -> Option<u64> {
+        self.closed += 1;
+        (self.lent && panels == 0).then_some(self.closed)
+    }
+
+    /// Whether the loan ends now that the wait `since` is over.
+    fn end(&mut self, since: u64, panels: usize) -> bool {
+        let over = self.lent && panels == 0 && self.closed == since;
+        self.lent &= !over;
+        over
+    }
 }
 
 #[wasm_bindgen]
@@ -244,6 +271,9 @@ fn forward_request(panel: &JsValue, message: JsValue) -> Result<(), JsValue> {
             ));
         }
     };
+    if command["command"]["action"]["op"] == "app_lend" {
+        BACKGROUND.with(|b| b.borrow_mut().loan.lent = true);
+    }
     if ready {
         call(&native, "postMessage", &[parsed])?;
     }
@@ -335,13 +365,33 @@ fn set_background_native(native: JsValue) {
         } else {
             background.readiness.disconnect();
             background.watches.clear();
+            background.loan.lent = false;
         }
     });
 }
+/// Ends the loan of a tab a while after the last side panel closed.
+fn watch_loan(since: u64) {
+    let over = Closure::once_into_js(move || {
+        let native = BACKGROUND.with(|b| {
+            let mut background = b.borrow_mut();
+            let panels = background.panels.len();
+            background.loan.end(since, panels).then(|| background.native.clone()).flatten()
+        });
+        if let (Some(native), Some(id)) = (native, next_cleanup_request())
+            && let Ok(frame) = js_sys::JSON::parse(&json!({"v":WIRE_VERSION,"request":id,"command":{"op":"app_return"}}).to_string())
+        {
+            let _ = call(&native, "postMessage", &[frame]);
+        }
+    });
+    let _ = call(&js_sys::global(), "setTimeout", &[over, LOAN_GRACE_MS.into()]);
+}
+
 fn remove_panel(port: &JsValue) {
-    let (watches, native, ready) = BACKGROUND.with(|b| {
+    let (watches, native, ready, loan) = BACKGROUND.with(|b| {
         let mut background = b.borrow_mut();
         background.panels.retain(|p| !Object::is(&p.port, port));
+        let panels = background.panels.len();
+        let loan = background.loan.close(panels);
         let watches: Vec<_> = background
             .watches
             .iter()
@@ -361,8 +411,12 @@ fn remove_panel(port: &JsValue) {
             watches,
             background.native.clone(),
             background.readiness.is_ready(),
+            loan,
         )
     });
+    if let Some(since) = loan {
+        watch_loan(since);
+    }
     for watch in watches {
         if watch.queued {
             BACKGROUND.with(|b| b.borrow_mut().readiness.discard_request(&watch.request));
@@ -447,6 +501,17 @@ mod panel_watch_tests {
         assert_eq!(watch.1.store, store);
         assert_eq!(watch.2.to_string(), format!("{store}:2"));
         assert!(watch_id_in_use([watch.0.as_str()], "panel-abc-1"));
+
+        // A loan ends once the last panel stays away, not when one of two closes or it reloads.
+        let mut loan = super::Loan::default();
+        assert_eq!(loan.close(0), None, "nothing is lent");
+        loan.lent = true;
+        assert_eq!(loan.close(1), None);
+        let reload = loan.close(0).unwrap();
+        assert!(!loan.end(reload, 1), "the panel is back");
+        let last = loan.close(0).unwrap();
+        assert!(!loan.end(reload, 0), "an earlier wait does not cut this one short");
+        assert!(loan.end(last, 0) && !loan.end(last, 0));
 
         let malformed = json!({"request":"bad id","command":{"op":"conversation","scope":{"store":"bad"},"action":{"op":"watch","run":"bad"}}});
         assert!(panel_subscription(&malformed, "watch").is_err());

@@ -84,9 +84,39 @@ fn app_row(s: &State, app: &DesktopAppView, enabled: bool) -> El {
         }))
 }
 
+/// The card whose main button is under the pointer, and since when.
+#[derive(Default)]
+pub(super) struct Shown(std::cell::RefCell<(String, f64)>);
+
+impl Shown {
+    /// How long a new card ignores its main button: the second half of a double click on the
+    /// card before it must not press what took its place.
+    const SETTLE_MS: f64 = 500.0;
+
+    fn draw(&self, card: String, now: f64) {
+        let mut shown = self.0.borrow_mut();
+        if shown.0 != card {
+            *shown = (card, now);
+        }
+    }
+
+    fn settled(&self, now: f64) -> bool {
+        now - self.0.borrow().1 >= Self::SETTLE_MS
+    }
+}
+
+/// The app that asks and can be answered here.
+fn asking(apps: &[DesktopAppView]) -> Option<&DesktopAppView> {
+    apps.iter().find(|app| app.asking && matches!(app.state, Some(AppState::Connected | AppState::Allowed)))
+}
+
 /// The card of the app that asks, if one does.
 pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
-    let app = view.agent_settings.apps.iter().find(|app| app.asking)?;
+    let app = asking(&view.agent_settings.apps);
+    let page = view.source.is_some();
+    let card = app.map(|app| format!("{}:{:?}:{page}", app.app, app.state)).unwrap_or_default();
+    state.app_card.draw(card, js_sys::Date::now());
+    let app = app?;
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
     let source = view.source.as_ref();
     let idle = enabled && view.active_run().is_none();
@@ -99,7 +129,11 @@ pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
                 .child(title(typography, format!("{label} wants to use metldr")))
                 .child(note(p, typography, "It can then ask for a tab, and sends what it reads there to its own service. It sees nothing until you lend one."));
             let main = pill(p, typography, "Allow", key("allow"), enabled, true).min_h(TARGET).radius(TARGET / 2.0);
-            (card, press(main, typography, enabled, move |state: &mut State, _| state.change_app(AppChange::Allow, &app_key)))
+            (card, press(main, typography, enabled, move |state: &mut State, _| {
+                if state.app_card.settled(js_sys::Date::now()) {
+                    state.change_app(AppChange::Allow, &app_key)
+                }
+            }))
         }
         AppState::Allowed => {
             let steps = match view.approval_mode {
@@ -118,6 +152,9 @@ pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
             let main = pill(p, typography, main, key("lend"), idle, true).min_h(TARGET).radius(TARGET / 2.0);
             let lend = source.is_some();
             (card, press(main, typography, idle, move |state: &mut State, tx| {
+                if !state.app_card.settled(js_sys::Date::now()) {
+                    return;
+                }
                 if lend { state.lend_tab(&app_key, &label) } else { state.capture(tx) }
             }))
         }
@@ -143,5 +180,33 @@ impl State {
             let result = core.flow().app_change(change, &app).await.and_then(|view| core.accept(view, |_| ()));
             updates.finish(result);
         });
+    }
+}
+
+#[cfg(test)]
+mod checks {
+    use super::*;
+
+    #[test]
+    fn one_press_answers_one_card() {
+        let shown = Shown::default();
+        shown.draw("cursor:allow".into(), 1_000.0);
+        assert!(shown.settled(9_000.0));
+        shown.draw("cursor:lend".into(), 9_000.0);
+        shown.draw("cursor:lend".into(), 9_300.0);
+        assert!(!shown.settled(9_499.0) && shown.settled(9_500.0), "drawing it again changes nothing");
+
+        let app = |app: &str, state| DesktopAppView {
+            app: app.into(),
+            label: app.into(),
+            config: None,
+            local_config: true,
+            state,
+            asking: true,
+            notice: None,
+        };
+        let apps = [app("codex_app", Some(AppState::Off)), app("opencode_desktop", Some(AppState::Elsewhere)), app("cursor", Some(AppState::Allowed))];
+        assert_eq!(asking(&apps).unwrap().app, "cursor", "an app that cannot be answered hides nobody");
+        assert!(asking(&apps[..2]).is_none());
     }
 }
