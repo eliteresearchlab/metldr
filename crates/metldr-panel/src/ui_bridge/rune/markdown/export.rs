@@ -87,17 +87,29 @@ fn save(state: &State, rows: &[Vec<String>], format: Format) {
     });
 }
 
-/// A fixed output slice bounds even JSON that repeats a long heading in every row.
 fn encode(rows: &[Vec<String>], format: Format) -> Option<String> {
-    let mut bytes = vec![0; LIMIT];
-    let mut out = bytes.as_mut_slice();
+    let mut out = Output(Vec::with_capacity(256));
     match format {
         Format::Csv => csv(&mut out, rows).ok()?,
         Format::Json => json(&mut out, rows).ok()?,
     }
-    let len = LIMIT - out.len();
-    bytes.truncate(len);
-    String::from_utf8(bytes).ok()
+    String::from_utf8(out.0).ok()
+}
+
+/// Bound the file as it grows, including JSON that repeats a long heading for every row.
+struct Output(Vec<u8>);
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > LIMIT - self.0.len() {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn csv(out: &mut impl Write, rows: &[Vec<String>]) -> std::io::Result<()> {
@@ -111,7 +123,12 @@ fn csv(out: &mut impl Write, rows: &[Vec<String>]) -> std::io::Result<()> {
             if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) && !cell.parse::<f64>().is_ok_and(f64::is_finite) {
                 out.write_all(b"'")?;
             }
-            out.write_all(cell.replace('"', "\"\"").as_bytes())?;
+            for part in cell.split_inclusive('"') {
+                out.write_all(part.as_bytes())?;
+                if part.ends_with('"') {
+                    out.write_all(b"\"")?;
+                }
+            }
             out.write_all(b"\"")?;
         }
         out.write_all(b"\r\n")?;
