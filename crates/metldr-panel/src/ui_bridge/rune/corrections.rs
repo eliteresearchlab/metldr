@@ -1,5 +1,5 @@
 use super::{Core, FlowError, State, Tx, cards};
-use crate::model::{RunId, UserText};
+use crate::model::RunId;
 use crate::ui_bridge::corrections::{Operation, correction_key, target};
 use ::rune::El;
 use std::rc::{Rc, Weak};
@@ -109,7 +109,7 @@ pub(super) fn attach_field(field: El, state: &State) -> El {
     if state.corrections.submitted.is_some()
         || state.draft.preedit.is_some()
         || super::composer::source_menu_owns_enter(state)
-        || UserText::try_from(state.draft.text.as_str()).is_err()
+        || !metldr_conversation::valid_question(&state.draft.text)
     {
         return field;
     }
@@ -149,7 +149,7 @@ pub(super) fn focus(state: &State, _: &mut Tx) -> bool {
         || !available
         || state.corrections.submitted.is_some()
         || state.draft.preedit.is_some()
-        || UserText::try_from(state.draft.text.as_str()).is_err()
+        || !metldr_conversation::valid_question(&state.draft.text)
     {
         return false;
     }
@@ -162,14 +162,17 @@ pub(super) fn control(state: &State) -> Option<El> {
     let core = state.core()?.clone();
     let (run, available) = core.rune_correction_offer();
     let run = run?;
-    let draft = state.draft.text.clone();
     let draft_version = state.draft_version;
     let enabled = available
         && state.corrections.submitted.is_none()
         && state.draft.preedit.is_none()
-        && UserText::try_from(draft.as_str()).is_ok();
+        && metldr_conversation::valid_question(&state.draft.text);
     let typography = state.preferences.typography();
     let pill = cards::pill(state.preferences.palette(), typography, "Send correction", correction_key(&run, draft_version), enabled, true);
+    if !enabled {
+        return Some(pill);
+    }
+    let draft = state.draft.text.clone();
     Some(cards::press(pill, typography, enabled, move |state: &mut State, tx| {
         if let Err(error) = submit(state, &core, &run, draft_version, &draft, tx) {
             state.fail(error);

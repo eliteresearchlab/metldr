@@ -307,11 +307,13 @@ pub(super) fn menu_row(
         })
 }
 
-pub(super) fn view(state: &State, cx: &Cx<State>) -> El {
+pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
+    let selected = state.selected_choice();
+    let can_start = state.can_start_with(running, |_| selected.as_ref().is_some_and(|choice| choice.enabled));
     let p = palette(state);
     let typography = state.preferences.typography();
     // The label moves into the text node: a route label built for this frame is never copied again.
-    let model_label: std::borrow::Cow<'static, str> = match state.selected_choice() {
+    let model_label: std::borrow::Cow<'static, str> = match selected {
         None => match state.gateway() {
             Some(gateway) => gateway.route().to_owned().into(),
             None => "Choose model".into(),
@@ -457,7 +459,6 @@ pub(super) fn view(state: &State, cx: &Cx<State>) -> El {
             state.menu = open.map(|_| Menu::Models);
         },
     );
-    let running = state.running();
     let dictate = button("rune-dictate", "Dictation unavailable", &MIC, p.ink_3, state)
         .opacity(0.48)
         .disabled(true);
@@ -474,7 +475,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>) -> El {
             stop
         }
     } else {
-        let can_send = state.can_send();
+        let can_send = can_start && !state.draft.text.trim().is_empty();
         // A molded or neon send is the primary key, in the accent with its legend in `on_accent`.
         let (ink, fill) = match (can_send, p.crafted()) {
             (true, true) => (p.on_accent, p.accent),
@@ -529,10 +530,13 @@ pub(super) fn view(state: &State, cx: &Cx<State>) -> El {
                 .child(dictate)
                 .child(action),
         );
-    lift(composer, p, state.draft.focused)
+    let composer = col().w_full().max_w(super::COLUMN)
+        .child(lift(composer, p, state.draft.focused))
+        .children(menu(state, running));
+    (composer, can_start)
 }
 
-pub(super) fn menu(state: &State) -> Option<El> {
+fn menu(state: &State, running: bool) -> Option<El> {
     let p = palette(state);
     let typography = state.preferences.typography();
     match state.menu? {
@@ -670,7 +674,7 @@ pub(super) fn menu(state: &State) -> Option<El> {
         }
         Menu::Models => {
             if let Some(gateway) = state.gateway() {
-                return Some(gateway_menu(state, gateway, typography, p));
+                return Some(gateway_menu(running, gateway, typography, p));
             }
             // Configured routes by section with short names; routes still to set up fold into one
             // row that opens Settings. Full labels stay the accessible names.
@@ -697,12 +701,11 @@ pub(super) fn menu(state: &State) -> Option<El> {
                     );
                 }
                 let active = choice.value == state.selection;
-                let disabled = state.running();
                 let el = menu_row(typography, p, format!("model:{}", choice.value), name, tag, active)
                     .label(choice.label.clone())
                     .press(p.line_strong);
                 let close: metldr_ui::menu::CloseOnSelect<State> = Some(std::rc::Rc::new(close_menu));
-                rows = rows.child(metldr_ui::menu::radio_item(el, disabled, active, close, move |state: &mut State, tx| {
+                rows = rows.child(metldr_ui::menu::radio_item(el, running, active, close, move |state: &mut State, tx| {
                     if !state.running() {
                         state.select(choice.value.to_string(), tx);
                     }
@@ -791,12 +794,11 @@ fn model_panel(rows: El, p: &Palette) -> El {
 
 /// Without the companion: the ready gateway routes, then a row that opens setup.
 fn gateway_menu(
-    state: &State,
+    disabled: bool,
     gateway: &super::gateway::Gateway,
     typography: super::preferences::Typography,
     p: &Palette,
 ) -> El {
-    let disabled = state.running();
     let row = |key: String, name: &str, active: bool| {
         menu_row(typography, p, key, name.to_owned(), "", active).label(name).press(p.line_strong)
     };
@@ -870,14 +872,8 @@ mod tests {
     fn the_actual_composer_preserves_button_tab_order_and_enter_activation() {
         use ::rune::{Env, Mods, Runtime};
         fn tree(state: &State, cx: &mut Cx<State>) -> El {
-            let mut tree = col()
-                .w_full()
-                .child(view(state, cx))
-                .on_key(|state: &mut State, key, tx| super::super::key(state, key, tx));
-            if let Some(menu) = menu(state) {
-                tree = tree.child(menu);
-            }
-            tree
+            view(state, cx, state.running()).0
+                .on_key(|state: &mut State, key, tx| super::super::key(state, key, tx))
         }
         let mut rt = Runtime::new(State::default(), tree, (640.0, 300.0), Env::default());
         rt.set_tab_visits_controls(true);
