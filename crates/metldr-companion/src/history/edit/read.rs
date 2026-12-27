@@ -57,24 +57,7 @@ impl Edit<'_> {
                 if !self.valid_id(id) || !self.valid_id(&header.source) {
                     return Err("saved run header identity differs".into());
                 }
-                let number = id
-                    .rsplit(':')
-                    .next()
-                    .ok_or("invalid saved run identity")?
-                    .parse::<u64>()?;
-                if self
-                    .write
-                    .open_table(RUN_ORDER)?
-                    .get((header.conversation.as_str(), number))?
-                    .is_none_or(|saved| saved.value() != id)
-                {
-                    return Err("saved run order differs".into());
-                }
-                if self.write.open_table(ACTIVE_RUNS)?.get(id)?.is_some()
-                    == header.status.terminal()
-                {
-                    return Err("saved active run index differs".into());
-                }
+                self.check_run_index(id, &header.conversation, header.status)?;
             }
             Ok(header)
         })
@@ -196,7 +179,7 @@ impl Edit<'_> {
                 .ok_or("projected run is absent")?;
             Ok(Observed {
                 revision: Counter(saved.revision),
-                value: crate::public_view::run_record(&state, run)?,
+                value: crate::public_view::run_record(&state, run, false)?,
             })
         })())
     }

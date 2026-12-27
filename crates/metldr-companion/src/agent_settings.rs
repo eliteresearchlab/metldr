@@ -373,22 +373,7 @@ impl Owner {
             return self.reply_view(Some(id), "view", true);
         }
         let profile = profile.resolve()?;
-        let mut next = self.state.clone();
-        let slot = next.agent_settings.slots.entry(k).or_insert_with(|| Slot {
-            revision: 0,
-            selection: Selection::Unmanaged,
-            last_change: None,
-        });
-        slot.revision = expected
-            .checked_add(1)
-            .ok_or("agent revision capacity reached")?;
-        slot.selection = Selection::Configured { profile };
-        slot.last_change = Some(Receipt {
-            request: id.into(),
-            expected_revision: expected,
-            digest,
-        });
-        self.persist_settings(next)?;
+        self.change_agent(id, k, expected, digest, Selection::Configured { profile })?;
         self.refresh_agent_runtime(k);
         self.publish()?;
         self.reply_view(Some(id), "view", true)
@@ -401,33 +386,41 @@ impl Owner {
         if !self.admit_agent(id, k, expected, &digest)? {
             return self.reply_view(Some(id), "view", true);
         }
-        let mut next = self.state.clone();
-        let slot = next.agent_settings.slots.entry(k).or_insert_with(|| Slot {
-            revision: 0,
-            selection: Selection::Unmanaged,
-            last_change: None,
-        });
-        slot.revision = expected
-            .checked_add(1)
-            .ok_or("agent revision capacity reached")?;
-        slot.selection = Selection::Removed;
-        slot.last_change = Some(Receipt {
-            request: id.into(),
-            expected_revision: expected,
-            digest,
-        });
-        self.persist_settings(next)?;
+        self.change_agent(id, k, expected, digest, Selection::Removed)?;
         self.set_agent_profile(k, None);
         self.agent_runtime.states.remove(&k);
         self.publish()?;
         self.reply_view(Some(id), "view", true)
+    }
+    fn change_agent(
+        &mut self,
+        id: &str,
+        k: Kind,
+        expected: u64,
+        digest: String,
+        selection: Selection,
+    ) -> Result<()> {
+        let mut next = self.state.agent_settings.clone();
+        let slot = Slot {
+            revision: expected
+                .checked_add(1)
+                .ok_or("agent revision capacity reached")?,
+            selection,
+            last_change: Some(Receipt {
+                request: id.into(),
+                expected_revision: expected,
+                digest,
+            }),
+        };
+        next.slots.insert(k, slot);
+        self.persist_settings(self.state.providers.clone(), next)
     }
     pub(crate) fn agent_refresh(&mut self, id: &str) -> Result<()> {
         self.refresh_saved_settings()?;
         if !self.operations.is_empty() || self.settings.job.is_some() {
             return Err("agent settings are busy".into());
         }
-        self.persist_settings(self.state.clone())?;
+        self.persist_settings(self.state.providers.clone(), self.state.agent_settings.clone())?;
         self.refresh_agent_profiles();
         self.publish()?;
         self.reply_view(Some(id), "view", true)

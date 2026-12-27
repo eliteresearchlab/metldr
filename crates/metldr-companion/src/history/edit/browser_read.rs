@@ -77,7 +77,6 @@ impl Edit<'_> {
         tool: &str,
     ) -> Result<Option<Action>> {
         self.checked((|| {
-            self.require_execution(execution, run)?;
             self.run(execution, run)?;
             let id = storage(|| {
                 Ok(self
@@ -172,7 +171,6 @@ impl Edit<'_> {
         execution: &Execution,
         run: &str,
     ) -> Result<Option<Target>> {
-        self.require_execution(execution, run)?;
         let task = self.run(execution, run)?;
         let launch: Record<Launch> = storage(|| {
             record(self.write, LAUNCHES, run)?.ok_or("browser launch is absent".into())
@@ -257,7 +255,6 @@ impl Edit<'_> {
 
     pub(crate) fn uncertain_browser(&self, execution: &Execution, run: &str) -> Result<bool> {
         self.checked((|| {
-            self.require_execution(execution, run)?;
             self.run(execution, run)?;
             let id = storage(|| {
                 Ok(self

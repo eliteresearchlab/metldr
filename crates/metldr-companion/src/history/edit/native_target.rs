@@ -7,7 +7,6 @@ use redb::ReadableTable;
 impl Edit<'_> {
     pub(crate) fn native_initial_target(&self, expected: &Execution, run: &str) -> Result<Target> {
         let result = (|| {
-            self.require_execution(expected, run)?;
             if self.run(expected, run)?.kind != "agent" {
                 return Err("browser target requires a native agent run".into());
             }

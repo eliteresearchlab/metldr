@@ -84,7 +84,13 @@ pub(super) fn render(
     fixture_available: bool,
     native_choices: Option<&crate::history::NativeChoices>,
 ) -> Result<Value> {
-    let mut view = serde_json::to_value(&state.view)?;
+    let runs = state.view.runs.iter().map(|run| run_record(state, run, true));
+    let mut view = json!({
+        "sequence": state.view.sequence,
+        "store": state.view.store,
+        "source": state.view.source,
+        "runs": runs.collect::<Result<Vec<_>>>()?,
+    });
     view["pi_ui"] = state
         .view
         .runs
@@ -121,16 +127,6 @@ pub(super) fn render(
     };
     if !state.browser_actions.is_empty() {
         view["browser_actions"] = browser_actions(&state.browser_actions);
-    }
-    for run in view["runs"].as_array_mut().ok_or("invalid internal view")? {
-        let record = state
-            .view
-            .runs
-            .iter()
-            .find(|record| Some(record.id.as_str()) == run["id"].as_str())
-            .ok_or("missing run")?;
-        *run = run_record(state, record)?;
-        run["corrections"] = crate::native_correction::public(record, true);
     }
     // Pi, Codex and OpenCode: each ready profile's fingerprint (with Pi's provider and model)
     // and the saved sessions a later turn can continue, in the fields the side panel reads.
@@ -170,9 +166,10 @@ pub(super) fn render(
     Ok(view)
 }
 
-pub(super) fn run_record(state: &Store, record: &crate::model::Run) -> Result<Value> {
+/// One run as the panel reads it; a `live` run shows its corrections in short.
+pub(super) fn run_record(state: &Store, record: &crate::model::Run, live: bool) -> Result<Value> {
     let mut run = serde_json::to_value(record)?;
-    run["corrections"] = crate::native_correction::public(record, false);
+    run["corrections"] = crate::native_correction::public(record, live);
     let projection = record.output.projection();
     run["output"] = json!(projection.output);
     run["conversation"] = serde_json::to_value(projection.conversation)?;

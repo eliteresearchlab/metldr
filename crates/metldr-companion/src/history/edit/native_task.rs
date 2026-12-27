@@ -25,7 +25,6 @@ pub(super) fn workflow_id(launch: &Launch) -> Result<&str> {
 impl Edit<'_> {
     pub(crate) fn native_task(&self, execution: &Execution, id: &str) -> Result<NativeTask> {
         let result = (|| {
-            self.require_execution(execution, id)?;
             self.native_initial_target(execution, id)?;
             self.native_task_data(execution, id)
         })();

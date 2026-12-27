@@ -161,27 +161,9 @@ impl Owner {
         let ((observed, sequence), _) = self.persist_records(|edit, _| {
             let value = match kind {
                 DocumentKind::Run => edit.run_detail(&scope, document)?,
-                DocumentKind::Source => {
-                    let observed = edit.source_detail(&scope, document)?;
-                    crate::history::Observed {
-                        revision: observed.revision,
-                        value: serde_json::to_value(observed.value)?,
-                    }
-                }
-                DocumentKind::Action => {
-                    let observed = edit.action_detail(&scope, document)?;
-                    crate::history::Observed {
-                        revision: observed.revision,
-                        value: serde_json::to_value(observed.value)?,
-                    }
-                }
-                DocumentKind::Artifact => {
-                    let observed = edit.artifact_detail(&scope, document)?;
-                    crate::history::Observed {
-                        revision: observed.revision,
-                        value: serde_json::to_value(observed.value)?,
-                    }
-                }
+                DocumentKind::Source => json_value(edit.source_detail(&scope, document)?)?,
+                DocumentKind::Action => json_value(edit.action_detail(&scope, document)?)?,
+                DocumentKind::Artifact => json_value(edit.artifact_detail(&scope, document)?)?,
             };
             Ok(((value, edit.sequence()?), None))
         })?;
@@ -234,4 +216,13 @@ impl Owner {
         let released = self.history_pins.release(&identity, Instant::now())?;
         self.emit(json!({"v":crate::WIRE_VERSION,"request":request,"kind":"history_released","identity":identity,"released":released}))
     }
+}
+
+fn json_value<T: serde::Serialize>(
+    observed: crate::history::Observed<T>,
+) -> Result<crate::history::Observed<Value>> {
+    Ok(crate::history::Observed {
+        revision: observed.revision,
+        value: serde_json::to_value(observed.value)?,
+    })
 }

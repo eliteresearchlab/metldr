@@ -27,7 +27,7 @@ pub(crate) fn viewed_run(state: &Store) -> Option<String> {
 impl Owner {
     pub(super) fn refresh_saved_settings(&mut self) -> Result<()> {
         let run = viewed_run(&self.state);
-        let previous_agents = serde_json::to_vec(&self.state.agent_settings)?;
+        let previous_agents = self.state.agent_settings.clone();
         let previous_providers =
             serde_json::to_vec(&(&self.state.providers.scope, &self.state.providers.slots))?;
         let ((providers, agents), _) = self.persist_records(|edit, scope| {
@@ -36,7 +36,7 @@ impl Owner {
                 Some(edit.project(scope, run.as_deref())?),
             ))
         })?;
-        if previous_agents != serde_json::to_vec(&agents)? {
+        if previous_agents != agents {
             self.refresh_agent_profiles();
         }
         if previous_providers != serde_json::to_vec(&(&providers.scope, &providers.slots))? {
@@ -50,7 +50,11 @@ impl Owner {
         Ok(())
     }
 
-    pub(super) fn persist_settings(&mut self, next: Store) -> Result<()> {
+    pub(super) fn persist_settings(
+        &mut self,
+        next_providers: crate::provider_settings::Settings,
+        next_agents: crate::agent_settings::Settings,
+    ) -> Result<()> {
         let providers = self.state.providers.clone();
         let agents = self.state.agent_settings.clone();
         let run = viewed_run(&self.state);
@@ -59,8 +63,8 @@ impl Owner {
                 scope,
                 &providers,
                 &agents,
-                next.providers,
-                next.agent_settings,
+                next_providers,
+                next_agents,
             )?;
             Ok(((), Some(edit.refresh_view(scope, run.as_deref())?)))
         })?;

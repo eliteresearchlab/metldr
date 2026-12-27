@@ -178,12 +178,12 @@ impl Owner {
         let revision = expected
             .checked_add(1)
             .ok_or("provider revision capacity reached")?;
-        let mut next = self.state.clone();
-        let scope = match &next.providers.scope {
+        let mut next = self.state.providers.clone();
+        let scope = match &next.scope {
             Some(scope) => scope.clone(),
             None => CredentialId::generate()?.as_str().to_owned(),
         };
-        next.providers.scope = Some(scope.clone());
+        next.scope = Some(scope.clone());
         let trust_pem = match &slot.selection {
             Selection::Configured { connection } => connection.trust_pem.clone(),
             _ => self
@@ -208,8 +208,8 @@ impl Owner {
             revision,
             connection,
         };
-        next.providers.pending = Some(pending.clone());
-        self.persist_settings(next)?;
+        next.pending = Some(pending.clone());
+        self.persist_settings(next, self.state.agent_settings.clone())?;
         self.settings.notice = None;
         self.settings.started = Some(Instant::now());
         self.settings.job = Some(super::worker::save(
@@ -233,11 +233,11 @@ impl Owner {
             return Ok(());
         }
         let slot = self.state.providers.slot(protocol);
-        let mut next = self.state.clone();
+        let mut next = self.state.providers.clone();
         if let Selection::Configured { connection } = slot.selection {
-            connection.retire(&mut next.providers.retired);
+            connection.retire(&mut next.retired);
         }
-        next.providers.slots.insert(
+        next.slots.insert(
             protocol,
             Slot {
                 revision: expected
@@ -247,7 +247,7 @@ impl Owner {
                 last_request: Some(request.into()),
             },
         );
-        self.persist_settings(next)?;
+        self.persist_settings(next, self.state.agent_settings.clone())?;
         self.set_provider_route(protocol, None);
         self.settings.notice = None;
         self.settings.states.remove(&protocol);
@@ -261,7 +261,7 @@ impl Owner {
         if self.settings.job.is_some() {
             return Err("provider settings are busy".into());
         }
-        self.persist_settings(self.state.clone())?;
+        self.persist_settings(self.state.providers.clone(), self.state.agent_settings.clone())?;
         for protocol in Protocol::KEYED {
             if self.state.providers.managed(protocol) {
                 self.set_provider_route(protocol, None);
@@ -324,16 +324,16 @@ impl Owner {
                 {
                     return Err("provider transaction completion mismatch".into());
                 }
-                let mut next = self.state.clone();
-                next.providers.pending = None;
+                let mut next = self.state.providers.clone();
+                next.pending = None;
                 let (profile, error) = match result {
                     Ok(profile) => {
                         if let Selection::Configured { connection } =
-                            next.providers.slot(pending.protocol).selection
+                            next.slot(pending.protocol).selection
                         {
-                            connection.retire(&mut next.providers.retired);
+                            connection.retire(&mut next.retired);
                         }
-                        next.providers.slots.insert(
+                        next.slots.insert(
                             pending.protocol,
                             Slot {
                                 revision: pending.revision,
@@ -346,11 +346,11 @@ impl Owner {
                         (Some(profile), None)
                     }
                     Err(error) => {
-                        pending.connection.retire(&mut next.providers.retired);
+                        pending.connection.retire(&mut next.retired);
                         (None, Some(error))
                     }
                 };
-                self.persist_settings(next)?;
+                self.persist_settings(next, self.state.agent_settings.clone())?;
                 if let Some(profile) = profile {
                     self.set_provider_route(pending.protocol, Some(profile));
                     self.settings.states.insert(pending.protocol, "ready");
@@ -365,7 +365,7 @@ impl Owner {
                 }
             }
             Completion::Loaded { request, profiles } => {
-                self.persist_settings(self.state.clone())?;
+                self.persist_settings(self.state.providers.clone(), self.state.agent_settings.clone())?;
                 for (protocol, result) in profiles {
                     match result {
                         Ok(profile) => {
@@ -386,9 +386,9 @@ impl Owner {
                 Ok(())
             }
             Completion::Cleaned { removed, failed } => {
-                let mut next = self.state.clone();
-                next.providers.retired.retain(|id| !removed.contains(id));
-                self.persist_settings(next)?;
+                let mut next = self.state.providers.clone();
+                next.retired.retain(|id| !removed.contains(id));
+                self.persist_settings(next, self.state.agent_settings.clone())?;
                 if failed {
                     self.settings.notice = Some("Credential cleanup is pending. Refresh to retry.");
                 }

@@ -111,7 +111,6 @@ pub(super) struct Action {
 
 impl Action {
     pub(super) fn pending(id: String, proposal: Proposal) -> Result<Self> {
-        proposal.validate()?;
         let action = Self {
             id,
             revision: 1,
@@ -204,10 +203,8 @@ impl Action {
                 let valid_revision = match outcome {
                     Outcome::Navigated { .. }
                     | Outcome::Acted { .. }
+                    | Outcome::SecretEntered { .. }
                     | Outcome::Uncertain { .. } => self.revision == 4,
-                    Outcome::SecretEntered { .. } => {
-                        self.revision == 4 && matches!(&self.proposal.intent, Intent::Secret { .. })
-                    }
                     Outcome::Prevented { .. } => (2..=4).contains(&self.revision),
                 };
                 if !valid_revision {
