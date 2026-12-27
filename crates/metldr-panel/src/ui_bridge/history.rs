@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// About how much text one page of history loads.
-const MESSAGE_BUDGET: usize = 65_536;
+pub(super) const MESSAGE_BUDGET: usize = 65_536;
 const MAX_CURSOR: usize = 2_048;
 const MAX_RUN_MESSAGES: usize = 1
     + metldr_conversation::MAX_MESSAGES

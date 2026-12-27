@@ -1374,6 +1374,22 @@ mod followup_tests {
     }
 
     #[test]
+    fn replacing_an_answer_with_the_same_id_updates_its_text() {
+        let updates = Updates::new(std::sync::Arc::new(|| {}), Default::default());
+        let mut state = State::default();
+        state.updates = Some(updates.clone());
+        let mut rt = Runtime::new(state, view, (640.0, 600.0), Env::default());
+        for text in ["Before", "Change"] {
+            rt.update(|_, _| {
+                let answer = crate::ag_ui::AgUiMessage::Assistant { id: "same".into(), content: text.into() };
+                updates.presentation.borrow_mut().messages.replace_archive(vec![answer]).unwrap();
+            });
+            rt.frame(0.0);
+            assert!(rt.accessibility_json().to_string().contains(text));
+        }
+    }
+
+    #[test]
     fn message_roles_and_startup_error_match_the_reference() {
         let updates = Updates::new(std::sync::Arc::new(|| {}), Rc::new(Cell::new(0)));
         {
@@ -1839,6 +1855,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let mut thread = col().key("messages").w_full().gap(16.0);
     if let Some(updates) = &state.updates {
         let presentation = updates.presentation.borrow();
+        let appearance = state.preferences.snapshot().map(|look| {
+            (look.theme_key(), look.size_key(), look.key_color().key())
+        });
+        let mut budget = super::history::MESSAGE_BUDGET;
         for message in &presentation.messages.messages {
             // An answer that has not begun has nothing to read yet.
             if let Some(content) = message.text().filter(|text| !text.is_empty()) {
@@ -1852,6 +1872,12 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                         .font(typography.font(13.0, 400.0).lh(13.0 * 1.625 * typography.scale))
                         .color(ink)
                         .selectable(true)
+                } else if content.len() <= budget {
+                    // Reused ids can carry new text after a snapshot or a chat switch.
+                    budget -= content.len();
+                    ::rune::memo(format!("answer-{id}"), (content, appearance), || {
+                        markdown::view(content, typography, palette)
+                    })
                 } else {
                     markdown::view(content, typography, palette)
                 };
