@@ -40,6 +40,31 @@ const PANEL_PORT: &str = "metldr-first-flow";
 use metldr_history_pages::MAX_FRAME;
 const MAX_PAGE: usize = 8_192;
 
+/// Fit only the incoming question to the space left in the prompt, including the paragraph break.
+#[cfg(any(feature = "rune-ui", feature = "worker", test))]
+fn prompt_suffix(draft: &str, question: &str) -> (String, bool) {
+    let separator = if draft.is_empty() { "" } else { "\n\n" };
+    let room = metldr_conversation::MAX_QUESTION_BYTES.saturating_sub(draft.len() + separator.len());
+    let text = &question[..question.floor_char_boundary(room)];
+    let suffix = if text.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{separator}{text}")
+    };
+    (suffix, text.len() < question.len())
+}
+
+#[cfg(feature = "worker")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn append_prompt(mut draft: String, question: &str) -> String {
+    let (suffix, _) = prompt_suffix(&draft, question);
+    if draft.is_empty() {
+        return suffix;
+    }
+    draft.push_str(&suffix);
+    draft
+}
+
 fn chrome_api(name: &str) -> Result<JsValue, JsValue> {
     let chrome = Reflect::get(&js_sys::global(), &JsValue::from_str("chrome"))?;
     Reflect::get(&chrome, &JsValue::from_str(name))

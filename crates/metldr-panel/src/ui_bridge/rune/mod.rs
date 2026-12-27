@@ -263,6 +263,28 @@ impl State {
         self.draft.replace_text(text);
     }
 
+    fn address_bar_draft(&mut self, question: &str, tx: &mut Tx) {
+        let (suffix, clipped) = crate::prompt_suffix(&self.draft.text, question);
+        if clipped {
+            self.fail(FlowError::Host("The full question did not fit in the draft.".into()));
+        }
+        if !suffix.is_empty() {
+            let end = self.draft.text.len();
+            (self.draft.anchor, self.draft.focus) = (end, end);
+            self.draft.insert(&suffix);
+            self.draft_changed();
+        }
+        self.conversations.dismiss();
+        if self.settings_open {
+            self.close_settings(tx);
+        }
+        self.stats_open = false;
+        self.menu = None;
+        self.source_engaged = false;
+        self.focus_tab_after_titles = None;
+        tx.focus("rune-composer-field");
+    }
+
     /// Up and Down in the prompt walk through the questions of this chat, each once.
     fn recall(&mut self, older: bool) -> bool {
         let Some(updates) = self.updates.clone() else { return false };
@@ -1228,6 +1250,18 @@ fn recovery(p: &preferences::Palette, typography: preferences::Typography, label
 mod followup_tests {
     use super::*;
     use ::rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    #[test]
+    fn address_bar_preserves_selected_text_and_fits_only_whole_characters() {
+        let mut state = State::default();
+        let draft = "a".repeat(metldr_conversation::MAX_QUESTION_BYTES - 5);
+        state.replace_draft(&draft);
+        state.draft.anchor = 0;
+        state.address_bar_draft("é🦀", &mut Tx::default());
+        assert_eq!(state.draft.text, format!("{draft}\n\né"));
+        state.address_bar_draft("more", &mut Tx::default());
+        assert_eq!(state.draft.text, format!("{draft}\n\né"));
+    }
 
     fn sample_plan(state: crate::model::PlanState) -> crate::model::TaskPlanView {
         crate::model::TaskPlanView {
@@ -2299,6 +2333,7 @@ pub fn start_rune_chat(
     read_pdf: Function,
     fonts: js_sys::Array,
     want_fonts: Function,
+    listen_for_drafts: Function,
 ) -> Result<(), JsValue> {
     HOST.with(|host| {
         let mut host = host.borrow_mut();
@@ -2320,12 +2355,19 @@ pub fn start_rune_chat(
             on_key: Some(key),
             ..AppSpec::new("metldr", (640.0, 720.0), State::default, view)
         };
+        let mut listen = Some(listen_for_drafts);
         let app = App::new(spec)
             .canvas_id("metldr-rune-chat")
             .full_viewport()
             .tab_visits_controls(true)
-            .on_frame_drawn(|runtime| {
+            .on_frame_drawn(move |runtime| {
                 ask_for_fonts();
+                // Wait for consent, the chat and any restored draft before taking the question.
+                if matches!(runtime.state.session, Session::Ready(_) | Session::Gateway(_))
+                    && let Some(start) = listen.take()
+                {
+                    let _ = start.call0(&JsValue::UNDEFINED);
+                }
                 if let Some(updates) = &runtime.state.updates {
                     runtime.state.answers.drawn(
                         if runtime.state.settings_open || runtime.state.conversations.is_open() {
@@ -2346,6 +2388,15 @@ pub fn start_rune_chat(
         *host = Some(handle);
         Ok(())
     })
+}
+
+#[wasm_bindgen]
+pub fn rune_chat_draft(question: String) {
+    HOST.with(|host| {
+        if let Some(host) = host.borrow().as_ref() {
+            host.update(move |state, tx| state.address_bar_draft(&question, tx));
+        }
+    });
 }
 
 /// Adds a font group the page loads after start: `fallbacks` once the chat has drawn, `cjk`

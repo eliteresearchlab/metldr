@@ -1,5 +1,6 @@
 import '@inboxsdk/core/background';
-import initWorker, { accept_panel, background_message, gateway_accept, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import initWorker, { accept_panel, append_prompt, background_message, gateway_accept, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import { addressBarDraft } from '../omnibox';
 import workerWasmUrl from '../../crates/metldr-panel/pkg/metldr_panel_bg.wasm?url';
 
 // The service worker: one Rust module relays the side panel to the companion and answers the
@@ -42,6 +43,17 @@ chrome.runtime.onConnect.addListener((port) => {
   }, (error) => {
     console.error('metldr could not load its service worker module.', error);
     port.disconnect();
+  });
+});
+
+chrome.omnibox.onInputEntered.addListener(text => {
+  chrome.tabs.query({ active: true, lastFocusedWindow: true }, ([tab]) => {
+    const tabId = tab?.id;
+    if (tabId === undefined || tabId < 0) return;
+    // Keep the gesture and reuse an open panel, including its unsent draft.
+    chrome.sidePanel.open({ tabId }).then(loadWorker)
+      .then(() => addressBarDraft(tabId, draft => append_prompt(draft, text)))
+      .catch(() => console.error('metldr could not open the address bar draft.'));
   });
 });
 
