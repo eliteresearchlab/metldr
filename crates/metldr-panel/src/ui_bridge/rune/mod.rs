@@ -53,6 +53,13 @@ enum Mode {
     Plan,
 }
 
+enum OpenRouter {
+    Idle,
+    Waiting,
+    Connected,
+    Failed(String),
+}
+
 enum Session {
     /// The reader has not accepted how metldr uses their data; nothing is read or sent yet.
     Notice,
@@ -177,6 +184,7 @@ struct State {
     stats: stats::Stats,
     stats_open: bool,
     settings_open: bool,
+    openrouter: OpenRouter,
     /// Settings sections the user opened; kept while the panel stays open.
     settings_sections: std::collections::HashSet<&'static str>,
     /// The home reveal has drawn its hidden first frame and now eases in.
@@ -225,6 +233,7 @@ impl Default for State {
             stats: stats::Stats::default(),
             stats_open: false,
             settings_open: false,
+            openrouter: OpenRouter::Idle,
             settings_sections: Default::default(),
             welcome_revealed: false,
             conversations: conversations::Conversations::default(),
@@ -359,6 +368,9 @@ impl State {
     fn close_settings(&mut self, tx: &mut Tx) {
         self.sound(crate::interaction_audio::Cue::Press);
         self.settings.clear_keys();
+        if !matches!(self.openrouter, OpenRouter::Waiting) {
+            self.openrouter = OpenRouter::Idle;
+        }
         self.settings_open = false;
         tx.focus("settings-open");
     }
@@ -562,11 +574,41 @@ impl State {
 
     /// Opens the extension's setup page, where routes are found and keys are added.
     pub(super) fn open_setup(&mut self) {
+        self.setup_page("welcome.html");
+    }
+
+    fn setup_page(&mut self, page: &str) {
         let url = crate::chrome_api("runtime")
-            .and_then(|runtime| crate::call(&runtime, "getURL", &["welcome.html".into()]));
+            .and_then(|runtime| crate::call(&runtime, "getURL", &[page.into()]));
         if url.and_then(|url| crate::open_tab(&url.as_string().unwrap_or_default(), true)).is_err() {
             self.fail(FlowError::Host("The setup page could not open.".into()));
         }
+    }
+
+    fn connect_openrouter(&mut self, _: &mut Tx) {
+        if matches!(self.openrouter, OpenRouter::Waiting) {
+            return;
+        }
+        self.openrouter = OpenRouter::Waiting;
+        spawn_local(async {
+            let result = metldr_core::gateway::connect_openrouter().await
+                .and_then(|reply| crate::string_property(&reply, "model").map_err(|_| "OpenRouter could not connect.".to_owned()));
+            HOST.with(|host| {
+                if let Some(host) = host.borrow().as_ref() {
+                    host.update(move |state, _| {
+                        state.openrouter = match result {
+                            Ok(model) => {
+                                if let Some(gateway) = state.gateway() {
+                                    gateway.use_openrouter(&model);
+                                }
+                                OpenRouter::Connected
+                            }
+                            Err(error) => OpenRouter::Failed(error),
+                        };
+                    });
+                }
+            });
+        });
     }
 
     fn gateway(&self) -> Option<&Rc<gateway::Gateway>> {
@@ -1013,10 +1055,17 @@ async fn connect(updates: &Rc<Updates>) {
 }
 
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
-    let appearance_changed = state.preferences.poll() | state.page_tools.poll() | state.stats.poll();
-    // A model set up while the panel waits for one: start again with it.
-    if state.page_tools.take_routes_changed() && matches!(state.session, Session::Failed) {
-        state.review(tx);
+    let mut appearance_changed = state.preferences.poll() | state.page_tools.poll() | state.stats.poll();
+    if let Some(preferred) = state.page_tools.take_preferred() {
+        if matches!(state.session, Session::Failed) {
+            state.review(tx);
+        } else if preferred["route"] == "openrouter"
+            && let Some(model) = preferred["model"].as_str()
+            && let Some(gateway) = state.gateway()
+        {
+            gateway.use_openrouter(model);
+            appearance_changed = true;
+        }
     }
     let Some(updates) = state.updates.clone() else {
         return appearance_changed;
@@ -1613,15 +1662,40 @@ fn finish_plan(pending: &RefCell<Option<(RunId, u32)>>, run: &RunId, revision: u
     }
 }
 
-/// The settings screen: appearance and the page tools always, providers and agents with the
-/// companion.
+fn openrouter_controls(state: &State) -> El {
+    let p = state.preferences.palette();
+    let typography = state.preferences.typography();
+    let label = match state.openrouter {
+        OpenRouter::Waiting => "Connecting…",
+        OpenRouter::Connected => "OpenRouter connected",
+        _ => "Connect OpenRouter",
+    };
+    let enabled = !matches!(state.openrouter, OpenRouter::Waiting);
+    let button = |label: &str, key: &str, primary: bool, active: bool, action: fn(&mut State, &mut Tx)| {
+        let pill = cards::pill(p, typography, label, key.into(), active, primary).min_h(44.0);
+        cards::press(pill, typography, active, action)
+    };
+    let active = enabled && !matches!(state.openrouter, OpenRouter::Connected);
+    let connect = button(label, "openrouter-connect", true, active, State::connect_openrouter);
+    let paste = button("Paste a key", "openrouter-paste", false, enabled, |state, _| {
+        state.setup_page("welcome.html#openrouter");
+    });
+    let error = match &state.openrouter {
+        OpenRouter::Failed(error) => Some(typography.text(error.as_str()).wrap().role("status")),
+        _ => None,
+    };
+    col().w_full().gap(8.0).child(cards::choices([connect, paste])).children(error)
+}
+
+/// The settings screen. Only the companion manages installed agents.
 fn settings_view(state: &State, cx: &mut Cx<State>, core: Option<&Rc<Core>>) -> El {
     let palette = state.preferences.palette();
     let typography = state.preferences.typography();
     // Only an open section builds its body: a collapsed one would be dropped unseen.
     let open = |section: &Section| state.settings_sections.contains(section.key);
-    // Providers and agents belong to the companion; without it they are not shown.
     let (providers, agents) = core.map_or((None, None), |core| state.settings.view(core, cx, typography, palette, (open(&PROVIDERS), open(&AGENTS))));
+    let browser = matches!(state.session, Session::Gateway(_) | Session::Failed);
+    let providers = if browser { open(&PROVIDERS).then(|| openrouter_controls(state)) } else { providers };
     let appearance = open(&APPEARANCE).then(|| state.preferences.view(State::preference));
     let page_tools = open(&PAGE_TOOLS).then(|| state.page_tools.view(typography, palette));
     let presets = open(&PROVIDERS).then(|| state.settings.preset_list(typography, palette)).flatten();
@@ -1630,7 +1704,7 @@ fn settings_view(state: &State, cx: &mut Cx<State>, core: Option<&Rc<Core>>) -> 
         .gap(10.0)
         .child(settings_section(state, &APPEARANCE, appearance))
         .child(settings_section(state, &PAGE_TOOLS, page_tools))
-        .children(core.map(|_| settings_section(state, &PROVIDERS, providers)))
+        .children((core.is_some() || browser).then(|| settings_section(state, &PROVIDERS, providers)))
         .children(core.map(|_| settings_section(state, &AGENTS, agents)));
     screen(state, "Settings", "settings", body, State::close_settings).children(presets)
 }

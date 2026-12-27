@@ -261,6 +261,23 @@ impl Gateway {
         }
     }
 
+    /// A key added while chat is open should work on the very next question.
+    pub(super) fn use_openrouter(&self, model: &str) {
+        let mut routes = self.routes.borrow_mut();
+        let choice = RouteChoice {
+            route: "openrouter".into(),
+            model: Some(model.into()),
+            label: format!("{model}, openrouter"),
+        };
+        let index = routes.iter().position(|r| r.route == "openrouter").unwrap_or(routes.len());
+        if index == routes.len() {
+            routes.push(choice);
+        } else {
+            routes[index] = choice;
+        }
+        self.chosen.set(index);
+    }
+
     pub(super) fn chosen(&self) -> usize {
         self.chosen.get()
     }
@@ -1016,6 +1033,10 @@ async fn active_tab_info() -> Result<(f64, String, JsValue), FlowError> {
     let tab = js_sys::Array::from(&found.map_err(|_| failure())?).get(0);
     let id = crate::get(&tab, "id").ok().and_then(|id| id.as_f64()).ok_or_else(failure)?;
     let url = crate::string_property(&tab, "url").map_err(|_| failure())?;
+    let path = url.split('?').next().unwrap_or_default();
+    if path == "https://openrouter.ai/auth" || path.ends_with(".chromiumapp.org/openrouter") {
+        return Err(failure());
+    }
     Ok((id, url, tab))
 }
 
