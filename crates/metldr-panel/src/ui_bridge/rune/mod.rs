@@ -264,8 +264,10 @@ impl State {
             .draft_version
             .checked_add(1)
             .expect("draft version exhausted");
-        if let Some(core) = self.core() {
-            draft::changed(&core.scope, &self.draft.text);
+        match &self.session {
+            Session::Ready(core) => draft::changed((&core.scope.store, &core.scope.conversation), &self.draft.text),
+            Session::Gateway(_) => draft::changed(draft::BROWSER, &self.draft.text),
+            _ => {}
         }
     }
 
@@ -994,7 +996,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
                 state
                     .conversations
                     .set_older_cursor(updates.presentation.borrow_mut().older_cursor.take(), false);
-                if let Some(text) = draft.filter(|text| !text.is_empty()).or_else(|| draft::restore(&core.scope)) {
+                if let Some(text) = draft.filter(|text| !text.is_empty()).or_else(|| draft::restore((&core.scope.store, &core.scope.conversation))) {
                     state.replace_draft(text);
                 }
                 state.selection = core
@@ -1078,6 +1080,9 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         Some(Some(gateway)) => {
             state.session = Session::Gateway(Rc::clone(&gateway));
             updates.presentation.borrow_mut().error = None;
+            if state.draft.text.is_empty() && let Some(text) = draft::restore(draft::BROWSER) {
+                state.replace_draft(text);
+            }
             // The page's summary, where the summary settings call for one.
             state.summarize_page(false);
         }

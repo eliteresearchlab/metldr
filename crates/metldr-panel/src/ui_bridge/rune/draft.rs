@@ -1,6 +1,5 @@
 //! A single unsent prompt, shared across reloads and browser restarts.
 use metldr_conversation::valid_question;
-use metldr_history_pages::Scope;
 use std::cell::Cell;
 use wasm_bindgen::{JsCast, closure::Closure};
 
@@ -36,8 +35,11 @@ fn read(storage: &web_sys::Storage) -> Option<Draft> {
     serde_json::from_str(&storage.get_item(KEY).ok()??).ok()
 }
 
-pub(super) fn restore(scope: &Scope) -> Option<String> {
-    read(&storage()?)?.for_chat(&scope.store, &scope.conversation)
+/// Where browser only chat keeps its question: one, whichever page is open.
+pub(super) const BROWSER: (&str, &str) = ("browser", "");
+
+pub(super) fn restore((store, conversation): (&str, &str)) -> Option<String> {
+    read(&storage()?)?.for_chat(store, conversation)
 }
 
 pub(super) fn remove(store: &str, conversation: &str) {
@@ -65,10 +67,10 @@ pub(super) fn flush() {
     }
 }
 
-pub(super) fn changed(scope: &Scope, text: &str) {
+pub(super) fn changed((store, conversation): (&str, &str), text: &str) {
     take();
     if !valid_question(text) {
-        return remove(&scope.store, &scope.conversation);
+        return remove(store, conversation);
     }
     let Some(window) = web_sys::window() else { return };
     let timer = SAVE.with(|save| {
@@ -76,8 +78,8 @@ pub(super) fn changed(scope: &Scope, text: &str) {
     });
     if let Ok(timer) = timer {
         let draft = Draft {
-            store: scope.store.clone(),
-            conversation: scope.conversation.clone(),
+            store: store.into(),
+            conversation: conversation.into(),
             text: text.into(),
         };
         PENDING.set(Some((timer, draft)));
