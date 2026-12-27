@@ -90,6 +90,7 @@ async fn begin() -> Result<Value, JsValue> {
     params.set("callback_url", &callback());
     params.set("code_challenge", &challenge);
     params.set("code_challenge_method", "S256");
+    params.set("key_label", "metldr");
     params.set("state", &state);
     let created = JsFuture::from(create(&to_js(&json!({"url": url.href()})))?).await?;
     let tab = get(&created, "id").as_f64().ok_or(JsValue::NULL)? as i32;
