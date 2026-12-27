@@ -504,8 +504,8 @@ impl State {
                     } else {
                         format!("{}\n\n{}", self.draft.text, followup.text)
                     };
-                    self.draft_changed();
                     self.draft.replace_text(text);
+                    self.draft_changed();
                     self.menu = None;
                     tx.focus("rune-composer-field");
                 }

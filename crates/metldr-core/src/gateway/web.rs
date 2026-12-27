@@ -1063,9 +1063,11 @@ async fn summarized(content: &str, title: &str, url: &str) -> Result<(String, St
     let target = target(None, None).await?;
     let notes = notes().await;
     let model = target.model.clone();
+    // Chrome's summarizer takes no instructions, so notes need the prompt.
     if target.route.protocol == Protocol::ChromeAi
+        && notes.is_empty()
         && content.len() <= CHROME_SUMMARY_MAX
-        && let Some(text) = chrome_summary(content, title, &notes).await
+        && let Some(text) = chrome_summary(content, title).await
     {
         return Ok((text, model));
     }
@@ -1088,10 +1090,10 @@ async fn ask(target: Target, system: &str, input: String) -> Result<String, Erro
 }
 
 /// Chrome's Summarizer, when this browser offers it; `None` lets the prompt path answer.
-async fn chrome_summary(content: &str, title: &str, notes: &str) -> Option<String> {
+async fn chrome_summary(content: &str, title: &str) -> Option<String> {
     let summarizer = Some(get(&js_sys::global(), "Summarizer")).filter(JsValue::is_function)?;
     let options = to_js(
-        &json!({"type": "key-points", "length": "medium", "format": "markdown", "outputLanguage": "en", "sharedContext": notes}),
+        &json!({"type": "key-points", "length": "medium", "format": "markdown", "outputLanguage": "en"}),
     );
     let create: js_sys::Function = get(&summarizer, "create").dyn_into().ok()?;
     let session = JsFuture::from(

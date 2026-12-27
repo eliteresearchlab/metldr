@@ -115,23 +115,23 @@ impl Notes {
         }
         let Some(stored) = &self.stored else { return rows::status(s, "Loading…", false) };
         let hint = match s.session {
-            Session::Ready(_) => "Added to page summaries and email replies. Agents and companion chats do not see them.",
-            _ => "Added to answers, page summaries and email replies.",
+            Session::Ready(_) => "Added to page and email summaries and to email replies. Agents and companion chats do not see them.",
+            _ => "Added to answers, page and email summaries, and email replies.",
         };
         let caption = rows::hint(s, hint);
         let long = self.edit.text.trim().len() > MAX_NOTES;
-        let error = long.then_some("These notes are too long. Shorten them to save.");
+        let error = long.then(|| format!("These notes are {} bytes too long. The limit is {MAX_NOTES} bytes.", self.edit.text.trim().len() - MAX_NOTES));
         let busy = self.saved == Saved::Saving;
         let input = rows::input(s, "notes-text", &self.edit, d::SITES, |s| &mut s.page_tools.notes.edit)
             .disabled(busy).description(hint)
             .on_input_change(|s: &mut State, _| s.page_tools.notes.saved = Saved::Idle);
-        let field = rows::field(s, "Your notes", input, d::SITES, Some(caption), error);
+        let field = rows::field(s, "Your notes", input, d::SITES, Some(caption), error.as_deref());
         let ready = !busy && !long && self.edit.text.trim() != stored;
         let save = rows::pending(rows::action(s, "notes-save", if busy { "Saving…" } else { "Save" }, true, ready, Cue::Pulse,
             |s, _| s.page_tools.notes.save(s.page_tools.wake())).label("Save notes"), busy);
         let mut out = col().key("notes-settings").w_full().gap(d::GAP).child(field).child(save.self_end());
         match self.saved {
-            Saved::Done => out = out.child(rows::status(s, "Notes saved.", false)),
+            Saved::Done => out = out.child(rows::status(s, "Notes saved. Earlier summaries and replies stay as they are.", false)),
             Saved::Failed => out = out.child(rows::status(s, "Couldn’t save your notes. Try again.", true)),
             _ => {}
         }
