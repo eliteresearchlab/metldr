@@ -27,7 +27,7 @@ use ::rune::{Cx, El, Icon, Key, KeyEvent, Side, TextStyle, Tx, col, row};
 
 const CONTROL: f32 = 28.0;
 const BORDER: f32 = 1.0;
-// Rune's border takes no layout space; include it with the reference's14px padding.
+// Rune's border takes no layout space. Include it in the inset from the outer curve.
 const INSET: f32 = 14.0 + BORDER;
 const RADIUS: f32 = 22.0;
 
@@ -184,7 +184,7 @@ fn button(key: &'static str, label: &'static str, icon: &'static Icon, color: ::
     let key_el = row()
         .key(key)
         .size(CONTROL, CONTROL)
-        .radius(8.0)
+        .radius(key_radius(palette(state)))
         .center()
         .child(::rune::el::icon(icon, 16.0).color(color))
         .role("button")
@@ -202,6 +202,11 @@ fn prompt(el: El, state: &State) -> El {
 /// The composer's corner radius on the theme's material.
 fn radius(p: &Palette) -> f32 {
     if p.neon() { 3.0 } else if p.retro() { 6.0 } else { RADIUS }
+}
+
+/// A key's corner follows the frame's curve; the sharper themes keep their own key corner.
+fn key_radius(p: &Palette) -> f32 {
+    if p.neon() { 2.0 } else if p.retro() { 4.0 } else { RADIUS - INSET }
 }
 
 /// The composer's frame on the theme's material: a neon frame's hairline lights while focused,
@@ -427,7 +432,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>) -> El {
         .px(6.0)
         .max_w(160.0)
         .shrink()
-        .radius(8.0)
+        .radius(key_radius(p))
         .child(
             typography
                 .legend(model_label.clone())
@@ -482,7 +487,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>) -> El {
             send = super::theme::on_lip(send, super::theme::key_lip(p.accent), true);
         } else if p.neon() && can_send {
             // A neon primary key glows in its accent and sounds the deeper down-stroke.
-            send = send.radius(2.0).shadow(0.0, 14.0, p.accent.alpha(0.5)).on_press_down(|state: &mut State, _| {
+            send = send.shadow(0.0, 14.0, p.accent.alpha(0.5)).on_press_down(|state: &mut State, _| {
                 state.sound(crate::interaction_audio::Cue::KeyDown(true))
             });
         }
