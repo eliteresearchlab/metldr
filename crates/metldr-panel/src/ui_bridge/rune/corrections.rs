@@ -1,7 +1,7 @@
 use super::{Core, FlowError, State, Tx, cards};
 use crate::model::{RunId, UserText};
 use crate::ui_bridge::corrections::correction_key;
-use ::rune::{El, col};
+use ::rune::El;
 use std::rc::{Rc, Weak};
 use wasm_bindgen_futures::spawn_local;
 #[cfg(target_arch = "wasm32")]

@@ -2,10 +2,6 @@ use super::*;
 use crate::browser_action_display::{self, Display};
 use crate::model::{BrowserActionId, BrowserActionIntent, BrowserActionPhase, BrowserActionView};
 
-mod observe;
-pub(super) use observe::Observer;
-pub use observe::UiBrowserActionSubscription;
-
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Key {
     id: BrowserActionId,
@@ -13,14 +9,13 @@ pub(super) struct Key {
 }
 
 impl Key {
-    fn offered(&self, action: &BrowserActionView) -> bool {
+    pub(super) fn offered(&self, action: &BrowserActionView) -> bool {
         action.id == self.id
             && action.revision == self.revision
             && action.phase == BrowserActionPhase::Pending
     }
 }
 
-#[cfg(feature = "rune-ui")]
 #[derive(Clone)]
 pub(super) struct DecisionKey {
     pub(super) id: BrowserActionId,
@@ -28,7 +23,6 @@ pub(super) struct DecisionKey {
     pub(super) approve: bool,
 }
 
-#[cfg(feature = "rune-ui")]
 impl DecisionKey {
     pub(super) fn element_key(&self) -> String {
         let id = self.id.as_str();
@@ -48,24 +42,7 @@ pub(super) enum Answer {
     Secret(String),
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(super) enum Operation {
-    #[default]
-    Idle,
-    Sending(Key),
-    Waiting(Key),
-    Uncertain(Key),
-}
-
-impl Operation {
-    fn observe(&mut self, actions: &[BrowserActionView]) {
-        if let Self::Waiting(key) = self
-            && !actions.iter().any(|row| key.offered(row))
-        {
-            *self = Self::Idle;
-        }
-    }
-}
+pub(super) type Operation = reply::Operation<Key>;
 
 #[derive(Clone, PartialEq, Eq)]
 struct State {
@@ -123,36 +100,20 @@ impl State {
     }
 }
 
-#[wasm_bindgen]
-pub struct UiBrowserActions {
-    core: Rc<Core>,
-    activation: super::activation::Activation,
-}
-
-#[wasm_bindgen]
 pub struct UiBrowserActionSnapshot {
     state: State,
 }
 
-#[wasm_bindgen]
 impl UiBrowserActionSnapshot {
-    #[wasm_bindgen(getter)]
     pub fn connected(&self) -> bool {
         self.state.connected
     }
-    #[wasm_bindgen(getter)]
     pub fn stale(&self) -> bool {
         self.state.stale
     }
-    #[wasm_bindgen(getter)]
-    pub fn busy(&self) -> bool {
-        !self.state.ready || !matches!(self.state.operation, Operation::Idle)
-    }
-    #[wasm_bindgen(getter)]
     pub fn uncertain(&self) -> bool {
         self.state.recovery_required || matches!(self.state.operation, Operation::Uncertain(_))
     }
-    #[wasm_bindgen(getter)]
     pub fn notice(&self) -> Option<String> {
         if self.state.stale {
             return Some("The conversation changed. Reload to check its actions.".into());
@@ -191,7 +152,6 @@ impl UiBrowserActionSnapshot {
     }
 }
 
-#[wasm_bindgen]
 pub struct UiBrowserAction {
     pub(super) action: BrowserActionView,
     pub(super) display: Display,
@@ -199,138 +159,13 @@ pub struct UiBrowserAction {
     pub(super) decline: bool,
 }
 
-#[wasm_bindgen]
-impl UiBrowserAction {
-    #[wasm_bindgen(getter)]
-    pub fn id(&self) -> String {
-        self.action.id.as_str().into()
-    }
-    #[wasm_bindgen(getter)]
-    pub fn revision(&self) -> String {
-        self.action.revision.to_string()
-    }
-    #[wasm_bindgen(getter)]
-    pub fn run_id(&self) -> String {
-        self.action.run.as_str().into()
-    }
-    #[wasm_bindgen(getter)]
-    pub fn url(&self) -> String {
-        self.action.url.clone()
-    }
-    #[wasm_bindgen(getter)]
-    pub fn title(&self) -> String {
-        self.display.title.into()
-    }
-    #[wasm_bindgen(getter)]
-    pub fn status(&self) -> String {
-        self.display.status.clone()
-    }
-    #[wasm_bindgen(getter)]
-    pub fn phase(&self) -> String {
-        self.action.phase.to_string()
-    }
-    #[wasm_bindgen(getter)]
-    pub fn receipt(&self) -> bool {
-        self.display.receipt
-    }
-    #[wasm_bindgen(getter)]
-    pub fn approve_enabled(&self) -> bool {
-        self.approve
-    }
-    #[wasm_bindgen(getter)]
-    pub fn decline_enabled(&self) -> bool {
-        self.decline
-    }
-    pub fn details(&self) -> Vec<UiBrowserActionDetail> {
-        self.display
-            .details
-            .iter()
-            .map(|row| UiBrowserActionDetail {
-                part: row.part,
-                label: row.label,
-                value: row.value.clone(),
-            })
-            .collect()
-    }
-}
-
-#[wasm_bindgen]
-pub struct UiBrowserActionDetail {
-    part: &'static str,
-    label: &'static str,
-    value: String,
-}
-#[wasm_bindgen]
-impl UiBrowserActionDetail {
-    #[wasm_bindgen(getter)]
-    pub fn part(&self) -> String {
-        self.part.into()
-    }
-    #[wasm_bindgen(getter)]
-    pub fn label(&self) -> String {
-        self.label.into()
-    }
-    #[wasm_bindgen(getter)]
-    pub fn value(&self) -> String {
-        self.value.clone()
-    }
-}
-
-#[wasm_bindgen]
-impl UiBridge {
-    pub fn browser_actions(&self) -> Result<UiBrowserActions, JsValue> {
-        Ok(UiBrowserActions {
-            core: Rc::clone(&self.core),
-            activation: super::activation::Activation::new().map_err(js_error)?,
-        })
-    }
-}
-
-#[wasm_bindgen]
-impl UiBrowserActions {
-    pub fn subscribe(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "(snapshot: UiBrowserActionSnapshot) => void")]
-        callback: Function,
-    ) -> Result<UiBrowserActionSubscription, JsValue> {
-        Observer::subscribe(Rc::clone(&self.core), callback)
-    }
-
-    #[wasm_bindgen(unchecked_return_type = "Promise<undefined>")]
-    pub fn decide(
-        &self,
-        id: String,
-        revision: String,
-        approve: bool,
-        #[wasm_bindgen(unchecked_param_type = "Event")] event: JsValue,
-    ) -> Result<Promise, JsValue> {
-        self.activation.require(&event).map_err(js_error)?;
-        let id = serde_json::from_value(serde_json::Value::String(id))
-            .map_err(|_| crate::err("Invalid browser action identity."))?;
-        let revision = revision
-            .parse::<u64>()
-            .ok()
-            .filter(|value| *value > 0)
-            .ok_or_else(|| crate::err("Invalid browser action revision."))?;
-        let work = self
-            .core
-            .reserve_browser_decision(Key { id, revision }, Answer::Decide(approve))
-            .map_err(js_error)?;
-        Ok(future_to_promise(async move {
-            work.await.map(|()| JsValue::UNDEFINED).map_err(js_error)
-        }))
-    }
-}
-
 impl Core {
-    #[cfg(feature = "rune-ui")]
     pub(super) fn rune_browser_actions(&self) -> UiBrowserActionSnapshot {
         UiBrowserActionSnapshot {
             state: State::read(self),
         }
     }
 
-    #[cfg(feature = "rune-ui")]
     pub(super) fn rune_browser_action(&self) -> Option<(BrowserActionView, bool, bool)> {
         let state = State::read(self);
         let action = state.actions.iter().find(|action| {
@@ -345,7 +180,6 @@ impl Core {
         ))
     }
 
-    #[cfg(feature = "rune-ui")]
     pub(super) fn decide_from_rune(
         self: &Rc<Self>,
         decision: DecisionKey,
@@ -366,7 +200,6 @@ impl Core {
     }
 
     /// Enters the secret typed in the Rune consent card for one pending entry.
-    #[cfg(feature = "rune-ui")]
     pub(super) fn enter_secret_from_rune(
         self: &Rc<Self>,
         decision: DecisionKey,
@@ -421,7 +254,7 @@ impl Core {
             _ => {}
         }
         *self.browser_operation.borrow_mut() = Operation::Sending(key.clone());
-        self.notify_browser_actions();
+        self.page.notify();
         let core = Rc::clone(self);
         Ok(async move {
             let flow = core.flow();
@@ -440,54 +273,8 @@ impl Core {
                         .await
                 }
             };
-            let result = match result {
-                Ok(view) => match core.accept(view) {
-                    Ok(_) => {
-                        *core.browser_operation.borrow_mut() = Operation::Waiting(key);
-                        Ok(())
-                    }
-                    Err(error) => {
-                        *core.browser_operation.borrow_mut() = Operation::Uncertain(key);
-                        Err(error)
-                    }
-                },
-                Err(error) => {
-                    *core.browser_operation.borrow_mut() = Operation::Uncertain(key);
-                    Err(error)
-                }
-            };
-            core.notify_browser_actions();
-            result
+            core.settle(&core.browser_operation, key, result)
         })
-    }
-}
-
-impl Core {
-    pub(super) fn notify_browser_actions(&self) {
-        self.page.notify_connection();
-        {
-            let view = self.page.view.borrow();
-            if view.selection == self.scope {
-                self.browser_operation
-                    .borrow_mut()
-                    .observe(&view.browser_actions);
-            }
-        }
-        let observers: Vec<_> = {
-            let mut list = self.browser_subscriptions.borrow_mut();
-            list.retain(|weak| weak.upgrade().is_some_and(|item| !item.closed()));
-            list.iter().filter_map(std::rc::Weak::upgrade).collect()
-        };
-        for observer in observers {
-            if observer.emit().is_err() {
-                observer.close();
-            }
-            observer.wake();
-        }
-        let changed = self.page.changed.borrow().clone();
-        if let Some(changed) = changed {
-            changed();
-        }
     }
 }
 
@@ -495,7 +282,6 @@ impl Core {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "rune-ui")]
     #[test]
     fn decision_keys_bind_revision_and_choice() {
         let id: BrowserActionId =
@@ -610,10 +396,10 @@ mod tests {
         }
         .actions();
         assert_eq!(shown.len(), 2);
-        assert!(!shown[0].receipt());
-        assert!(shown[0].decline_enabled());
-        assert!(shown[1].receipt());
-        assert!(!shown[1].decline_enabled());
+        assert!(!shown[0].display.receipt);
+        assert!(shown[0].decline);
+        assert!(shown[1].display.receipt);
+        assert!(!shown[1].decline);
         assert!(state.enabled(&action, false));
         assert!(!state.enabled(&action, true));
         state.approvable.push(action.id.clone());
@@ -623,16 +409,6 @@ mod tests {
         assert!(!state.enabled(&action, true));
         action.revision = 2;
         action.phase = BrowserActionPhase::Approved;
-        let mut waiting = Operation::Waiting(key.clone());
-        waiting.observe(std::slice::from_ref(&action));
-        assert!(matches!(waiting, Operation::Idle));
-        let mut uncertain = Operation::Uncertain(key.clone());
-        uncertain.observe(std::slice::from_ref(&action));
-        uncertain.observe(&[]);
-        assert!(matches!(uncertain, Operation::Uncertain(_)));
-        let mut sending = Operation::Sending(key);
-        sending.observe(std::slice::from_ref(&action));
-        sending.observe(&[]);
-        assert!(matches!(sending, Operation::Sending(_)));
+        assert!(!key.offered(&action));
     }
 }

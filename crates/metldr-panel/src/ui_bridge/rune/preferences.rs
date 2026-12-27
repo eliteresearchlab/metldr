@@ -79,7 +79,7 @@ impl Preferences {
             let preferences = UiPreferences::new()?;
             let pending = Rc::new(Cell::new(None));
             let changed = Rc::clone(&pending);
-            let subscription = preferences.subscribe_rust(move |snapshot| {
+            let subscription = preferences.subscribe(move |snapshot| {
                 changed.set(Some(snapshot));
                 wake();
             })?;

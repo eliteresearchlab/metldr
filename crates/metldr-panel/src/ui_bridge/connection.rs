@@ -1,7 +1,6 @@
 use super::*;
 
 mod observe;
-pub(super) use observe::Observer;
 
 #[derive(Default)]
 pub(super) struct Slot(Option<Rc<()>>);
@@ -56,7 +55,7 @@ impl Recovery {
             token,
             page: Rc::clone(&page),
         };
-        page.notify_settings();
+        page.notify();
         Ok(work)
     }
 
@@ -93,7 +92,7 @@ impl Recovery {
         }
         self.page.install_source_updates();
         self.page.install_connection_updates(flow, views);
-        self.page.notify_settings();
+        self.page.notify();
         Ok(view)
     }
 
@@ -140,17 +139,11 @@ impl Drop for Recovery {
     fn drop(&mut self) {
         let released = self.page.recovery.borrow_mut().release(&self.token);
         if released {
-            self.page.notify_settings();
+            self.page.notify();
         }
     }
 }
 
-#[wasm_bindgen]
-pub struct UiConnection {
-    core: Rc<Core>,
-}
-
-#[wasm_bindgen]
 #[derive(Clone, PartialEq, Eq)]
 pub struct UiConnectionSnapshot {
     connected: bool,
@@ -196,61 +189,21 @@ impl UiConnectionSnapshot {
     }
 }
 
-#[wasm_bindgen]
 impl UiConnectionSnapshot {
-    #[wasm_bindgen(getter)]
     pub fn connected(&self) -> bool {
         self.connected
     }
-    #[wasm_bindgen(getter)]
     pub fn reconnecting(&self) -> bool {
         self.reconnecting
     }
-    #[wasm_bindgen(getter)]
     pub fn can_reconnect(&self) -> bool {
         self.can_reconnect
     }
-    #[wasm_bindgen(getter)]
     pub fn stale(&self) -> bool {
         self.stale
     }
-    #[wasm_bindgen(getter)]
     pub fn uncertain(&self) -> bool {
         self.uncertain
-    }
-}
-
-#[wasm_bindgen]
-impl UiBridge {
-    pub fn connection(&self) -> UiConnection {
-        UiConnection {
-            core: Rc::clone(&self.core),
-        }
-    }
-}
-
-#[wasm_bindgen]
-impl UiConnection {
-    pub fn snapshot(&self) -> UiConnectionSnapshot {
-        UiConnectionSnapshot::read(&self.core)
-    }
-
-    pub fn reconnect(&self) -> Result<Promise, JsValue> {
-        self.core.ensure_current().map_err(js_error)?;
-        if self.core.flow().is_connected() {
-            return Ok(Promise::resolve(&JsValue::UNDEFINED));
-        }
-        if !self.snapshot().can_reconnect {
-            return Err(js_error(FlowError::HistoryBusy));
-        }
-        let recovery = Recovery::begin(Rc::clone(&self.core.page)).map_err(js_error)?;
-        Ok(future_to_promise(async move {
-            recovery
-                .exact()
-                .await
-                .map(|_| JsValue::UNDEFINED)
-                .map_err(js_error)
-        }))
     }
 }
 

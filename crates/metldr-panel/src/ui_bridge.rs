@@ -5,21 +5,21 @@ use std::{
     task::{Poll, Waker},
 };
 
-use js_sys::{Function, Promise};
+use js_sys::Function;
 use metldr_history_pages::Scope;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::future_to_promise;
 
 use crate::{
     ag_ui::{AgUiMessage, Event, RunStream},
     composer,
-    execution_preference::{ExecutionPreference, MAX_EXECUTION_CHOICE_BYTES},
+    execution_preference::ExecutionPreference,
     flow::{FlowClient, StopReceipt},
     history::Change,
     model::{FlowError, PageView, RunId, UserText},
 };
 
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod activation;
 mod active;
 mod agents;
@@ -30,33 +30,28 @@ mod codex_input;
 mod connection;
 mod conversations;
 mod corrections;
-mod destinations;
 mod history;
 mod native_permissions;
 mod native_tools;
 mod owner;
 mod pi_ui;
 mod providers;
+mod reply;
 mod run;
 mod run_details;
 mod run_reference;
-#[cfg(feature = "rune-ui")]
 mod rune;
 mod saved_source;
 mod settings;
-mod settings_updates;
 mod source_updates;
 mod stop;
-pub use active::UiActiveRun;
 pub use agents::{UiAgentConfiguration, UiAgentSettings};
 pub use answer_frame::UiAnswerFrame;
-pub use destinations::UiDestination;
 pub use native_tools::UiNativeTools;
 use owner::{NavigationWork, Owner, Stop};
 pub use providers::{UiProviderConnection, UiProviderSettings};
 pub use run_details::UiRunDetails;
 
-#[wasm_bindgen]
 pub struct UiRunRequest {
     thread: String,
     id: String,
@@ -69,38 +64,6 @@ pub struct UiRunRequest {
     summary: bool,
 }
 
-#[wasm_bindgen]
-impl UiRunRequest {
-    #[wasm_bindgen(constructor)]
-    pub fn new(
-        thread: String,
-        id: String,
-        message: String,
-        destination: String,
-        text: String,
-        mode: String,
-    ) -> Result<UiRunRequest, JsValue> {
-        if !crate::ag_ui::valid_id(&thread)
-            || !crate::ag_ui::valid_id(&id)
-            || !crate::ag_ui::valid_id(&message)
-            || destination.len() > 512
-            || !matches!(mode.as_str(), "configured" | "plan")
-        {
-            return Err(crate::err("The UI run request is invalid."));
-        }
-        Ok(Self {
-            thread,
-            id,
-            message,
-            destination,
-            text: UserText::try_from(text.as_str()).map_err(js_error)?,
-            mode,
-            summary: false,
-        })
-    }
-}
-
-#[wasm_bindgen]
 pub struct UiBridge {
     core: Rc<Core>,
 }
@@ -113,17 +76,11 @@ struct Core {
     preparing: RefCell<Option<Waker>>,
     stream_waiter: RefCell<Option<Waker>>,
     native_operation: RefCell<native_permissions::Operation>,
-    native_subscriptions: RefCell<Vec<std::rc::Weak<native_permissions::Observer>>>,
     browser_operation: RefCell<browser_actions::Operation>,
-    #[cfg(feature = "rune-ui")]
     plan_operation: RefCell<Option<(RunId, u32)>>,
-    browser_subscriptions: RefCell<Vec<std::rc::Weak<browser_actions::Observer>>>,
     pi_operation: RefCell<pi_ui::Operation>,
-    pi_subscriptions: RefCell<Vec<std::rc::Weak<pi_ui::Observer>>>,
     codex_operation: RefCell<codex_input::Operation>,
-    codex_subscriptions: RefCell<Vec<std::rc::Weak<codex_input::Observer>>>,
     correction_operation: RefCell<corrections::Operation>,
-    correction_subscriptions: RefCell<Vec<std::rc::Weak<corrections::Observer>>>,
 }
 
 struct PageSession {
@@ -133,23 +90,56 @@ struct PageSession {
     navigating: Cell<bool>,
     settings: RefCell<settings::Operation>,
     current: RefCell<std::rc::Weak<Core>>,
-    settings_subscriptions: RefCell<Vec<std::rc::Weak<settings_updates::Observer>>>,
     invalidated: Cell<bool>,
     source_refreshing: Cell<bool>,
     recovery: RefCell<connection::Slot>,
-    connection_subscriptions: RefCell<Vec<std::rc::Weak<connection::Observer>>>,
     source_subscriptions: RefCell<Vec<std::rc::Weak<saved_source::Observer>>>,
     connection_waiter: RefCell<Option<Waker>>,
     changed: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl PageSession {
+    /// Brings everything kept beside the page view up to date with it, then redraws the chat.
+    fn notify(&self) {
+        let current = self.current.borrow().upgrade();
+        if let Some(core) = current {
+            let view = self.view.borrow();
+            core.correction_operation
+                .borrow_mut()
+                .observe(&view, &core.scope);
+            if view.selection == core.scope {
+                core.native_operation
+                    .borrow_mut()
+                    .observe(|key| view.native_permissions.iter().any(|row| key.offered(row)));
+                core.browser_operation
+                    .borrow_mut()
+                    .observe(|key| view.browser_actions.iter().any(|row| key.offered(row)));
+                core.pi_operation
+                    .borrow_mut()
+                    .observe(|key| key.offered(view.pi_ui.as_ref()));
+                core.codex_operation
+                    .borrow_mut()
+                    .observe(|key| key.offered(view.codex_input.as_ref()));
+            }
+            drop(view);
+            let wake = core.stream_waiter.borrow_mut().take();
+            if let Some(wake) = wake {
+                wake.wake();
+            }
+        }
+        self.notify_source();
+        let changed = self.changed.borrow().clone();
+        if let Some(changed) = changed {
+            changed();
+        }
+    }
+
     fn accept(&self, view: PageView) -> Result<PageView, FlowError> {
         let mut current = self.view.borrow_mut();
         if self.invalidated.get() || view.store != current.store {
             self.invalidated.set(true);
             drop(current);
-            self.notify_settings();
+            self.notify();
             return Err(FlowError::HistoryStale);
         }
         if !view.is_older_than(&current) {
@@ -157,7 +147,7 @@ impl PageSession {
         }
         let accepted = current.clone();
         drop(current);
-        self.notify_settings();
+        self.notify();
         Ok(accepted)
     }
 
@@ -195,24 +185,6 @@ impl Drop for HistoryRead<'_> {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Snapshot {
-    thread_id: String,
-    #[serde(flatten)]
-    history: history::Page,
-    running: bool,
-    source_available: bool,
-}
-
-#[wasm_bindgen]
-pub async fn connect_ui_bridge(capture: Function) -> Result<UiBridge, JsValue> {
-    crate::flow::install_capture(capture);
-    let flow = FlowClient::connect().await.map_err(js_error)?;
-    let view = flow.current_page().await.map_err(js_error)?;
-    UiBridge::from_view(flow, view).map_err(js_error)
-}
-
 impl UiBridge {
     fn from_view(flow: FlowClient, view: PageView) -> Result<Self, FlowError> {
         let views = flow.observe()?;
@@ -223,11 +195,9 @@ impl UiBridge {
             navigating: Cell::new(false),
             settings: RefCell::new(settings::Operation::default()),
             current: RefCell::new(std::rc::Weak::new()),
-            settings_subscriptions: RefCell::new(Vec::new()),
             invalidated: Cell::new(false),
             source_refreshing: Cell::new(false),
             recovery: RefCell::new(connection::Slot::default()),
-            connection_subscriptions: RefCell::new(Vec::new()),
             source_subscriptions: RefCell::new(Vec::new()),
             connection_waiter: RefCell::new(None),
             changed: RefCell::new(None),
@@ -247,17 +217,11 @@ impl UiBridge {
                 preparing: RefCell::new(None),
                 stream_waiter: RefCell::new(None),
                 native_operation: RefCell::new(native_permissions::Operation::default()),
-                native_subscriptions: RefCell::new(Vec::new()),
                 browser_operation: RefCell::new(browser_actions::Operation::default()),
-                #[cfg(feature = "rune-ui")]
                 plan_operation: RefCell::new(None),
-                browser_subscriptions: RefCell::new(Vec::new()),
                 pi_operation: RefCell::new(pi_ui::Operation::default()),
-                pi_subscriptions: RefCell::new(Vec::new()),
                 codex_operation: RefCell::new(codex_input::Operation::default()),
-                codex_subscriptions: RefCell::new(Vec::new()),
                 correction_operation: RefCell::new(corrections::Operation::default()),
-                correction_subscriptions: RefCell::new(Vec::new()),
             }),
         };
         page.current.replace(Rc::downgrade(&bridge.core));
@@ -265,9 +229,7 @@ impl UiBridge {
     }
 }
 
-#[wasm_bindgen]
 impl UiBridge {
-    #[wasm_bindgen(getter)]
     pub fn thread_id(&self) -> String {
         self.core.scope.conversation.clone()
     }
@@ -275,86 +237,6 @@ impl UiBridge {
     pub fn answer_frame(&self, run: String, answer: String) -> Result<UiAnswerFrame, JsValue> {
         self.core.ensure_current().map_err(js_error)?;
         UiAnswerFrame::new(Rc::clone(&self.core), self.thread_id(), run, answer)
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn navigation_pending(&self) -> bool {
-        matches!(*self.core.owner.borrow(), Owner::Navigating(_))
-    }
-
-    pub fn active_run(&self) -> Result<Option<UiActiveRun>, JsValue> {
-        self.core.ensure_current().map_err(js_error)?;
-        let view = self.core.cached().map_err(js_error)?;
-        Ok(view
-            .runs
-            .iter()
-            .find(|run| !run.status.is_terminal())
-            .map(|run| UiActiveRun::new(Rc::clone(&self.core), run)))
-    }
-
-    pub fn provider_settings(&self) -> UiProviderSettings {
-        UiProviderSettings::new(Rc::clone(&self.core.page))
-    }
-
-    pub fn agent_settings(&self) -> UiAgentSettings {
-        UiAgentSettings::new(Rc::clone(&self.core.page))
-    }
-
-    pub async fn execution_choices(&self) -> Result<Vec<UiDestination>, JsValue> {
-        let _read = self.core.begin_read().map_err(js_error)?;
-        let view = self.core.current().await.map_err(js_error)?;
-        Ok(composer::choices::list(Some(&view))
-            .into_iter()
-            .map(UiDestination::from)
-            .collect())
-    }
-
-    pub async fn run_details(&self, encoded: String) -> Result<UiRunDetails, JsValue> {
-        run_details::open(Rc::clone(&self.core), encoded)
-            .await
-            .map_err(js_error)
-    }
-
-    pub fn preferred_execution_choice(&self) -> Result<Option<String>, JsValue> {
-        self.core.ensure_current().map_err(js_error)?;
-        Ok(self.core.page.execution_preference.borrow().value())
-    }
-
-    pub fn select_execution_choice(&self, value: String) -> Result<(), JsValue> {
-        self.core.ensure_current().map_err(js_error)?;
-        if self.core.page.recovery.borrow().active() || !self.core.owner.borrow().settings_ready() {
-            return Err(js_error(FlowError::HistoryBusy));
-        }
-        if value.len() > MAX_EXECUTION_CHOICE_BYTES {
-            return Err(crate::err("The execution choice exceeds its limit."));
-        }
-        if !value.is_empty() {
-            composer::resolve(&self.core.page.view.borrow(), &value)
-                .map_err(FlowError::InvalidInput)
-                .map_err(js_error)?;
-        }
-        self.core
-            .page
-            .execution_preference
-            .borrow_mut()
-            .remember(&value);
-        Ok(())
-    }
-
-    pub async fn snapshot(&self) -> Result<String, JsValue> {
-        let view = self.core.current().await.map_err(js_error)?;
-        let snapshot = Snapshot {
-            thread_id: self.thread_id(),
-            history: self.core.history(None).await.map_err(js_error)?,
-            running: view.runs.iter().any(|run| !run.status.is_terminal()),
-            source_available: view.source().is_some(),
-        };
-        bounded_json(&snapshot).map_err(js_error)
-    }
-
-    pub async fn load_older(&self, cursor: String) -> Result<String, JsValue> {
-        let page = self.core.history(Some(&cursor)).await.map_err(js_error)?;
-        bounded_json(&page).map_err(js_error)
     }
 
     pub async fn table(&self, run: String, artifact: String) -> Result<String, JsValue> {
@@ -420,69 +302,6 @@ impl UiBridge {
         })
         .map_err(|error| crate::err(&error.to_string()))
     }
-
-    pub async fn native_tools(&self, reference: String) -> Result<UiNativeTools, JsValue> {
-        native_tools::open(Rc::clone(&self.core), reference)
-            .await
-            .map_err(js_error)
-    }
-
-    pub async fn conversations(&self, cursor: Option<String>) -> Result<String, JsValue> {
-        let _read = self.core.begin_read().map_err(js_error)?;
-        let page = conversations::page(&self.core.flow(), &self.core.scope, cursor.as_deref(), None)
-            .await
-            .map_err(js_error)?;
-        bounded_json(&page).map_err(js_error)
-    }
-
-    pub async fn new_conversation(&self) -> Result<UiBridge, JsValue> {
-        self.core
-            .begin_navigation(Change::Create)
-            .map_err(js_error)?;
-        self.core.navigate().await.map_err(js_error)
-    }
-
-    pub async fn select_conversation(&self, conversation: String) -> Result<UiBridge, JsValue> {
-        let selected = Scope {
-            conversation: conversation.clone(),
-            ..self.core.scope.clone()
-        };
-        selected
-            .validate()
-            .map_err(|_| crate::err("Invalid conversation."))?;
-        self.core
-            .begin_navigation(Change::Select { conversation })
-            .map_err(js_error)?;
-        self.core.navigate().await.map_err(js_error)
-    }
-
-    pub async fn retry_navigation(&self) -> Result<UiBridge, JsValue> {
-        self.core.navigate().await.map_err(js_error)
-    }
-
-    pub fn capture(&self) -> Result<Promise, JsValue> {
-        let capture = self.core.capture().map_err(js_error)?;
-        Ok(future_to_promise(async move {
-            capture.await.map(|_| JsValue::UNDEFINED).map_err(js_error)
-        }))
-    }
-
-    pub async fn run(&self, request: UiRunRequest, emit: Function) -> Result<(), JsValue> {
-        self.core
-            .run(request, move |event| emit_event(event, &emit))
-            .map_err(js_error)?
-            .await
-            .map_err(js_error)
-    }
-
-    pub async fn stop(&self, id: String) -> Result<String, JsValue> {
-        self.core
-            .stop(&id)
-            .map_err(js_error)?
-            .await
-            .map(|receipt| receipt.name().into())
-            .map_err(js_error)
-    }
 }
 
 #[derive(Serialize)]
@@ -536,7 +355,7 @@ impl Core {
             .conversation_request(self.scope.clone(), change)?;
         self.owner.borrow_mut().navigate(request)?;
         self.page.navigating.set(true);
-        self.page.notify_settings();
+        self.page.notify();
         Ok(())
     }
 
@@ -600,7 +419,7 @@ impl Core {
             Ok(_) => {
                 *self.owner.borrow_mut() = Owner::Retired;
                 self.page.navigating.set(false);
-                self.page.notify_settings();
+                self.page.notify();
             }
             Err(error) => self.navigation_failed(error),
         }
@@ -615,7 +434,7 @@ impl Core {
             .navigating
             .set(matches!(*owner, Owner::Navigating(_)));
         drop(owner);
-        self.page.notify_settings();
+        self.page.notify();
     }
 
     async fn prepare_current(&self) -> Result<Option<PageView>, FlowError> {
@@ -696,7 +515,7 @@ impl Core {
             if !matches!(result, Err(FlowError::Disconnected)) {
                 return result;
             }
-            self.page.notify_settings();
+            self.page.notify();
             self.wait_for_connection(&flow).await?;
         }
     }
@@ -760,24 +579,6 @@ fn record_run(ledger: &metldr_conversation::Ledger, model: &str) {
     });
     // A lost count only leaves Stats short; the run itself is unaffected.
     drop(sent);
-}
-
-fn emit_event(event: Event, emit: &Function) -> Result<(), FlowError> {
-    let encoded = bounded_json(&event)?;
-    emit.call1(&JsValue::UNDEFINED, &encoded.into())
-        .map_err(|_| FlowError::Host("The UI event consumer disconnected.".into()))?;
-    Ok(())
-}
-
-fn bounded_json(value: &impl Serialize) -> Result<String, FlowError> {
-    let encoded =
-        serde_json::to_string(value).map_err(|error| FlowError::Protocol(error.to_string()))?;
-    if encoded.len() > crate::MAX_FRAME {
-        return Err(FlowError::Protocol(
-            "The UI event exceeds its frame limit.".into(),
-        ));
-    }
-    Ok(encoded)
 }
 
 fn js_error(error: FlowError) -> JsValue {

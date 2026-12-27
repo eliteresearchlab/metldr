@@ -2,10 +2,7 @@ use super::*;
 use crate::model::{PiUiDialog, PiUiView, RunRoute, RunStatus};
 
 mod display;
-mod observe;
 pub use display::*;
-pub(super) use observe::Observer;
-pub use observe::UiPiSubscription;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Key {
@@ -13,30 +10,14 @@ pub(super) struct Key {
     request: RunId,
 }
 impl Key {
-    fn offered(&self, ui: Option<&PiUiView>) -> bool {
+    pub(super) fn offered(&self, ui: Option<&PiUiView>) -> bool {
         ui.is_some_and(|ui| {
             ui.run == self.run && ui.pending.iter().any(|p| p.request == self.request)
         })
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(super) enum Operation {
-    #[default]
-    Idle,
-    Sending(Key),
-    Waiting(Key),
-    Uncertain(Key),
-}
-impl Operation {
-    fn observe(&mut self, ui: Option<&PiUiView>) {
-        if let Self::Waiting(key) = self
-            && !key.offered(ui)
-        {
-            *self = Self::Idle;
-        }
-    }
-}
+pub(super) type Operation = reply::Operation<Key>;
 
 #[derive(Clone, PartialEq, Eq)]
 struct State {
@@ -109,105 +90,6 @@ impl Answer {
     }
 }
 
-#[wasm_bindgen]
-pub struct UiPiUi {
-    core: Rc<Core>,
-    activation: super::activation::Activation,
-}
-#[wasm_bindgen]
-impl UiBridge {
-    pub fn pi_ui(&self) -> Result<UiPiUi, JsValue> {
-        Ok(UiPiUi {
-            core: Rc::clone(&self.core),
-            activation: super::activation::Activation::new().map_err(js_error)?,
-        })
-    }
-}
-#[wasm_bindgen]
-impl UiPiUi {
-    pub fn subscribe(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "(snapshot: UiPiSnapshot) => void")]
-        callback: Function,
-    ) -> Result<UiPiSubscription, JsValue> {
-        Observer::subscribe(Rc::clone(&self.core), callback)
-    }
-    #[wasm_bindgen(unchecked_return_type = "Promise<undefined>")]
-    pub fn select(
-        &self,
-        run: String,
-        request: String,
-        value: String,
-        #[wasm_bindgen(unchecked_param_type = "Event")] event: JsValue,
-    ) -> Result<Promise, JsValue> {
-        self.send(run, request, Answer::Select(value), event)
-    }
-    #[wasm_bindgen(unchecked_return_type = "Promise<undefined>")]
-    pub fn confirm(
-        &self,
-        run: String,
-        request: String,
-        value: bool,
-        #[wasm_bindgen(unchecked_param_type = "Event")] event: JsValue,
-    ) -> Result<Promise, JsValue> {
-        self.send(run, request, Answer::Confirm(value), event)
-    }
-    #[wasm_bindgen(unchecked_return_type = "Promise<undefined>")]
-    pub fn text(
-        &self,
-        run: String,
-        request: String,
-        value: String,
-        #[wasm_bindgen(unchecked_param_type = "Event")] event: JsValue,
-    ) -> Result<Promise, JsValue> {
-        self.send(run, request, Answer::Text(value), event)
-    }
-    #[wasm_bindgen(unchecked_return_type = "Promise<undefined>")]
-    pub fn cancel(
-        &self,
-        run: String,
-        request: String,
-        #[wasm_bindgen(unchecked_param_type = "Event")] event: JsValue,
-    ) -> Result<Promise, JsValue> {
-        self.send(run, request, Answer::Cancel, event)
-    }
-    pub fn editor_text(
-        &self,
-        run: String,
-        revision: String,
-        destination: String,
-        #[wasm_bindgen(unchecked_param_type = "Event")] event: JsValue,
-    ) -> Result<String, JsValue> {
-        self.activation.require(&event).map_err(js_error)?;
-        self.core
-            .pi_editor_text(&run, &revision, &destination)
-            .map_err(js_error)
-    }
-}
-
-impl UiPiUi {
-    fn send(
-        &self,
-        run: String,
-        request: String,
-        answer: Answer,
-        event: JsValue,
-    ) -> Result<Promise, JsValue> {
-        self.activation.require(&event).map_err(js_error)?;
-        let parse = |id| {
-            serde_json::from_value(serde_json::Value::String(id))
-                .map_err(|_| crate::err("Invalid Pi request identity."))
-        };
-        let key = Key {
-            run: parse(run)?,
-            request: parse(request)?,
-        };
-        let work = self.core.reserve_pi_reply(key, answer).map_err(js_error)?;
-        Ok(future_to_promise(async move {
-            work.await.map(|()| JsValue::UNDEFINED).map_err(js_error)
-        }))
-    }
-}
 impl Core {
     fn pi_editor_text(
         &self,
@@ -239,7 +121,6 @@ impl Core {
         ))
     }
 
-    #[cfg(feature = "rune-ui")]
     pub(super) fn rune_pi_snapshot(
         &self,
     ) -> (Option<PiUiView>, bool, bool, Option<String>, Option<String>) {
@@ -259,7 +140,6 @@ impl Core {
         )
     }
 
-    #[cfg(feature = "rune-ui")]
     pub(super) fn rune_pi_reply(
         self: &Rc<Self>,
         run: RunId,
@@ -275,7 +155,6 @@ impl Core {
         self.reserve_pi_reply(Key { run, request }, answer)
     }
 
-    #[cfg(feature = "rune-ui")]
     pub(super) fn rune_pi_suggestion(
         &self,
         run: &RunId,
@@ -314,7 +193,7 @@ impl Core {
             ));
         }
         *self.pi_operation.borrow_mut() = Operation::Sending(key.clone());
-        self.notify_pi_ui();
+        self.page.notify();
         let core = Rc::clone(self);
         Ok(async move {
             let (kind, text, confirm) = match answer {
@@ -334,57 +213,14 @@ impl Core {
                     confirm,
                 )
                 .await;
-            let result = match result {
-                Ok(view) => match core.accept(view) {
-                    Ok(_) => {
-                        *core.pi_operation.borrow_mut() = Operation::Waiting(key);
-                        Ok(())
-                    }
-                    Err(error) => {
-                        *core.pi_operation.borrow_mut() = Operation::Uncertain(key);
-                        Err(error)
-                    }
-                },
-                Err(error) => {
-                    *core.pi_operation.borrow_mut() = Operation::Uncertain(key);
-                    Err(error)
-                }
-            };
-            core.notify_pi_ui();
-            result
+            core.settle(&core.pi_operation, key, result)
         })
-    }
-
-    pub(super) fn notify_pi_ui(&self) {
-        self.page.notify_connection();
-        {
-            let view = self.page.view.borrow();
-            if view.selection == self.scope {
-                self.pi_operation.borrow_mut().observe(view.pi_ui.as_ref());
-            }
-        }
-        let observers: Vec<_> = {
-            let mut list = self.pi_subscriptions.borrow_mut();
-            list.retain(|weak| weak.upgrade().is_some_and(|o| !o.closed()));
-            list.iter().filter_map(std::rc::Weak::upgrade).collect()
-        };
-        for observer in observers {
-            if observer.emit().is_err() {
-                observer.close();
-            }
-            observer.wake();
-        }
-        let changed = self.page.changed.borrow().clone();
-        if let Some(changed) = changed {
-            changed();
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "rune-ui")]
     #[test]
     fn activation_keys_bind_exact_choice_and_operation() {
         let id = |n| {
@@ -447,19 +283,10 @@ mod tests {
             run: id(1),
             request: id(2),
         };
-        let mut waiting = Operation::Waiting(key.clone());
-        waiting.observe(None);
-        assert!(matches!(waiting, Operation::Idle));
-        let mut sending = Operation::Sending(key.clone());
-        sending.observe(None);
-        assert!(matches!(sending, Operation::Sending(_)));
-        let mut unknown = Operation::Uncertain(key);
-        unknown.observe(None);
-        assert!(matches!(unknown, Operation::Uncertain(_)));
+        assert!(!key.offered(None));
     }
 }
 
-#[cfg(feature = "rune-ui")]
 pub(super) fn pi_reply_key(run: &RunId, request: &RunId, answer: &Answer) -> String {
     let (kind, value) = match answer {
         Answer::Select(value) => ("select", Some(value.as_str())),
@@ -470,7 +297,6 @@ pub(super) fn pi_reply_key(run: &RunId, request: &RunId, answer: &Answer) -> Str
     };
     serde_json::to_string(&("pi", run.as_str(), request.as_str(), kind, value)).expect("string key")
 }
-#[cfg(feature = "rune-ui")]
 pub(super) fn pi_suggestion_key(run: &RunId, revision: u64, destination: &str) -> String {
     serde_json::to_string(&("pi-suggestion", run.as_str(), revision, destination))
         .expect("string key")

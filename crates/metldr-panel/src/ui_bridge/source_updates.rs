@@ -7,7 +7,7 @@ impl PageSession {
         let weak = Rc::downgrade(self);
         self.flow.borrow().on_source_change(move || {
             if let Some(page) = weak.upgrade() {
-                page.notify_settings();
+                page.notify();
                 page.refresh_action_source();
             }
         });

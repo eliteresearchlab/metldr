@@ -1,26 +1,19 @@
-use wasm_bindgen::prelude::*;
 
-#[wasm_bindgen]
 pub struct UiCodexQuestionAnswer {
     pub(super) id: String,
     pub(super) values: Vec<String>,
 }
-#[wasm_bindgen]
 impl UiCodexQuestionAnswer {
-    #[wasm_bindgen(constructor)]
     pub fn new(id: String, values: Vec<String>) -> Self {
         Self { id, values }
     }
 }
 
-#[wasm_bindgen]
 pub struct UiCodexFieldAnswer {
     pub(super) name: String,
     pub(super) value: String,
 }
-#[wasm_bindgen]
 impl UiCodexFieldAnswer {
-    #[wasm_bindgen(constructor)]
     pub fn new(name: String, value: String) -> Self {
         Self { name, value }
     }
@@ -43,11 +36,9 @@ pub(super) enum Kind {
     Cancel,
 }
 
-#[wasm_bindgen]
 pub struct UiCodexAnswer {
     pub(super) kind: Kind,
 }
-#[wasm_bindgen]
 impl UiCodexAnswer {
     pub fn questions(values: Vec<UiCodexQuestionAnswer>) -> Self {
         Self {

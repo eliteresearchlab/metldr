@@ -246,7 +246,6 @@ impl State {
     }
 }
 
-#[wasm_bindgen]
 pub struct UiAnswerFrame {
     core: Weak<super::Core>,
     binding: RefCell<Binding>,
@@ -285,7 +284,6 @@ impl UiAnswerFrame {
     }
 }
 
-#[wasm_bindgen]
 impl UiAnswerFrame {
     pub fn initialize(&self) -> Result<String, JsValue> {
         self.current_core()?;

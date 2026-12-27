@@ -2,11 +2,6 @@ use super::*;
 use crate::model::RunView;
 use std::future::Future;
 
-#[wasm_bindgen]
-pub struct UiActiveRun {
-    active: Rc<Active>,
-}
-
 pub(super) struct Active {
     core: Rc<Core>,
     native: RunId,
@@ -32,7 +27,7 @@ impl Drop for Watching {
             .owner
             .borrow_mut()
             .observation_finished(&self.0.native);
-        self.0.core.page.notify_settings();
+        self.0.core.page.notify();
     }
 }
 
@@ -41,49 +36,6 @@ struct Stopping(Rc<Active>);
 impl Drop for Stopping {
     fn drop(&mut self) {
         self.0.stopping.set(false);
-    }
-}
-
-impl UiActiveRun {
-    pub(super) fn new(core: Rc<Core>, run: &RunView) -> Self {
-        Self {
-            active: Rc::new(Active::new(core, run)),
-        }
-    }
-}
-
-#[wasm_bindgen]
-impl UiActiveRun {
-    #[wasm_bindgen(getter)]
-    pub fn thread_id(&self) -> String {
-        self.active.core.scope.conversation.clone()
-    }
-
-    pub fn watch(&self, ui_run_id: String, emit: Function) -> Result<Promise, JsValue> {
-        let observing = self
-            .active
-            .watch(ui_run_id, move |event| emit_event(event, &emit))
-            .map_err(js_error)?;
-        Ok(future_to_promise(async move {
-            observing
-                .await
-                .map(|()| JsValue::UNDEFINED)
-                .map_err(js_error)
-        }))
-    }
-
-    pub fn detach(&self) {
-        self.active.detach();
-    }
-
-    pub fn stop(&self) -> Result<Promise, JsValue> {
-        let stopping = self.active.stop().map_err(js_error)?;
-        Ok(future_to_promise(async move {
-            match stopping.await.map_err(js_error)? {
-                StopReceipt::Requested => Ok("requested".into()),
-                StopReceipt::AlreadyTerminal => Ok("already_terminal".into()),
-            }
-        }))
     }
 }
 
@@ -143,7 +95,7 @@ impl Active {
             .map_err(FlowError::InvalidInput)?;
         self.core.owner.borrow_mut().observe(self.native.clone())?;
         *self.observation.borrow_mut() = Observation::Watching(None);
-        self.core.page.notify_settings();
+        self.core.page.notify();
 
         let active = Rc::clone(self);
         let watching = Watching(Rc::clone(self));

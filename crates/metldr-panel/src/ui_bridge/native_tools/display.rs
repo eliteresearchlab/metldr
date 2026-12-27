@@ -9,7 +9,6 @@ struct Page {
     next_offset: Option<u32>,
 }
 
-#[wasm_bindgen]
 pub struct UiNativeToolPage {
     data: Page,
 }
@@ -43,9 +42,7 @@ pub(super) fn page(rows: &[ToolRow], offset: u32) -> Result<UiNativeToolPage, St
     Ok(UiNativeToolPage { data })
 }
 
-#[wasm_bindgen]
 impl UiNativeToolPage {
-    #[wasm_bindgen(getter)]
     pub fn next_offset(&self) -> Option<u32> {
         self.data.next_offset
     }
@@ -60,19 +57,15 @@ impl UiNativeToolPage {
     }
 }
 
-#[wasm_bindgen]
 pub struct UiNativeTool {
     row: ToolRow,
 }
 
-#[wasm_bindgen]
 impl UiNativeTool {
-    #[wasm_bindgen(getter)]
     pub fn id(&self) -> String {
         self.row.id.as_str().into()
     }
 
-    #[wasm_bindgen(getter)]
     pub fn name(&self) -> Option<String> {
         self.row
             .details
@@ -80,7 +73,6 @@ impl UiNativeTool {
             .map(|details| crate::display::plain(&details.name))
     }
 
-    #[wasm_bindgen(getter)]
     pub fn phase(&self) -> Option<String> {
         self.row
             .details
@@ -88,7 +80,6 @@ impl UiNativeTool {
             .map(|details| details.phase.to_string())
     }
 
-    #[wasm_bindgen(getter)]
     pub fn outcome(&self) -> Option<String> {
         self.row
             .details
@@ -96,7 +87,6 @@ impl UiNativeTool {
             .and_then(|details| details.outcome.map(|outcome| outcome.to_string()))
     }
 
-    #[wasm_bindgen(getter)]
     pub fn reports(&self) -> u32 {
         self.row
             .details
@@ -119,7 +109,6 @@ impl UiNativeTool {
             .unwrap_or_default()
     }
 
-    #[wasm_bindgen(getter)]
     pub fn title(&self) -> Option<UiToolPreview> {
         self.row
             .details
@@ -128,7 +117,6 @@ impl UiNativeTool {
             .map(UiToolPreview::from)
     }
 
-    #[wasm_bindgen(getter)]
     pub fn input(&self) -> Option<UiToolPreview> {
         self.row
             .details
@@ -137,7 +125,6 @@ impl UiNativeTool {
             .map(UiToolPreview::from)
     }
 
-    #[wasm_bindgen(getter)]
     pub fn output(&self) -> Option<UiToolPreview> {
         self.row
             .details
@@ -147,7 +134,6 @@ impl UiNativeTool {
     }
 }
 
-#[wasm_bindgen]
 pub struct UiToolReport {
     report: ToolReport,
 }
@@ -158,20 +144,16 @@ impl From<ToolReport> for UiToolReport {
     }
 }
 
-#[wasm_bindgen]
 impl UiToolReport {
-    #[wasm_bindgen(getter)]
     pub fn phase(&self) -> String {
         self.report.phase.to_string()
     }
 
-    #[wasm_bindgen(getter)]
     pub fn outcome(&self) -> Option<String> {
         self.report.outcome.map(|outcome| outcome.to_string())
     }
 }
 
-#[wasm_bindgen]
 pub struct UiToolPreview {
     preview: ToolPreviewView,
 }
@@ -182,14 +164,11 @@ impl From<ToolPreviewView> for UiToolPreview {
     }
 }
 
-#[wasm_bindgen]
 impl UiToolPreview {
-    #[wasm_bindgen(getter)]
     pub fn text(&self) -> String {
         crate::display::plain(&self.preview.text)
     }
 
-    #[wasm_bindgen(getter)]
     pub fn truncated(&self) -> bool {
         self.preview.truncated
     }

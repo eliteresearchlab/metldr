@@ -31,7 +31,7 @@ impl Sources {
         if self.subscription.is_none() {
             let inbox = self.inbox.clone();
             let updates = Rc::downgrade(updates);
-            match saved_source::subscribe_rust(core, move |snapshot| {
+            match saved_source::subscribe(core, move |snapshot| {
                 inbox.borrow_mut().snapshot = Some(snapshot);
                 if let Some(updates) = updates.upgrade()
                     && !updates.closed.get()
@@ -96,7 +96,7 @@ impl Sources {
         let updates = Rc::downgrade(&updates);
         state.sound(crate::interaction_audio::Cue::Press);
         spawn_local(async move {
-            let result = saved_source::refresh_rust(&core).await;
+            let result = saved_source::refresh(&core).await;
             // A replaced conversation owns a different inbox and never accepts this completion.
             inbox.borrow_mut().refreshed = Some(result);
             if let Some(updates) = updates.upgrade()

@@ -1,7 +1,6 @@
 use super::*;
 use crate::model::{SourceId, SourceStatus};
 
-#[wasm_bindgen]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum UiSourceStatus {
     Empty,
@@ -62,38 +61,23 @@ impl State {
     }
 }
 
-#[wasm_bindgen]
-pub struct UiSavedSource {
-    core: Rc<Core>,
-}
-
-#[wasm_bindgen]
 pub struct UiSourceSnapshot {
     core: Rc<Core>,
     state: State,
 }
 
-#[wasm_bindgen]
 impl UiSourceSnapshot {
-    #[wasm_bindgen(getter)]
     pub fn source_id(&self) -> Option<String> {
         self.state.source.as_ref().map(ToString::to_string)
     }
-    #[wasm_bindgen(getter)]
     pub fn title(&self) -> Option<String> {
         self.state.title.clone()
     }
-    #[wasm_bindgen(getter)]
     pub fn url(&self) -> Option<String> {
         self.state.url.clone()
     }
-    #[wasm_bindgen(getter)]
     pub fn status(&self) -> UiSourceStatus {
         self.state.status
-    }
-
-    pub fn text(&self) -> Result<Option<String>, JsValue> {
-        self.read_text().map_err(js_error)
     }
 }
 
@@ -108,56 +92,20 @@ impl UiSourceSnapshot {
     }
 }
 
-#[wasm_bindgen]
-impl UiBridge {
-    pub fn saved_source(&self) -> Result<UiSavedSource, JsValue> {
-        self.core.ensure_current().map_err(js_error)?;
-        Ok(UiSavedSource {
-            core: Rc::clone(&self.core),
-        })
-    }
-}
-
-#[wasm_bindgen]
-impl UiSavedSource {
-    pub fn snapshot(&self) -> Result<UiSourceSnapshot, JsValue> {
-        self.core.ensure_current().map_err(js_error)?;
-        Ok(UiSourceSnapshot {
-            core: Rc::clone(&self.core),
-            state: State::read(&self.core),
-        })
-    }
-
-    #[wasm_bindgen(unchecked_return_type = "Promise<undefined>")]
-    pub fn refresh(&self) -> Result<Promise, JsValue> {
-        self.core.ensure_current().map_err(js_error)?;
-        let core = Rc::clone(&self.core);
-        Ok(future_to_promise(async move {
-            refresh(&core).await.map_err(js_error)?;
-            Ok(JsValue::UNDEFINED)
-        }))
-    }
-
-    pub fn subscribe(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "(snapshot: UiSourceSnapshot) => void")]
-        callback: Function,
-    ) -> Result<UiSourceSubscription, JsValue> {
-        subscribe(&self.core, Callback::Js(callback)).map_err(js_error)
-    }
-}
-
-async fn refresh(core: &Core) -> Result<(), FlowError> {
+pub(super) async fn refresh(core: &Core) -> Result<(), FlowError> {
     let _read = core.begin_read()?;
     core.current().await?;
     Ok(())
 }
 
-fn subscribe(core: &Rc<Core>, callback: Callback) -> Result<UiSourceSubscription, FlowError> {
+pub(super) fn subscribe(
+    core: &Rc<Core>,
+    callback: impl Fn(UiSourceSnapshot) + 'static,
+) -> Result<UiSourceSubscription, FlowError> {
     core.ensure_current()?;
     let observer = Rc::new(Observer {
         core: Rc::clone(core),
-        callback,
+        callback: Box::new(callback),
         closed: Cell::new(false),
         last: RefCell::new(None),
     });
@@ -169,43 +117,22 @@ fn subscribe(core: &Rc<Core>, callback: Callback) -> Result<UiSourceSubscription
         }
         list.push(Rc::downgrade(&observer));
     }
-    observer.emit()?;
+    observer.emit();
     core.page.refresh_action_source();
     Ok(UiSourceSubscription { observer })
 }
 
-enum Callback {
-    Js(Function),
-    #[cfg(feature = "rune-ui")]
-    Rust(Box<dyn Fn(UiSourceSnapshot)>),
-}
-
-#[cfg(feature = "rune-ui")]
-pub(super) fn subscribe_rust(
-    core: &Rc<Core>,
-    callback: impl Fn(UiSourceSnapshot) + 'static,
-) -> Result<UiSourceSubscription, FlowError> {
-    subscribe(core, Callback::Rust(Box::new(callback)))
-}
-
-#[cfg(feature = "rune-ui")]
-pub(super) async fn refresh_rust(core: &Core) -> Result<(), FlowError> {
-    refresh(core).await
-}
-
 pub(super) struct Observer {
     core: Rc<Core>,
-    callback: Callback,
+    callback: Box<dyn Fn(UiSourceSnapshot)>,
     closed: Cell<bool>,
     last: RefCell<Option<State>>,
 }
 
-#[wasm_bindgen]
 pub struct UiSourceSubscription {
     observer: Rc<Observer>,
 }
 
-#[wasm_bindgen]
 impl UiSourceSubscription {
     pub fn close(&self) {
         self.observer.closed.set(true);
@@ -219,29 +146,20 @@ impl Drop for UiSourceSubscription {
 }
 
 impl Observer {
-    fn emit(&self) -> Result<(), FlowError> {
+    fn emit(&self) {
         if self.closed.get() {
-            return Ok(());
+            return;
         }
         let state = State::read(&self.core);
         if self.last.borrow().as_ref() == Some(&state) {
-            return Ok(());
+            return;
         }
         self.last.replace(Some(state.clone()));
         let snapshot = UiSourceSnapshot {
             core: Rc::clone(&self.core),
             state,
         };
-        match &self.callback {
-            Callback::Js(callback) => {
-                callback
-                    .call1(&JsValue::UNDEFINED, &snapshot.into())
-                    .map_err(|_| FlowError::Host("The source listener disconnected.".into()))?;
-            }
-            #[cfg(feature = "rune-ui")]
-            Callback::Rust(callback) => callback(snapshot),
-        }
-        Ok(())
+        (self.callback)(snapshot);
     }
 }
 
@@ -260,9 +178,7 @@ impl PageSession {
             .filter_map(std::rc::Weak::upgrade)
             .collect();
         for observer in observers {
-            if observer.emit().is_err() {
-                observer.closed.set(true);
-            }
+            observer.emit();
         }
     }
 }
