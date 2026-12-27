@@ -68,15 +68,17 @@ pub(super) fn flush() {
 }
 
 pub(super) fn changed((store, conversation): (&str, &str), text: &str) {
-    take();
     if !valid_question(text) {
+        take();
         return remove(store, conversation);
     }
     let Some(window) = web_sys::window() else { return };
-    let timer = SAVE.with(|save| {
-        window.set_timeout_with_callback_and_timeout_and_arguments_0(save.as_ref().unchecked_ref(), 350)
-    });
-    if let Ok(timer) = timer {
+    // A save already on its way takes the newer text, so steady typing is saved too.
+    let waiting = PENDING.take().map(|(timer, _)| timer);
+    let timer = waiting.or_else(|| SAVE.with(|save| {
+        window.set_timeout_with_callback_and_timeout_and_arguments_0(save.as_ref().unchecked_ref(), 350).ok()
+    }));
+    if let Some(timer) = timer {
         let draft = Draft {
             store: store.into(),
             conversation: conversation.into(),
