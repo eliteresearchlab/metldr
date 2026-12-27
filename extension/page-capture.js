@@ -219,6 +219,32 @@ export function capturePage(find, about) {
   };
   // Two line breaks in a row end a paragraph (pages laid out with <br> instead of <p>).
   let breaks = 0;
+  // The cells of a table row, each in its own column: a cell merged over other rows or columns is
+  // marked there as the same, and an empty one stays, so every value reads under its heading.
+  const [SAME, EMPTY] = ['"', "-"];
+  const grids = new WeakMap();
+  const placed = (row) => {
+    const group = row.parentElement;
+    if (!grids.has(group)) {
+      const rows = new Map(), below = [];
+      for (const { cells } of [...group.children].slice(0, BLOCK_LIMIT)) {
+        const line = [];
+        const covered = () => { for (; below[line.length] > 0; line.push(SAME)) below[line.length]--; };
+        for (const cell of cells ?? []) {
+          if (!cell.checkVisibility()) continue;
+          covered();
+          for (let wide = 0; wide < cell.colSpan && line.length < 100; wide++) {
+            below[line.length] = (cell.rowSpan || Infinity) - 1;
+            line.push(wide ? SAME : cell);
+          }
+        }
+        covered();
+        rows.set(cells, line);
+      }
+      grids.set(group, rows);
+    }
+    return grids.get(group).get(row.cells) ?? [...row.cells];
+  };
   const walk = (element, depth) => {
     for (const node of inside(element)) {
       if (truncated) return;
@@ -254,8 +280,9 @@ export function capturePage(find, about) {
       else if (tag === "TR" && (node.cells.length < 2 || node.querySelector("table,pre"))) { flush(); walk(node, depth); flush(); }
       else if (tag === "TR") {
         flush();
-        const cells = [...node.cells].map((cell) => clean(inline(cell))).filter(Boolean);
-        push("row", 0, cells.join(" | "));
+        const cells = placed(node).map((cell) => (cell === SAME ? cell : clean(inline(cell)) || EMPTY));
+        while (cells.at(-1) === EMPTY) cells.pop();
+        if (cells.some((cell) => cell !== SAME && cell !== EMPTY)) push("row", 0, cells.join(" | "));
       }
       else if (tag === "IMG") pending += pictured(node);
       else if (tag === "PICTURE") continue;
