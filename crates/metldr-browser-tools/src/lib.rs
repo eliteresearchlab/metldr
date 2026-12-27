@@ -137,9 +137,9 @@ pub fn definitions() -> [Definition; 16] {
 }
 
 pub fn decode_call(name: &str, arguments: Value) -> Result<Call> {
-    let object = arguments
-        .as_object()
-        .ok_or("tool arguments must be an object")?;
+    let Value::Object(object) = arguments else {
+        return Err("tool arguments must be an object".into());
+    };
     let decode = tools::decoder(name).ok_or("unknown browser tool")?;
     decode(object)
 }

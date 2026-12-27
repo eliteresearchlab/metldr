@@ -520,19 +520,6 @@ impl Index {
         hits
     }
 
-    /// The fused hits for a search, each with its score rounded to a whole number: `candidates`
-    /// of them, from `5 × candidates` keyword hits and the dense neighbours.
-    fn search(
-        &self,
-        focused: &str,
-        dense: &[impl AsRef<str>],
-        candidates: usize,
-    ) -> Vec<(u32, u32)> {
-        let mut hits = self.ranked(focused, dense, candidates * 5);
-        hits.truncate(candidates);
-        hits.into_iter().map(|h| (h.slot, whole(h.score))).collect()
-    }
-
     /// Global search answer material: the best `limit` sources, one chunk per page, scored up
     /// by how many of the question's keywords they contain, and the numbered context built from
     /// them.
@@ -544,32 +531,20 @@ impl Index {
         limit: usize,
     ) -> Sources<'_> {
         let terms = crate::query::keywords(question);
-        let mut hits: Vec<Ranked> = self
-            .search(focused, dense, limit * 4)
-            .into_iter()
-            .enumerate()
-            .map(|(at, (slot, score))| {
-                let doc = self.doc(slot);
+        let mut hits = self.ranked(focused, dense, limit * 20);
+        hits.truncate(limit * 4);
+        for hit in &mut hits {
+            let mut share = 0.5;
+            if !terms.is_empty() {
+                let doc = self.doc(hit.slot);
                 // terms hold no spaces, so content and title are searched apart, never joined
                 let (content, title) = (doc.content.to_lowercase(), doc.title.to_lowercase());
-                let found = terms
-                    .iter()
-                    .filter(|term| content.contains(term.as_str()) || title.contains(term.as_str()))
-                    .count();
-                let share = if terms.is_empty() {
-                    0.5
-                } else {
-                    found as f64 / terms.len() as f64
-                };
-                let score = f64::from(whole(f64::from(score) * (1.0 + share)).min(100));
-                Ranked {
-                    slot,
-                    score,
-                    kind: Match::Keyword,
-                    at: at as u32,
-                }
-            })
-            .collect();
+                let found = |term: &&String| content.contains(*term) || title.contains(*term);
+                share = terms.iter().filter(found).count() as f64 / terms.len() as f64;
+            }
+            let score = f64::from(whole(hit.score)) * (1.0 + share);
+            hit.score = f64::from(whole(score).min(100));
+        }
         order(&mut hits);
         let mut pages: Vec<&str> = Vec::new();
         let mut out = Sources {

@@ -38,7 +38,7 @@ pub struct Tool {
     pub order: u8,
     pub annotations: Annotations,
     pub definition: fn() -> Definition,
-    pub decode: fn(&Map<String, Value>) -> Result<Call>,
+    pub decode: fn(Map<String, Value>) -> Result<Call>,
 }
 
 const WRITE: Annotations = Annotations {
@@ -77,7 +77,7 @@ macro_rules! tools {
         },)*];
 
         /// The decoder of the tool named `name`.
-        pub(crate) fn decoder(name: &str) -> Option<fn(&Map<String, Value>) -> Result<Call>> {
+        pub(crate) fn decoder(name: &str) -> Option<fn(Map<String, Value>) -> Result<Call>> {
             $(if name == $name {
                 return Some($decode);
             })*
