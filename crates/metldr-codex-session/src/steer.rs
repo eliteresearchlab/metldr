@@ -54,9 +54,9 @@ impl CodexSession {
             .as_ref()
             .filter(|p| value["id"].as_u64() == Some(p.id.request))
             .ok_or_else(|| invalid("Codex steering response identity mismatch"))?;
-        let outcome = match rpc::response(&value) {
+        let outcome = match rpc::Protocol::Codex.response(&value) {
             Ok(result) => {
-                let turn = TurnId(field(&result, "turnId")?);
+                let turn = TurnId(field(result, "turnId")?);
                 if turn != pending.turn {
                     return Err(invalid("Codex steering response turn mismatch"));
                 }

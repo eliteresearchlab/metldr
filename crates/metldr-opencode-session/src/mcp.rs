@@ -105,6 +105,22 @@ pub(crate) fn config(servers: &[McpServer]) -> Result<Value> {
     Ok(config)
 }
 
+pub(super) fn inline(mut config: Value) -> String {
+    let mut inline = std::env::var("OPENCODE_CONFIG_CONTENT")
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if let (Some(existing), Some(servers)) =
+        (inline["mcp"].as_object_mut(), config["mcp"].as_object_mut())
+    {
+        existing.append(servers);
+    } else {
+        inline["mcp"] = config["mcp"].take();
+    }
+    inline.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
