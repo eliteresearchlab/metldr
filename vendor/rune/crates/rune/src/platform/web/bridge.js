@@ -184,6 +184,7 @@ export function mount(canvas, callback, raw, fieldReady, embedded, fitHeight) {
             h.shift = event.shiftKey;
             if (field === textarea && lostEnd(event)) finishComposition();
             if (event.isComposing || h.composing || event.keyCode === 229) return;
+            if (['Control', 'Meta', 'Alt', 'Shift'].includes(event.key)) return field === textarea ? physical(event, true) : undefined;
             const chord = event.metaKey || event.ctrlKey;
             if (field.disabled || (field.readOnly && (chord || ['Enter', 'Backspace', 'Delete'].includes(event.key)))) return;
             const editing = ['Enter', 'Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'];
@@ -192,7 +193,9 @@ export function mount(canvas, callback, raw, fieldReady, embedded, fitHeight) {
                 if (field === textarea) physical(event, true);
                 return;
             }
-            if (chord && event.key.toLowerCase() === 'v') return;
+            // The browser keeps its own shortcuts here as on the canvas: the address bar, reload, find, zoom.
+            const letter = event.key.toLowerCase();
+            if (chord && (letter === 'v' || (letter !== 'c' && browserShortcut(event)))) return;
             event.preventDefault();
             key(event.key, event);
         });
@@ -471,7 +474,10 @@ function syncFieldSemantics(h, requestFocus) {
     const semantic = h.a11yNodes.get(`input:${h.key}`);
     const item = semantic?._item;
     const target = h.key && item && !item.disabled ? h.field : null;
-    const ownedFocus = h.restoreFocus || ownsFieldFocus(h);
+    // A field the runtime focused without a gesture takes the keyboard from the canvas or the
+    // empty page, never from another element. Touch waits for a tap, which opens its keyboard.
+    const idle = document.activeElement === h.canvas || (!h.embedded && document.activeElement === document.body);
+    const ownedFocus = h.restoreFocus || ownsFieldFocus(h) || (h.key !== '' && idle && !coarse());
     h.restoreFocus = false;
     if (target) {
         target.setAttribute('aria-label', item.name);
