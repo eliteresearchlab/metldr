@@ -436,23 +436,8 @@ async fn send_command(
     params: Value,
 ) -> Result<Value, String> {
     ensure_epoch(connection, epoch)?;
-    let target = match session {
-        Some(session) => json!({"tabId":tab,"sessionId":session}),
-        None => json!({"tabId":tab}),
-    };
-    let debugger = chrome_api("debugger").map_err(message)?;
-    let result = await_call(
-        &debugger,
-        "sendCommand",
-        &[
-            parse(&target).map_err(message)?,
-            JsValue::from_str(method),
-            parse(&params).map_err(message)?,
-        ],
-    )
-    .await;
-    ensure_epoch(connection, epoch)?;
-    to_value(&result.map_err(message)?)
+    let result = debugger_command(connection, epoch, tab, session, method, params).await?;
+    to_value(&result)
 }
 
 fn clear_unstarted(connection: u64, epoch: u64, action: &str, revision: u64) {

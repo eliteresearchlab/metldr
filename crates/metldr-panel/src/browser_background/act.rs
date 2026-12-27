@@ -150,21 +150,6 @@ async fn send(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
-    let debugger = chrome_api("debugger").map_err(message)?;
-    let target = match session {
-        Some(session) => json!({"tabId":tab,"sessionId":session}),
-        None => json!({"tabId":tab}),
-    };
-    let result = await_call(
-        &debugger,
-        "sendCommand",
-        &[
-            parse(&target).map_err(message)?,
-            JsValue::from_str(method),
-            parse(&params).map_err(message)?,
-        ],
-    )
-    .await;
-    ensure_epoch(connection, epoch)?;
-    to_value(&result.map_err(message)?)
+    let result = debugger_command(connection, epoch, tab, session, method, params).await?;
+    to_value(&result)
 }
