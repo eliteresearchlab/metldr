@@ -16,6 +16,7 @@ function taskPage({ listen, origin, action, label, role, choice, apply, fields, 
   const elements = form => Array.from(read(form, "elements"));
   const submitter = form => form && elements(form).find(el => el.type === "submit");
   const passwords = globalThis.metldrPasswordFields ??= new WeakSet();
+  const masked = el => el.type === "password" || getComputedStyle(el).webkitTextSecurity !== "none";
   const english = () => /^en(?:-|$)/i.test(document.documentElement.lang);
   const choices = (el, value) => Array.from(el.options).filter(o => !o.disabled && clean(o.label) === value);
   const rules = fields.trim().split(/\s+/);
@@ -28,7 +29,7 @@ function taskPage({ listen, origin, action, label, role, choice, apply, fields, 
   function describe(el, kind) {
     const field = el.matches("input,textarea,select");
     // Classify before touching a field value, including when a password has been revealed.
-    if (field && (el.type === "password" || getComputedStyle(el).webkitTextSecurity !== "none")) passwords.add(el);
+    if (field && masked(el)) passwords.add(el);
     const label = name(el);
     const hint = [el.dataset.testid, el.name, el.id].find(s => s && /^[a-z][\w-]{0,63}$/i.test(s) && !/\d{3}/.test(s)) || "";
     const secret = field && (passwords.has(el) || el.type === "file" || el.type === "hidden"
@@ -51,6 +52,7 @@ function taskPage({ listen, origin, action, label, role, choice, apply, fields, 
       target.english = english();
     }
     if (kind === "Choose" && !secret && el.matches("select")) {
+      target.english = english();
       const option = listen ? el.selectedOptions[0] : choices(el, choice)[0];
       if (option && option.value !== option.label) target.option = option.value;
     }
@@ -58,7 +60,9 @@ function taskPage({ listen, origin, action, label, role, choice, apply, fields, 
   }
   if (listen) {
     // Hand the naming functions to the recorder in this isolated world only.
-    for (const field of document.querySelectorAll("input[type=password]")) passwords.add(field);
+    for (const field of document.querySelectorAll("input,textarea,select")) {
+      if (masked(field)) passwords.add(field);
+    }
     globalThis[listen] = {controls, describe, clean, passwords, english};
     setTimeout(() => delete globalThis[listen], 3000);
     return true;
@@ -86,8 +90,9 @@ function taskPage({ listen, origin, action, label, role, choice, apply, fields, 
     if (found.length > 100) return null;
   }
   const same = last && action === "Click" && found.find(item => item.el === last.node.deref());
-  if (same ? !last.changed && location.href === last.href : settling) return {pending:true};
+  if (!same && settling) return {pending:true};
   if (same) same.target.repeat = true;
+  if (action !== "Click") delete state.last;
   const candidates = found.map(item => item.target);
   if (approved || apply) {
     const match = state.match;
@@ -105,7 +110,7 @@ function taskPage({ listen, origin, action, label, role, choice, apply, fields, 
   if (target.private || target.repeat && !approved) return false;
   const {value} = apply;
   if (action === "Click") {
-    const click = state.last = {node:new WeakRef(el), href:location.href, time:now, changed:false};
+    const click = state.last = {node:new WeakRef(el), time:now, changed:false};
     const changes = new MutationObserver(() => {
       click.changed = true;
       click.time = performance.now();
@@ -131,10 +136,23 @@ function taskPage({ listen, origin, action, label, role, choice, apply, fields, 
     } else return false;
     el.dispatchEvent(new Event("input", {bubbles:true}));
     el.dispatchEvent(new Event("change", {bubbles:true}));
-    const lettersAndDigits = text => text.replace(/[^\p{L}\p{N}]/gu, "");
-    if (action === "Type" && lettersAndDigits(el.value) !== lettersAndDigits(value)) return {refused:true};
+    if (action === "Type" && el.value !== value) {
+      const before = amount(value), after = amount(el.value);
+      const letters = text => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+      if (before && after ? before !== after : letters(value) !== letters(el.value)) return {refused:true};
+    }
   }
   return true;
+
+  function amount(text) {
+    // Keep the sign and decimal point. Compare digits directly, without rounding large amounts.
+    const s = text.trim().replace(/^−/, "-").replace(/\s/g, " ").replace(/^[+-]?(?=[.,]\d)/, "$&0");
+    const n = /^([+-]?)([1-9]\d{0,2}([.,' ])\d{3}(?:\3\d{3})*|\d+)(?:([.,])(\d+))?$/.exec(s);
+    if (n && (!n[3] || n[3] !== n[4])) {
+      const whole = n[2].replace(/\D/g, "").replace(/^0+(?=\d)/, "");
+      return (n[1] === "-" ? "-" : "") + whole + "." + (n[5] || "").replace(/0+$/, "");
+    }
+  }
 }
 
 function recordTask({listen, origin}) {

@@ -116,6 +116,7 @@ impl Step {
         }
         let recorded = &self.target;
         let effect = (self.action == Action::Click && (!control.link() || !recorded.link()))
+            || (self.action == Action::Choose && (!control.english || !recorded.english))
             || self.action == Action::Enter
             || [control, recorded].into_iter().any(|c| c.submit || c.consequential());
         effect && !(self.skip && self.can_skip(recorded) && self.can_skip(control))
@@ -135,6 +136,9 @@ impl Step {
     pub fn can_skip(&self, control: &Control) -> bool {
         if control.submit {
             return self.search() && control.search() && control.destination == self.origin;
+        }
+        if self.action == Action::Choose {
+            return !self.target.english && !control.consequential() && consequence(&self.value).is_none();
         }
         self.action == Action::Click && !self.target.submit && !control.link() && !control.consequential()
     }
@@ -416,10 +420,17 @@ mod tests {
         c.repeat = true;
         assert!(step.asks(&c));
         step.action = Action::Choose;
+        step.skip = false;
         step.target = serde_json::from_str(r#"{"option":"delete_12345"}"#).unwrap();
+        step.target.english = true;
         assert_eq!(step.target.option, "delete");
         assert!(step.asks(&step.target));
         step.target.option.clear();
+        assert!(!step.asks(&step.target));
+        step.target.english = false;
+        step.value = "Supprimer".into();
+        assert!(step.asks(&step.target));
+        step.skip = true;
         assert!(!step.asks(&step.target));
         step.value = "Archive".into();
         assert!(step.asks(&step.target));
