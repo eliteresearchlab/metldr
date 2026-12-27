@@ -260,6 +260,25 @@ impl State {
         self.draft.replace_text(text);
     }
 
+    /// Up and Down in the prompt walk through the questions of this chat, each once.
+    fn recall(&mut self, older: bool) -> bool {
+        let Some(updates) = self.updates.clone() else { return false };
+        let presentation = updates.presentation.borrow();
+        let mut questions: Vec<&str> = Vec::new();
+        for message in presentation.messages.messages.iter().rev() {
+            if let crate::ag_ui::AgUiMessage::User { content, .. } = message
+                && !questions.contains(&content.as_str())
+            {
+                questions.push(content);
+            }
+        }
+        let Some(found) = composer::recalled(&questions, &self.draft.text, self.draft.focus, older) else {
+            return false;
+        };
+        self.replace_draft(found.map_or("", |at| questions[at]));
+        true
+    }
+
     fn clear_draft(&mut self) {
         self.draft_changed();
         self.draft.clear();
