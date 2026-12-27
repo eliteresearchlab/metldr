@@ -3,12 +3,11 @@
 
 mod mcp;
 mod permission;
-mod rpc;
 
 pub use mcp::McpServer;
+pub use metldr_session_rpc::ProcessExit;
+use metldr_session_rpc::{Protocol, Rpc};
 pub use permission::Permission;
-pub use rpc::ProcessExit;
-use rpc::Rpc;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
@@ -67,7 +66,20 @@ impl OpenCodeSession {
         let cwd = workspace
             .to_str()
             .ok_or_else(|| invalid("OpenCode workspace must be UTF8"))?;
-        let mut rpc = Rpc::spawn(executable, workspace, &config)?;
+        if !executable.is_absolute() || !workspace.is_absolute() {
+            return Err(invalid(
+                "OpenCode executable and workspace must be absolute",
+            ));
+        }
+        let mut rpc = Rpc::spawn(
+            Protocol::OpenCode,
+            tokio::process::Command::new(executable)
+                .arg("acp")
+                .env("OPENCODE_CONFIG_CONTENT", mcp::inline(config))
+                // The models.dev refresh holds `session/new` for about 0.6 s; OpenCode keeps its cached list.
+                .env("OPENCODE_DISABLE_MODELS_FETCH", "1")
+                .current_dir(workspace),
+        )?;
         let result = async {
             let init = rpc
                 .call(

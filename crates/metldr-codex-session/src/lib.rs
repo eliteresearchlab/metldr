@@ -5,12 +5,15 @@ mod approval;
 mod event;
 mod input;
 mod report;
-mod rpc;
+#[cfg(all(test, unix))]
+#[path = "rpc/checks.rs"]
+mod rpc_checks;
 mod steer;
 
 pub use approval::{Approval, ApprovalChoice, ApprovalId, ApprovalKind};
 pub use event::{Event, ToolCall, TurnStatus};
 pub use input::{FormField, Input, InputAnswer, InputId, InputPrompt, Question, QuestionOption};
+use metldr_session_rpc as rpc;
 pub use report::{Preview, ToolOutcome, ToolReport, ToolState};
 pub use rpc::ProcessExit;
 use serde_json::{Value, json};
@@ -111,7 +114,15 @@ pub struct CodexSession {
 
 impl CodexSession {
     pub async fn open(executable: &Path, workspace: &Path, thread: Thread) -> Result<Self> {
-        let mut rpc = rpc::Rpc::spawn(executable, workspace)?;
+        if !executable.is_absolute() || !workspace.is_absolute() {
+            return Err(invalid("Codex executable and workspace must be absolute"));
+        }
+        let mut rpc = rpc::Rpc::spawn(
+            rpc::Protocol::Codex,
+            tokio::process::Command::new(executable)
+                .args(["app-server", "--listen", "stdio://"])
+                .current_dir(workspace),
+        )?;
         rpc.call("initialize", json!({"clientInfo":{"name":"metldr","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await?;
         rpc.send(json!({"method":"initialized","params":{}}))
             .await?;

@@ -3,7 +3,7 @@
 # Every Cargo root in the repository, in the order the check-* targets use.
 RUST_CRATES := metldr-sse metldr-responses metldr-google-interactions metldr-messages \
   metldr-chat-completions metldr-native-credentials metldr-conversation \
-  metldr-harness metldr-pi-session metldr-codex-session metldr-opencode-session metldr-claude-session \
+  metldr-harness metldr-pi-session metldr-session-rpc metldr-codex-session metldr-opencode-session metldr-claude-session \
   metldr-browser-tools metldr-answer-codec metldr-retrieval metldr-ui metldr-panel metldr-companion \
   metldr-core metldr-history-pages metldr-welcome
 
@@ -26,6 +26,7 @@ check-ui:
 	cargo test --locked --manifest-path crates/metldr-ui/Cargo.toml
 
 check-codex:
+	cargo test --locked --manifest-path crates/metldr-session-rpc/Cargo.toml
 	cargo test --locked --manifest-path crates/metldr-codex-session/Cargo.toml
 
 check-harness:

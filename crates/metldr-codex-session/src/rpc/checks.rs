@@ -1,39 +1,22 @@
-use super::*;
 use crate::{
     CodexSession, Event, SteerOutcome, ThreadId, ThreadInfo, TurnId, TurnMode, approval, input,
     report,
 };
+use metldr_session_rpc::{Protocol, Rpc, clean_eof};
+use serde_json::json;
+use std::time::Duration;
+use tokio::{
+    process::Command,
+    time::{advance, pause, resume, timeout},
+};
 
-fn rpc(mut child: Child) -> Rpc {
-    Rpc {
-        wire: Wire {
-            stdin: child.stdin.take(),
-            stdout: BufReader::new(child.stdout.take().unwrap()),
-            frame: Vec::new(),
-            queue: VecDeque::new(),
-            queued_bytes: 0,
-            sequence: 0,
-            pending: None,
-        },
-        child,
-        healthy: true,
-    }
-}
-
-fn peer(script: &str) -> Child {
-    Command::new("sh")
-        .args(["-c", script])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap()
+fn peer(script: &str) -> Rpc {
+    Rpc::spawn(Protocol::Codex, Command::new("sh").args(["-c", script])).unwrap()
 }
 
 fn session(script: &str) -> CodexSession {
     CodexSession {
-        rpc: rpc(peer(script)),
+        rpc: peer(script),
         info: ThreadInfo {
             id: ThreadId("thread-1".into()),
             session_id: "session-1".into(),
@@ -51,12 +34,18 @@ fn session(script: &str) -> CodexSession {
     }
 }
 
-async fn assert_killed(child: &mut Child) {
-    let status = timeout(Duration::from_secs(1), child.wait())
+async fn assert_killed(rpc: Rpc) {
+    let exit = timeout(Duration::from_secs(1), rpc.close())
         .await
         .unwrap()
         .unwrap();
-    assert!(!status.success());
+    assert!(!exit.forced && exit.code.is_none());
+}
+
+async fn leave_steer_time(ms: u64) {
+    pause();
+    advance(Duration::from_millis(15_000 - ms)).await;
+    resume();
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -96,8 +85,7 @@ async fn steer_reply_is_delivered_after_interrupt_in_either_reply_order() {
     );
     let turn = TurnId("turn-1".into());
     let request = session.steer(&turn, "correction").await.unwrap();
-    session.rpc.wire.pending.as_mut().unwrap().deadline =
-        Instant::now() + Duration::from_millis(200);
+    leave_steer_time(200).await;
     assert_eq!(
         session.interrupt().await.unwrap(),
         crate::Interrupt::Acknowledged
@@ -177,7 +165,7 @@ async fn invalid_steer_replies_and_expired_or_blocked_io_poison_the_peer() {
         }
         assert!(session.next_event().await.is_err());
         assert!(session.failed);
-        assert_killed(&mut session.rpc.child).await;
+        assert_killed(session.rpc).await;
     }
 
     let mut session = session("read -r steer; exec sleep 60");
@@ -185,53 +173,30 @@ async fn invalid_steer_replies_and_expired_or_blocked_io_poison_the_peer() {
         .steer(&TurnId("turn-1".into()), "correction")
         .await
         .unwrap();
-    session.rpc.wire.pending.as_mut().unwrap().deadline =
-        Instant::now() + Duration::from_millis(20);
+    leave_steer_time(20).await;
     assert!(session.next_event().await.is_err());
     assert!(session.failed);
-    assert_killed(&mut session.rpc.child).await;
+    assert_killed(session.rpc).await;
 
-    let mut rpc = rpc(peer("exec sleep 60"));
+    let mut rpc = peer("exec sleep 60");
     assert!(
         rpc.begin_steer(json!({"held":"x".repeat(900_000)}))
             .await
             .is_err()
     );
-    assert!(!rpc.healthy);
-    assert!(rpc.begin_steer(json!({})).await.is_err());
-    assert_killed(&mut rpc.child).await;
+    assert_eq!(
+        rpc.begin_steer(json!({})).await.unwrap_err().to_string(),
+        "Codex connection cannot be reused"
+    );
+    assert_killed(rpc).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn clean_stdout_eof_allows_normal_process_close() {
-    let mut rpc = rpc(peer("exec 1>&-; read -r ignored || :"));
+    let mut rpc = peer("exec 1>&-; read -r ignored || :");
     let error = rpc.next().await.unwrap_err();
     assert!(clean_eof(error.as_ref()));
     let exit = rpc.close().await.unwrap();
     assert_eq!(exit.code, Some(0));
     assert!(!exit.forced && exit.drained);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn cancelled_rpc_and_blocked_write_kill_child_and_poison_connection() {
-    for blocked_write in [false, true] {
-        let mut rpc = rpc(peer("exec sleep 60"));
-        let deadline = Duration::from_millis(30);
-        if blocked_write {
-            assert!(
-                timeout(deadline, rpc.send(json!({"held":"x".repeat(900_000)})))
-                    .await
-                    .is_err()
-            );
-        } else {
-            assert!(
-                timeout(deadline, rpc.call("held", json!({})))
-                    .await
-                    .is_err()
-            );
-        }
-        assert!(!rpc.healthy);
-        assert!(rpc.call("later", json!({})).await.is_err());
-        assert_killed(&mut rpc.child).await;
-    }
 }
