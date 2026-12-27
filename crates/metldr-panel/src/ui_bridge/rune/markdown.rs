@@ -346,6 +346,12 @@ fn grid(
         table = table.child(line);
     }
     let table = if scrolls { row().w_full().scroll_x().child(table.min_w(least)) } else { table };
+    // Keep the count, Continue and Save table together even when the chat follows its end.
+    let table = if tables.id == super::collect::KEY {
+        metldr_ui::scroll_area::viewport(col().w_full().max_h(320.0).child(table), name, false)
+    } else {
+        table
+    };
     col().w_full().child(table).child(actions)
 }
 
