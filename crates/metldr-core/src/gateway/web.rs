@@ -28,8 +28,8 @@ const PROBE_MS: u32 = 600;
 /// Chrome's on-device model check can stay unresolved (headless Chrome, a model component that
 /// is still registering); past this it counts as absent so `detect` always answers.
 const CHROME_PROBE_MS: i32 = 3_000;
-/// How long a ready route waits for Chrome's answer.
-const CHROME_GRACE_MS: i32 = 150;
+/// How long a ready route waits for Chrome's answer, and a quick `detect` for a local server's.
+const GRACE_MS: i32 = 150;
 const CONNECT_MS: u32 = 10_000;
 const MODELS_BOUND: usize = 4 << 20;
 
@@ -464,7 +464,9 @@ async fn state(route: &'static Route, settings: &Value) -> RouteState {
 
 /// Every route's state. Chrome's built-in AI, listed when `chrome` asks for it, can take seconds
 /// to answer, or never answer: the wait is short unless it is preferred or nothing else is ready.
-async fn detect(chrome: bool) -> Value {
+/// A panel with a ready preferred route can start from a partial list. The same probes
+/// finish the list without contacting any server twice.
+async fn detect(chrome: bool, early: Option<(u32, u64)>) -> Value {
     let settings = Rc::new(settings().await);
     let probe = |route: &'static Route| {
         let settings = settings.clone();
@@ -472,23 +474,50 @@ async fn detect(chrome: bool) -> Value {
             Ok(to_js(&serde_json::to_value(state(route, &settings).await).unwrap_or(Value::Null)))
         })
     };
-    let (builtin, others): (Vec<_>, Vec<_>) =
-        ROUTES.iter().filter(|route| route.protocol.answers()).partition(|route| route.kind == Kind::Builtin);
-    let builtin = chrome.then(|| js_sys::Promise::all(&builtin.into_iter().map(probe).collect::<js_sys::Array>()));
-    let others = js_sys::Promise::all(&others.into_iter().map(probe).collect::<js_sys::Array>());
-    let found = |all: Result<JsValue, JsValue>| all.ok().and_then(|all| from_js(&all).as_array().cloned()).unwrap_or_default();
-    let others = found(JsFuture::from(others).await);
+    let builtin = js_sys::Array::new();
+    let others = js_sys::Array::new();
+    for route in ROUTES.iter().filter(|route| route.protocol.answers()) {
+        if route.kind != Kind::Builtin {
+            others.push(&probe(route));
+        } else if chrome {
+            builtin.push(&probe(route));
+        }
+    }
+    let found = |all: Result<JsValue, JsValue>| match all.map(|value| from_js(&value)) {
+        Ok(Value::Array(routes)) => routes,
+        _ => Vec::new(),
+    };
+    let preferred = &settings["preferred"];
+    if let Some((connection, id)) = early
+        && let Some(route) = preferred["route"].as_str().and_then(super::route)
+        && route.kind != Kind::Local
+    {
+        let grace = timer(GRACE_MS);
+        let first = builtin.iter().chain(others.iter())
+            .map(|probe| js_sys::Promise::race(&js_sys::Array::of2(&probe, &grace)))
+            .collect::<js_sys::Array>();
+        let mut routes = found(JsFuture::from(js_sys::Promise::all(&first)).await);
+        if routes.iter().all(|r| !r.is_null()) {
+            return json!({"routes": routes, "preferred": preferred});
+        }
+        routes.retain(|r| !r.is_null());
+        if routes.iter().any(|r| r["route"] == route.id && r["state"] == "ready") {
+            send(connection, json!({"id":id,"ok":true,"partial":true,"routes":routes,"preferred":preferred}));
+        }
+    }
+    let others = found(JsFuture::from(js_sys::Promise::all(&others)).await);
     let mut routes = Vec::new();
-    if let Some(builtin) = builtin {
-        let wait = settings["preferred"]["route"] == "chrome-ai" || !others.iter().any(|route| route["state"] == "ready");
+    if chrome {
+        let builtin = js_sys::Promise::all(&builtin);
+        let wait = preferred["route"] == "chrome-ai" || !others.iter().any(|route| route["state"] == "ready");
         let builtin = match wait {
             true => builtin,
-            false => js_sys::Promise::race(&js_sys::Array::of2(&builtin, &timer(CHROME_GRACE_MS))),
+            false => js_sys::Promise::race(&js_sys::Array::of2(&builtin, &timer(GRACE_MS))),
         };
         routes = found(JsFuture::from(builtin).await);
     }
     routes.extend(others);
-    json!({"routes": routes, "preferred": settings["preferred"]})
+    json!({"routes": routes, "preferred": preferred})
 }
 
 async fn connect(
@@ -577,7 +606,7 @@ async fn prefer(id: &str, model: String) -> Result<(), Error> {
 
 /// The first route that is ready without a key, and its model, for a reader who chose none.
 async fn first_ready() -> Option<(&'static Route, Option<String>)> {
-    let found = detect(true).await;
+    let found = detect(true, None).await;
     found["routes"].as_array()?.iter().filter(|state| state["state"] == "ready").find_map(|state| {
         let route = super::route(state["route"].as_str()?).filter(|route| route.kind != Kind::Key)?;
         Some((route, state["model"].as_str().map(str::to_owned)))
@@ -864,7 +893,7 @@ fn handle(connection: u32, message: Value) {
     }
     spawn_local(async move {
         let answer = match request {
-            Request::Detect { chrome, .. } => Ok(detect(chrome).await),
+            Request::Detect { chrome, quick, .. } => Ok(detect(chrome, quick.then_some((connection, id))).await),
             Request::Connect {
                 route,
                 key,
