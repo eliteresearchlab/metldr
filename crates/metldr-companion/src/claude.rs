@@ -65,7 +65,6 @@ async fn execute_inner(
         url: format!("http://{address}/mcp"),
         headers: vec![("Authorization".into(), format!("Bearer {token}"))],
     }];
-    let done = Arc::new(AtomicBool::new(false));
     let failed = Arc::new(AtomicBool::new(false));
     let tools = Tools::new(
         Client {
@@ -76,27 +75,8 @@ async fn execute_inner(
         events,
         stop.clone(),
     );
-    let native = async {
-        let result = native(job, &servers, &stop, &failed, tx).await;
-        done.store(true, Ordering::Release);
-        result
-    };
-    let browser = async {
-        let (result, released) = server
-            .serve(tools, stop.clone(), done.clone(), failed.clone())
-            .await;
-        if result.is_err() || (!done.load(Ordering::Acquire) && !stop.load(Ordering::Acquire)) {
-            failed.store(true, Ordering::Release);
-        }
-        (result, released)
-    };
-    let (native, (browser, released)) = tokio::join!(native, browser);
-    let outcome = match (native, browser) {
-        (Ok(outcome), Ok(())) => outcome,
-        (Err(error), Ok(())) => Outcome::Failed(error.to_string()),
-        (_, Err(error)) => Outcome::Failed(format!("Claude Code browser task failed: {error}")),
-    };
-    (outcome, released)
+    let task = native(job, &servers, &stop, &failed, tx);
+    server.run("Claude Code", tools, &stop, &failed, task).await
 }
 
 async fn native(
@@ -144,7 +124,10 @@ async fn native(
     if result.is_err() {
         let _ = session.interrupt().await;
     }
-    session.close().await?;
+    let exit = session.close().await?;
+    if matches!(result, Ok(Outcome::Complete)) && !exit.success() {
+        return Err("Claude Code exited unsuccessfully after its answer".into());
+    }
     result
 }
 

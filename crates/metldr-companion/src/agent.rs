@@ -109,9 +109,9 @@ fn native(
     corrections: &mut Receiver,
     mcp: McpServer,
     tx: &mpsc::SyncSender<Event>,
-) -> Result<(Outcome, bool)> {
+) -> Result<Outcome> {
     if stop.load(Ordering::Acquire) {
-        return Ok((Outcome::Cancelled, true));
+        return Ok(Outcome::Cancelled);
     }
     let resume = job.binding.resume("pi")?.map(std::path::PathBuf::from);
     let selection = job.profile.selection.as_ref().ok_or("Pi profile has no model")?;
@@ -127,7 +127,7 @@ fn native(
     })?;
     let mut ui = ui::Ui::new(&job.run, tx);
     let result = session(job, &mut pi, &mut ui, stop, failed, ready, corrections, tx);
-    if result.is_err() {
+    if matches!(result, Err(_) | Ok(Outcome::Failed(_))) {
         let _ = pi.send(json!({"id":"cleanup-abort","type":"abort"}));
     }
     ui.cancel_pending(&mut pi)?;
@@ -135,10 +135,7 @@ fn native(
     if closed.code != Some(0) || closed.forced || !closed.drained {
         return Err("Pi did not close cleanly with drained pipes".into());
     }
-    Ok((
-        result.unwrap_or_else(|error| Outcome::Failed(error.to_string())),
-        true,
-    ))
+    result
 }
 
 fn session(
@@ -226,7 +223,8 @@ fn session(
     }
     let message = prompt_message(&job.text, &job.source, &browser::name(&job.run))?;
     pi.send(json!({"id":"native-prompt","type":"prompt","message":message}))?;
-    stream(job, pi, ui, stop, failed, corrections, tx)
+    Ok(stream(job, pi, ui, stop, failed, corrections, tx)
+        .unwrap_or_else(|error| Outcome::Failed(error.to_string())))
 }
 
 fn prompt_message(text: &str, source: &Source, server: &str) -> Result<String> {
