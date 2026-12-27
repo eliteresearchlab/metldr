@@ -115,7 +115,8 @@ pub(super) fn selected(flow: &FlowClient) -> impl Future<Output = Result<Value>>
         {
             return Err(changed());
         }
-        let page = flow.inner.capture_selected().await?;
+        let page = flow.inner.capture_tab(selected.tab, &selected.url, None).await?;
+        let current = flow.inner.active_tab().await?;
         let granted = await_call(
             &chrome_api("permissions").map_err(js_error)?,
             "contains",
@@ -127,8 +128,8 @@ pub(super) fn selected(flow: &FlowClient) -> impl Future<Output = Result<Value>>
             == Some(true);
         if !granted
             || flow.inner.selection_epoch.get() != epoch
-            || page["tab"] != selected.tab
-            || page["url"] != selected.url
+            || get(&current, "id").map_err(js_error)?.as_f64() != Some(f64::from(selected.tab))
+            || string_property(&current, "url").map_err(js_error)? != selected.url
         {
             return Err(changed());
         }
@@ -136,7 +137,7 @@ pub(super) fn selected(flow: &FlowClient) -> impl Future<Output = Result<Value>>
     }
 }
 
-fn changed() -> FlowError {
+pub(super) fn changed() -> FlowError {
     FlowError::Host(
         "The selected page or site permission changed during capture. Nothing was sent.".into(),
     )

@@ -71,6 +71,11 @@ const GLOBE: Icon = Icon {
     view: 24.0,
     body: "<circle cx=\"12\" cy=\"12\" r=\"10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/><path d=\"M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/>",
 };
+const NEW_TAB: Icon = Icon {
+    name: "metldr-new-tab",
+    view: 24.0,
+    body: r#"<path d="M13 5H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M19 2v6m-3-3h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 fn palette(state: &State) -> &Palette {
     state.preferences.palette()
@@ -190,8 +195,10 @@ fn capture(state: &mut State, tx: &mut Tx) {
     }
     if let Some(token) = token(&state.draft.text) {
         let retained = state.draft.text[..token.start].to_owned();
-        state.replace_draft(retained);
+        state.draft_changed();
+        state.draft.replace_text(retained);
     }
+    state.task_tab.enabled = false;
     state.source_engaged = false;
     state.capture(tx);
 }
@@ -401,6 +408,9 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
     .on_edit(|state: &mut State| &mut state.draft)
     .on_input_change(|state: &mut State, _| {
         state.draft_changed();
+        if state.draft.text.is_empty() {
+            state.task_tab = Default::default();
+        }
         let menu = token(&state.draft.text).map(|_| Menu::Sources);
         if menu.is_some() && state.menu.is_none() {
             state.sound(crate::interaction_audio::Cue::Open);
@@ -479,6 +489,19 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
     .has_popup("listbox")
     .expanded(state.menu == Some(Menu::Sources));
     let add = if state.menu == Some(Menu::Sources) { add.controls("rune-source-menu") } else { add };
+    let new_tab = state.supports_task_tab().then(|| {
+        let on = state.task_tab.enabled;
+        let disabled = state.capture_disabled();
+        let key = button("rune-task-tab", "Start task in a new tab", &NEW_TAB, if on { p.surface } else { p.ink_2 }, state);
+        let key = if on { key.fill(p.ink) } else { key.hover(p.hover) };
+        let key = if disabled { key.opacity(0.48) } else { key.press(p.press).press_scale(super::theme::PRESS_SCALE) };
+        metldr_ui::toggle::toggle(key, metldr_ui::toggle::Props { disabled }, on, |state: &mut State, on, tx| {
+            state.task_tab.enabled = on;
+            state.sound(crate::interaction_audio::Cue::Latch(on));
+            state.menu = None;
+            tx.focus("rune-composer-field");
+        })
+    });
     let model = row()
         .key("rune-model-trigger")
         .h(CONTROL)
@@ -579,6 +602,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
                 .gap(4.0)
                 .center_y()
                 .child(row().size(CONTROL, CONTROL))
+                .children(new_tab)
                 .child(model)
                 .child(row().grow(1.0))
                 .child(dictate)

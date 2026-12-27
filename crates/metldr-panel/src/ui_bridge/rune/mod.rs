@@ -157,6 +157,7 @@ struct State {
     reconnected: f64,
     observation: Option<Rc<active::Active>>,
     draft: TextEdit,
+    task_tab: crate::flow::task_tab::TaskTab,
     draft_version: u64,
     corrections: corrections::Corrections,
     menu: Option<Menu>,
@@ -205,6 +206,7 @@ impl Default for State {
             reconnected: 0.0,
             observation: None,
             draft: TextEdit::default(),
+            task_tab: Default::default(),
             draft_version: 0,
             corrections: corrections::Corrections::default(),
             menu: None,
@@ -276,6 +278,8 @@ impl State {
     fn replace_draft(&mut self, text: impl Into<String>) {
         self.draft.replace_text(text);
         self.draft_changed();
+        self.task_tab = Default::default();
+        self.task_tab.exclude(&self.draft.text);
     }
 
     fn address_bar_draft(&mut self, question: String, tx: &mut Tx) {
@@ -322,6 +326,7 @@ impl State {
     fn clear_draft(&mut self) {
         self.draft.clear();
         self.draft_changed();
+        self.task_tab = Default::default();
     }
 
     fn open_settings(&mut self, tx: &mut Tx) {
@@ -445,12 +450,14 @@ impl State {
         match result {
             Ok(()) => {
                 if add {
+                    self.task_tab.exclude(&followup.text);
                     let text = if self.draft.text.is_empty() {
                         followup.text
                     } else {
                         format!("{}\n\n{}", self.draft.text, followup.text)
                     };
-                    self.replace_draft(text);
+                    self.draft_changed();
+                    self.draft.replace_text(text);
                     self.menu = None;
                     tx.focus("rune-composer-field");
                 }
@@ -556,7 +563,7 @@ impl State {
     pub(super) fn open_setup(&mut self) {
         let url = crate::chrome_api("runtime")
             .and_then(|runtime| crate::call(&runtime, "getURL", &["welcome.html".into()]));
-        if url.and_then(|url| crate::open_tab(&url.as_string().unwrap_or_default())).is_err() {
+        if url.and_then(|url| crate::open_tab(&url.as_string().unwrap_or_default(), true)).is_err() {
             self.fail(FlowError::Host("The setup page could not open.".into()));
         }
     }
@@ -724,12 +731,19 @@ impl State {
                     self.celebration = self.celebration.wrapping_add(1);
                 }
                 self.selection = value;
+                if !self.supports_task_tab() {
+                    self.task_tab.enabled = false;
+                }
                 self.sound(crate::interaction_audio::Cue::Tick);
                 self.menu = None;
                 self.draft.focused = true;
             }
             Err(error) => self.fail(error),
         }
+    }
+
+    fn supports_task_tab(&self) -> bool {
+        self.core().is_some() && !self.selection.is_empty() && !self.selection.starts_with("page:")
     }
 
     fn send(&mut self, tx: &mut Tx) {
@@ -784,6 +798,8 @@ impl State {
                 message: identity()?,
                 destination: self.selection.clone(),
                 text: UserText::try_from(text.as_str())?,
+                task_tab: (!summary && self.supports_task_tab() && self.task_tab.enabled)
+                    .then(|| self.task_tab.address(&text)),
                 mode: match self.mode {
                     Mode::Configured => "configured",
                     Mode::Plan => "plan",
@@ -802,6 +818,9 @@ impl State {
         })();
         match admitted {
             Ok(running) => {
+                if !summary {
+                    self.task_tab.enabled = false;
+                }
                 self.sound(crate::interaction_audio::Cue::Pulse);
                 self.conversations.invalidate_archive();
                 updates.presentation.borrow_mut().error = None;

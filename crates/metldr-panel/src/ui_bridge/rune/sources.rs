@@ -23,7 +23,7 @@ async fn go_to(page: &str) -> Result<(), JsValue> {
     let tabs = crate::await_call(&api, "query", &[js_sys::Object::new().into()]).await?;
     let shows = |tab: &JsValue| crate::string_property(tab, "url").is_ok_and(|url| url == page);
     let Some(tab) = js_sys::Array::from(&tabs).iter().find(shows) else {
-        return crate::open_tab(page);
+        return crate::promise(crate::open_tab(page, true)?)?.await.map(|_| ());
     };
     let show = |key: &str| {
         let change = js_sys::Object::new();

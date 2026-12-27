@@ -61,6 +61,7 @@ pub struct UiRunRequest {
     destination: String,
     text: UserText,
     mode: String,
+    task_tab: Option<String>,
     /// A summary of the saved page: a page text route gets its summary prompt, every other
     /// route the request text.
     summary: bool,
@@ -352,8 +353,24 @@ impl Core {
         self.page.notify();
     }
 
-    async fn prepare_current(&self) -> Result<Option<PageView>, FlowError> {
-        let mut current = std::pin::pin!(self.current(PageView::clone));
+    async fn prepare_current(&self, task_tab: Option<&str>) -> Result<Option<PageView>, FlowError> {
+        // Stop can cancel the wait for the new page just like any other run preparation.
+        let mut current = std::pin::pin!(async {
+            let view = self.current(PageView::clone).await?;
+            let Some(address) = task_tab else { return Ok(view) };
+            if view.active_run().is_some() {
+                return Err(FlowError::HistoryBusy);
+            }
+            let flow = self.flow();
+            let saved = flow.capture_task_tab(view, address).await?;
+            let source = saved.source().cloned();
+            if !flow.same_connection(&self.flow()) {
+                return Err(FlowError::HistoryStale);
+            }
+            self.accept(saved, |view| {
+                (view.source() == source.as_ref()).then(|| view.clone()).ok_or(FlowError::HistoryStale)
+            })?
+        });
         let result = std::future::poll_fn(|context| {
             if self.owner.borrow().stop_pending() {
                 return Poll::Ready(Ok(None));

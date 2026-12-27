@@ -25,6 +25,8 @@ pub(crate) use capture::{access, check_access};
 mod history;
 mod protocol;
 #[cfg(feature = "rune-ui")]
+pub(crate) mod task_tab;
+#[cfg(feature = "rune-ui")]
 pub(crate) use history::{ArtifactContent, ConversationRequest};
 pub(crate) use protocol::StopReceipt;
 use protocol::{Protocol, Reply, ReplyCell, ReplyKind, WatchCell};
@@ -415,12 +417,19 @@ impl FlowClient {
         let source = view.source().cloned();
         let page = capture::selected(self);
         let flow = self.clone();
-        async move {
-            let page = page.await?;
-            match flow.request(json!({"op":"conversation","scope":scope,"action":{"op":"capture","expected_source":source,"page":page}}), ReplyKind::SelectedPage(scope)).await? {
-                Reply::Page(view) => Ok(flow.check_source(view).await),
-                _ => Err(FlowError::Protocol("Expected the saved page receipt.".into())),
-            }
+        async move { flow.save_capture(scope, source, page.await?).await }
+    }
+
+    async fn save_capture(
+        &self,
+        scope: metldr_history_pages::Scope,
+        source: Option<SourceId>,
+        page: Value,
+    ) -> Result<PageView> {
+        let action = json!({"op":"capture","expected_source":source,"page":page});
+        match self.request(conversation(&scope, action), ReplyKind::SelectedPage(scope)).await? {
+            Reply::Page(view) => Ok(self.check_source(view).await),
+            _ => Err(FlowError::Protocol("Expected the saved page receipt.".into())),
         }
     }
 
@@ -1211,21 +1220,14 @@ impl Connection {
         }
         Ok(item)
     }
-    async fn capture_selected(&self) -> Result<Value> {
-        let tab = self.active_tab().await?;
-        let tab_id = get(&tab, "id")
-            .map_err(js_error)?
-            .as_f64()
-            .filter(|id| *id >= 0.0 && *id <= f64::from(i32::MAX) && id.fract() == 0.0)
-            .ok_or_else(|| FlowError::Host("The selected tab has no valid ID.".into()))?
-            as i32;
-        let selected_url = string_property(&tab, "url").map_err(js_error)?;
-        validate_url(&selected_url)?;
-        let item = self.inject(tab_id, None, &selected_url).await?;
+    async fn capture_tab(&self, tab_id: i32, selected_url: &str, pinned: Option<&str>) -> Result<Value> {
+        let item = self.inject(tab_id, pinned, selected_url).await?;
         let document = string_property(&item, "documentId").map_err(js_error)?;
         let observed = get(&item, "result").map_err(js_error)?;
         let url = string_property(&observed, "url").map_err(js_error)?;
-        validate_url(&url)?;
+        if selected_url != url || pinned.is_some_and(|id| id != document) {
+            return Err(capture::changed());
+        }
         let title = string_property(&observed, "title").map_err(js_error)?;
         let text = page_text(&observed, &url, MAX_PAGE).await?;
         // The markdown is never empty and never over the page budget.
@@ -1240,12 +1242,8 @@ impl Connection {
             ));
         }
         let confirmed = self.inject(tab_id, Some(&document), &url).await?;
-        let current = self.active_tab().await?;
         let result = get(&confirmed, "result").map_err(js_error)?;
-        if selected_url != url
-            || get(&current, "id").map_err(js_error)?.as_f64() != Some(f64::from(tab_id))
-            || string_property(&current, "url").map_err(js_error)? != url
-            || string_property(&confirmed, "documentId").map_err(js_error)? != document
+        if string_property(&confirmed, "documentId").map_err(js_error)? != document
             || string_property(&result, "url").map_err(js_error)? != url
             || string_property(&result, "title").map_err(js_error)? != title
             || page_text(&result, &url, MAX_PAGE).await? != text
