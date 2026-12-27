@@ -257,19 +257,16 @@ pub struct UiAnswerFrame {
 impl UiAnswerFrame {
     pub(super) fn new(
         core: Rc<super::Core>,
-        thread_id: String,
-        run: String,
-        answer: String,
+        run: RunId,
+        answer: ArtifactId,
     ) -> Result<Self, JsValue> {
-        let run: RunId = serde_json::from_value(serde_json::Value::String(run))
-            .map_err(|_| crate::err("Invalid answer run."))?;
-        let answer = ArtifactId::new(answer).map_err(|_| crate::err("Invalid answer identity."))?;
+        core.ensure_current().map_err(super::js_error)?;
         let store = &core.scope.store;
         validate_owned_id(run.as_str(), store)?;
         validate_owned_id(answer.as_str(), store)?;
         let binding = Binding::new(
             nonce()?,
-            thread_id,
+            core.scope.conversation.clone(),
             run.as_str().into(),
             answer.as_str().into(),
         )

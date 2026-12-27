@@ -1,6 +1,9 @@
 //! Bounded activity reads and Rune presentation for the conversation.
 use super::*;
-use crate::ag_ui::{Activity, AgUiMessage};
+use crate::{
+    ag_ui::{Activity, AgUiMessage},
+    flow::ArtifactContent,
+};
 use metldr_conversation::{Chart, ChartKind, Table};
 use std::{
     cell::{Cell, RefCell},
@@ -666,60 +669,25 @@ impl Activities {
         let id = id.to_owned();
         let action = Rc::new(move |_: &mut State, _: &mut Tx| {
             let Some(cache) = cache.upgrade() else { return };
-            let (core, reference) = {
-                let cache = cache.borrow();
-                let Some(core) = cache.core.upgrade() else {
-                    return;
-                };
-                let Some(Entry {
-                    activity: Activity::Chart(reference),
-                    ..
-                }) = cache.entries.get(&id)
-                else {
-                    return;
-                };
-                (core, reference.clone())
+            let (chart, reference) = match cache.borrow().entries.get(&id) {
+                Some(Entry { activity: Activity::Chart(reference), value: Value::Chart(chart), .. }) => {
+                    (chart.clone(), reference.clone())
+                }
+                _ => return,
             };
             let id = id.clone();
             let updates = updates.clone();
             let cache = Rc::downgrade(&cache);
             spawn_local(async move {
-                let bridge = UiBridge { core };
                 let result = async {
-                    let encoded = bridge
-                        .chart_export(
-                            reference.run_id.as_str().into(),
-                            reference.artifact_id.as_str().into(),
-                        )
-                        .await?;
-                    let result: serde_json::Value = serde_json::from_str(&encoded)
-                        .map_err(|_| crate::err("Invalid chart export."))?;
-                    bridge.core.ensure_current().map_err(js_error)?;
-                    let current = cache.upgrade().is_some_and(|cache| {
-                        cache.borrow().entries.get(&id).is_some_and(|entry| {
-                            entry.activity == Activity::Chart(reference.clone())
-                        })
-                    });
-                    if !current {
-                        return Err(crate::err("Chart changed during export."));
+                    let html = chart.html().map_err(|error| crate::err(&error))?;
+                    if !copy {
+                        return download(&chart.filename(), &html);
                     }
-                    let html = result["html"]
-                        .as_str()
-                        .ok_or_else(|| crate::err("Chart export unavailable."))?;
-                    if copy {
-                        let navigator = crate::get(&js_sys::global(), "navigator")?;
-                        let clipboard = crate::get(&navigator, "clipboard")?;
-                        crate::promise(crate::call(&clipboard, "writeText", &[html.into()])?)?
-                            .await?;
-                        Ok(())
-                    } else {
-                        download(
-                            result["filename"]
-                                .as_str()
-                                .ok_or_else(|| crate::err("Chart filename unavailable."))?,
-                            html,
-                        )
-                    }
+                    let navigator = crate::get(&js_sys::global(), "navigator")?;
+                    let clipboard = crate::get(&navigator, "clipboard")?;
+                    crate::promise(crate::call(&clipboard, "writeText", &[html.into()])?)?.await?;
+                    Ok(())
                 }
                 .await;
                 if result.is_ok()
@@ -886,42 +854,20 @@ async fn read(
     if existing.is_none() && core.history_loading.get() {
         return Ok(Value::Pending);
     }
-    let bridge = UiBridge { core };
     match activity {
-        Activity::Table(reference) => {
-            let json = bridge
-                .table(
-                    reference.run_id.as_str().into(),
-                    reference.artifact_id.as_str().into(),
-                )
-                .await
-                .map_err(|_| ())?;
-            serde_json::from_str(&json)
-                .map(Value::Table)
-                .map_err(|_| ())
-        }
-        Activity::Chart(reference) => {
-            let json = bridge
-                .chart(
-                    reference.run_id.as_str().into(),
-                    reference.artifact_id.as_str().into(),
-                )
-                .await
-                .map_err(|_| ())?;
-            let value: serde_json::Value = serde_json::from_str(&json).map_err(|_| ())?;
-            serde_json::from_value(value["chart"].clone())
-                .map(Value::Chart)
-                .map_err(|_| ())
+        Activity::Table(reference) | Activity::Chart(reference) => {
+            let saved = core.artifact(&reference.run_id, &reference.artifact_id).await;
+            match (activity, saved.map_err(|_| ())?) {
+                (Activity::Table(_), ArtifactContent::Table { table }) => Ok(Value::Table(table)),
+                (Activity::Chart(_), ArtifactContent::Chart { chart }) => Ok(Value::Chart(chart)),
+                _ => Err(()),
+            }
         }
         Activity::Generated(reference) => {
             let frame = match existing {
                 Some(frame) => frame,
                 None => Rc::new(
-                    bridge
-                        .answer_frame(
-                            reference.run_id.as_str().into(),
-                            reference.artifact_id.as_str().into(),
-                        )
+                    UiAnswerFrame::new(core, reference.run_id.clone(), reference.artifact_id.clone())
                         .map_err(|_| ())?,
                 ),
             };
@@ -939,13 +885,13 @@ async fn read(
             Ok(Value::Generated(frame))
         }
         Activity::NativeTools(reference) => {
-            super::native_tools::open_reference(Rc::clone(&bridge.core), reference.clone())
+            super::native_tools::open_reference(core, reference.clone())
                 .await
                 .map(Value::Tools)
                 .map_err(|_| ())
         }
         Activity::RunDetails(reference) => {
-            super::run_details::open_reference(Rc::clone(&bridge.core), reference.clone())
+            super::run_details::open_reference(core, reference.clone())
                 .await
                 .map(Value::Details)
                 .map_err(|_| ())

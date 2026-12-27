@@ -49,6 +49,3 @@ impl UiPiSnapshot {
             && self.state.ui.as_ref().is_some_and(|ui| ui.editor.is_some())
     }
 }
-
-
-
