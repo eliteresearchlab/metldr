@@ -47,7 +47,7 @@ pub(super) fn definition(tool: ActTool) -> Definition {
             ),
         ),
         ActTool::Select => (
-            "Select by exact value or label. For an ARIA combobox or listbox give one unique choice.",
+            "Select by label, then value. For ARIA lists use a unique option name.",
             schema(
                 json!({"ref":reference(),"values":{"anyOf":[{"type":"string","maxLength":512},{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","maxLength":512}}]}}),
                 &["ref", "values"],

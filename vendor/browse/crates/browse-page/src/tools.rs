@@ -676,6 +676,7 @@ async fn choose(c: &Ctx, input: &mut Input<'_>, control: &Resolved, options: &[V
         match c.page.call_element_result(&element.frame, "customOption", args(), true).await? {
             ElementOr::Status(status) => match status.as_str() {
                 "native" if !opened => return select_options(c, element, options, pointer.timeout).await,
+                "selected" => return Ok(json!([choice])),
                 "open" if !opened => {
                     let at = actions::exact_point(&c.page, input, control, pointer).await?;
                     input.click(at, "left", 1).await?;
@@ -693,13 +694,23 @@ async fn choose(c: &Ctx, input: &mut Input<'_>, control: &Resolved, options: &[V
                     bail!("The option moved before the click");
                 }
                 let mut check = args();
-                check.push(Arg::Element(target.element));
-                if c.page.call_value(&element.frame, "customOption", check, true).await? != "same" {
-                    bail!("The option changed before the click");
+                check.push(Arg::Element(target.element.clone()));
+                match c.page.call_value(&element.frame, "customOption", check, true).await?.as_str() {
+                    Some("selected") => return Ok(json!([choice])),
+                    Some("same") => {}
+                    _ => bail!("The option changed before the click"),
                 }
                 input.down("left", 1).await?;
                 input.up("left", 1).await?;
-                return Ok(json!([choice]));
+                loop {
+                    if c.page.call_element(&target.element, "optionSelected", vec![], false).await? == true {
+                        return Ok(json!([choice]));
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        bail!("The option did not confirm selection");
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
             }
         }
     }

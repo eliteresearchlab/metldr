@@ -518,31 +518,38 @@
       }
       const naming = createNaming()
       const matches = Array.from(list?.querySelectorAll('[role="option"]') || []).filter(option =>
-        option.getAttribute("value") === choice || option.getAttribute("data-value") === choice ||
         naming.accessibleName(option) === choice)
       if (matches.length > 1) return "ambiguous"
       const option = matches[0]
       if (expected && expected !== option) return "stale"
+      if (option && this.optionSelected(option)) return "selected"
       if (option && !hiddenFromAria(option)) {
         if (option.closest('[aria-disabled="true"],:disabled')) return "disabled"
         return expected ? "same" : option
       }
       return !control.matches('[role="listbox"],[aria-expanded="true"]') ? "open" : "missing"
     },
+    optionSelected(option) {
+      return option.isConnected && (option.getAttribute("aria-selected") === "true" ||
+        option.getAttribute("aria-checked") === "true")
+    },
     selectOptions(element, options) {
       const select = this.inj.retarget(element, "follow-label")
       if (select instanceof HTMLSelectElement) {
         if (!select.multiple && options.length > 1) return "error:ambiguous"
         const normalize = s => s.replace(/[\u200b\u00ad]/g, "").trim().replace(/\s+/g, " ")
-        for (const { valueOrLabel: value } of options) {
+        const available = Array.from(select.options)
+        for (const [index, { valueOrLabel: value }] of options.entries()) {
           if (value === undefined) continue
           const label = normalize(value)
-          let found = false
-          for (const option of select.options) {
-            if (option.value !== value && normalize(option.label) !== label) continue
-            if (found) return "error:ambiguous"
-            found = true
-          }
+          let matches = available.filter(option => option.label === value)
+          if (!matches.length) matches = available.filter(option => normalize(option.label) === label)
+          if (!matches.length) matches = available.filter(option => option.value === value)
+          if (!matches.length) return "error:optionsnotfound"
+          const first = matches[0]
+          if (matches.some(option => option.value !== first.value || option.label !== first.label))
+            return "error:ambiguous"
+          options[index] = matches.find(option => !option.matches(":disabled")) || first
         }
       }
       return this.inj.selectOptions(element, options)
