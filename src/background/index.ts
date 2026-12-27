@@ -49,9 +49,18 @@ chrome.runtime.onConnect.addListener((port) => {
 chrome.webNavigation.onBeforeNavigate.addListener(({ tabId, frameId, url }) => {
   if (frameId === 0) void loadWorker().then(() => openrouter_return(tabId, url)).catch(() => {});
 }, { url: [{ schemes: ['https'], hostEquals: `${chrome.runtime.id}.chromiumapp.org`, pathEquals: '/openrouter' }] });
-chrome.tabs.onRemoved.addListener(tabId => {
-  void loadWorker().then(() => openrouter_return(tabId)).catch(() => {});
-});
+
+async function tabClosed(tabId: number) {
+  // A running worker may still be saving the new tab. Its queue orders creation and close.
+  if (!worker) {
+    const key = 'metldr.openrouter.status';
+    const status = (await chrome.storage.session.get(key))[key] as { pending?: boolean; tab: number } | undefined;
+    if (!status?.pending || status.tab !== tabId) return;
+  }
+  await loadWorker();
+  await openrouter_return(tabId);
+}
+chrome.tabs.onRemoved.addListener(tabId => void tabClosed(tabId).catch(() => {}));
 
 chrome.omnibox.onInputEntered.addListener(text => {
   chrome.tabs.query({ active: true, lastFocusedWindow: true }, ([tab]) => {
@@ -75,8 +84,6 @@ chrome.commands.onCommand.addListener((command, tab) => {
     if (!(answer as { success: boolean }).success) console.error('metldr could not open its panel.', answer);
   });
 });
-
-loadWorker().catch(error => console.error('metldr could not load its service worker module.', error));
 
 // The side panel opens only while the reader's click still counts, so this never waits for the
 // core. The PDF tools' Chat asks for it.
