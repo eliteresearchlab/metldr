@@ -178,7 +178,7 @@ fn model_ends(state: &State) -> (String, String) {
     (key(choices.first()), last)
 }
 
-fn close_menu(state: &mut State) {
+pub(super) fn close_menu(state: &mut State) {
     state.menu = None;
     state.source_engaged = false;
 }
@@ -614,7 +614,8 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
 fn menu(state: &State, running: bool) -> Option<El> {
     let p = palette(state);
     let typography = state.preferences.typography();
-    match state.menu? {
+    match state.menu.as_ref()? {
+        Menu::Table(..) => None,
         Menu::Sources => {
             let typed = token(&state.draft.text);
             let marker = typed.as_ref().map(|t| t.marker);
@@ -849,18 +850,23 @@ fn menu(state: &State, running: bool) -> Option<El> {
     }
 }
 
-/// The model menu's popup around `rows`: a raised list that scrolls past 384 px.
-fn model_panel(rows: El, p: &Palette) -> El {
-    let menu = col()
-        .key("rune-model-menu")
-        .min_w(176.0)
-        .max_w(416.0)
-        .max_h(384.0)
+/// The raised list shared by the chat's menus.
+pub(super) fn menu_panel(p: &Palette) -> El {
+    col()
         .padding(4.0)
         .fill(p.surface)
         .border(1.0, p.line)
         .radius(10.0)
         .shadow(0.0, 8.0, p.line.alpha(0.28))
+}
+
+/// The model menu scrolls past 384 px.
+fn model_panel(rows: El, p: &Palette) -> El {
+    let menu = menu_panel(p)
+        .key("rune-model-menu")
+        .min_w(176.0)
+        .max_w(416.0)
+        .max_h(384.0)
         .child(rows)
         .scroll(::rune::ScrollSpec { stick_bottom: false });
     let pop = super::theme::pop_in(p);

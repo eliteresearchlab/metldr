@@ -309,11 +309,12 @@ impl Activities {
 
     pub(super) fn view(
         &self,
-        id: &str,
+        tables: markdown::Tables<'_>,
         updates: &Rc<Updates>,
         typography: super::preferences::Typography,
         palette: &super::preferences::Palette,
     ) -> El {
+        let id = tables.id;
         let cache = self.inner.borrow();
         let Some(entry) = cache.entries.get(id) else {
             return typography.text("Loading activity");
@@ -351,7 +352,7 @@ impl Activities {
                 content = content.child(self.button(id, "Retry", None, updates, typography));
                 content
             }
-            Value::Table(table) => table_view(table, typography, palette),
+            Value::Table(table) => table_view(table, typography, palette, tables),
             Value::Chart(chart) => chart_view(chart, typography, palette)
             .child(self.chart_export(id, updates, typography, false, false))
             .child(self.chart_export(id, updates, typography, true, entry.copied != 0)),
@@ -865,12 +866,12 @@ fn step_facts(p: &super::preferences::Palette, typography: super::preferences::T
     cards::facts(p, facts.map(|(name, value)| cards::fact(p, typography, name, value)))
 }
 
-fn table_view(table: &Table, typography: super::preferences::Typography, palette: &super::preferences::Palette) -> El {
+fn table_view(table: &Table, typography: super::preferences::Typography, palette: &super::preferences::Palette, tables: markdown::Tables<'_>) -> El {
     let empty = table.rows().is_empty().then(|| typography.text("No rows to display."));
     col()
         .gap(6.0)
         .child(typography.text(table.title()).role("heading").wrap())
-        .child(super::markdown::table(table.title(), table.columns(), table.rows(), typography, palette))
+        .child(markdown::table(table, typography, palette, tables))
         .children(empty)
         .child(typography.text(table.source()).color(palette.ink_2).wrap())
 }
@@ -896,7 +897,7 @@ fn chart_view(chart: &Chart, typography: super::preferences::Typography, palette
         .child(typography.text(chart.source()).color(palette.ink_2).wrap())
 }
 
-fn download(filename: &str, kind: &str, text: &str) -> Result<(), JsValue> {
+pub(super) fn download(filename: &str, kind: &str, text: &str) -> Result<(), JsValue> {
     let global = js_sys::global();
     let blob = js_sys::Reflect::get(&global, &"Blob".into())?.dyn_into::<js_sys::Function>()?;
     let parts = js_sys::Array::new();
@@ -911,7 +912,7 @@ fn download(filename: &str, kind: &str, text: &str) -> Result<(), JsValue> {
     let url = method(&url_api, "createObjectURL")?
         .call1(&url_api, &blob)?
         .as_string()
-        .ok_or_else(|| crate::err("Chart URL unavailable."))?;
+        .ok_or_else(|| crate::err("File URL unavailable."))?;
     let document = web_sys::window()
         .and_then(|w| w.document())
         .ok_or_else(|| crate::err("Document unavailable."))?;

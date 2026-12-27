@@ -40,10 +40,11 @@ mod word;
 use activities::Activities;
 use messages::Messages;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Menu {
     Sources,
     Models,
+    Table(String, usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1933,9 +1934,14 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         });
         let mut budget = super::history::MESSAGE_BUDGET;
         for message in &presentation.messages.messages {
+            let id = message.id();
+            let open = match &state.menu {
+                Some(Menu::Table(message, index)) if message == id => Some(*index),
+                _ => None,
+            };
+            let tables = markdown::Tables { id, open };
             // An answer that has not begun has nothing to read yet.
             if let Some(content) = message.text().filter(|text| !text.is_empty()) {
-                let id = message.id();
                 let user = matches!(message, crate::ag_ui::AgUiMessage::User { .. });
                 // An answer is Markdown; what the reader wrote shows as written.
                 let body = if user {
@@ -1948,11 +1954,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 } else if content.len() <= budget {
                     // Reused ids can carry new text after a snapshot or a chat switch.
                     budget -= content.len();
-                    ::rune::memo(format!("answer-{id}"), (content, appearance), || {
-                        markdown::view(content, typography, palette)
+                    ::rune::memo(format!("answer-{id}"), (content, appearance, open), || {
+                        markdown::view(content, typography, palette, tables)
                     })
                 } else {
-                    markdown::view(content, typography, palette)
+                    markdown::view(content, typography, palette, tables)
                 };
                 let message = if user {
                     asked(body, palette, state.thread_rect.get()[2] >= 640.0).transition(theme::rise())
@@ -1999,7 +2005,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 thread = thread.child(
                     state
                         .activities
-                        .view(id, updates, typography, palette)
+                        .view(tables, updates, typography, palette)
                         .key(id)
                         .w_full(),
                 );
