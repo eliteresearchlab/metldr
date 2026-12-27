@@ -51,6 +51,11 @@ pub(super) async fn open_reference(
 }
 
 impl UiRunDetails {
+    /// What saving a finished run as a file starts from.
+    pub(super) fn finished(&self) -> Option<(Rc<Core>, RunDetailsReference)> {
+        self.status.is_terminal().then(|| (Rc::clone(&self.core), self.reference.clone()))
+    }
+
     /// Whether these details still describe the run; while an update loads the last ones stand.
     pub(super) fn current(&self, updating: bool) -> bool {
         self.core.ensure_current().is_ok()

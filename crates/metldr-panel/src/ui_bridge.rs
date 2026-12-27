@@ -39,6 +39,8 @@ mod providers;
 mod reply;
 mod run;
 mod run_details;
+#[cfg(feature = "rune-ui")]
+mod task_file;
 mod run_reference;
 mod rune;
 mod saved_source;

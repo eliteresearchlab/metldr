@@ -102,7 +102,8 @@ fn calls<'a>(id: &'a ToolId, reports: &'a [ActivityView]) -> impl Iterator<Item 
     })
 }
 
-fn retained<'a>(id: &'a ToolId, reports: &'a [ActivityView]) -> Option<RetainedTool<&'a str, &'a ToolPreviewView>> {
+/// The call as last reported, borrowing its text.
+pub(crate) fn retained<'a>(id: &'a ToolId, reports: &'a [ActivityView]) -> Option<RetainedTool<&'a str, &'a ToolPreviewView>> {
     let (mut title, mut input, mut output) = (None, None, None);
     let mut last = None;
     for (report, call) in calls(id, reports) {
