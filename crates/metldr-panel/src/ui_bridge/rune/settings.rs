@@ -825,3 +825,69 @@ fn saved_profile(profile: Option<&AgentProfile>) -> String {
     }
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::rune::{Env, Key, KeyEvent, Runtime};
+
+    #[test]
+    fn back_returns_to_the_destination_row() {
+        let mut state = State::default();
+        state.session = Session::Failed;
+        let mut rt = Runtime::new(state, settings_view, (390.0, 820.0), Env::default());
+        rt.frame(0.0);
+        for page in [Target::Summaries, Target::Dictionaries, Target::Prompts, Target::OpenRouter] {
+            rt.update(|_, tx| tx.focus(page.key()));
+            rt.frame(0.0);
+            rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            rt.frame(0.0);
+            assert!(rt.state.destination == Some(page), "{}", page.title());
+            rt.key(KeyEvent { key: Key::Enter, mods: Default::default() });
+            rt.frame(0.0);
+            assert!(rt.elements().iter().any(|el| el.focused && el.key.as_ref() == Some(&page.key())), "{}", page.title());
+        }
+    }
+
+    #[test]
+    fn a_changed_connection_blocks_writes_and_never_exposes_the_key() {
+        fn editor(s: &State, _: &mut Cx<State>) -> El {
+            let row = ProviderConnectionView { protocol: Protocol::ChatCompletions, revision: 2,
+                state: ProviderConnectionState::Ready, endpoint: Some("https://example.org".into()), model: Some("demo".into()),
+                keyless: false, timeout_secs: None };
+            s.settings.provider(s, 1, Some(&row), true, &mut None)
+        }
+        let mut s = State::default();
+        s.settings.providers[1].key.replace_text("private fixture");
+        s.settings.providers[1].dirty = true;
+        let mut rt = Runtime::new(s, editor, (390.0, 1200.0), Env::default());
+        rt.frame(0.0);
+        assert!(!rt.a11y_json().contains("private fixture"));
+        for key in ["settings-provider-1-save", "settings-provider-1-remove"] {
+            assert!(!rt.elements().iter().find(|el| el.key.as_deref() == Some(key)).unwrap().focusable);
+        }
+        rt.update(State::close_settings);
+        assert!(rt.state.settings.providers[1].key.text.is_empty());
+    }
+
+    #[test]
+    fn companion_editors_show_only_the_selected_form() {
+        fn editor(s: &State, _: &mut Cx<State>) -> El {
+            match s.destination.unwrap() {
+                Target::Provider(i) => s.settings.provider(s, i, None, false, &mut None),
+                Target::Agent(i) => s.settings.agent(s, i, None, false),
+                _ => unreachable!(),
+            }
+        }
+        for page in (0..Protocol::KEYED.len()).map(Target::Provider).chain((0..AgentKind::ALL.len()).map(Target::Agent)) {
+            let mut state = State::default();
+            state.destination = Some(page);
+            let mut rt = Runtime::new(state, editor, (390.0, 820.0), Env::default());
+            rt.frame(0.0);
+            let controls = rt.elements();
+            let count = |suffix: &str| controls.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with(suffix))).count();
+            assert_eq!(count("-API key"), usize::from(matches!(page, Target::Provider(_))), "{}", page.title());
+            assert_eq!(count("-offline"), usize::from(page == Target::Agent(3)), "{}", page.title());
+        }
+    }
+}
