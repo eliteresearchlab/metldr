@@ -552,7 +552,7 @@ impl Activities {
                         for receipt in receipts {
                             out = out.child(
                                 typography
-                                    .text(format!("{}: {}", receipt.label(), receipt.text()))
+                                    .text(format!("{}: {}", receipt.state.label(), receipt.text.text))
                                     .wrap(),
                             );
                         }

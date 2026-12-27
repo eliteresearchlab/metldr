@@ -4,7 +4,7 @@ use crate::{
         RunOrigin,
         run_details::{self, RunDetailsReference, RunReport},
     },
-    model::RunStatus,
+    model::{CorrectionReceipt, RunStatus},
     run_display,
 };
 
@@ -18,7 +18,7 @@ pub struct UiRunDetails {
     route: String,
     status: RunStatus,
     ledger: Option<String>,
-    corrections: Vec<corrections::UiCorrectionReceipt>,
+    corrections: Vec<CorrectionReceipt>,
 }
 
 /// Opens a reference the panel already holds, without a JSON round trip.
@@ -43,14 +43,14 @@ pub(super) async fn open_reference(
             .ledger
             .as_ref()
             .map(|ledger| run_display::ledger(ledger, &run.route)),
-        corrections: corrections::receipts(&run.id, &run.corrections),
+        corrections: run.corrections.entries,
     })
 }
 
 impl UiRunDetails {
-    pub fn corrections(&self) -> Result<Vec<corrections::UiCorrectionReceipt>, JsValue> {
+    pub fn corrections(&self) -> Result<&[CorrectionReceipt], JsValue> {
         self.core.ensure_current().map_err(js_error)?;
-        Ok(self.corrections.clone())
+        Ok(&self.corrections)
     }
 
     /// Tokens and timings of the run, when it recorded them.

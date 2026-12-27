@@ -166,18 +166,15 @@ impl Core {
         }
     }
 
-    pub(super) fn rune_browser_action(&self) -> Option<(BrowserActionView, bool, bool)> {
-        let state = State::read(self);
-        let action = state.actions.iter().find(|action| {
-            action.phase == BrowserActionPhase::Pending
-                && action.revision > 0
-                && state.active.as_ref() == Some(&action.run)
-        })?;
-        Some((
-            action.clone(),
-            state.enabled(action, true),
-            state.enabled(action, false),
-        ))
+    pub(super) fn rune_browser_action(&self) -> Option<std::cell::Ref<'_, BrowserActionView>> {
+        std::cell::Ref::filter_map(self.page.view.borrow(), |view| {
+            let active = view.active_run()?;
+            view.browser_actions.iter().find(|action| {
+                action.phase == BrowserActionPhase::Pending
+                    && action.revision > 0
+                    && &action.run == active
+            })
+        }).ok()
     }
 
     pub(super) fn decide_from_rune(

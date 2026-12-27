@@ -1,6 +1,6 @@
 use super::{Core, FlowError, State, Tx, cards};
 use crate::model::{RunId, UserText};
-use crate::ui_bridge::corrections::correction_key;
+use crate::ui_bridge::corrections::{Operation, correction_key, target};
 use ::rune::El;
 use std::rc::{Rc, Weak};
 use wasm_bindgen_futures::spawn_local;
@@ -179,16 +179,13 @@ pub(super) fn control(state: &State) -> Option<El> {
 
 pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
     let (palette, typography) = (state.preferences.palette(), state.preferences.typography());
-    let snapshot = core.rune_correction_snapshot();
-    let run = snapshot.run_id();
     let mut result = Vec::new();
-    let receipts = snapshot.receipts();
-    if let Some(run) = &run {
-        for receipt in receipts.iter().filter(|receipt| receipt.run_id() == *run) {
+    if let Some((run, _)) = target(&core.page.view.borrow()) {
+        for receipt in &run.corrections.entries {
             let mut entry = super::theme::card(palette)
-                .child(cards::note(palette, typography, receipt.label()))
-                .child(typography.text(receipt.text()).wrap());
-            if receipt.truncated() {
+                .child(cards::note(palette, typography, receipt.state.label()))
+                .child(typography.text(receipt.text.text.as_str()).wrap());
+            if receipt.text.truncated {
                 entry = entry.child(cards::note(palette, typography, "Correction preview truncated"));
             }
             if let Some(detail) = receipt.detail() {
@@ -197,10 +194,11 @@ pub(super) fn view(state: &State, core: &Core) -> Vec<El> {
             result.push(entry);
         }
     }
-    if snapshot.pending() {
+    let operation = core.correction_operation.borrow();
+    if matches!(*operation, Operation::Sending(_) | Operation::Waiting(_)) {
         result.push(typography.text("Correction pending").wrap());
     }
-    if snapshot.uncertain() {
+    if operation.uncertain() {
         result.push(typography.text("Correction status is unconfirmed.").wrap());
         let pill = cards::pill(palette, typography, "Check correction", "correction-refresh".into(), true, true);
         result.push(cards::choices([cards::press(pill, typography, true, |state: &mut State, _| {
