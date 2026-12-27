@@ -10,7 +10,7 @@ use browse_core::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
     time::Instant,
@@ -117,8 +117,6 @@ pub(super) fn route(method: &str, params: &Value) -> Route {
 struct ActorCdp {
     requests: mpsc::Sender<Request>,
     events: broadcast::Sender<CdpEvent>,
-    // Chrome announces existing out-of-process frames during setup, before the first snapshot.
-    initial: Mutex<Option<broadcast::Receiver<CdpEvent>>>,
 }
 
 #[async_trait]
@@ -154,7 +152,7 @@ impl Cdp for ActorCdp {
     }
 
     fn events(&self) -> broadcast::Receiver<CdpEvent> {
-        self.initial.lock().unwrap().take().unwrap_or_else(|| self.events.subscribe())
+        self.events.subscribe()
     }
 }
 
@@ -211,7 +209,6 @@ impl Page {
         let browser = AttachedTab {
             tab,
             cdp: Arc::new(ActorCdp {
-                initial: Mutex::new(Some(events.subscribe())),
                 requests,
                 events,
             }),

@@ -46,7 +46,7 @@ struct Pending {
 }
 enum Work {
     Init(Initialization),
-    CreateWorld,
+    CreateWorld(Option<String>),
     /// The consented secret typed into the focused field; the owner adds the secret.
     EnterSecret {
         action: Action,
@@ -107,6 +107,7 @@ pub(super) struct Actor {
     page_logs: PageLogs,
     network: super::network::NetworkLog,
     page_events: broadcast::Sender<browse_core::CdpEvent>,
+    page_attached: bool,
 }
 impl Actor {
     pub(super) fn new(
@@ -153,6 +154,7 @@ impl Actor {
             page_logs,
             network,
             page_events,
+            page_attached: false,
         }
     }
     /// Requests own execution outcomes, so the drive result ends here with the transport.
@@ -189,7 +191,7 @@ impl Actor {
                 if !self
                     .pending
                     .values()
-                    .any(|p| matches!(p.work, Work::Init(_) | Work::CreateWorld))
+                    .any(|p| matches!(p.work, Work::Init(_) | Work::CreateWorld(_)))
                 {
                     if self.ready.is_some() && self.contexts.is_ready() {
                         self.granted_root = self.contexts.main_context();
@@ -240,11 +242,9 @@ impl Actor {
         }
         self.documents.event(&event);
         let change = self.contexts.event(&event)?;
-        // The page consumes no network or console payloads. Keep that traffic out of its
-        // bounded queue so setup cannot crowd out a child attachment.
-        if event.method.starts_with("Page.") || matches!(event.method.as_str(),
+        if self.page_attached && (event.method.starts_with("Page.") || matches!(event.method.as_str(),
             "Target.attachedToTarget" | "Target.detachedFromTarget" | "Input.dragIntercepted" | "Inspector.targetCrashed"
-        ) {
+        )) {
             let params = if event.method == "Page.windowOpen" {
                 // A popup can carry a sign-in token even in its path. Report only its origin.
                 let origin = event.params["url"].as_str()
@@ -271,9 +271,9 @@ impl Actor {
             }
             runtime::Change::CreateWorld { session, frame } if self.world_allowed() => self.queue(
                 "Page.createIsolatedWorld",
-                session,
+                session.clone(),
                 json!({"frameId":frame,"worldName":runtime::AUTOMATION_WORLD,"grantUniveralAccess":false}),
-                Work::CreateWorld,
+                Work::CreateWorld(session),
                 if self.ready.is_none() && !self.navigation_granted {
                     self.granted_root.clone()
                 } else {
@@ -336,7 +336,7 @@ impl Actor {
             .get(&command.id)
             .ok_or("unknown actor dispatch")?;
         let guard = (|| -> Result<()> {
-            if matches!(pending.work, Work::CreateWorld) && !self.world_allowed() {
+            if matches!(pending.work, Work::CreateWorld(_)) && !self.world_allowed() {
                 return Err("browser setup grant is stale".into());
             }
             if Instant::now() >= pending.deadline
@@ -467,7 +467,7 @@ impl Work {
                 Some(job)
             }
             Self::FrameTree(nav) => Some(&nav.job),
-            Self::Init(_) | Self::CreateWorld => None,
+            Self::Init(_) | Self::CreateWorld(_) => None,
         }
     }
 }

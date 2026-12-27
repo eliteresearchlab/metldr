@@ -42,6 +42,7 @@ pub struct ContextMap {
 
 struct Session {
     parent: SessionKey,
+    target: String,
     parent_frame: Option<String>,
     page: bool,
     ready: bool,
@@ -82,6 +83,7 @@ impl ContextMap {
                 None,
                 Session {
                     parent: None,
+                    target: target.into(),
                     parent_frame: None,
                     page: true,
                     ready: false,
@@ -170,6 +172,7 @@ impl ContextMap {
                     Some(child.clone()),
                     Session {
                         parent: event.session.clone(),
+                        target: text(info, "targetId")?.into(),
                         parent_frame,
                         page,
                         ready: false,
@@ -313,6 +316,21 @@ impl ContextMap {
     /// Whether a session belongs to this tab. Events from any other session are not ours.
     pub fn owns(&self, session: Option<&str>) -> bool {
         self.sessions.contains_key(&session.map(str::to_owned))
+    }
+
+    /// Replay only live iframe attachments, without page URLs or titles.
+    pub fn children(&self) -> impl Iterator<Item = browse_core::CdpEvent> + '_ {
+        self.sessions.iter().filter_map(|(id, session)| {
+            let parent = session.parent_frame.as_ref()?;
+            Some(browse_core::CdpEvent {
+                session_id: session.parent.clone(),
+                method: "Target.attachedToTarget".into(),
+                params: serde_json::json!({
+                    "sessionId": id,
+                    "targetInfo": {"type":"iframe", "targetId":session.target, "parentFrameId":parent}
+                }),
+            })
+        })
     }
 
     pub fn validate(&self, context: &FrameContext) -> Result<()> {
@@ -585,6 +603,8 @@ mod checks {
         assert_eq!(context.unique_context_id(), "actual-unique-context");
         assert_eq!(context.target_id(), "selected-target");
         assert_eq!(context.session_id(), "actual-child-session");
+        let attachment = map.children().next().unwrap();
+        assert_eq!(attachment.params["targetInfo"]["targetId"], "different-child-target");
         assert_eq!(map.parent_frame("child-frame"), Some("root-frame"));
         map.validate(&context).unwrap();
         assert!(
@@ -615,6 +635,7 @@ mod checks {
             json!({"sessionId":"actual-child-session"}),
         ))
         .unwrap();
+        assert_eq!(map.children().count(), 0);
         assert!(map.context("child-frame").is_none());
         assert!(
             map.event(&event(

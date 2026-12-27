@@ -2,6 +2,12 @@ use super::*;
 impl Actor {
     pub(super) fn result(&mut self, id: CallId, result: runtime::Result<Value>) -> Result<()> {
         let pending = self.pending.remove(&id).ok_or("unknown actor response")?;
+        // A child can detach while its setup replies are in flight, including successful replies.
+        if let Work::Init(Initialization { session, .. }) | Work::CreateWorld(session) = &pending.work
+            && !self.contexts.owns(session.as_deref())
+        {
+            return Ok(());
+        }
         if let Work::Page(job) = pending.work {
             let _ = job.reply.send(pending.prevented.map_or(result, Err));
             return Ok(());
@@ -32,7 +38,7 @@ impl Actor {
                 }
                 self.initialized(init)
             }
-            Work::CreateWorld => Ok(()),
+            Work::CreateWorld(_) => Ok(()),
             Work::EnterSecret { action, job } => {
                 let Intent::Secret { reference, .. } = &action.proposal.intent else {
                     return Err("invalid secret entry intent".into());
@@ -56,8 +62,8 @@ impl Actor {
                 let _ = job.reply.send(Err(reason));
                 Ok(())
             }
-            Work::CreateWorld if prevented => Ok(()),
-            Work::Init(_) | Work::CreateWorld => {
+            Work::CreateWorld(_) if prevented => Ok(()),
+            Work::Init(_) | Work::CreateWorld(_) => {
                 Err(format!("browser session initialization failed: {reason}").into())
             }
             Work::EnterSecret { job, .. } if prevented => {

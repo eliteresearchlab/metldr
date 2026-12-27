@@ -294,6 +294,14 @@ impl Actor {
             .is_some_and(|open| Instant::now() < open.until);
         match route(&method, &params) {
             Route::Done => {
+                // The page subscribes before enabling the root. Serialize replay and live
+                // delivery on the actor so no child can be missed between the two.
+                if method == "Page.enable" && session.is_none() {
+                    self.page_attached = true;
+                    for child in self.contexts.children() {
+                        let _ = self.page_events.send(child);
+                    }
+                }
                 let _ = job.reply.send(Ok(json!({})));
                 Ok(())
             }
