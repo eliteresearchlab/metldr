@@ -18,11 +18,13 @@ claude-opus-4-7-20260416	5	0.5	6.25	25
 claude-opus-4-8	5	0.5	6.25	25
 claude-opus-5	5	0.5	6.25	25
 claude-opus-5-5	4	0.2	5	20
+claude-opus-5-6	4	0.2	5	20
 claude-sonnet-4-5	3	0.3	3.75	15
 claude-sonnet-4-5-20250929	3	0.3	3.75	15
 claude-sonnet-4-6	3	0.3	3.75	15
 claude-sonnet-5	2	0.2	2.5	10
 claude-sonnet-5-5	2	0.1	2.5	10
+claude-sonnet-5-6	2	0.1	2.5	10
 codestral-2508	0.3	0.03		0.9
 codestral-latest	0.3	0.03		0.9
 codestral-mamba-latest	0.25	0.025		0.25
