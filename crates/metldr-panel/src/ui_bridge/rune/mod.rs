@@ -1146,7 +1146,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         match connected {
             Ok(core) => {
                 if let Some(closing) = state.tabs.closing() {
-                    draft::remove(&core.scope.store, closing);
+                    draft::close_chat(&core.scope.store, closing);
                 }
                 let (draft, focus_tab) = state.tabs.arrive(&core.scope.conversation);
                 state.conversations.update_titles(&mut state.tabs);
@@ -1176,7 +1176,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
                     .iter()
                     .find(|run| !run.status.is_terminal())
                     .map(|run| Rc::new(active::Active::new(Rc::clone(&core), run)));
-                updates.restore_rows(&format!("{}:{}", core.scope.store, core.scope.conversation));
+                updates.restore_rows(&collect::companion_key(&core.scope.store, &core.scope.conversation));
                 state.session = Session::Ready(core);
                 if let Some(core) = state.core().cloned() {
                     state.conversations.refresh_titles(&core, &updates);

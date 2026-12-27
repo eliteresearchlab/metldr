@@ -102,13 +102,11 @@ export function capturePage(find, about) {
   const detachedSkip = SKIP.replace("form,fieldset,", "") + ",[contenteditable]";
   // Fetched pages have no computed styles. Reuse hidden classes in the same column or list.
   let hidden;
-  const position = node => [node.closest("th,td")?.cellIndex ?? "list", node.parentElement?.tagName, node.tagName].join("/");
-  const hiddenClass = node => {
-    for (const name of node.classList) if (hidden.has(position(node) + "/" + name)) return true;
-    return false;
-  };
+  const position = node => [node.closest("th,td")?.cellIndex ?? "list", node.parentElement?.tagName ?? "BODY", node.tagName].join("/");
+  const hiddenRule = node => node.classList.length && hidden.get(position(node))
+    ?.find(rule => rule.names.every(name => node.classList.contains(name)));
   const skipped = (element) => {
-    if (detached) return !!element.closest(detachedSkip) || hiddenClass(element)
+    if (detached) return !!element.closest(detachedSkip) || hiddenRule(element)
       || element.style.display === "none" || element.style.visibility === "hidden" || element.style.opacity === "0";
     if (element.matches(lenient ? NEVER : SKIP) || element.isContentEditable) return true;
     // A site header or footer is chrome; a header that holds the page's h1 is its title.
@@ -242,7 +240,9 @@ export function capturePage(find, about) {
         ? !skipped(cell)
         : cell.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
       // Invisible cells that still occupy space leave a blank column.
-      if (!visible && !detached && !cell.checkVisibility()) continue;
+      if (!visible && (detached
+        ? cell.hidden || cell.style.display === "none" || hiddenRule(cell)?.collapsed
+        : !cell.checkVisibility())) continue;
       covered();
       const end = index + (cell.rowSpan || Infinity);
       for (let wide = 0; wide < cell.colSpan && line.length < 100; wide++) {
@@ -283,10 +283,11 @@ export function capturePage(find, about) {
       const usable = a => !a.closest("[aria-disabled=true],.disabled,[download],[hidden]");
       const loose = a => usable(a) && !a.closest(":not(body):is(article,[role=article],[role=comment],[class*='comment' i],[id*='comment' i],[rel~=ugc])");
       const named = a => /^(?:(?:go to )?next(?: page)?\s*[›»>→]?|[›»>→])$/i.test(clean(a.getAttribute("aria-label") || a.textContent));
-      let link;
-      for (const pager of root.querySelectorAll("nav,[role=navigation],.pagination,.pager,[aria-label*='pagination' i]")) {
+      let link, related;
+      for (const pager of root.querySelectorAll("nav,[role=navigation],.pagination,.pager,.nav-links,[aria-label*='pagination' i]")) {
         const links = Array.from(pager.querySelectorAll("a[href]")).filter(usable);
-        link = links.find(named) ?? links.find(a => a.relList.contains("next"));
+        related ??= links.find(a => a.relList.contains("next"));
+        link = links.find(named);
         if (link) break;
         const current = pager.querySelector("[aria-current=page],.active,.current,strong,b")
           ?? links.find(a => URL.parse(a.getAttribute("href"), url)?.href === url)
@@ -296,7 +297,7 @@ export function capturePage(find, about) {
         if (link) break;
       }
       const pager = !!link;
-      link ??= Array.from(root.querySelectorAll("link[rel~=next][href],a[rel~=next][href]")).find(loose)
+      link ??= related ?? Array.from(root.querySelectorAll("link[rel~=next][href],a[rel~=next][href]")).find(loose)
         ?? Array.from(root.querySelectorAll("a[href]")).find(a => named(a) && loose(a));
       if (!link) return { next: "" };
       const target = URL.parse(link.getAttribute("href"), url);
@@ -310,6 +311,7 @@ export function capturePage(find, about) {
       // Include the unrequested columns too. Keep only the checksum of their text.
       let digest = 2166136261;
       const include = value => {
+        if (!value) return;
         digest = Math.imul(digest ^ value.length, 16777619);
         for (let i = 0; i < value.length; i++) digest = Math.imul(digest ^ value.charCodeAt(i), 16777619);
       };
@@ -338,11 +340,11 @@ export function capturePage(find, about) {
         }) : names.map((_, i) => i);
         const score = indices.filter(i => i >= 0).length;
         if (!detached && fields.length && (!header || score < fields.length)) continue;
-        if (score > best) { best = score; chosen = { table, names, indices, header }; }
+        if (score > best) { best = score; chosen = { table, names, indices, header, labels }; }
       }
       if (chosen) {
         const { table, names, indices, header } = chosen;
-        names.forEach(include);
+        if (header) chosen.labels.forEach(include);
         columns = indices.map((i, n) => names[i] || fields[n]);
         if (columns.length > 12 || columns.some(name => name.length > 200)) return { ...empty, full: true };
         let group, spans;
@@ -393,15 +395,24 @@ export function capturePage(find, about) {
       }
       const template = document.createElement("template");
       template.innerHTML = html + decoder.decode();
-      hidden = new Set();
+      hidden = new Map();
       const visible = new Set();
-      for (const node of document.querySelectorAll(":is(table,li,article,[role=listitem]) [class]")) {
-        const shown = node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
-        if (!shown && !node.parentElement?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
-        const classes = shown || getComputedStyle(node).display === "contents" ? visible : hidden;
-        for (const name of node.classList) classes.add(position(node) + "/" + name);
+      const check = { checkOpacity: true, checkVisibilityCSS: true };
+      const items = ":is(li,article,[role=listitem])";
+      for (const node of document.querySelectorAll(items + "[class]," + items + " [class],table [class]")) {
+        const key = position(node);
+        if (node.checkVisibility(check) || getComputedStyle(node).display === "contents") {
+          for (const name of node.classList) visible.add(key + "/" + name);
+        } else if (node.parentElement?.checkVisibility(check) && !node.hidden && !node.style.display && !node.style.visibility && !node.style.opacity) {
+          if (!hidden.has(key)) hidden.set(key, []);
+          hidden.get(key).push({ names: [...node.classList], collapsed: getComputedStyle(node).display === "none" });
+        }
       }
-      for (const key of visible) hidden.delete(key);
+      // Only the combination of remaining classes is evidence of hidden text.
+      for (const [key, rules] of hidden) {
+        for (const rule of rules) rule.names = rule.names.filter(name => !visible.has(key + "/" + name));
+        hidden.set(key, rules.filter(rule => rule.names.length));
+      }
       detached = true;
       return extract(template.content, response.status);
     })();

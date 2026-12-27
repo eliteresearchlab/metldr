@@ -180,9 +180,16 @@ impl Collection {
     }
 }
 
+pub(super) fn companion_key(store: &str, conversation: &str) -> String {
+    format!("{store}:{conversation}")
+}
+
+fn for_chat(saved: &str, chat: &str) -> Option<Collection> {
+    serde_json::from_str::<Collection>(saved).ok().filter(|c| c.chat == chat)
+}
+
 fn saved(chat: &str) -> Option<Collection> {
-    let saved = draft::storage()?.get_item(KEY).ok()??;
-    serde_json::from_str::<Collection>(&saved).ok().filter(|c| c.chat == chat)
+    for_chat(&draft::storage()?.get_item(KEY).ok()??, chat)
 }
 
 /// The rows go with their chat; another chat's rows stay.
@@ -286,7 +293,7 @@ impl State {
     fn collection_chat(&self) -> Option<String> {
         match &self.session {
             Session::Gateway(g) if g.uses_page() => Some(g.key.borrow().clone()),
-            Session::Ready(core) => Some(format!("{}:{}", core.scope.store, core.scope.conversation)),
+            Session::Ready(core) => Some(companion_key(&core.scope.store, &core.scope.conversation)),
             _ => None,
         }
     }
@@ -381,6 +388,17 @@ mod tests {
     fn page(id: &str, next: &str) -> Page {
         Page { table: true, columns: vec!["ID".into(), "Price".into()], rows: vec![vec![id.into(), String::new()]],
             digest: id.parse().ok(), pager: false, off_path: false, instead: String::new(), full: false, next: Some(next.into()) }
+    }
+
+    #[test]
+    fn companion_rows_belong_to_one_chat_in_one_store() {
+        let mut c = start();
+        c.chat = companion_key("one", "chat");
+        c.accept(page("001", "two"));
+        let saved = serde_json::to_string(&c).unwrap();
+        assert!(for_chat(&saved, &companion_key("two", "chat")).is_none());
+        assert!(for_chat(&saved, &companion_key("one", "other")).is_none());
+        assert_eq!(for_chat(&saved, &companion_key("one", "chat")).unwrap().rows, c.rows);
     }
 
     #[test]

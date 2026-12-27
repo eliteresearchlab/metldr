@@ -42,9 +42,12 @@ pub(super) fn restore((store, conversation): (&str, &str)) -> Option<String> {
     read(&storage()?)?.for_chat(store, conversation)
 }
 
-/// Drops what a closed chat left in the browser: its question and its collected rows.
-pub(super) fn remove(store: &str, conversation: &str) {
-    super::collect::forget(&format!("{store}:{conversation}"));
+pub(super) fn close_chat(store: &str, conversation: &str) {
+    remove(store, conversation);
+    super::collect::forget(&super::collect::companion_key(store, conversation));
+}
+
+fn remove(store: &str, conversation: &str) {
     if let Some(storage) = storage()
         && read(&storage).is_some_and(|d| d.belongs_to(store, conversation))
     {
