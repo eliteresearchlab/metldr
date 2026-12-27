@@ -78,7 +78,9 @@ pub(super) async fn transcribe(
     body.append_with_blob_and_filename("file", &blob, "speech.webm")
         .map_err(|_| FAILED)?;
     body.append_with_str("model", &target.model).map_err(|_| FAILED)?;
-    body.append_with_str("language", &language).map_err(|_| FAILED)?;
+    // OpenAI's current model takes a list of languages and refuses the older single field.
+    let field = if route.id == "openai" { "languages[]" } else { "language" };
+    body.append_with_str(field, &language).map_err(|_| FAILED)?;
 
     let init = web_sys::RequestInit::new();
     let headers = web_sys::Headers::new().map_err(|_| FAILED)?;

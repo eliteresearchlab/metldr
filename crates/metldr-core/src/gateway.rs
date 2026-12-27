@@ -268,7 +268,7 @@ impl Route {
         models: impl IntoIterator<Item = &'a str>,
     ) -> Option<&'a str> {
         match self.id {
-            "openai" if base == self.base => Some("whisper-1"),
+            "openai" if base == self.base => Some("gpt-transcribe"),
             "groq" if base == self.base => Some("whisper-large-v3-turbo"),
             _ if self.kind == Kind::Local => {
                 let rest = base.strip_prefix("http://").or_else(|| base.strip_prefix("https://"))?;
@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn transcription_stays_on_a_known_service_or_a_local_speech_server() {
         let model = |id, base| route(id).unwrap().transcription_model(base, ["chat", "whisper-1"]);
-        assert_eq!(model("openai", route("openai").unwrap().base), Some("whisper-1"));
+        assert_eq!(model("openai", route("openai").unwrap().base), Some("gpt-transcribe"));
         assert_eq!(model("groq", route("groq").unwrap().base), Some("whisper-large-v3-turbo"));
         assert_eq!(model("ollama", "http://127.0.0.1:11434/v1"), Some("whisper-1"));
         assert_eq!(model("ollama", "https://localhost.example/v1"), None);
