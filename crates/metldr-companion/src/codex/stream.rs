@@ -30,7 +30,7 @@ pub(super) async fn run(
         ack: crate::flow::BindingReply::Blocking(ack),
     })?;
     if !committed.recv_timeout(Duration::from_secs(5))?? || stop.load(Ordering::Acquire) {
-        return Ok(Outcome::Cancelled);
+        return Ok(Outcome::stopped_before_prompt(&job.binding));
     }
     let prompt = agent::message(&job.text, &job.source)?;
     let turn = session

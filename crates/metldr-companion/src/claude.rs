@@ -136,7 +136,7 @@ async fn native(
     .map_err(|_| "Claude Code binding owner is unavailable")?;
     if !agent::binding_ready(receipt, stop, failed, "Claude Code").await? {
         session.close().await?;
-        return Ok(Outcome::Cancelled);
+        return Ok(Outcome::stopped_before_prompt(&job.binding));
     }
     let message = agent::mcp_message(job)?;
     session.prompt(&message).await?;

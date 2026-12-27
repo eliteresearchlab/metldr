@@ -1014,3 +1014,19 @@ fn a_panicked_worker_releases_its_approval_and_ends_on_disconnect() -> crate::Re
     assert_eq!(owner.state.view.runs[0].status, Status::Interrupted);
     Ok(())
 }
+
+#[test]
+fn stopping_before_the_first_prompt_retires_only_the_new_session() -> crate::Result<()> {
+    for new in [true, false] {
+        let directory = Directory::new("stop-before-prompt")?;
+        let (mut owner, run) = make_owner_without_plan(&directory)?;
+        let binding = &owner.state.harness_workflows.values().next().unwrap().binding;
+        let before = if new { &harness_model::Binding::Pending } else { binding };
+        let result = AgentOutcome::stopped_before_prompt(before);
+        owner.agent_settled(&run, result, false, true)?;
+        assert_eq!(owner.state.view.runs[0].status, Status::Cancelled);
+        let saved = owner.state.harness_workflows.values().next().unwrap();
+        assert_eq!(saved.binding.resume("codex").is_err(), new);
+    }
+    Ok(())
+}

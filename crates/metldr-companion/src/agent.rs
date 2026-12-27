@@ -33,7 +33,18 @@ pub(crate) use stop::StopWait;
 pub(super) enum Outcome {
     Complete,
     Cancelled,
+    CancelledBeforeFirstPrompt,
     Failed(String),
+}
+
+impl Outcome {
+    // A new id may be saved before the child creates a resumable session.
+    pub(super) fn stopped_before_prompt(binding: &Binding) -> Self {
+        match binding {
+            Binding::Pending => Self::CancelledBeforeFirstPrompt,
+            _ => Self::Cancelled,
+        }
+    }
 }
 
 /// Checks a saved Pi session id.
@@ -144,7 +155,7 @@ fn session(
     let mut deadline = Instant::now() + Duration::from_secs(10);
     let state = loop {
         if stop.load(Ordering::Acquire) {
-            return stop_idle(pi, ui);
+            return stop_idle(pi, ui, &job.binding);
         }
         let Some(v) = setup_event(pi, ui, &mut deadline, false)? else {
             continue;
@@ -194,16 +205,13 @@ fn session(
         sticky: false,
         ack: crate::flow::BindingReply::Blocking(ack),
     })?;
-    if !committed.recv_timeout(Duration::from_secs(5))?? {
-        return stop_idle(pi, ui);
-    }
-    if stop.load(Ordering::Acquire) {
-        return stop_idle(pi, ui);
+    if !committed.recv_timeout(Duration::from_secs(5))?? || stop.load(Ordering::Acquire) {
+        return stop_idle(pi, ui, &job.binding);
     }
     let mut deadline = Instant::now() + Duration::from_secs(10);
     while !ready.load(Ordering::Acquire) {
         if stop.load(Ordering::Acquire) {
-            return stop_idle(pi, ui);
+            return stop_idle(pi, ui, &job.binding);
         }
         if failed.load(Ordering::Acquire) {
             return Err("Pi browser tools were not discovered before its prompt".into());
@@ -691,7 +699,7 @@ fn setup_event(
     Ok(Some(event))
 }
 
-fn stop_idle(pi: &mut PiSession, ui: &mut ui::Ui) -> Result<Outcome> {
+fn stop_idle(pi: &mut PiSession, ui: &mut ui::Ui, binding: &Binding) -> Result<Outcome> {
     pi.send(json!({"id":"native-idle-abort","type":"abort"}))?;
     ui.cancel_pending(pi)?;
     pi.send(json!({"id":"native-idle-state","type":"get_state"}))?;
@@ -729,5 +737,5 @@ fn stop_idle(pi: &mut PiSession, ui: &mut ui::Ui) -> Result<Outcome> {
                 event["data"]["isStreaming"] == false && event["data"]["pendingMessageCount"] == 0;
         }
     }
-    Ok(Outcome::Cancelled)
+    Ok(Outcome::stopped_before_prompt(binding))
 }
