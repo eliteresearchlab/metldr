@@ -134,7 +134,7 @@ impl PageSession {
         }
     }
 
-    fn accept(&self, view: PageView) -> Result<PageView, FlowError> {
+    fn update<T>(&self, view: PageView, read: impl FnOnce(&PageView) -> T) -> Result<T, FlowError> {
         let mut current = self.view.borrow_mut();
         if self.invalidated.get() || view.store != current.store {
             self.invalidated.set(true);
@@ -145,7 +145,7 @@ impl PageSession {
         if !view.is_older_than(&current) {
             *current = view;
         }
-        let accepted = current.clone();
+        let accepted = read(&current);
         drop(current);
         self.notify();
         Ok(accepted)
@@ -324,7 +324,7 @@ impl Core {
             }
             let view = match &recovery {
                 Some(recovery) => recovery.navigation(flow.clone(), view, &expected)?,
-                None => self.page.accept(view)?,
+                None => self.page.update(view, PageView::clone)?,
             };
             Ok(UiBridge::from_session(Rc::clone(&self.page), &view))
         });
@@ -351,7 +351,7 @@ impl Core {
     }
 
     async fn prepare_current(&self) -> Result<Option<PageView>, FlowError> {
-        let mut current = std::pin::pin!(self.current());
+        let mut current = std::pin::pin!(self.current(PageView::clone));
         let result = std::future::poll_fn(|context| {
             if self.owner.borrow().stop_pending() {
                 return Poll::Ready(Ok(None));
@@ -392,26 +392,24 @@ impl Core {
         Ok(HistoryRead(&self.history_loading))
     }
 
-    fn accept(&self, view: PageView) -> Result<PageView, FlowError> {
+    fn accept<T>(&self, view: PageView, read: impl FnOnce(&PageView) -> T) -> Result<T, FlowError> {
         self.ensure_current()?;
         if view.selection != self.scope {
             return Err(FlowError::HistoryStale);
         }
-        let view = self.page.accept(view)?;
-        if view.selection != self.scope {
-            return Err(FlowError::HistoryStale);
-        }
-        Ok(view)
+        self.page
+            .update(view, |current| (current.selection == self.scope).then(|| read(current)))?
+            .ok_or(FlowError::HistoryStale)
     }
 
-    async fn current(&self) -> Result<PageView, FlowError> {
+    async fn current<T>(&self, read: impl FnOnce(&PageView) -> T) -> Result<T, FlowError> {
         self.ensure_current()?;
         let flow = self.flow();
         let view = flow.current_page().await?;
         if !flow.same_connection(&self.flow()) {
             return Err(FlowError::HistoryStale);
         }
-        self.accept(view)
+        self.accept(view, read)
     }
 
     async fn stream(
@@ -475,13 +473,10 @@ impl Core {
         stream: &mut RunStream,
         emit: &mut impl FnMut(Event) -> Result<(), FlowError>,
     ) -> Result<bool, FlowError> {
-        let view = self.accept(view)?;
-        let run = view
-            .runs
-            .iter()
-            .find(|run| run.id == *native)
+        let run = self
+            .accept(view, |view| view.runs.iter().find(|run| run.id == *native).cloned())?
             .ok_or_else(|| FlowError::Protocol("The watched UI run is missing.".into()))?;
-        for event in stream.push(run).map_err(FlowError::Protocol)? {
+        for event in stream.push(&run).map_err(FlowError::Protocol)? {
             emit(event)?;
         }
         let finished = run.status.is_terminal();

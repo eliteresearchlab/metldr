@@ -618,7 +618,7 @@ impl State {
                 .flow()
                 .decide_plan(core.scope.clone(), plan.run.clone(), plan.revision, approve)
                 .await
-                .and_then(|view| core.accept(view).map(|_| ()));
+                .and_then(|view| core.accept(view, |_| ()));
             finish_plan(&core.plan_operation, &plan.run, plan.revision);
             updates.finish(result);
         });
@@ -646,7 +646,7 @@ impl State {
                 .flow()
                 .set_approval_mode(core.scope.clone(), mode)
                 .await
-                .and_then(|view| core.accept(view).map(|_| ()));
+                .and_then(|view| core.accept(view, |_| ()));
             updates.finish(result);
         });
     }
@@ -967,6 +967,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         match connected {
             Ok(core) => {
                 let (draft, focus_tab) = state.tabs.arrive(&core.scope.conversation);
+                state.conversations.update_titles(&mut state.tabs);
                 state
                     .conversations
                     .set_older_cursor(updates.presentation.borrow_mut().older_cursor.take(), false);
@@ -1085,7 +1086,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     if let Some(core) = state.core().cloned() {
         let running = state.running();
-        match state.conversations.poll(&core, running) {
+        match state.conversations.poll(&core, running, &mut state.tabs) {
             Some(conversations::Completion::Navigation(core)) => {
                 state.switch_core(core, &updates);
                 return true;
@@ -1109,7 +1110,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             }
             None => {}
         }
-        state.conversations.update_titles(&mut state.tabs);
         if updates.titles_dirty.get() && !state.conversations.busy && !state.running() {
             updates.titles_dirty.set(false);
             state.conversations.refresh_titles(&core, &updates);
@@ -1144,7 +1144,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         let presentation = updates.presentation.borrow();
         state
             .activities
-            .sync(&core, &updates, &presentation.messages.messages);
+            .sync(&core, &updates, &presentation.messages);
         if !presentation.messages.messages.is_empty() {
             // A later empty chat replays the home reveal.
             state.welcome_revealed = false;
@@ -1371,6 +1371,22 @@ mod followup_tests {
             .collect();
         assert_eq!(buttons.len(), 2);
         assert!(buttons.iter().all(|el| el.focusable));
+    }
+
+    #[test]
+    fn replacing_an_answer_with_the_same_id_updates_its_text() {
+        let updates = Updates::new(std::sync::Arc::new(|| {}), Default::default());
+        let mut rt = Runtime::new(State::default(), view, (640.0, 600.0), Env::default());
+        rt.update(|state, _| state.updates = Some(updates.clone()));
+        for text in ["Before", "Change"] {
+            rt.update(|_, _| {
+                let answer = crate::ag_ui::AgUiMessage::Assistant { id: "same".into(), content: text.into() };
+                updates.presentation.borrow_mut().messages.replace_archive(vec![answer]).unwrap();
+            });
+            rt.frame(0.0);
+            assert!(rt.accessibility_json().to_string().contains(text));
+        }
+        assert!(!rt.accessibility_json().to_string().contains("Before"));
     }
 
     #[test]
@@ -1839,6 +1855,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let mut thread = col().key("messages").w_full().gap(16.0);
     if let Some(updates) = &state.updates {
         let presentation = updates.presentation.borrow();
+        let appearance = state.preferences.snapshot().map(|look| {
+            (look.theme_key(), look.size_key(), look.key_color().key())
+        });
+        let mut budget = super::history::MESSAGE_BUDGET;
         for message in &presentation.messages.messages {
             // An answer that has not begun has nothing to read yet.
             if let Some(content) = message.text().filter(|text| !text.is_empty()) {
@@ -1852,6 +1872,12 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                         .font(typography.font(13.0, 400.0).lh(13.0 * 1.625 * typography.scale))
                         .color(ink)
                         .selectable(true)
+                } else if content.len() <= budget {
+                    // Reused ids can carry new text after a snapshot or a chat switch.
+                    budget -= content.len();
+                    ::rune::memo(format!("answer-{id}"), (content, appearance), || {
+                        markdown::view(content, typography, palette)
+                    })
                 } else {
                     markdown::view(content, typography, palette)
                 };
@@ -2001,12 +2027,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             cards::action(action, palette, typography)
         });
     }
-    let receipts: Vec<_> = actions
-        .iter()
-        .filter(|action| action.display.receipt)
-        .collect();
-    if !receipts.is_empty() {
-        let toggle_label = format!("Browser action results ({})", receipts.len());
+    let receipts = actions.iter().filter(|action| action.display.receipt);
+    let count = receipts.clone().count();
+    if count > 0 {
+        let toggle_label = format!("Browser action results ({count})");
         let chevron = ::rune::el::icon(&composer::CHEVRON, 11.0)
             .color(palette.ink_2)
             .icon_rotation(if state.browser_receipts_open { std::f32::consts::PI } else { 0.0 });
@@ -2027,17 +2051,16 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             state.browser_receipts_open,
             |state: &mut State, open, _| state.browser_receipts_open = open,
         ));
-        let list = col()
-            .w_full()
-            .gap(16.0)
-            .children(receipts.into_iter().map(|action| cards::action(action, palette, typography)));
-        if let Some(panel) = collapsible::panel(
-            list,
-            "browser-receipts",
-            "browser-receipts-toggle",
-            Default::default(),
-            state.browser_receipts_open,
-        ) {
+        if state.browser_receipts_open
+            && let Some(panel) = collapsible::panel(
+                col().w_full().gap(16.0)
+                    .children(receipts.map(|action| cards::action(action, palette, typography))),
+                "browser-receipts",
+                "browser-receipts-toggle",
+                Default::default(),
+                true,
+            )
+        {
             thread = thread.child(panel);
         }
     }

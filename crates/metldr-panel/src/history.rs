@@ -227,7 +227,7 @@ struct Header {
 
 impl Expected {
     pub(crate) fn decode(&self, value: Value) -> Result<Response, FlowError> {
-        let header: Header = serde_json::from_value(value.clone())
+        let header = Header::deserialize(&value)
             .map_err(|_| protocol("invalid history response"))?;
         if header.v != VERSION || !valid_token(&header.request, 96) {
             return Err(protocol("invalid history response header"));
@@ -339,10 +339,9 @@ impl Expected {
                 if header.request.is_empty() {
                     return Err(protocol("invalid detail request"));
                 }
-                let response_identity: Identity = serde_json::from_value(
+                let response_identity = Identity::deserialize(
                     value
                         .get("identity")
-                        .cloned()
                         .ok_or_else(|| protocol("missing detail identity"))?,
                 )
                 .map_err(|_| protocol("invalid detail identity"))?;

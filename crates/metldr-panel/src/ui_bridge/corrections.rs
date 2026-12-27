@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{CorrectionHistory, CorrectionReceipt, CorrectionState, RunStatus};
+use crate::model::{CorrectionHistory, CorrectionReceipt, CorrectionState, RunStatus, RunView};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Pending {
@@ -56,14 +56,20 @@ impl Operation {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct State {
-    connected: bool,
-    stale: bool,
+pub(super) fn target(view: &PageView) -> Option<(&RunView, bool)> {
+    let target = view.native_correction.as_ref()?;
+    let run = view.runs.iter().find(|run| {
+        run.id == target.run
+            && run.status == RunStatus::Running
+            && (run.route.is_harness("codex") || run.route.is_harness("pi"))
+    })?;
+    Some((run, target.available))
+}
+
+struct State {
     available: bool,
     operation: Operation,
     run: Option<RunId>,
-    receipts: Vec<UiCorrectionReceipt>,
 }
 impl State {
     fn candidate(&self, expected: Option<&RunId>) -> Option<RunId> {
@@ -76,90 +82,26 @@ impl State {
     fn read(core: &Core) -> Self {
         let view = core.page.view.borrow();
         let operation = core.correction_operation.borrow().clone();
-        let stale = core.ensure_current().is_err();
-        let connected = core.flow().is_connected();
-        let target = view.native_correction.as_ref().filter(|target| {
-            view.runs.iter().any(|run| {
-                run.id == target.run
-                    && run.status == RunStatus::Running
-                    && (run.route.is_harness("codex") || run.route.is_harness("pi"))
-            })
-        });
-        let available = connected
-            && !stale
-            && target.is_some_and(|target| target.available)
-            && !operation.blocked()
+        let target = target(&view);
+        let available = core.flow().is_connected()
+            && core.ensure_current().is_ok()
+            && target.is_some_and(|(_, available)| available)
             && core.owner.borrow().readable().is_ok()
             && !core.page.recovery.borrow().active()
             && !core.page.settings.borrow().blocked()
             && !core.page.navigating.get()
             && !matches!(*core.owner.borrow(), Owner::Uncertain);
         Self {
-            connected,
-            stale,
             available,
             operation,
-            run: target.map(|target| target.run.clone()),
-            receipts: view
-                .runs
-                .iter()
-                .flat_map(|run| receipts(&run.id, &run.corrections))
-                .collect(),
+            run: target.map(|(run, _)| run.id.clone()),
         }
     }
 }
 
-pub struct UiNativeCorrectionSnapshot {
-    state: State,
-}
-impl UiNativeCorrectionSnapshot {
-    pub fn pending(&self) -> bool {
-        matches!(
-            self.state.operation,
-            Operation::Sending(_) | Operation::Waiting(_)
-        )
-    }
-    pub fn uncertain(&self) -> bool {
-        self.state.operation.uncertain()
-    }
-    pub fn run_id(&self) -> Option<String> {
-        self.state.run.as_ref().map(|run| run.as_str().to_owned())
-    }
-    pub fn receipts(&self) -> Vec<UiCorrectionReceipt> {
-        self.state.receipts.clone()
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct UiCorrectionReceipt {
-    run: RunId,
-    receipt: CorrectionReceipt,
-}
-pub(super) fn receipts(run: &RunId, history: &CorrectionHistory) -> Vec<UiCorrectionReceipt> {
-    history
-        .entries
-        .iter()
-        .map(|receipt| UiCorrectionReceipt {
-            run: run.clone(),
-            receipt: receipt.clone(),
-        })
-        .collect()
-}
-impl UiCorrectionReceipt {
-    pub fn run_id(&self) -> String {
-        self.run.as_str().into()
-    }
-    pub fn text(&self) -> String {
-        self.receipt.text.text.clone()
-    }
-    pub fn truncated(&self) -> bool {
-        self.receipt.text.truncated
-    }
-    pub fn label(&self) -> String {
-        self.receipt.state.label()
-    }
-    pub fn detail(&self) -> Option<String> {
-        match &self.receipt.state {
+impl CorrectionReceipt {
+    pub(super) fn detail(&self) -> Option<String> {
+        match &self.state {
             CorrectionState::Rejected { message }
             | CorrectionState::NotSent { message }
             | CorrectionState::Uncertain { message } => Some(message.clone()),
@@ -203,7 +145,7 @@ impl Core {
                         *core.correction_operation.borrow_mut() = Operation::Waiting(pending);
                     }
                     core.page.notify();
-                    let _ = core.current().await;
+                    let _ = core.current(|_| ()).await;
                     Ok(())
                 }
                 Err(error) => {
@@ -244,15 +186,9 @@ impl Core {
                 ));
             }
         } else {
-            self.current().await?;
+            self.current(|_| ()).await?;
         }
         Ok(())
-    }
-
-    pub(super) fn rune_correction_snapshot(&self) -> UiNativeCorrectionSnapshot {
-        UiNativeCorrectionSnapshot {
-            state: State::read(self),
-        }
     }
 
     pub(super) fn rune_correction_progress(&self) -> Option<(String, bool, bool)> {
@@ -268,7 +204,8 @@ impl Core {
 
     pub(super) fn rune_correction_offer(&self) -> (Option<RunId>, bool) {
         let state = State::read(self);
-        (state.run.clone(), state.candidate(None).is_some())
+        let available = state.candidate(None).is_some();
+        (state.run, available)
     }
 
     pub(super) fn rune_correction(
@@ -332,7 +269,7 @@ async fn reconcile(core: &Core, flow: &FlowClient, pending: &Pending) -> Reconci
         return Reconciled::Unknown;
     }
     let observed_sequence = view.sequence;
-    let Ok(accepted) = core.accept(view) else {
+    let Ok(sequence) = core.accept(view, |view| view.sequence) else {
         return Reconciled::Unknown;
     };
     if core.correction_operation.borrow().recorded(pending) {
@@ -345,7 +282,7 @@ async fn reconcile(core: &Core, flow: &FlowClient, pending: &Pending) -> Reconci
         }
         core.page.notify();
         Reconciled::Admitted
-    } else if accepted.sequence != observed_sequence {
+    } else if sequence != observed_sequence {
         Reconciled::Unknown
     } else {
         proof
@@ -378,12 +315,9 @@ mod checks {
             request: "request".into(),
         };
         let mut state = State {
-            connected: true,
-            stale: false,
             available: true,
             operation: Operation::Idle,
             run: Some(id.clone()),
-            receipts: vec![],
         };
         assert_eq!(state.candidate(Some(&id)), Some(id.clone()));
         for operation in [

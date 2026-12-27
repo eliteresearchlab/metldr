@@ -71,6 +71,7 @@ impl Tabs {
                 .conversations
                 .iter()
                 .find(|item| item.id == tab.id && !item.title.text.is_empty())
+                && tab.title != item.title.text
             {
                 tab.title.clone_from(&item.title.text);
             }
@@ -315,7 +316,7 @@ impl Conversations {
     }
 
     // Call from the shared poll. The caller applies archive replacement or Core handover.
-    pub(super) fn poll(&mut self, current: &Rc<Core>, running: bool) -> Option<Completion> {
+    pub(super) fn poll(&mut self, current: &Rc<Core>, running: bool, tabs: &mut Tabs) -> Option<Completion> {
         let (owner, result) = self.pending.borrow_mut().take()?;
         self.busy = false;
         if !Rc::ptr_eq(&owner, current) {
@@ -331,7 +332,10 @@ impl Conversations {
             return None;
         }
         match result {
-            ResultPage::Chats(Ok(page)) => self.page = Some(page),
+            ResultPage::Chats(Ok(page)) => {
+                tabs.titles(&page);
+                self.page = Some(page);
+            }
             ResultPage::Archive(generation, older, Ok(page))
                 if !running && generation == self.archive_generation.get() =>
             {

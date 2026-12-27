@@ -28,8 +28,7 @@ impl Core {
         Ok(async move {
             capture
                 .await
-                .and_then(|view| pending.0.accept(view))
-                .map(|_| ())
+                .and_then(|view| pending.0.accept(view, |_| ()))
         })
     }
 }

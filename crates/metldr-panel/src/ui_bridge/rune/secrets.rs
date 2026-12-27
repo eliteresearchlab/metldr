@@ -27,9 +27,9 @@ impl Default for SecretEntry {
 /// Wipes the typed secret once its entry is no longer the one pending.
 pub(super) fn sync(state: &mut State) {
     let pending = state.core().and_then(|core| {
-        core.rune_browser_action().and_then(|(action, ..)| {
+        core.rune_browser_action().and_then(|action| {
             matches!(action.intent, BrowserActionIntent::EnterSecret { .. })
-                .then_some((action.id, action.revision))
+                .then(|| (action.id.clone(), action.revision))
         })
     });
     if pending != state.secret.target {

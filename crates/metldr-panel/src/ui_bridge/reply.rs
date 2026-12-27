@@ -28,7 +28,7 @@ impl Core {
         key: K,
         result: Result<PageView, FlowError>,
     ) -> Result<(), FlowError> {
-        let result = result.and_then(|view| self.accept(view)).map(|_| ());
+        let result = result.and_then(|view| self.accept(view, |_| ()));
         *operation.borrow_mut() = match result {
             Ok(()) => Operation::Waiting(key),
             Err(_) => Operation::Uncertain(key),

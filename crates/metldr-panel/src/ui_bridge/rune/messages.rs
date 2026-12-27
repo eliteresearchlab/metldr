@@ -8,6 +8,7 @@ use crate::{
 pub(super) struct Messages {
     pub(super) messages: Vec<AgUiMessage>,
     scope: DisplayScope,
+    pub(super) activities_changed: std::cell::Cell<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,12 +31,14 @@ impl Messages {
         Self {
             messages: vec![],
             scope: DisplayScope::History,
+            activities_changed: std::cell::Cell::new(true),
         }
     }
 
     pub(super) fn replace_archive(&mut self, messages: Vec<AgUiMessage>) -> Result<(), FlowError> {
         validate(&messages)?;
         self.messages = messages;
+        self.activities_changed.set(true);
         self.scope = DisplayScope::History;
         Ok(())
     }
@@ -158,6 +161,7 @@ impl Messages {
                         ));
                     }
                 }
+                self.activities_changed.set(true);
             }
             Event::TextMessageEnd { .. } | Event::RunFinished { .. } | Event::RunError { .. } => {}
         }
@@ -216,6 +220,7 @@ impl Messages {
         proposed.extend(messages);
         validate(&proposed)?;
         self.messages = proposed;
+        self.activities_changed.set(true);
         self.scope = scope;
         Ok(())
     }

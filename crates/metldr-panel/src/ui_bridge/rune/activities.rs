@@ -74,14 +74,7 @@ impl Drop for Entry {
 }
 
 impl Activities {
-    /// Call from poll after accepting conversation changes; one read runs at a time.
-    pub(super) fn sync(&self, core: &Rc<Core>, updates: &Rc<Updates>, messages: &[AgUiMessage]) {
-        let mut cache = self.inner.borrow_mut();
-        if cache.core.as_ptr() != Rc::as_ptr(core) {
-            cache.entries.clear();
-            cache.generation = cache.generation.wrapping_add(1);
-        }
-        cache.core = Rc::downgrade(core);
+    fn reconcile(cache: &mut Cache, messages: &[AgUiMessage]) {
         cache.entries.retain(|id, _| {
             messages.iter().any(|message| {
                 matches!(message,
@@ -139,6 +132,20 @@ impl Activities {
                 );
             }
         }
+    }
+
+    pub(super) fn sync(&self, core: &Rc<Core>, updates: &Rc<Updates>, messages: &Messages) {
+        let mut cache = self.inner.borrow_mut();
+        let core_changed = cache.core.as_ptr() != Rc::as_ptr(core);
+        if core_changed {
+            cache.entries.clear();
+            cache.generation = cache.generation.wrapping_add(1);
+            cache.core = Rc::downgrade(core);
+        }
+        if messages.activities_changed.replace(false) || core_changed {
+            Self::reconcile(&mut cache, &messages.messages);
+        }
+        // A completed read wakes the queue even when the messages have not changed.
         if cache.reading {
             return;
         }
@@ -545,7 +552,7 @@ impl Activities {
                         for receipt in receipts {
                             out = out.child(
                                 typography
-                                    .text(format!("{}: {}", receipt.label(), receipt.text()))
+                                    .text(format!("{}: {}", receipt.state.label(), receipt.text.text))
                                     .wrap(),
                             );
                         }

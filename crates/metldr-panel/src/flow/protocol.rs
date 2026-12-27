@@ -483,11 +483,12 @@ impl Protocol {
             return Ok(Vec::new());
         };
         if let ReplyKind::History(expected) = expected {
-            let response = match expected.decode(value.clone()) {
+            let request_id = request_id.to_owned();
+            let response = match expected.decode(value) {
                 Ok(response) => response,
-                Err(error) => return self.fail_request(request_id, error),
+                Err(error) => return self.fail_request(&request_id, error),
             };
-            self.pending.remove(request_id);
+            self.pending.remove(&request_id);
             return Ok(weak
                 .upgrade()
                 .and_then(|cell| cell.borrow_mut().resolve(Ok(Reply::History(response))))
@@ -683,7 +684,7 @@ impl Protocol {
                 || (latest.sequence < view.sequence && !view.is_older_than(latest))
         });
         if accept {
-            self.latest = Some(view.clone());
+            self.latest = Some(view);
         }
         if !accept && !reconnect {
             return Vec::new();
@@ -755,8 +756,7 @@ fn decode_view(value: &Value) -> Result<PageView, FlowError> {
     let view = value
         .get("view")
         .ok_or_else(|| FlowError::Protocol("host frame missing view".into()))?;
-    let bytes = serde_json::to_vec(view).map_err(|error| FlowError::Protocol(error.to_string()))?;
-    PageView::decode(&bytes)
+    PageView::decode_value(view)
 }
 
 fn decode_snapshot(
