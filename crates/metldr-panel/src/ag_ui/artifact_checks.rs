@@ -88,111 +88,31 @@ fn generated(
 
 #[test]
 fn generated_revision_replaces_activity_in_place_without_message_snapshot() {
+    use metldr_conversation::ArtifactCompletion::{Completed, Streaming};
+
     let reference = table_reference();
     let mut stream = RunStream::new("thread".into(), "ui-run".into(), vec![]).unwrap();
-    stream
-        .push_messages(
+    let mut push = |revision, completion| {
+        stream.push_messages(
             vec![
                 text("before", "A"),
-                generated(
-                    &reference,
-                    1,
-                    metldr_conversation::ArtifactCompletion::Streaming,
-                ),
+                generated(&reference, revision, completion),
                 text("after", "B"),
             ],
             RunStatus::Running,
             None,
         )
-        .unwrap();
-    let update = stream
-        .push_messages(
-            vec![
-                text("before", "A"),
-                generated(
-                    &reference,
-                    2,
-                    metldr_conversation::ArtifactCompletion::Streaming,
-                ),
-                text("after", "B"),
-            ],
-            RunStatus::Running,
-            None,
-        )
-        .unwrap();
+    };
+    push(1, Streaming).unwrap();
+    let update = push(2, Streaming).unwrap();
     assert_eq!(update.len(), 1);
     assert!(
         matches!(&update[0], Event::ActivitySnapshot { replace: true, activity: Activity::Generated(reference), .. } if reference.revision.0 == 2)
     );
-    assert!(
-        stream
-            .push_messages(
-                vec![
-                    text("before", "A"),
-                    generated(
-                        &reference,
-                        2,
-                        metldr_conversation::ArtifactCompletion::Streaming
-                    ),
-                    text("after", "B"),
-                ],
-                RunStatus::Running,
-                None,
-            )
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        stream
-            .push_messages(
-                vec![
-                    text("before", "A"),
-                    generated(
-                        &reference,
-                        3,
-                        metldr_conversation::ArtifactCompletion::Completed
-                    ),
-                    text("after", "B")
-                ],
-                RunStatus::Running,
-                None
-            )
-            .is_ok()
-    );
-    assert!(
-        stream
-            .push_messages(
-                vec![
-                    text("before", "A"),
-                    generated(
-                        &reference,
-                        4,
-                        metldr_conversation::ArtifactCompletion::Completed
-                    ),
-                    text("after", "B")
-                ],
-                RunStatus::Running,
-                None
-            )
-            .is_err()
-    );
-    assert!(
-        stream
-            .push_messages(
-                vec![
-                    text("before", "A"),
-                    generated(
-                        &reference,
-                        3,
-                        metldr_conversation::ArtifactCompletion::Streaming
-                    ),
-                    text("after", "B")
-                ],
-                RunStatus::Running,
-                None
-            )
-            .is_err()
-    );
+    assert!(push(2, Streaming).unwrap().is_empty());
+    assert!(push(3, Completed).is_ok());
+    assert!(push(4, Completed).is_err());
+    assert!(push(3, Streaming).is_err());
 }
 
 #[test]
