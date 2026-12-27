@@ -332,11 +332,11 @@ fn selection_chip(state: &State) -> Option<El> {
     let label = if cut { format!("Remove selection: {words}. {notice}") } else { format!("Remove selection: {words}") };
     let mut excerpt = col().shrink().child(typography.text(words).color(p.ink_2).truncate());
     if cut {
-        excerpt = excerpt.child(typography.text(notice).color(p.ink));
+        excerpt = excerpt.child(typography.text(notice).color(p.ink).wrap());
     }
     let chip = row()
         .key("rune-selection")
-        .self_start()
+        .shrink()
         .center_y()
         .min_h(44.0)
         .min_w(44.0)
@@ -350,12 +350,13 @@ fn selection_chip(state: &State) -> Option<El> {
         .label(label)
         .child(excerpt)
         .child(::rune::el::icon(&super::conversations::CLOSE, 14.0).color(p.ink_2));
-    Some(metldr_ui::button::button(chip, Default::default(), |state: &mut State, tx| {
+    let chip = metldr_ui::button::button(chip, Default::default(), |state: &mut State, tx| {
         if let Some(gateway) = state.gateway() {
             gateway.remove_selection();
         }
         tx.focus("rune-composer-field");
-    }))
+    });
+    Some(row().w_full().child(chip))
 }
 
 pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
