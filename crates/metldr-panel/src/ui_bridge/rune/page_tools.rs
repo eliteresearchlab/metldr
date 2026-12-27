@@ -55,6 +55,7 @@ pub(super) struct PageTools {
     saving: bool,
     retry_popup: Option<bool>,
     changing: bool,
+    download_notice: Option<String>,
     failed: Option<Value>,
     clearing: bool,
     dictionaries: Option<Dictionaries>,
@@ -160,6 +161,15 @@ impl PageTools {
             self.failed = result.err();
         }
         if let Some(dictionaries) = inbox.dictionaries.take() {
+            if let Some(old) = &self.dictionaries {
+                self.download_notice = dictionaries.languages.iter().find_map(|l| {
+                    if dictionaries.downloaded.contains(&l.code) && !old.downloaded.contains(&l.code) {
+                        Some(format!("{}, Ready", l.name))
+                    } else if dictionaries.progress.contains_key(&l.code) && !old.progress.contains_key(&l.code) {
+                        Some(format!("Downloading {}…", l.name))
+                    } else { None }
+                });
+            }
             self.dictionaries = Some(dictionaries);
             if self.failed.as_ref().is_some_and(|r| r["action"] == "state") { self.failed = None; }
         }
@@ -254,6 +264,10 @@ impl PageTools {
             return out.children(self.failed.is_none().then(|| rows::status(s, "Loading dictionaries…", false)));
         };
         if found.languages.is_empty() { return out.child(rows::status(s, "No dictionaries available.", false)); }
+        if let Some(notice) = &self.download_notice {
+            out = out.child(rows::status(s, notice, false).absolute(0.0, 0.0).size(1.0, 1.0)
+                .color(s.preferences.palette().surface.alpha(0.0)));
+        }
         let languages = found.languages.iter().map(|l| {
             let code = l.code.clone();
             let ready = found.downloaded.contains(&code);
