@@ -17,6 +17,8 @@ Changes from upstream:
 - `conversion.rs`: the browser build reads PDFs only and refuses other inputs, so the image and
   office converters stay out of the module.
 - `Cargo.toml`: a standalone crate; PDFium from crates.io pinned to 1.14.0.
+  Native converters, font lookup and HTTP OCR dependencies stay on native targets.
+  The browser uses PDFium for PDFs and retains JPEG and PNG for raster images.
 - Left out: the `lit` command line tool, the Tesseract and OAR OCR backends, the tests,
   examples and benchmarks.
 
