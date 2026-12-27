@@ -59,9 +59,10 @@ impl FlowClient {
         context: &Context,
         cursor: Option<Cursor>,
         query: Option<&str>,
+        unfinished: bool,
     ) -> Result<ConversationPage> {
         let search = query.is_some();
-        match self.history_request(json!({"op":"history_conversations","scope":context.scope,"generation":context.generation,"cursor":cursor,"query":query}), Expected::Conversations {context:context.clone(),cursor,search}).await? {
+        match self.history_request(json!({"op":"history_conversations","scope":context.scope,"generation":context.generation,"cursor":cursor,"query":query,"unfinished":unfinished}), Expected::Conversations {context:context.clone(),cursor,search}).await? {
             Response::Conversations(page) => Ok(page),
             _ => Err(FlowError::Protocol("Expected saved conversations.".into())),
         }

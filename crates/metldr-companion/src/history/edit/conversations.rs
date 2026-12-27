@@ -42,7 +42,7 @@ pub(crate) struct ConversationSummary {
     pub status: Option<Status>,
 }
 
-/// The most saved chats one search reads, newest first.
+/// The most saved chats one search or filter reads, newest first.
 const SEARCHED: usize = 20_000;
 /// Saved chats on one page.
 const PAGE: usize = 16;
@@ -206,6 +206,7 @@ impl Edit<'_> {
         &self,
         scope: &Selection,
         cursor: Option<&Cursor>,
+        unfinished: bool,
     ) -> Result<ConversationPage> {
         self.checked((|| {
             self.require_selection(scope)?;
@@ -230,7 +231,7 @@ impl Edit<'_> {
                 table
                     .range(..=end)?
                     .rev()
-                    .take(PAGE + 1)
+                    .take(if unfinished { SEARCHED } else { PAGE + 1 })
                     .map(|entry| {
                         entry
                             .map(|(number, id)| (number.value(), id.value().to_owned()))
@@ -238,17 +239,25 @@ impl Edit<'_> {
                     })
                     .collect::<Result<Vec<_>>>()
             })?;
-            for (number, id) in order.iter().take(PAGE) {
+            let mut last = 0;
+            for (number, id) in &order {
+                let status = self.last_status(id)?;
+                if unfinished && !status.is_some_and(Status::unfinished) {
+                    continue;
+                }
+                if page.conversations.len() == PAGE {
+                    page.next = Some(Cursor { anchor: Counter(anchor), before: Counter(last) });
+                    break;
+                }
+                last = *number;
                 let conversation = self.saved_conversation(id)?;
                 if storage(|| conversation_number(&self.profile, id))? != *number {
                     return storage(|| Err("conversation order differs".into()));
                 }
-                page.conversations.push(self.conversation_summary(id, &conversation.title)?);
-            }
-            if order.len() > PAGE {
-                page.next = Some(Cursor {
-                    anchor: Counter(anchor),
-                    before: Counter(order[PAGE - 1].0),
+                page.conversations.push(ConversationSummary {
+                    id: id.clone(),
+                    title: Preview::text(&conversation.title, TITLE),
+                    status,
                 });
             }
             Ok(page)
@@ -262,6 +271,7 @@ impl Edit<'_> {
         &self,
         scope: &Selection,
         query: &str,
+        unfinished: bool,
     ) -> Result<ConversationPage> {
         self.checked((|| {
             self.require_selection(scope)?;
@@ -311,16 +321,27 @@ impl Edit<'_> {
                 conversations: Vec::new(),
                 next: None,
             };
-            for found in matches.iter().take(PAGE) {
+            for found in &matches {
+                if page.conversations.len() == PAGE {
+                    break;
+                }
                 let (id, title) = &chats[found.index as usize];
-                page.conversations.push(self.conversation_summary(id, title)?);
+                let status = self.last_status(id)?;
+                if !unfinished || status.is_some_and(Status::unfinished) {
+                    page.conversations.push(ConversationSummary {
+                        id: id.clone(),
+                        title: Preview::text(title, TITLE),
+                        status,
+                    });
+                }
             }
             Ok(page)
         })())
     }
 
-    fn conversation_summary(&self, id: &str, title: &str) -> Result<ConversationSummary> {
-        let status = storage(|| {
+    /// How the chat's last run stands; `None` for a chat that never ran.
+    fn last_status(&self, id: &str) -> Result<Option<Status>> {
+        storage(|| {
             let last = self
                 .write
                 .open_table(RUN_ORDER)?
@@ -334,8 +355,7 @@ impl Edit<'_> {
                 return Err("listed run ownership differs".into());
             }
             Ok(Some(run.status))
-        })?;
-        Ok(ConversationSummary { id: id.to_owned(), title: Preview::text(title, TITLE), status })
+        })
     }
 
     pub(super) fn require_run_request(&self, request: &str) -> Result<()> {

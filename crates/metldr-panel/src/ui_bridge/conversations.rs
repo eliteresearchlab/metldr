@@ -27,6 +27,7 @@ pub(super) async fn page(
     scope: &Scope,
     cursor: Option<&str>,
     query: Option<&str>,
+    unfinished: bool,
 ) -> Result<Page, FlowError> {
     if query.is_some() && cursor.is_some() {
         return Err(protocol("a saved chat search has no pages"));
@@ -47,7 +48,7 @@ pub(super) async fn page(
         return Err(FlowError::HistoryStale);
     }
 
-    let native = flow.history_conversations(&context, position, query).await?;
+    let native = flow.history_conversations(&context, position, query, unfinished).await?;
     let older_cursor = if let Some(position) = native.next {
         validate_read_position(&context, &position)?;
         let bytes = serde_json::to_vec(&Continuation { context, position })
@@ -101,14 +102,16 @@ mod tests {
 }
 
 impl super::Core {
-    /// One page of saved chats by date from `cursor`, or the best title matches for `query`.
+    /// One page of saved chats by date from `cursor`, or the best title matches for `query`;
+    /// `unfinished` leaves out the chats whose last run completed or that never ran.
     pub(super) async fn conversation_page(
         &self,
         cursor: Option<&str>,
         query: Option<&str>,
+        unfinished: bool,
     ) -> Result<Page, FlowError> {
         let _read = self.begin_read()?;
-        page(&self.flow(), &self.scope, cursor, query).await
+        page(&self.flow(), &self.scope, cursor, query, unfinished).await
     }
 
     pub(super) fn start_conversation_navigation(

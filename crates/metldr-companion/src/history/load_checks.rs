@@ -445,7 +445,7 @@ fn history_load_real_relationships() -> Result<()> {
         "conversations_page".into(),
         record_query(&mut history, "conversations_page", |history| {
             history.edit(|edit| {
-                let page = edit.conversations_page(&scope, None)?;
+                let page = edit.conversations_page(&scope, None, false)?;
                 let expected = if layout == "spread" { scale.min(16) } else { 1 };
                 if page.conversations.len() != expected {
                     return Err("conversation page work differs".into());

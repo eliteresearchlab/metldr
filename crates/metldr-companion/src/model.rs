@@ -88,6 +88,10 @@ impl Status {
     pub(super) fn terminal(self) -> bool {
         !matches!(self, Self::Running | Self::StopRequested)
     }
+
+    pub(super) fn unfinished(self) -> bool {
+        self != Self::Complete
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -186,6 +190,9 @@ pub(super) enum Command {
         /// Saved chats whose titles match this search, best first, instead of a page by date.
         #[serde(default)]
         query: Option<String>,
+        /// Only chats whose last run did not finish.
+        #[serde(default)]
+        unfinished: bool,
     },
     HistoryRuns {
         scope: crate::history_io::Scope,
