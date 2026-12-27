@@ -111,12 +111,10 @@ impl Wire for Responses {
         let tools: Vec<_> = definitions()
             .into_iter()
             .map(|definition| {
-                let mut parameters = definition.input_schema;
-                if parameters.get("required").is_none() {
-                    parameters["required"] = json!([]);
-                }
-                json!({"type":"function","name":definition.name,"strict":true,
-                    "description":definition.description,"parameters":parameters})
+                // Strict mode refuses a schema with optional properties; `decode_call` checks
+                // every argument instead.
+                json!({"type":"function","name":definition.name,"strict":false,
+                    "description":definition.description,"parameters":definition.input_schema})
             })
             .collect();
         json!({"model":model,"instructions":BROWSER_POLICY,

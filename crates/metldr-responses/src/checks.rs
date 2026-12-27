@@ -440,7 +440,7 @@ fn generated_progress_preserves_closed_values_and_requires_terminal_agreement() 
 }
 
 #[test]
-fn a_browser_request_offers_strict_tools_and_keeps_nothing_at_the_service() {
+fn a_browser_request_never_claims_strict_for_optional_fields_and_keeps_nothing_at_the_service() {
     let request = Responses::browse("configured-alias", "page".into());
     assert_eq!(request["store"], false);
     assert_eq!(request["parallel_tool_calls"], false);
@@ -448,8 +448,8 @@ fn a_browser_request_offers_strict_tools_and_keeps_nothing_at_the_service() {
     let tools = request["tools"].as_array().unwrap();
     assert_eq!(tools.len(), definitions().len());
     for tool in tools {
-        assert_eq!(tool["strict"], true);
-        assert!(tool["parameters"]["required"].is_array());
+        // The service refuses a strict tool with a property that is not required.
+        assert_eq!(tool["strict"], false);
         assert_eq!(tool["parameters"]["additionalProperties"], false);
     }
 }
