@@ -1311,10 +1311,10 @@ impl Connection {
 /// The captured page as markdown within `budget` bytes: the site's own markdown when it offers
 /// some on the same site, else the main content the capture read.
 async fn page_text(observed: &JsValue, page: &str, budget: usize) -> Result<String> {
-    Ok(read_page(observed, page, budget).await?.0)
+    Ok(read_page(observed, page, budget).await?.0.combined())
 }
 
-pub(crate) async fn read_page(observed: &JsValue, page: &str, budget: usize) -> Result<(String, Value)> {
+pub(crate) async fn read_page(observed: &JsValue, page: &str, budget: usize) -> Result<(crate::reading::PageText, Value)> {
     let raw = js_sys::JSON::stringify(observed)
         .map_err(js_error)?
         .as_string()

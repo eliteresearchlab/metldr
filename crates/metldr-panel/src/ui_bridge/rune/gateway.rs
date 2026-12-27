@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::ag_ui::AgUiMessage;
+use crate::reading::PageText;
 use js_sys::Promise;
 use serde_json::{Value, json};
 use wasm_bindgen::closure::Closure;
@@ -333,7 +334,7 @@ impl Gateway {
                 let trigger = if manual { "manual" } else { "auto" };
                 let mut about = page.about;
                 about["title"] = Value::String(page.title);
-                about["content"] = Value::String(page.markdown);
+                about["content"] = Value::String(page.text.combined());
                 if page.pdf {
                     about["contentType"] = "application/pdf".into();
                 }
@@ -420,8 +421,8 @@ impl Gateway {
         let attached = self.document.borrow_mut().as_mut().map(|(name, markdown)| {
             (format!("{DOCUMENT}{name}"), name.clone(), std::mem::take(markdown))
         });
-        let (url, title, markdown, selection) = match attached {
-            Some((url, title, markdown)) => (url, title, markdown, None),
+        let (url, title, PageText { body, facts }, selection) = match attached {
+            Some((url, title, body)) => (url, title, PageText { body, ..Default::default() }, None),
             None => {
                 let tab = tab.ok_or_else(|| FlowError::Host("Select a browser tab.".into()))?;
                 let page = capture_tab(tab, false, true).await?;
@@ -436,7 +437,7 @@ impl Gateway {
                 };
                 self.update_selection(selected);
                 let source = self.selection.borrow().as_ref().and_then(Selection::source);
-                (page.url, page.title, page.markdown, source)
+                (page.url, page.title, page.text, source)
             }
         };
         let same_page = self.page.borrow().as_deref() == Some(url.as_str());
@@ -447,13 +448,14 @@ impl Gateway {
         let mut content = unanswered_page(&mut self.turns.borrow_mut());
         let mut budget = MORE_BUDGET;
         if same_page {
-            if !markdown.is_empty() {
-                sections.refresh(markdown);
+            if !body.is_empty() {
+                sections.refresh(body);
             }
         } else {
             content.clear();
-            *sections = metldr_core::page::Sections::new(markdown);
-            budget = sections.open(&title, &url, &mut content);
+            *sections = metldr_core::page::Sections::new(body);
+            budget = sections.open(&title, &url, &mut content).saturating_sub(facts.len());
+            content.push_str(&facts);
             *self.page.borrow_mut() = Some(url);
         }
         let picked = sections.pick(text, budget.saturating_sub(selection.as_ref().map_or(0, String::len)));
@@ -1006,7 +1008,7 @@ const KEY_SENTENCE_WORDS: usize = 90;
 /// when the page cannot be read or has too few sentences.
 pub(super) async fn key_sentences() -> Option<(String, Vec<String>)> {
     let page = capture(false, false).await.ok()?;
-    let picked = metldr_core::page::extract::first_summary(&page.markdown, KEY_SENTENCE_WORDS);
+    let picked = metldr_core::page::extract::first_summary(&page.text.body, KEY_SENTENCE_WORDS);
     (!picked.is_empty()).then(|| (page.title, picked.into_iter().map(str::to_owned).collect()))
 }
 
@@ -1017,7 +1019,7 @@ struct Captured {
     url: String,
     title: String,
     /// The main content as markdown, or a PDF's text.
-    markdown: String,
+    text: PageText,
     pdf: bool,
     /// When asked for: what the summary settings judge the page by (`pageSignals`) and its byline.
     about: Value,
@@ -1078,16 +1080,16 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Resu
     let title = crate::string_property(&observed, "title").unwrap_or_default();
     // A PDF tab shows the browser's viewer, so the file is read instead of the page.
     let pdf = crate::get(&observed, "pdf").is_ok_and(|pdf| pdf.is_truthy());
-    let (markdown, described) = if pdf {
+    let (text, described) = if pdf {
         let text = crate::flow::read_pdf(&url).await?;
         if text.is_empty() {
             return Err(failure(SCANNED));
         }
-        (text, json!({}))
+        (PageText { body: text, ..Default::default() }, json!({}))
     } else {
         crate::flow::read_page(&observed, &url, crate::reading::FULL_PAGE).await?
     };
-    Ok(Captured { tab: id, document, url, title, markdown, pdf, about: described })
+    Ok(Captured { tab: id, document, url, title, text, pdf, about: described })
 }
 
 #[cfg(test)]

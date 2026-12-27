@@ -37,17 +37,30 @@ pub(crate) struct Capture {
     meta: Value,
 }
 
+/// Only the body has words a reader can select on the page.
+#[derive(Default)]
+pub(crate) struct PageText {
+    pub(crate) body: String,
+    pub(crate) facts: String,
+}
+
+impl PageText {
+    pub(crate) fn combined(mut self) -> String {
+        if self.facts.is_empty() {
+            return self.body;
+        }
+        self.facts.push_str(&self.body);
+        self.facts
+    }
+}
+
 impl Capture {
     /// Keep the page's own statements in the same budget as the text they describe.
-    pub(crate) fn read(&self, site: Option<&str>, budget: usize) -> Option<(String, Value)> {
-        let (mut facts, about) = self.describe();
+    pub(crate) fn read(&self, site: Option<&str>, budget: usize) -> Option<(PageText, Value)> {
+        let (facts, about) = self.describe();
         let room = budget.checked_sub(facts.len())?;
         let body = site.and_then(|text| bounded(text, room)).or_else(|| self.markdown(room))?;
-        if facts.is_empty() {
-            return Some((body, about));
-        }
-        facts.push_str(&body);
-        Some((facts, about))
+        Some((PageText { body, facts }, about))
     }
 
     /// The page's own markdown address, when it is safe to fetch for `page`.
@@ -226,9 +239,9 @@ mod tests {
     fn a_product_keeps_its_sku_but_never_guesses_a_price() {
         let mut page = capture(serde_json::json!([["p",0,"$19.50"]]), false);
         page.ld.push(r#"{"@type":"Product","sku":"00427","offers":{"price":"18.50","priceCurrency":"USD"}}"#.into());
-        assert_eq!(page.read(None, 8192).unwrap().0, "Stated by the page: SKU 00427\n\n$19.50");
+        assert_eq!(page.read(None, 8192).unwrap().0.combined(), "Stated by the page: SKU 00427\n\n$19.50");
         page.ld[0] = r#"{"@type":"Product","offers":[{"price":"19.50"},{"priceCurrency":"USD"}]}"#.into();
-        assert_eq!(page.read(None, 8192).unwrap().0, "Stated by the page: offers 2\n\n$19.50");
+        assert_eq!(page.read(None, 8192).unwrap().0.combined(), "Stated by the page: offers 2\n\n$19.50");
     }
 
     #[test]
@@ -237,10 +250,10 @@ mod tests {
         page.ld = vec!["x".repeat(262_145), "invalid".into()];
         page.micro.push(serde_json::json!({"@type":"https://schema.org/JobPosting","validThrough":"2019-03-01","title":"<b>job</b>"}));
         page.graph = serde_json::json!({"og:type":"product","product:sku":"0007"});
-        let text = page.read(Some(&"é".repeat(5000)), 8192).unwrap().0;
+        let text = page.read(Some(&"é".repeat(5000)), 8192).unwrap().0.combined();
         assert!(text.starts_with("Stated by the page: valid through 2019-03-01\n\né") && text.len() <= 8192);
         page.micro.clear();
-        assert_eq!(page.read(None, 8192).unwrap().0, "Stated by the page: SKU 0007\n\nBody");
+        assert_eq!(page.read(None, 8192).unwrap().0.combined(), "Stated by the page: SKU 0007\n\nBody");
     }
 
     #[test]
