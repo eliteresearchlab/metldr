@@ -163,47 +163,28 @@ impl WatchCell {
     }
 
     fn deliver(&mut self, view: PageView, ended: bool) -> Result<Option<Waker>, FlowError> {
-        if self.closed || self.terminal_queued {
-            return Ok(None);
-        }
         let (scope, run) = self
             .target
             .as_ref()
             .ok_or_else(|| FlowError::Protocol("view response was routed to an observer".into()))?;
-        if scope != &view.selection {
-            return Err(FlowError::Protocol(
-                "watch selection does not match request".into(),
-            ));
+        let found = view.runs.iter().find(|saved| &saved.id == run);
+        let Some(found) = found.filter(|_| scope == &view.selection) else {
+            return Err(FlowError::Protocol("watch snapshot does not match scope and run".into()));
+        };
+        if self.closed || self.terminal_queued {
+            return Ok(None);
         }
-        let found = view
-            .runs
-            .iter()
-            .find(|saved| &saved.id == run)
-            .ok_or_else(|| FlowError::Protocol("watch snapshot does not include its run".into()))?;
         if found.status.is_terminal() != ended {
             return Err(FlowError::Protocol(
                 "watch terminal flag does not match run status".into(),
             ));
         }
-        let key = (view.store.clone(), view.sequence);
-        if self.last_observed.as_ref() == Some(&key) {
+        if self.last_observed.as_ref().is_some_and(|(store, sequence)| {
+            store == &view.store && *sequence >= view.sequence
+        }) {
             return Ok(None);
         }
-        if self
-            .last_observed
-            .as_ref()
-            .is_some_and(|(store, sequence)| store == &view.store && *sequence > view.sequence)
-        {
-            return Ok(None);
-        }
-        self.last_observed = Some(key);
-        if self
-            .queue
-            .as_ref()
-            .is_some_and(|queued| queued.store == view.store && queued.sequence >= view.sequence)
-        {
-            return Ok(None);
-        }
+        self.last_observed = Some((view.store.clone(), view.sequence));
         self.queue = Some(view);
         self.terminal_queued = ended;
         Ok(self.wake())
@@ -236,7 +217,7 @@ pub(crate) struct Protocol {
     pub(crate) connected: bool,
     pub(crate) closed: bool,
     pending: BTreeMap<String, (ReplyKind, Weak<RefCell<ReplyCell>>)>,
-    watches: BTreeMap<String, (metldr_history_pages::Scope, RunId, Weak<RefCell<WatchCell>>)>,
+    watches: BTreeMap<String, Weak<RefCell<WatchCell>>>,
     observers: Vec<Weak<RefCell<WatchCell>>>,
 }
 
@@ -290,16 +271,13 @@ impl Protocol {
         if self.watches.len() >= MAX_WATCHES || self.watches.contains_key(&id) {
             return Err(FlowError::Protocol("watch capacity or ID conflict".into()));
         }
-        let cell = Rc::new(RefCell::new(WatchCell::specific(
-            scope.clone(),
-            run.clone(),
-        )));
-        self.watches.insert(id, (scope, run, Rc::downgrade(&cell)));
+        let cell = Rc::new(RefCell::new(WatchCell::specific(scope, run)));
+        self.watches.insert(id, Rc::downgrade(&cell));
         Ok(cell)
     }
 
     pub(crate) fn remove_watch(&mut self, id: &str) {
-        if let Some((_, _, cell)) = self.watches.remove(id)
+        if let Some(cell) = self.watches.remove(id)
             && let Some(cell) = cell.upgrade() {
                 cell.borrow_mut().close();
             }
@@ -368,9 +346,7 @@ impl Protocol {
         }
 
         if kind == "view" {
-            if let Some((expected_scope, expected_run, cell)) =
-                self.watches.get(request_id).cloned()
-            {
+            if let Some(cell) = self.watches.get(request_id) {
                 if !exact_fields(object, &["v", "request", "kind", "view", "ended"]) {
                     return self.fail_watch(
                         request_id,
@@ -397,14 +373,6 @@ impl Protocol {
                     self.watches.remove(request_id);
                     return Ok(Vec::new());
                 };
-                if view.selection != expected_scope
-                    || !view.runs.iter().any(|saved| saved.id == expected_run)
-                {
-                    return self.fail_watch(
-                        request_id,
-                        FlowError::Protocol("watch snapshot does not match scope and run".into()),
-                    );
-                }
                 let delivery = { cell.borrow_mut().deliver(view.clone(), ended) };
                 let mut wakers: Vec<Waker> = match delivery {
                     Ok(waker) => waker.into_iter().collect(),
@@ -509,29 +477,14 @@ impl Protocol {
                 }
                 Err(error) => return self.fail_request(request_id, error),
             },
-            (ReplyKind::Stop(expected_scope, expected_run), "stopping") => {
+            (ReplyKind::Stop(expected_scope, expected_run), "stopping" | "already_terminal") => {
                 match (parse_run(&value), parse_scope(&value)) {
                     (Ok(run), Ok(scope)) if run == expected_run && scope == expected_scope => (
-                        Reply::Stop(StopReceipt::Requested),
-                        &["v", "request", "kind", "scope", "run"][..],
-                    ),
-                    (Ok(_), Ok(_)) => {
-                        return self.fail_request(
-                            request_id,
-                            FlowError::Protocol(
-                                "stop receipt scope or run does not match request".into(),
-                            ),
-                        );
-                    }
-                    (Err(error), _) | (_, Err(error)) => {
-                        return self.fail_request(request_id, error);
-                    }
-                }
-            }
-            (ReplyKind::Stop(expected_scope, expected_run), "already_terminal") => {
-                match (parse_run(&value), parse_scope(&value)) {
-                    (Ok(run), Ok(scope)) if run == expected_run && scope == expected_scope => (
-                        Reply::Stop(StopReceipt::AlreadyTerminal),
+                        Reply::Stop(if kind == "stopping" {
+                            StopReceipt::Requested
+                        } else {
+                            StopReceipt::AlreadyTerminal
+                        }),
                         &["v", "request", "kind", "scope", "run"][..],
                     ),
                     (Ok(_), Ok(_)) => {
@@ -633,7 +586,7 @@ impl Protocol {
             }
         }
         let watches = std::mem::take(&mut self.watches);
-        for (_, _, weak) in watches.into_values() {
+        for weak in watches.into_values() {
             if let Some(cell) = weak.upgrade() {
                 let mut cell = cell.borrow_mut();
                 if let Some(waker) = cell.fail(error.clone(), true) {
@@ -709,7 +662,7 @@ impl Protocol {
     }
 
     fn fail_watch(&mut self, id: &str, error: FlowError) -> Result<Vec<Waker>, FlowError> {
-        let Some((_, _, weak)) = self.watches.remove(id) else {
+        let Some(weak) = self.watches.remove(id) else {
             return Ok(Vec::new());
         };
         Ok(weak
@@ -734,8 +687,7 @@ impl Protocol {
 
     fn prune(&mut self) {
         self.pending.retain(|_, (_, weak)| weak.strong_count() > 0);
-        self.watches
-            .retain(|_, (_, _, weak)| weak.strong_count() > 0);
+        self.watches.retain(|_, weak| weak.strong_count() > 0);
         self.observers.retain(|weak| weak.strong_count() > 0);
     }
 }

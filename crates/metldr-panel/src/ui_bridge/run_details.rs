@@ -8,8 +8,9 @@ use crate::{
     run_display,
 };
 
-mod display;
-pub use display::UiRunReportPage;
+fn page(rows: &[RunReport], offset: u32) -> Result<run_reference::Page<'_, RunReport>, &'static str> {
+    run_reference::page(rows, offset, 16).ok_or("Invalid run report page offset.")
+}
 
 pub struct UiRunDetails {
     core: Rc<Core>,
@@ -32,11 +33,11 @@ pub(super) async fn open_reference(
         .referenced_run(&reference.run_id, &reference.origin)
         .await?;
     core.ensure_current()?;
-    let reports = run_details::resolve(&run, &reference).map_err(|_| FlowError::HistoryStale)?;
+    run_details::check(&run, &reference).map_err(|_| FlowError::HistoryStale)?;
     Ok(UiRunDetails {
         core,
         reference,
-        reports,
+        reports: run_details::reports(&run.activity),
         route: run_display::route(&run.route),
         status: run.status,
         ledger: run
@@ -48,18 +49,18 @@ pub(super) async fn open_reference(
 }
 
 impl UiRunDetails {
-    pub fn corrections(&self) -> Result<&[CorrectionReceipt], JsValue> {
+    pub(super) fn corrections(&self) -> Result<&[CorrectionReceipt], JsValue> {
         self.core.ensure_current().map_err(js_error)?;
         Ok(&self.corrections)
     }
 
     /// Tokens and timings of the run, when it recorded them.
-    pub fn ledger(&self) -> Option<String> {
-        self.ledger.clone()
+    pub fn ledger(&self) -> Option<&str> {
+        self.ledger.as_deref()
     }
 
-    pub fn route(&self) -> String {
-        self.route.clone()
+    pub fn route(&self) -> &str {
+        &self.route
     }
 
     pub fn status(&self) -> String {
@@ -70,7 +71,7 @@ impl UiRunDetails {
         self.reports.len() as u32
     }
 
-    pub fn page(&self, offset: u32) -> Result<UiRunReportPage, JsValue> {
+    pub(super) fn page(&self, offset: u32) -> Result<run_reference::Page<'_, RunReport>, JsValue> {
         self.core.ensure_current().map_err(js_error)?;
         if matches!(self.reference.origin, RunOrigin::Live) {
             let view = self.core.page.view.borrow();
@@ -79,17 +80,41 @@ impl UiRunDetails {
                 .iter()
                 .find(|run| run.id == self.reference.run_id)
                 .ok_or_else(|| js_error(FlowError::HistoryStale))?;
-            run_details::resolve(run, &self.reference)
+            run_details::check(run, &self.reference)
                 .map_err(|_| js_error(FlowError::HistoryStale))?;
         }
         self.last_page(offset)
     }
+
+    /// The page as last read, while the activity's update loads.
+    pub(super) fn last_page(&self, offset: u32) -> Result<run_reference::Page<'_, RunReport>, JsValue> {
+        self.core.ensure_current().map_err(js_error)?;
+        page(&self.reports, offset).map_err(crate::err)
+    }
 }
 
-impl UiRunDetails {
-    /// The page as last read, while the activity's update loads.
-    pub(super) fn last_page(&self, offset: u32) -> Result<UiRunReportPage, JsValue> {
-        self.core.ensure_current().map_err(js_error)?;
-        display::page(&self.reports, offset).map_err(|message| crate::err(&message))
+#[cfg(test)]
+mod checks {
+    use super::*;
+    use crate::model::{ActivityOutcome, ActivityPhase};
+
+    #[test]
+    fn pages_reports_in_order() {
+        let reports = (0..17)
+            .map(|index| RunReport {
+                tool: format!("tool-{index}"),
+                phase: ActivityPhase::Completed,
+                outcome: Some(ActivityOutcome::Succeeded),
+                call_id: None,
+            })
+            .collect::<Vec<_>>();
+        let first = page(&reports, 0).unwrap();
+        assert_eq!(first.rows.len(), 16);
+        assert_eq!(first.next_offset, Some(16));
+        let last = page(&reports, 16).unwrap();
+        assert_eq!(last.rows.len(), 1);
+        assert_eq!(last.rows[0].tool, "tool-16");
+        assert_eq!(last.next_offset, None);
+        assert!(page(&reports, 18).is_err());
     }
 }

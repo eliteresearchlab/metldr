@@ -2,7 +2,6 @@ use super::*;
 use crate::model::{PiUiDialog, PiUiView, RunRoute, RunStatus};
 
 mod display;
-pub use display::*;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Key {
@@ -126,11 +125,8 @@ impl Core {
     ) -> (Option<PiUiView>, bool, bool, Option<String>, Option<String>) {
         let state = State::read(self);
         let enabled = state.enabled();
-        let snapshot = UiPiSnapshot {
-            state: state.clone(),
-        };
-        let suggestion_enabled = snapshot.editor_enabled() && !snapshot.busy();
-        let notice = snapshot.notice();
+        let suggestion_enabled = state.editor_enabled() && !state.busy();
+        let notice = state.notice();
         (
             state.ui,
             enabled,

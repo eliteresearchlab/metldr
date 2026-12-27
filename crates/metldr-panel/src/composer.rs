@@ -260,48 +260,39 @@ pub(crate) async fn dispatch(
     codex_mode: &str,
     summary: bool,
 ) -> Result<RunId, FlowError> {
-    match destination {
+    use crate::model::AgentKind;
+    let (harness, session) = match destination {
         Destination::Browser { fingerprint } => {
-            flow.browser_task(scope, source, text, fingerprint).await
+            return flow.browser_task(scope, source, text, fingerprint).await;
         }
         Destination::Responses { fingerprint } => {
-            flow.responses_task(scope, source, text, fingerprint).await
+            return flow.responses_task(scope, source, text, fingerprint).await;
         }
-        Destination::Chat { fingerprint } => flow.chat_task(scope, source, text, fingerprint).await,
+        Destination::Chat { fingerprint } => return flow.chat_task(scope, source, text, fingerprint).await,
         Destination::Google { fingerprint } => {
-            flow.google_task(scope, source, text, fingerprint).await
+            return flow.google_task(scope, source, text, fingerprint).await;
         }
         Destination::PageText {
             protocol,
             fingerprint,
         } => {
-            flow.page_text(
+            return flow.page_text(
                 scope,
                 source,
                 protocol,
                 fingerprint,
                 if summary { crate::flow::PageTextPrompt::Summary } else { crate::flow::PageTextPrompt::Answer(text) },
             )
-            .await
+            .await;
         }
-        Destination::Pi => flow.pi_prompt(scope, source, text).await,
-        Destination::Codex => flow.codex_prompt(scope, source, text, codex_mode).await,
-        Destination::OpenCode => flow.harness_prompt(scope, "opencode", source, text).await,
-        Destination::Continue { workflow, revision } => {
-            flow.pi_follow_up(scope, workflow, revision, &source, text).await
-        }
-        Destination::ContinueCodex { workflow, revision } => {
-            flow.codex_follow_up(scope, workflow, revision, &source, text, codex_mode)
-                .await
-        }
-        Destination::ContinueOpenCode { workflow, revision } => {
-            flow.harness_follow_up(scope, "opencode", workflow, revision, &source, text)
-                .await
-        }
-        Destination::Claude => flow.harness_prompt(scope, "claude", source, text).await,
-        Destination::ContinueClaude { workflow, revision } => {
-            flow.harness_follow_up(scope, "claude", workflow, revision, &source, text)
-                .await
-        }
-    }
+        Destination::Pi => (AgentKind::Pi, None),
+        Destination::Codex => (AgentKind::Codex, None),
+        Destination::OpenCode => (AgentKind::Opencode, None),
+        Destination::Claude => (AgentKind::Claude, None),
+        Destination::Continue { workflow, revision } => (AgentKind::Pi, Some((workflow, revision))),
+        Destination::ContinueCodex { workflow, revision } => (AgentKind::Codex, Some((workflow, revision))),
+        Destination::ContinueOpenCode { workflow, revision } => (AgentKind::Opencode, Some((workflow, revision))),
+        Destination::ContinueClaude { workflow, revision } => (AgentKind::Claude, Some((workflow, revision))),
+    };
+    flow.harness_turn(scope, harness, session, source, text, codex_mode).await
 }

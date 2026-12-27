@@ -244,14 +244,7 @@ impl Expected {
                 }))
             }
             (Self::Runs { context, cursor }, "history_runs") => {
-                let page_bytes = value
-                    .get("page")
-                    .and_then(|page| serde_json::to_vec(page).ok())
-                    .ok_or_else(|| protocol("invalid history page"))?;
-                if page_bytes.len() > MAX_PAGE {
-                    return Err(protocol("history page exceeds its byte limit"));
-                }
-                let frame: RunsFrame = decode_frame(value)?;
+                let frame: RunsFrame = decode_page(value)?;
                 validate_context(context)?;
                 if frame.generation != context.generation {
                     return Err(protocol("history generation changed"));
@@ -260,14 +253,7 @@ impl Expected {
                 Ok(Response::Runs(frame.page))
             }
             (Self::Conversations { context, cursor, search }, "history_conversations") => {
-                let page_bytes = value
-                    .get("page")
-                    .and_then(|page| serde_json::to_vec(page).ok())
-                    .ok_or_else(|| protocol("invalid history page"))?;
-                if page_bytes.len() > MAX_PAGE {
-                    return Err(protocol("history page exceeds its byte limit"));
-                }
-                let frame: ConversationsFrame = decode_frame(value)?;
+                let frame: ConversationsFrame = decode_page(value)?;
                 validate_context(context)?;
                 if frame.generation != context.generation {
                     return Err(protocol("history generation changed"));
@@ -482,6 +468,23 @@ fn decode_frame<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, FlowErr
     Ok(frame)
 }
 
+fn decode_page<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, FlowError> {
+    let bytes = value
+        .get("page")
+        .and_then(|page| serde_json::to_vec(page).ok())
+        .ok_or_else(|| protocol("invalid history page"))?;
+    if bytes.len() > MAX_PAGE {
+        return Err(protocol("history page exceeds its byte limit"));
+    }
+    decode_frame(value)
+}
+
+fn valid_cursors(cursor: Option<&Cursor>, next: Option<&Cursor>, anchor: Counter, last: Option<u64>) -> bool {
+    let valid = |c: &Cursor| c.before.0 > 0 && c.before.0 <= c.anchor.0;
+    cursor.is_none_or(valid)
+        && next.is_none_or(|c| valid(c) && c.anchor == anchor && Some(c.before.0) == last)
+}
+
 fn validate_page(
     page: &RunPage,
     context: &Context,
@@ -496,12 +499,10 @@ fn validate_page(
         return Err(protocol("invalid history page"));
     }
     let mut last = None;
-    let mut ids = std::collections::HashSet::new();
     for run in &page.runs {
         let number = validate_document_id(run.id.as_str(), &page.store)?;
         validate_document_id(run.source.as_str(), &page.store)?;
         if run.revision.0 == 0
-            || !ids.insert(run.id.as_str())
             || last.is_some_and(|previous| number >= previous)
             || number > page.anchor.0
             || cursor.is_some_and(|cursor| number >= cursor.before.0)
@@ -515,15 +516,7 @@ fn validate_page(
         }
         last = Some(number);
     }
-    if cursor.is_some_and(|cursor| {
-        cursor.anchor.0 == 0 || cursor.before.0 == 0 || cursor.before.0 > cursor.anchor.0
-    }) || page.next.as_ref().is_some_and(|next| {
-        last != Some(next.before.0)
-            || next.anchor != page.anchor
-            || next.before.0 == 0
-            || next.before.0 > next.anchor.0
-    }) || (page.next.is_some() && page.runs.is_empty())
-    {
+    if !valid_cursors(cursor, page.next.as_ref(), page.anchor, last) {
         return Err(protocol("invalid history cursor"));
     }
     Ok(())
@@ -558,15 +551,7 @@ fn validate_conversation_page(
         }
         last = Some(number);
     }
-    if cursor.is_some_and(|cursor| {
-        cursor.anchor.0 == 0 || cursor.before.0 == 0 || cursor.before.0 > cursor.anchor.0
-    }) || page.next.as_ref().is_some_and(|next| {
-        last != Some(next.before.0)
-            || next.anchor != page.anchor
-            || next.before.0 == 0
-            || next.before.0 > next.anchor.0
-    }) || (page.next.is_some() && page.conversations.is_empty())
-    {
+    if !valid_cursors(cursor, page.next.as_ref(), page.anchor, last) {
         return Err(protocol("invalid conversation cursor"));
     }
     Ok(())

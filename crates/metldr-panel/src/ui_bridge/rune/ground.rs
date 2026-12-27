@@ -79,37 +79,10 @@ impl Ground {
         pass: &mut wgpu::RenderPass<'_>,
         site: &EffectSite<'_>,
     ) {
-        let index = self
-            .pipelines
-            .iter()
-            .position(|(format, _)| *format == site.format)
-            .unwrap_or_else(|| {
-                let pipeline = super::glimm::pipeline(
-                    device,
-                    &self.layout,
-                    &self.shader,
-                    site.format,
-                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                );
-                if self.pipelines.len() == 2 {
-                    self.pipelines.remove(0);
-                }
-                self.pipelines.push((site.format, pipeline));
-                self.pipelines.len() - 1
-            });
-        let mut words = [0u32; WORDS];
-        words[0..4].copy_from_slice(&site.instance.rect.map(f32::to_bits));
-        words[4..8].copy_from_slice(&site.instance.clip.map(f32::to_bits));
-        words[8..12].copy_from_slice(&site.instance.fade);
-        words[12..16].copy_from_slice(
-            &[
-                site.origin[0],
-                site.origin[1],
-                site.size[0] as f32,
-                site.size[1] as f32,
-            ]
-            .map(f32::to_bits),
+        let pipeline = super::glimm::surface_pipeline(
+            &mut self.pipelines, device, &self.layout, &self.shader, site.format,
         );
+        let mut words = super::glimm::geometry::<WORDS>(site);
         // Dots: 16 point cells with a 1 point radius. Scanlines: a 1 point line every 3 points.
         let [kind, opacity, packed, _] = site.data;
         // Grain: one random speck per point.
@@ -127,7 +100,7 @@ impl Ground {
             0,
             words.map(u32::to_le_bytes).as_flattened(),
         );
-        pass.set_pipeline(&self.pipelines[index].1);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.bind, &[]);
         pass.draw(0..6, 0..1);
     }

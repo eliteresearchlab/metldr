@@ -438,13 +438,15 @@ impl Activities {
                     if !open {
                         return out;
                     }
-                    for tool in page.tools() {
-                        let tool_key = format!("tool:{}", tool.id());
+                    for tool in page.rows {
+                        let details = tool.details.as_ref();
+                        let name = details.map_or_else(|| tool.id.as_str().to_owned(), |d| crate::display::plain(&d.name));
+                        let tool_key = format!("tool:{}", tool.id.as_str());
                         let tool_open = entry.open.contains(&tool_key);
                         out = out.child(self.disclosure(
                             id,
                             &tool_key,
-                            tool.name().unwrap_or_else(|| tool.id()),
+                            name.clone(),
                             tool_open,
                             updates,
                             typography,
@@ -452,55 +454,13 @@ impl Activities {
                         if !tool_open {
                             continue;
                         }
-                        let mut line = col()
-                            .gap(3.0)
-                            .child(typography.text(tool.name().unwrap_or_else(|| tool.id())))
-                            .child(
-                                typography
-                                    .text(format!(
-                                        "{} {}",
-                                        tool.phase().unwrap_or_default(),
-                                        tool.outcome().unwrap_or_default()
-                                    ))
-                                    .wrap(),
-                            );
-                        for (label, preview) in [
-                            ("Title", tool.title()),
-                            ("Input", tool.input()),
-                            ("Output", tool.output()),
-                        ] {
-                            if let Some(preview) = preview {
-                                line = line.child(
-                                    typography
-                                        .text(format!(
-                                            "{label}: {}{}",
-                                            preview.text(),
-                                            if preview.truncated() { "…" } else { "" }
-                                        ))
-                                        .wrap(),
-                                );
-                            }
-                        }
-                        line = line
-                            .child(typography.text(format!("{} retained reports", tool.reports())));
-                        for report in tool.history() {
-                            line = line.child(
-                                typography
-                                    .text(format!(
-                                        "{} {}",
-                                        report.phase(),
-                                        report.outcome().unwrap_or_default()
-                                    ))
-                                    .wrap(),
-                            );
-                        }
-                        out = out.child(line);
+                        out = out.child(tool_details(typography, name, details));
                     }
                     self.paging(
                         out,
                         id,
                         entry.offset,
-                        page.next_offset(),
+                        page.next_offset,
                         updates,
                         typography,
                     )
@@ -527,14 +487,14 @@ impl Activities {
                         typography,
                     ));
                     if open {
-                        for report in page.reports() {
+                        for report in page.rows {
                             out = out.child(
                                 typography
                                     .text(format!(
                                         "{} · {} {}",
-                                        report.tool(),
-                                        report.phase(),
-                                        report.outcome().unwrap_or_default()
+                                        report.tool,
+                                        report.phase,
+                                        report.outcome.map(|o| o.to_string()).unwrap_or_default()
                                     ))
                                     .wrap(),
                             );
@@ -543,7 +503,7 @@ impl Activities {
                             out,
                             id,
                             entry.offset,
-                            page.next_offset(),
+                            page.next_offset,
                             updates,
                             typography,
                         );
@@ -904,6 +864,30 @@ async fn read(
                 .map_err(|_| ())
         }
     }
+}
+
+fn tool_details(
+    typography: super::preferences::Typography,
+    name: String,
+    details: Option<&crate::ag_ui::tools::RetainedTool>,
+) -> El {
+    let status = |phase: crate::model::ActivityPhase, outcome: Option<crate::model::ActivityOutcome>| {
+        format!("{phase} {}", outcome.map(|o| o.to_string()).unwrap_or_default())
+    };
+    let summary = details.map_or_else(|| " ".to_owned(), |d| status(d.phase, d.outcome));
+    let mut line = col().gap(3.0).child(typography.text(name)).child(typography.text(summary).wrap());
+    if let Some(d) = details {
+        for (label, preview) in [("Title", &d.title), ("Input", &d.input), ("Output", &d.output)] {
+            if let Some(preview) = preview {
+                let text = crate::display::plain(&preview.text);
+                let suffix = if preview.truncated { "…" } else { "" };
+                line = line.child(typography.text(format!("{label}: {text}{suffix}")).wrap());
+            }
+        }
+    }
+    let reports = details.map(|d| d.history.as_slice()).unwrap_or_default();
+    line.child(typography.text(format!("{} retained reports", reports.len())))
+        .children(reports.iter().map(|report| typography.text(status(report.phase, report.outcome)).wrap()))
 }
 
 fn table_view(table: &Table, typography: super::preferences::Typography, palette: &super::preferences::Palette) -> El {

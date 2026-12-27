@@ -36,7 +36,7 @@ impl Messages {
     }
 
     pub(super) fn replace_archive(&mut self, messages: Vec<AgUiMessage>) -> Result<(), FlowError> {
-        validate(&messages)?;
+        validate(&[], &messages)?;
         self.messages = messages;
         self.activities_changed.set(true);
         self.scope = DisplayScope::History;
@@ -46,7 +46,7 @@ impl Messages {
     pub(super) fn apply(&mut self, event: Event) -> Result<(), FlowError> {
         match event {
             Event::RunStarted { .. } => {
-                validate(&self.messages)?;
+                validate(&[], &self.messages)?;
                 self.scope = DisplayScope::AwaitingRun {
                     boundary: self.messages.len(),
                 };
@@ -131,13 +131,7 @@ impl Messages {
                         activity,
                     }]);
                 }
-                let existing = existing.filter(|index| *index >= self.boundary());
-                if existing.is_none()
-                    && self
-                        .messages
-                        .iter()
-                        .any(|message| message.id() == message_id)
-                {
+                if existing.is_some_and(|index| index < self.boundary()) {
                     return Err(protocol("activity snapshot conflicts with earlier history"));
                 }
                 match (replace, existing) {
@@ -211,15 +205,9 @@ impl Messages {
             }
             scope => (self.boundary(), scope),
         };
-        if messages.len() > MAX_HISTORY_MESSAGES - boundary {
-            return Err(protocol(
-                "message snapshot exceeds the conversation message bound",
-            ));
-        }
-        let mut proposed = self.messages[..boundary].to_vec();
-        proposed.extend(messages);
-        validate(&proposed)?;
-        self.messages = proposed;
+        validate(&self.messages[..boundary], &messages)?;
+        self.messages.truncate(boundary);
+        self.messages.extend(messages);
         self.activities_changed.set(true);
         self.scope = scope;
         Ok(())
@@ -234,15 +222,17 @@ fn entry_run(id: &str) -> Option<RunId> {
     serde_json::from_value(serde_json::Value::String(format!("{store}:{local}"))).ok()
 }
 
-fn validate(messages: &[AgUiMessage]) -> Result<(), FlowError> {
-    if messages.len() > MAX_HISTORY_MESSAGES {
+fn validate(earlier: &[AgUiMessage], messages: &[AgUiMessage]) -> Result<(), FlowError> {
+    let count = earlier.len() + messages.len();
+    if count > MAX_HISTORY_MESSAGES {
         return Err(protocol(
             "message snapshot exceeds the conversation message bound",
         ));
     }
-    let mut ids = HashSet::with_capacity(messages.len());
-    if messages
+    let mut ids = HashSet::with_capacity(count);
+    if earlier
         .iter()
+        .chain(messages)
         .any(|message| !crate::ag_ui::valid_id(message.id()) || !ids.insert(message.id()))
     {
         return Err(protocol(

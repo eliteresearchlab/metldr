@@ -22,24 +22,23 @@ pub(super) fn sync(state: &mut State) {
         state.pi_replies = PiReplies::default();
         return;
     };
-    let (ui, _, _, _, _) = core.rune_pi_snapshot();
     let mut active = HashSet::new();
-    if let Some(ui) = ui {
-        for pending in ui.pending {
+    if let Some(ui) = &core.page.view.borrow().pi_ui {
+        for pending in &ui.pending {
             let key = edit_key(&ui.run, &pending.request);
             if matches!(&pending.dialog, PiUiDialog::Select { .. }) {
                 active.insert(key.clone());
             }
-            let prefill = match pending.dialog {
-                PiUiDialog::Input { .. } => Some(String::new()),
-                PiUiDialog::Editor { prefill, .. } => Some(prefill.unwrap_or_default()),
+            let prefill = match &pending.dialog {
+                PiUiDialog::Input { .. } => Some(""),
+                PiUiDialog::Editor { prefill, .. } => Some(prefill.as_deref().unwrap_or_default()),
                 _ => None,
             };
             if let Some(prefill) = prefill {
                 active.insert(key.clone());
                 state.pi_replies.edits.entry(key).or_insert_with(|| {
                     let mut edit = TextEdit::default();
-                    edit.replace_text(prefill);
+                    edit.replace_text(prefill.to_owned());
                     edit
                 });
             }

@@ -538,18 +538,18 @@ impl State {
     /// A run can start now: the chat is connected, ready and idle, and the selected route can
     /// take one.
     fn can_start(&self) -> bool {
-        if self.gateway().is_some() {
-            return !self.running();
-        }
-        !self.running()
-            && self.core().is_some_and(|core| {
-                core.page.controls_ready()
-                    && !core.page.settings_blocked()
-                    && core.page.flow.borrow().is_connected()
-            })
-            && self.core().is_some_and(|core| {
-                crate::composer::choices::selected_enabled(Some(&core.page.view.borrow()), &self.selection)
-            })
+        self.can_start_with(self.running(), |core| {
+            crate::composer::choices::selected_enabled(Some(&core.page.view.borrow()), &self.selection)
+        })
+    }
+
+    fn can_start_with(&self, running: bool, enabled: impl FnOnce(&Core) -> bool) -> bool {
+        !running && (self.gateway().is_some() || self.core().is_some_and(|core| {
+            core.page.controls_ready()
+                && !core.page.settings_blocked()
+                && core.page.flow.borrow().is_connected()
+                && enabled(core)
+        }))
     }
 
     fn capture_disabled(&self) -> bool {
@@ -1768,25 +1768,21 @@ fn card(state: &State, header: Vec<El>, body: El) -> El {
 }
 
 /// The chat without the companion: the same shell, answered by the extension's own routes.
-fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut Cx<State>) -> El {
+fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut Cx<State>, running: bool) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
     let (empty, error) = state.updates.as_ref().map_or((true, None), |updates| {
         let presentation = updates.presentation.borrow();
         (presentation.messages.messages.is_empty(), presentation.error.clone())
     });
-    let lamp = if error.is_some() { p.red } else if gateway.streaming() || gateway.summarizing() { p.orange } else { p.green };
-    let status = match (&error, gateway.streaming(), gateway.everywhere()) {
+    let lamp = if error.is_some() { p.red } else if running || gateway.summarizing() { p.orange } else { p.green };
+    let status = match (&error, running, gateway.everywhere()) {
         (Some(_), ..) => "Not answered",
         (_, true, _) => "Answering",
         _ if gateway.summarizing() => "Summarizing",
         (_, _, true) => "Searching all",
         _ => "Ready",
     };
-    let mut composer = col().w_full().max_w(COLUMN).child(composer::view(state, cx));
-    if let Some(menu) = composer::menu(state) {
-        composer = composer.child(menu);
-    }
-    let idle = !gateway.streaming();
+    let (composer, idle) = composer::view(state, cx, running);
     let everywhere = gateway.everywhere();
     let summarize = |state: &mut State, _: &mut Tx| state.summarize_page(true);
     let mut tools = Vec::with_capacity(5);
@@ -1852,6 +1848,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let palette = state.preferences.palette();
     let ink = palette.ink;
     let typography = state.preferences.typography();
+    let running = state.running();
     let mut thread = col().key("messages").w_full().gap(16.0);
     if let Some(updates) = &state.updates {
         let presentation = updates.presentation.borrow();
@@ -1886,13 +1883,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 } else {
                     col().w_full().child(body)
                 };
-                let gateway = state.gateway().filter(|_| !user);
-                let cites = gateway.map(|g| g.citations(id)).unwrap_or_default();
-                let message = if cites.is_empty() {
-                    message
-                } else {
+                let cites = state.gateway().filter(|_| !user).and_then(|g| g.citations(id));
+                let message = if let Some(cites) = cites.filter(|rows| !rows.is_empty()) {
                     // The sections the answer cites: each scrolls the page to its words.
-                    let chips = cites.into_iter().map(|(n, words, page)| {
+                    let chips = cites.iter().enumerate().map(|(index, (n, words, _))| {
+                        let cites = Rc::clone(&cites);
                         typography
                             .text(format!("[{n}] {words}"))
                             .font(typography.font(12.0, 400.0))
@@ -1908,10 +1903,15 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                             .label(format!("Show section {n} on the page: {words}"))
                             .focusable(true)
                             .native_activation()
-                            .on_press_tx(move |state: &mut State, _| state.show_on_page(&page, &words))
+                            .on_press_tx(move |state: &mut State, _| {
+                                let (_, words, page) = &cites[index];
+                                state.show_on_page(page, words);
+                            })
                     });
                     let chips = row().w_full().flex_wrap().gap(6.0).children(chips);
                     col().w_full().gap(6.0).child(message).child(chips)
+                } else {
+                    message
                 };
                 let message = message.key(id);
                 thread = thread.child(if user {
@@ -1929,7 +1929,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 );
             }
         }
-        if state.running() && presentation.messages.waiting() {
+        if running && presentation.messages.waiting() {
             thread = thread.child(typography.text("Working").key("working").role("status"));
         }
         if state.gateway().is_some_and(|gateway| gateway.unanswered()) {
@@ -1942,7 +1942,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     let Some(core) = state.core() else {
         if let Some(gateway) = state.gateway() {
-            return gateway_view(state, gateway, thread, cx);
+            return gateway_view(state, gateway, thread, cx, running);
         }
         if matches!(state.session, Session::Failed) {
             thread = thread.child(setup_view(state));
@@ -2070,10 +2070,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     if connection.uncertain() || connection.stale() {
         thread = thread.child(cards::choices([recovery(palette, typography, "Review saved work", !connection.reconnecting(), State::review)]));
     }
-    let mut composer = col().w_full().max_w(COLUMN).child(composer::view(state, cx));
-    if let Some(menu) = composer::menu(state) {
-        composer = composer.child(menu);
-    }
+    let (composer, can_start) = composer::view(state, cx, running);
     // The bar reads the error in place: the presentation stays borrowed only while this block
     // builds it, and no message is copied for it.
     let p = palette;
@@ -2083,7 +2080,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .has_popup("dialog"),
     ];
     if !empty {
-        tools.insert(0, conversations::tool(state, "Summarize page", "summarize-page", &conversations::SUMMARY, state.can_start(), summarize));
+        tools.insert(0, conversations::tool(state, "Summarize page", "summarize-page", &conversations::SUMMARY, can_start, summarize));
     }
     tools.extend(screens(state));
     let bar = {
@@ -2103,7 +2100,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             ("Reading current page", None)
         } else if core.rune_has_native_requests() || core.rune_browser_action().is_some() {
             ("Waiting for approval", None)
-        } else if state.running() {
+        } else if running {
             ("Running", None)
         } else if state.conversations.busy || core.history_loading.get() {
             ("Loading history", None)
@@ -2120,7 +2117,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let mut head = col().w_full().gap(if empty { 24.0 } else { 16.0 });
     if empty {
         head = head.child(welcome(state, cx.is_reduced_motion(), core.history_loading.get())).child(starters(p, [
-            conversations::entry(p, typography, "Summarize page", "summarize-page".into(), &conversations::SUMMARY, !p.crafted(), state.can_start(), summarize),
+            conversations::entry(p, typography, "Summarize page", "summarize-page".into(), &conversations::SUMMARY, !p.crafted(), can_start, summarize),
         ]));
     }
     head = head.children(state.conversations.paging(state));

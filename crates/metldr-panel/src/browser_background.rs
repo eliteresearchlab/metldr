@@ -380,6 +380,33 @@ async fn attach(
     }
 }
 
+async fn debugger_command(
+    connection: u64,
+    epoch: u64,
+    tab: i32,
+    session: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<JsValue, String> {
+    let target = match session {
+        Some(session) => json!({"tabId":tab,"sessionId":session}),
+        None => json!({"tabId":tab}),
+    };
+    let debugger = chrome_api("debugger").map_err(message)?;
+    let result = await_call(
+        &debugger,
+        "sendCommand",
+        &[
+            parse(&target).map_err(message)?,
+            JsValue::from_str(method),
+            parse(&params).map_err(message)?,
+        ],
+    )
+    .await;
+    ensure_epoch(connection, epoch)?;
+    result.map_err(message)
+}
+
 async fn command(
     connection: u64,
     call_id: u64,
@@ -422,26 +449,8 @@ async fn command(
         } else {
             verify(connection, epoch).await?;
         }
-        let target = match session {
-            Some(session) => json!({"tabId":tab,"sessionId":session}),
-            None => json!({"tabId":tab}),
-        };
-        let debugger = chrome_api("debugger").map_err(message)?;
-        let result = await_call(
-            &debugger,
-            "sendCommand",
-            &[
-                parse(&target).map_err(message)?,
-                JsValue::from_str(method),
-                parse(&params).map_err(message)?,
-            ],
-        )
-        .await;
-        ensure_epoch(connection, epoch)?;
-        let result = result.map_err(message)?;
-        if pending {
-            ensure_epoch(connection, epoch)?;
-        } else {
+        let result = debugger_command(connection, epoch, tab, session.as_deref(), method, params).await?;
+        if !pending {
             verify(connection, epoch).await?;
         }
         to_value(&result)

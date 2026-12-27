@@ -5,7 +5,6 @@ use serde_json::{Map, Value, json};
 mod answer;
 mod display;
 pub use answer::{UiCodexAnswer, UiCodexFieldAnswer, UiCodexQuestionAnswer};
-pub use display::UiCodexSnapshot;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Key {
@@ -73,25 +72,13 @@ impl State {
 impl Core {
     pub(super) fn rune_codex_requests(
         &self,
-    ) -> (
-        Vec<(RunId, crate::model::CodexInputPending, bool)>,
-        Option<String>,
-    ) {
+    ) -> (impl Iterator<Item = (RunId, crate::model::CodexInputPending, bool)>, Option<String>) {
         let state = State::read(self);
-        let notice = UiCodexSnapshot {
-            state: state.clone(),
-        }
-        .notice();
+        let notice = state.notice();
         let enabled = state.enabled();
-        let rows = state
-            .ui
-            .map(|ui| {
-                ui.pending
-                    .into_iter()
-                    .map(|pending| (ui.run.clone(), pending, enabled))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let rows = state.ui.into_iter().flat_map(move |ui| {
+            ui.pending.into_iter().map(move |pending| (ui.run.clone(), pending, enabled))
+        });
         (rows, notice)
     }
 
