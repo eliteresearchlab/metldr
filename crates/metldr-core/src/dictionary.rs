@@ -53,14 +53,16 @@ pub fn letter_url(code: &str, index: usize) -> Option<String> {
     Some(format!("{BASE}/{folder}/{letter}.json"))
 }
 
-/// How many groups the words with one first letter spread over: the largest English group is then
-/// about 48 KB, under the 64 KB past which Chrome keeps a value in a file of its own.
+/// With 512 groups per initial letter, the largest English group is about 48 KiB.
 const GROUPS: u32 = 512;
 
 /// The group that holds `word`, by its first letter and its FNV-1a hash. Stored dictionaries are
 /// keyed by it, so it never changes.
 pub fn group(word: &str) -> u32 {
-    let first = word.bytes().next().filter(u8::is_ascii_lowercase).map_or(26, |b| b - b'a');
+    let first = match word.bytes().next() {
+        Some(b @ b'a'..=b'z') => b - b'a',
+        _ => 26,
+    };
     let hash = word.bytes().fold(0x811c_9dc5, |hash: u32, b| (hash ^ u32::from(b)).wrapping_mul(0x0100_0193));
     u32::from(first) * GROUPS + hash % GROUPS
 }
@@ -120,6 +122,7 @@ pub fn records(body: &[u8]) -> Option<(BTreeMap<u32, Vec<u8>>, usize)> {
             }
         }
     }
+    drop(index);
     let mut groups: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
     for record in &records {
         let json = groups.entry(group(&record.word)).or_default();
