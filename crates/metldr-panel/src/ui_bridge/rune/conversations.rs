@@ -34,6 +34,10 @@ impl Tabs {
             .map(|tab| tab.id.clone())
     }
 
+    pub(super) fn closing(&self) -> Option<&str> {
+        self.closing.as_deref()
+    }
+
     pub(super) fn save_draft(&mut self, id: &str, draft: &str) {
         if let Some(tab) = self.rows.iter_mut().find(|tab| tab.id == id) {
             tab.draft = draft.to_owned();
@@ -630,6 +634,7 @@ fn close_tab(state: &mut State, id: &str, tx: &mut Tx) {
     let Some(core) = state.core() else { return };
     let active = core.scope.conversation.clone();
     if id != active {
+        super::draft::remove(&core.scope.store, id);
         state.tabs.rows.retain(|tab| tab.id != id);
         tx.focus(format!("chat-tab-{active}"));
         return;

@@ -12,33 +12,6 @@ thread_local! {
     static LOOKUP: RefCell<Option<Promise>> = const { RefCell::new(None) };
 }
 
-pub(super) fn is_profile_required(message: &JsValue) -> Result<bool, JsValue> {
-    let raw = js_sys::JSON::stringify(message)?
-        .as_string()
-        .ok_or_else(|| JsValue::from_str("Native frame is not JSON."))?;
-    let value: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|_| JsValue::from_str("Native frame is invalid JSON."))?;
-    if value.get("kind").and_then(serde_json::Value::as_str) != Some("profile_required") {
-        return Ok(false);
-    }
-    let object = value
-        .as_object()
-        .ok_or_else(|| JsValue::from_str("Invalid profile control frame."))?;
-    if let Some(version) = value.get("v").and_then(serde_json::Value::as_u64)
-        && version != u64::from(crate::WIRE_VERSION) {
-            return Err(JsValue::from_str(&format!(
-                "Unsupported native wire version {version}; expected 5."
-            )));
-        }
-    if object.len() != 2
-        || value.get("v").and_then(serde_json::Value::as_u64)
-            != Some(u64::from(crate::WIRE_VERSION))
-    {
-        return Err(JsValue::from_str("Invalid profile control frame."));
-    }
-    Ok(true)
-}
-
 pub(super) fn key() -> Promise {
     LOOKUP.with(|cached| {
         if let Some(promise) = cached.borrow().as_ref() {

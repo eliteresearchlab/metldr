@@ -42,6 +42,8 @@ The extension keeps these in your browser:
 
 The totals hold site names, never page addresses or what you read or asked.
 
+An unsent question stays on this device until you send or clear it.
+
 The companion saves conversations, results and recovery records on your computer. Installed agents can keep their own sessions and files.
 
 API keys you add in the extension are encrypted with a key that cannot leave this browser profile, and only the encrypted form is saved, locally and never synced. Keys you add in the companion stay in its credential store, outside page scripts. Installed agents keep their own authentication.

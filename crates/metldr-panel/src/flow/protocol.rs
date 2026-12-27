@@ -311,20 +311,25 @@ impl Protocol {
         let object = value
             .as_object()
             .ok_or_else(|| FlowError::Protocol("host frame must be an object".into()))?;
-        let version = value.get("v").and_then(Value::as_u64);
+        let version = value.get("v").and_then(Value::as_u64).and_then(|v| u8::try_from(v).ok());
         let request = value.get("request");
         let kind = value.get("kind").and_then(Value::as_str);
-        if version != Some(u64::from(crate::WIRE_VERSION)) || request.is_none() || kind.is_none() {
+        let (Some(version), Some(request), Some(kind)) = (version, request, kind) else {
             return Err(FlowError::Protocol("invalid host frame envelope".into()));
-        }
-        let kind = kind.unwrap();
-        let request = request.unwrap();
+        };
         if kind == "disconnected" {
             if !exact_fields(object, &["v", "request", "kind"]) || !request.is_null() {
                 return Err(FlowError::Protocol("invalid disconnected frame".into()));
             }
-            self.connected = false;
-            return Ok(self.disconnect(FlowError::Disconnected, false));
+            let reason = if version == crate::WIRE_VERSION {
+                FlowError::Disconnected
+            } else {
+                FlowError::Incompatible(version)
+            };
+            return Ok(self.disconnect(reason, false));
+        }
+        if version != crate::WIRE_VERSION {
+            return Err(FlowError::Protocol("invalid host frame envelope".into()));
         }
 
         if request.is_null() {
@@ -1310,6 +1315,22 @@ mod tests {
             poll(&watch),
             Poll::Ready(Err(FlowError::Protocol(_)))
         ));
+    }
+
+    #[test]
+    fn incompatible_greeting_fails_the_pending_view_with_update_advice() {
+        let mut protocol = Protocol::new();
+        for (v, advice) in [
+            (crate::WIRE_VERSION - 1, "Install the latest metldr companion"),
+            (crate::WIRE_VERSION + 1, "Update metldr in Chrome"),
+        ] {
+            let reply = protocol.register_request("open".into(), ReplyKind::Page).unwrap();
+            protocol.receive(json!({"v":v,"request":null,"kind":"disconnected"})).unwrap();
+            let result = reply.borrow_mut().poll(&mut Context::from_waker(Waker::noop()));
+            assert!(matches!(result, Poll::Ready(Err(e)) if e.to_string().contains(advice)));
+            assert!(!protocol.connected);
+            assert!(protocol.receive(json!({"v":v,"request":null,"kind":"ready"})).is_err());
+        }
     }
 
     #[test]

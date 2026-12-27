@@ -13,6 +13,7 @@ mod composer;
 mod conversations;
 mod corrections;
 mod data_use;
+mod draft;
 use metldr_ui::fonts;
 mod gateway;
 mod gmail_replies;
@@ -66,6 +67,7 @@ struct Presentation {
     older_cursor: Option<String>,
     connected: Option<Result<Rc<Core>, FlowError>>,
     accepted_draft: Option<String>,
+    update_advice: Option<String>,
     error: Option<String>,
     followup: Option<answers::Followup>,
     /// The data notice has to be accepted before the chat starts (`true`), or was (`false`).
@@ -94,6 +96,7 @@ impl Updates {
                 older_cursor: None,
                 connected: None,
                 accepted_draft: None,
+                update_advice: None,
                 error: None,
                 followup: None,
                 notice: None,
@@ -116,7 +119,12 @@ impl Updates {
     fn finish(&self, result: Result<(), FlowError>) {
         if !self.closed.get() {
             if let Err(error) = result {
-                self.presentation.borrow_mut().error = Some(error.to_string());
+                let mut presentation = self.presentation.borrow_mut();
+                if matches!(error, FlowError::Incompatible(_)) {
+                    presentation.update_advice = Some(error.to_string());
+                } else {
+                    presentation.error = Some(error.to_string());
+                }
             }
             self.changed();
         }
@@ -256,11 +264,16 @@ impl State {
             .draft_version
             .checked_add(1)
             .expect("draft version exhausted");
+        match &self.session {
+            Session::Ready(core) => draft::changed((&core.scope.store, &core.scope.conversation), &self.draft.text),
+            Session::Gateway(_) => draft::changed(draft::BROWSER, &self.draft.text),
+            _ => {}
+        }
     }
 
     fn replace_draft(&mut self, text: impl Into<String>) {
-        self.draft_changed();
         self.draft.replace_text(text);
+        self.draft_changed();
     }
 
     /// Up and Down in the prompt walk through the questions of this chat, each once.
@@ -283,8 +296,8 @@ impl State {
     }
 
     fn clear_draft(&mut self) {
-        self.draft_changed();
         self.draft.clear();
+        self.draft_changed();
     }
 
     fn open_settings(&mut self, tx: &mut Tx) {
@@ -359,8 +372,9 @@ impl State {
         self.settings_open = false;
         self.selection.clear();
         self.mode = Mode::Configured;
-        self.clear_draft();
+        draft::flush();
         self.session = Session::Connecting;
+        self.clear_draft();
         let updates = Updates::new(previous.wake.clone(), self.conversations.archive_epoch());
         self.updates = Some(Rc::clone(&updates));
         spawn_local(async move {
@@ -835,6 +849,13 @@ impl State {
     fn reconnect_lost(&mut self, tx: &mut Tx) {
         let Some(core) = self.core() else { return };
         let connection = connection::UiConnectionSnapshot::read(core);
+        if let Some(updates) = &self.updates {
+            if connection.connected() {
+                updates.presentation.borrow_mut().update_advice = None;
+            } else if updates.presentation.borrow().update_advice.is_some() {
+                return;
+            }
+        }
         let now = js_sys::Date::now();
         if !connection.connected() && connection.can_reconnect() && now - self.reconnected > 60_000.0 {
             self.reconnected = now;
@@ -863,25 +884,9 @@ impl State {
     }
 
     fn review(&mut self, _: &mut Tx) {
-        let result = (|| {
-            let window = web_sys::window().ok_or(())?;
-            if let Some(core) = self.core() {
-                window
-                    .session_storage()
-                    .map_err(|_| ())?
-                    .ok_or(())?
-                    .set_item(
-                        &format!("metldr:review-draft:{}", core.scope.conversation),
-                        &self.draft.text,
-                    )
-                    .map_err(|_| ())?;
-            }
-            window.location().reload().map_err(|_| ())
-        })();
-        if result.is_err() {
-            self.fail(FlowError::Host(
-                "Your draft could not be kept. Copy it before reloading.".into(),
-            ));
+        draft::flush();
+        if web_sys::window().is_none_or(|window| window.location().reload().is_err()) {
+            self.fail(FlowError::Host("The chat could not reload.".into()));
         }
     }
 }
@@ -897,17 +902,6 @@ impl Drop for State {
         }
         if let Some(core) = self.core() {
             core.page.changed.borrow_mut().take();
-            let ui = match &*core.owner.borrow() {
-                Owner::Starting { ui, .. } | Owner::Running { ui, .. } => Some(ui.clone()),
-                _ => None,
-            };
-            if let Some(ui) = ui
-                && let Ok(stopping) = core.stop(&ui)
-            {
-                spawn_local(async move {
-                    let _ = stopping.await;
-                });
-            }
         }
     }
 }
@@ -994,36 +988,16 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     if let Some(connected) = connected {
         match connected {
             Ok(core) => {
+                if let Some(closing) = state.tabs.closing() {
+                    draft::remove(&core.scope.store, closing);
+                }
                 let (draft, focus_tab) = state.tabs.arrive(&core.scope.conversation);
                 state.conversations.update_titles(&mut state.tabs);
                 state
                     .conversations
                     .set_older_cursor(updates.presentation.borrow_mut().older_cursor.take(), false);
-                let key = format!("metldr:review-draft:{}", core.scope.conversation);
-                let restored = web_sys::window()
-                    .ok_or(())
-                    .and_then(|window| window.session_storage().map_err(|_| ())?.ok_or(()))
-                    .and_then(|storage| {
-                        let draft = storage.get_item(&key).map_err(|_| ())?;
-                        Ok((storage, draft))
-                    });
-                match restored {
-                    Ok((storage, Some(draft))) => {
-                        state.replace_draft(draft);
-                        if storage.remove_item(&key).is_err() {
-                            state.fail(FlowError::Host(
-                                "Your draft is shown, but its saved copy could not be cleared."
-                                    .into(),
-                            ));
-                        }
-                    }
-                    Ok((_, None)) => {}
-                    Err(()) => state.fail(FlowError::Host(
-                        "Your saved draft could not be opened.".into(),
-                    )),
-                }
-                if let Some(draft) = draft.filter(|draft| !draft.is_empty()) {
-                    state.replace_draft(draft);
+                if let Some(text) = draft.filter(|text| !text.is_empty()).or_else(|| draft::restore((&core.scope.store, &core.scope.conversation))) {
+                    state.replace_draft(text);
                 }
                 state.selection = core
                     .page
@@ -1106,6 +1080,9 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         Some(Some(gateway)) => {
             state.session = Session::Gateway(Rc::clone(&gateway));
             updates.presentation.borrow_mut().error = None;
+            if state.draft.text.is_empty() && let Some(text) = draft::restore(draft::BROWSER) {
+                state.replace_draft(text);
+            }
             // The page's summary, where the summary settings call for one.
             state.summarize_page(false);
         }
@@ -1831,7 +1808,8 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
         tools.push(conversations::tool_toggle(state, "Search everything", "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere));
     }
     tools.extend(screens(state));
-    let bar = bar(state, status, lamp, error.as_deref(), tools);
+    let advice = state.updates.as_ref().and_then(|u| u.presentation.borrow().update_advice.clone());
+    let bar = bar(state, status, lamp, error.as_deref().or(advice.as_deref()), tools);
     card(state, Vec::new(), page_body(state, Some(bar), Some(composer), head, thread)).children(theme::tooltip(state))
 }
 
@@ -1861,7 +1839,10 @@ fn setup_view(state: &State) -> El {
     let error = state
         .updates
         .as_ref()
-        .and_then(|updates| updates.presentation.borrow().error.clone())
+        .and_then(|updates| {
+            let presentation = updates.presentation.borrow();
+            presentation.update_advice.clone().or_else(|| presentation.error.clone())
+        })
         .filter(|error| error != "host disconnected");
     let set_up = conversations::button(p, typography, "Set up", "panel-setup-open".into(), true, |state: &mut State, _| state.open_setup());
     let retry = conversations::button(p, typography, "Try again", "panel-setup-retry".into(), true, |_: &mut State, _| retry_models());
@@ -2120,7 +2101,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         } else if connection.reconnecting() {
             ("Reconnecting", None)
         } else if !connection.connected() {
-            ("Connection lost", error)
+            ("Connection lost", presentation.as_ref().and_then(|p| p.update_advice.as_deref()).or(error))
         } else if connection.uncertain() {
             ("Needs a check", Some("Check saved work before starting again"))
         } else if error.is_some() {
@@ -2378,6 +2359,7 @@ pub fn rune_chat_attach(name: String, markdown: String, error: Option<String>) {
 
 #[wasm_bindgen]
 pub fn stop_rune_chat() {
+    draft::flush();
     HOST.with(|host| {
         if let Some(host) = host.borrow().as_ref() {
             host.quit();

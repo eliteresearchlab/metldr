@@ -1346,6 +1346,7 @@ pub(crate) enum FlowError {
     HistoryStale,
     NoSource,
     Disconnected,
+    Incompatible(u8),
     InvalidInput(String),
     Protocol(String),
     Host(String),
@@ -1360,6 +1361,7 @@ impl FlowError {
                 false
             }
             Self::Disconnected
+            | Self::Incompatible(_)
             | Self::Protocol(_)
             | Self::Host(_)
             | Self::Remote(_)
@@ -1375,6 +1377,12 @@ impl fmt::Display for FlowError {
             Self::HistoryStale => f.write_str("History changed. Refresh saved work to continue."),
             Self::NoSource => f.write_str("no saved source"),
             Self::Disconnected => f.write_str("host disconnected"),
+            Self::Incompatible(version) if *version < crate::WIRE_VERSION => {
+                f.write_str("The companion is older than the extension. Install the latest metldr companion.")
+            }
+            Self::Incompatible(_) => {
+                f.write_str("The extension is older than the companion. Update metldr in Chrome.")
+            }
             Self::Timeout => {
                 f.write_str("Request timed out. Reconnect to check saved work before trying again.")
             }
