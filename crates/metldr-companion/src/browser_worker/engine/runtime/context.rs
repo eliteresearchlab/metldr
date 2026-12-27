@@ -9,6 +9,7 @@ type SessionKey = Option<String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameContext {
+    pub origin: Option<String>,
     generation: [u8; 16],
     target: String,
     frame: String,
@@ -50,6 +51,7 @@ struct Session {
 }
 
 struct Frame {
+    origin: Option<String>,
     parent: Option<String>,
     session: SessionKey,
     loader: String,
@@ -200,6 +202,7 @@ impl ContextMap {
                     self.frames.insert(
                         id.into(),
                         Frame {
+                            origin: None,
                             parent: Some(parent.into()),
                             session: event.session.clone(),
                             loader: String::new(),
@@ -305,6 +308,7 @@ impl ContextMap {
             return None;
         }
         Some(FrameContext {
+            origin: frame.origin.clone(),
             generation: self.generation,
             target: self.target.clone(),
             frame: id.into(),
@@ -388,6 +392,7 @@ impl ContextMap {
         self.frames.insert(
             id,
             Frame {
+                origin: value["securityOrigin"].as_str().map(str::to_owned),
                 parent,
                 session: owner,
                 loader,
@@ -588,7 +593,7 @@ mod checks {
             "context":{"id":6,"uniqueId":"page-context","auxData":{"frameId":"child-frame","isDefault":true}}
         }))).unwrap(),Change::CreateWorld{session:Some(owner),frame} if owner=="actual-child-session" && frame=="child-frame")
         );
-        map.tree(Some("actual-child-session"),&json!({"frame":{"id":"child-frame","loaderId":"child-load","url":"https://child.test/"}})).unwrap();
+        map.tree(Some("actual-child-session"),&json!({"frame":{"id":"child-frame","loaderId":"child-load","url":"https://child.test/","securityOrigin":"https://child.test"}})).unwrap();
         assert!(map.context("child-frame").is_none());
         map.ready(Some("actual-child-session")).unwrap();
         assert!(map.context("child-frame").is_none());
@@ -600,6 +605,7 @@ mod checks {
             "context":{"id":7,"name":AUTOMATION_WORLD,"uniqueId":"actual-unique-context","auxData":{"frameId":"child-frame","isDefault":false}}
         }))).unwrap();
         let context = map.context("child-frame").unwrap();
+        assert_eq!(context.origin.as_deref(), Some("https://child.test"));
         assert_eq!(context.unique_context_id(), "actual-unique-context");
         assert_eq!(context.target_id(), "selected-target");
         assert_eq!(context.session_id(), "actual-child-session");

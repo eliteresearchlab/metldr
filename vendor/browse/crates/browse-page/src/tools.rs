@@ -522,7 +522,12 @@ async fn fill_one(c: &Ctx, input: &mut Input<'_>, field: &Field, timeout: Durati
 // type / press
 
 async fn focus_target(c: &Ctx, input: &mut Input<'_>, args: &Value) -> Result<Option<Value>> {
-    let Some(spec) = Spec::from_args(args) else { return Ok(None) };
+    let Some(spec) = Spec::from_args(args) else {
+        if c.page.call_value(&c.page.main_frame(), "focusInFrame", vec![], false).await? != false {
+            bail!("Focus is inside a frame. Use the field ref from a new snapshot");
+        }
+        return Ok(None);
+    };
     let timeout = timeout_arg(args, ACTION_TIMEOUT_MS);
     if input.human() {
         // A person clicks into the field before typing, unless it already has focus.

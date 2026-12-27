@@ -588,6 +588,11 @@
       while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
       return !!active && (active === element || element.contains(active))
     },
+    focusInFrame() {
+      let active = document.activeElement
+      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
+      return active instanceof HTMLIFrameElement || active instanceof HTMLFrameElement
+    },
     activeElementIsEditable() {
       let active = document.activeElement
       while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement

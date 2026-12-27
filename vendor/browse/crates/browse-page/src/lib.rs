@@ -49,10 +49,11 @@ pub async fn resolve_element(ctx: &ToolContext, tab: TabId, reference: Option<&s
     Ok((page, resolved.element, resolved.label))
 }
 
-/// The role and accessible name of each of `ids` in the tab's latest compact snapshot; `None` for
-/// an id the snapshot does not hold.
-pub async fn snapshot_ref_names(ctx: &ToolContext, tab: TabId, ids: &[&str]) -> anyhow::Result<Vec<Option<(String, Option<String>)>>> {
+/// Role, accessible name and child frame id from the latest compact snapshot.
+pub async fn snapshot_ref_names(ctx: &ToolContext, tab: TabId, ids: &[&str]) -> anyhow::Result<Vec<Option<(String, Option<String>, Option<String>)>>> {
     let tab_state = state::tab(ctx, tab).await?;
     let refs = tab_state.refs.lock().unwrap();
-    Ok(ids.iter().map(|id| refs.selectors.get(*id).map(|t| (t.role.clone(), t.name.clone()))).collect())
+    Ok(ids.iter().map(|id| refs.selectors.get(*id).map(|t| {
+        (t.role.clone(), t.name.clone(), t.frame.as_ref().map(|(id, _)| id.clone()))
+    })).collect())
 }

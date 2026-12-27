@@ -322,6 +322,7 @@ mod tests {
                     reference: "e1".into(),
                     role: "textbox".into(),
                     name: "Name".into(),
+                    frame_origin: None,
                 }],
             },
             phase: BrowserActionPhase::Pending,

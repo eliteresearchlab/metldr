@@ -27,6 +27,8 @@ mod runtime;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 type Reply = oneshot::Sender<runtime::Result<Value>>;
+/// The snapshot's element and its child frame id, if any. Frame ids stay in the worker.
+type TargetElement = (Element, Option<String>);
 struct Job {
     reply: Reply,
     deadline: Instant,
@@ -47,7 +49,7 @@ enum Kind {
         tool: String,
         act: String,
         args: Value,
-        elements: Vec<Element>,
+        elements: Vec<TargetElement>,
     },
     /// Opens the act window of an approved step, so the extension passes its trusted input.
     ActBegin(Action, Arc<AtomicBool>),
@@ -55,7 +57,7 @@ enum Kind {
     ActEnd(String),
     PrepareSecret {
         tool: String,
-        element: Element,
+        element: TargetElement,
         kind: SecretKind,
     },
     /// Types the consented secret into the focused field; the owner adds the secret.
@@ -232,26 +234,27 @@ impl Engine {
         self.request(Kind::NetworkRequests).await
     }
     /// The elements `args` names, as the latest snapshot showed them.
-    async fn elements(&self, refs: &[&str]) -> Result<Vec<Element>> {
+    async fn elements(&self, refs: &[&str]) -> Result<Vec<TargetElement>> {
         let known = self.page.refs(refs).await?;
-        let elements: Vec<Element> = refs
+        let elements: Vec<TargetElement> = refs
             .iter()
             .zip(known)
             .map(|(reference, found)| {
-                let (role, name) = found.ok_or_else(|| {
+                let (role, name, frame) = found.ok_or_else(|| {
                     super::Refusal(format!(
                         "ref {reference} is not in the latest snapshot; take a new snapshot"
                     ))
                 })?;
-                Ok(Element {
+                Ok((Element {
                     reference: (*reference).into(),
                     role: bound(&role, 64),
                     name: bound(name.as_deref().unwrap_or_default(), 256),
-                })
+                    frame_origin: None,
+                }, frame))
             })
             .collect::<Result<_>>()?;
         if let Ok(mut acted) = self.acted.lock() {
-            acted.extend(elements.iter().map(|e| e.name.clone()).filter(|n| !n.is_empty()));
+            acted.extend(elements.iter().map(|(e, _)| e.name.clone()).filter(|n| !n.is_empty()));
             let drop = acted.len().saturating_sub(3);
             acted.drain(..drop);
         }

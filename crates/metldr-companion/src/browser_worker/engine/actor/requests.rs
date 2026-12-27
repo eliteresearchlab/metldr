@@ -45,14 +45,9 @@ impl Actor {
                 args,
                 elements,
             } => {
-                let proposal = self.proposal(
-                    tool,
-                    Intent::Act {
-                        tool: act,
-                        args,
-                        elements,
-                    },
-                );
+                let proposal = self.prepare_input(tool, elements, |elements| {
+                    Ok(Intent::Act { tool: act, args, elements })
+                });
                 self.reply(job, proposal)
             }
             Kind::PrepareSecret {
@@ -60,8 +55,9 @@ impl Actor {
                 element,
                 kind,
             } => {
-                let proposal =
-                    secret_intent(element, kind).and_then(|intent| self.proposal(tool, intent));
+                let proposal = self.prepare_input(tool, vec![element], |mut elements| {
+                    secret_intent(elements.pop().ok_or("missing secret field")?, kind)
+                });
                 self.reply(job, proposal)
             }
             Kind::ActBegin(action, sent) => self.act_begin(action, sent, job),
@@ -118,6 +114,33 @@ impl Actor {
         }
     }
 
+    /// Keep the exact documents in memory while the user reviews their origins.
+    fn prepare_input(
+        &mut self,
+        tool: String,
+        targets: Vec<TargetElement>,
+        intent: impl FnOnce(Vec<Element>) -> Result<Intent>,
+    ) -> Result<Proposal> {
+        let mut frames = vec![self.context()?];
+        let mut elements = Vec::with_capacity(targets.len());
+        for (mut element, id) in targets {
+            if let Some(id) = id {
+                let frame = self.contexts.context(&id).ok_or("target frame is stale")?;
+                let site = frame.origin.as_ref().ok_or("unknown target frame origin")?;
+                if Some(site) != frames[0].origin.as_ref() {
+                    element.frame_origin = Some(site.clone());
+                }
+                if !frames.contains(&frame) {
+                    frames.push(frame);
+                }
+            }
+            elements.push(element);
+        }
+        let proposal = self.proposal(tool, intent(elements)?)?;
+        self.prepared = Some((proposal.clone(), frames));
+        Ok(proposal)
+    }
+
     /// A proposal on the current main frame for the attached page.
     fn proposal(&self, tool: String, intent: Intent) -> Result<Proposal> {
         if crate::model::protected_page(&self.source.url) {
@@ -167,12 +190,18 @@ impl Actor {
             if self.acting.is_some() {
                 return Err("another act window is open".into());
             }
+            let (_, frames) = self.prepared.take()
+                .filter(|(proposal, _)| proposal == &action.proposal)
+                .ok_or("the approved browser targets changed")?;
+            for frame in &frames {
+                self.contexts.validate(frame)?;
+            }
             self.claim(&action)?;
             let admission = job
                 .admission
                 .as_ref()
                 .ok_or("browser action admission absent")?;
-            admission.begin(
+            let reply = admission.begin(
                 &self.client,
                 Operation::ActBegin {
                     action: action.id.clone(),
@@ -180,12 +209,14 @@ impl Actor {
                     binding: action.proposal.binding.clone(),
                     url: action.proposal.url.clone(),
                 },
-            )
+            )?;
+            Ok((reply, frames))
         })();
         match setup {
-            Ok(reply) => {
+            Ok((reply, frames)) => {
                 self.acting = Some(ActWindow {
                     action: action.id,
+                    frames,
                     until: Instant::now() + ACT_WINDOW,
                     sent,
                 });

@@ -1,5 +1,5 @@
 use super::{
-    Job, Kind, Operation, Request, Result, TIMEOUT, Target,
+    Job, Kind, Operation, Request, Result, TIMEOUT, Target, TargetElement,
     events::{PageLogs, Subscriptions},
     runtime::{self, ContextMap, FrameContext, Transport},
 };
@@ -77,6 +77,7 @@ enum Completion {
 
 struct ActWindow {
     action: String,
+    frames: Vec<FrameContext>,
     until: Instant,
     sent: Arc<AtomicBool>,
 }
@@ -99,6 +100,7 @@ pub(super) struct Actor {
     offers: VecDeque<runtime::Dispatch>,
     inflight: FuturesUnordered<BoxFuture<'static, (Completion, runtime::Result<Value>)>>,
     acting: Option<ActWindow>,
+    prepared: Option<(Proposal, Vec<FrameContext>)>,
     busy: bool,
     seen: HashSet<(String, u64)>,
     navigation: Option<Navigation>,
@@ -146,6 +148,7 @@ impl Actor {
             offers: VecDeque::new(),
             inflight: FuturesUnordered::new(),
             acting: None,
+            prepared: None,
             busy: false,
             seen: HashSet::new(),
             navigation: None,
@@ -346,6 +349,13 @@ impl Actor {
             }
             if let Some(context) = &pending.context {
                 self.contexts.validate(context)?;
+            }
+            if let Some(window) = &self.acting
+                && (command.method.starts_with("Input.") || command.method == "Runtime.callFunctionOn")
+            {
+                for frame in &window.frames {
+                    self.contexts.validate(frame)?;
+                }
             }
             match &pending.work {
                 Work::EnterSecret { action, .. } | Work::Navigate { action, .. } => self

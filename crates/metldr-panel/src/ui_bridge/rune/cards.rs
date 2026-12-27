@@ -187,7 +187,12 @@ pub(super) fn action(row: &browser_actions::UiBrowserAction, p: &Palette, typogr
     }
     card.child(choices([(true, row.approve, "Approve"), (false, row.decline, "Decline")].map(|(approve, enabled, label)| {
         let decision = browser_actions::DecisionKey { id: action.id.clone(), revision: action.revision, approve };
-        let pill = pill(p, typography, label, decision.element_key(), enabled, approve).label(format!("{label} browser action at {}", action.url));
+        let mut target = action.url.clone();
+        for detail in display.details.iter().filter(|detail| detail.part == "frame") {
+            target.push_str(", frame ");
+            target.push_str(&detail.value);
+        }
+        let pill = pill(p, typography, label, decision.element_key(), enabled, approve).label(format!("{label} browser action at {target}"));
         press(pill, typography, enabled, move |state: &mut State, tx| state.decide_browser_action(decision.clone(), tx))
     })))
 }

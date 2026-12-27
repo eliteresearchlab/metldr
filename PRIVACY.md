@@ -68,7 +68,9 @@ Page permissions let metldr add its controls and read content for its features. 
 
 In every mode, a secret entry requires separate consent. You type the secret in the panel for that one action. Installed agents also have their own permission rules.
 
-Pasting supplied text leaves your system clipboard alone. You must approve keyboard shortcuts that copy, cut or paste through the system clipboard, even in Full access. A page can read content you paste into it.
+If a control belongs to an embedded page with a different origin, the approval card and the saved action record include that origin. Auto asks before acting in that frame.
+
+Pasting supplied text leaves your system clipboard alone. You must approve clipboard shortcuts and middle clicks, even in Full access. On Linux a middle click can paste selected text from another app. A page can read content you paste into it.
 
 When an action opens a popup, the result can include its site. Approval for the original page does not grant access to the new tab.
 

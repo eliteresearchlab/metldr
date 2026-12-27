@@ -19,7 +19,7 @@ fn schema(properties: Value, required: &[&str]) -> Value {
 pub(super) fn definition(tool: ActTool) -> Definition {
     let (description, input_schema) = match tool {
         ActTool::Click => (
-            "Click a visible, enabled, stable control. Use clickCount 2 for double click or button right for a menu. Reports navigation, dialogs and popup origins.",
+            "Click a visible, enabled, stable control. Use clickCount 2 for double click or button right for a menu. Middle clicks always ask. Reports popup origins.",
             schema(
                 json!({"ref":reference(),"button":{"type":"string","enum":["left","right","middle"]},"clickCount":{"type":"integer","minimum":1,"maximum":3},"modifiers":{"type":"array","maxItems":4,"items":{"type":"string","enum":["Shift","Control","Alt","Meta","ControlOrMeta"]}}}),
                 &["ref"],

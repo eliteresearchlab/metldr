@@ -277,7 +277,7 @@ impl Page {
     pub(super) async fn refs(
         &self,
         ids: &[&str],
-    ) -> crate::Result<Vec<Option<(String, Option<String>)>>> {
+    ) -> crate::Result<Vec<Option<(String, Option<String>, Option<String>)>>> {
         browse_page::snapshot_ref_names(&self.context, self.tab, ids)
             .await
             .map_err(|error| error.to_string().into())
@@ -309,6 +309,15 @@ impl Page {
         }
         call("focus").await?;
         call("selectText").await?;
+        // A child document can retain its activeElement after focus moves to another frame.
+        let mut frame = element.frame.clone();
+        while frame != page.main_frame() {
+            let owner = page.frame_owner(&frame).await.map_err(|e| e.to_string())?;
+            if page.call_element(&owner, "isFocused", vec![], false).await.map_err(|e| e.to_string())? != true {
+                return Err("the secret frame lost focus".into());
+            }
+            frame = owner.frame;
+        }
         if call("isFocused").await? != json!(true) {
             return Err("the secret field did not take focus".into());
         }

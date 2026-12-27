@@ -11,6 +11,8 @@ pub(crate) struct Element {
     pub reference: String,
     pub role: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_origin: Option<String>,
 }
 
 impl Element {
@@ -19,6 +21,11 @@ impl Element {
             && bounded(&self.role, 64)
             && self.name.len() <= 256
             && !self.name.chars().any(char::is_control)
+            && self.frame_origin.as_ref().is_none_or(|site| {
+                bounded(site, 512) && reqwest::Url::parse(site).is_ok_and(|url| {
+                    matches!(url.scheme(), "http" | "https") && url.origin().ascii_serialization() == *site
+                })
+            })
     }
 }
 
@@ -140,5 +147,6 @@ pub(crate) fn element(reference: &str, role: &str, name: &str) -> Element {
         reference: reference.into(),
         role: role.into(),
         name: name.into(),
+        frame_origin: None,
     }
 }

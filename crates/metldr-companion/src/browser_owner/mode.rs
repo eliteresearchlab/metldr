@@ -1,8 +1,8 @@
 //! The chat's approval mode (BR2b-2), chosen by the user and saved with the chat.
 //!
 //! Ask: the plan and every step ask. Auto: the plan asks; then steps that cannot submit, send,
-//! buy, pay or delete run without asking. In every mode secret entry and system clipboard
-//! shortcuts need their own consent and Stop works.
+//! buy, pay or delete on the same origin run without asking. Secret entry, middle clicks and
+//! system clipboard shortcuts always ask.
 use crate::browser_action::Intent;
 use serde::{Deserialize, Serialize};
 
@@ -31,9 +31,10 @@ impl ApprovalMode {
 
     /// Whether a step under an approved plan runs without asking.
     pub(crate) fn approves(self, intent: &Intent) -> bool {
-        if let Intent::Act { tool, args, .. } = intent
-            && tool == "press"
-            && strings(&args["key"]).any(clipboard)
+        if let Intent::Act { tool, args, elements } = intent
+            && (tool == "click" && args["button"] == "middle"
+                || tool == "press" && strings(&args["key"]).any(clipboard)
+                || self == Self::Auto && elements.iter().any(|element| element.frame_origin.is_some()))
         {
             return false;
         }
@@ -127,6 +128,11 @@ mod tests {
             expires_at_ms: 1,
         };
         let press = |key| Intent::act("press", json!({"key":key}), &[]);
+        let middle = Intent::act("click", json!({"ref":"e1","button":"middle"}), &[("e1", "link", "Read")]);
+        let mut embedded = click("Apply update");
+        if let Intent::Act { elements, .. } = &mut embedded {
+            elements[0].frame_origin = Some("https://other.test".into());
+        }
         let fill = |submit| {
             let args = json!({"ref":"e3","value":"x","submit":submit});
             Intent::act("fill", args, &[("e3", "textbox", "Search")])
@@ -153,6 +159,8 @@ mod tests {
             assert!(ApprovalMode::Full.approves(&intent));
         }
         for mode in [ApprovalMode::Ask, ApprovalMode::Auto, ApprovalMode::Full] {
+            assert!(!mode.approves(&middle));
+            assert_eq!(mode.approves(&embedded), mode == ApprovalMode::Full);
             for key in ["Control+C", "Cmd+KeyX", "Shift+Insert", "ControlOrMeta+Shift+V"] {
                 assert!(!mode.approves(&press(json!(["Tab", key]))));
             }

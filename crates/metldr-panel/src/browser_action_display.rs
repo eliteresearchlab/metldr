@@ -20,6 +20,7 @@ pub(crate) struct Detail {
 /// The card title of a page action: to approve, and once it ran.
 fn act_title(tool: &str, args: &Value) -> (&'static str, &'static str) {
     match tool {
+        "click" if args["button"] == "middle" => ("Approve middle click", "Middle click"),
         "click" if args["button"] == "right" => ("Approve right click", "Right click"),
         "click" if args["clickCount"] == 2 => ("Approve double click", "Double click"),
         "click" => ("Approve click", "Click"),
@@ -83,7 +84,7 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
         BrowserActionIntent::EnterSecret {
             element, secret, ..
         } => {
-            add("destination", "Site", origin(&action.url));
+            add("destination", "Site", element.frame_origin.clone().unwrap_or_else(|| origin(&action.url)));
             add("field", "Field", named(element));
             add("secret", "Kind", secret.label().to_owned());
         }
@@ -97,6 +98,16 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
             elements,
         } => {
             add("destination", "Page", action.url.clone());
+            for (i, element) in elements.iter().enumerate() {
+                if let Some(site) = &element.frame_origin
+                    && !elements[..i].iter().any(|other| other.frame_origin.as_ref() == Some(site))
+                {
+                    add("frame", "Frame", site.clone());
+                }
+            }
+            if args["button"] == "middle" {
+                add("clipboard", "Selection", "A middle click can paste selected text from another app.".into());
+            }
             let target = |index: usize| elements.get(index).map(named);
             match tool.as_str() {
                 "fill" if args["fields"].is_array() => {
