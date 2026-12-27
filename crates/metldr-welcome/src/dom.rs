@@ -64,7 +64,9 @@ pub fn fill_routes(document: &Document) -> Result<(), JsValue> {
 pub fn render(document: &Document, setup: &Setup, downloading: bool) -> Result<(), JsValue> {
     let local = matches!(setup.choice, Choice::Chrome | Choice::Local(_));
     let have = matches!(setup.choice, Choice::Local(_) | Choice::Agent);
-    let checking = setup.status == Status::Checking;
+    let signing_in = setup.status == Status::SigningIn;
+    let checking = setup.status == Status::Checking || signing_in;
+    let openrouter = setup.service.id == "openrouter";
     let server = |route: Server| {
         let selected = setup.choice == Choice::Local(route);
         (format!("choose-{}", route.id), selected)
@@ -79,7 +81,7 @@ pub fn render(document: &Document, setup: &Setup, downloading: bool) -> Result<(
     for (id, selected) in fixed.into_iter().chain(gateway::local_routes().map(server)) {
         element(document, &id)?
             .set_attribute("aria-pressed", if selected { "true" } else { "false" })?;
-        flag(document, &id, "disabled", setup.saving)?;
+        flag(document, &id, "disabled", setup.saving || signing_in)?;
     }
     for (id, visible) in [
         ("pick-local", setup.recommended == Some(Choice::Chrome)),
@@ -95,6 +97,7 @@ pub fn render(document: &Document, setup: &Setup, downloading: bool) -> Result<(
             matches!(setup.choice, Choice::Local(server) if server.id == "ollama"),
         ),
         ("key-controls", setup.choice == Choice::Provider),
+        ("openrouter-connect", openrouter),
         (
             "model-controls",
             !setup.models.is_empty() && matches!(setup.choice, Choice::Local(_) | Choice::Provider),
@@ -118,6 +121,7 @@ pub fn render(document: &Document, setup: &Setup, downloading: bool) -> Result<(
             setup.preview || setup.saving || downloading || setup.status != Status::Downloadable,
         ),
         ("cancel-button", setup.preview || !downloading),
+        ("openrouter-connect", setup.preview || setup.saving || checking),
         ("key-service", setup.preview || setup.saving || checking),
         ("key-input", setup.preview || setup.saving || checking),
         ("key-connect", setup.preview || setup.saving || checking),
@@ -138,6 +142,7 @@ pub fn render(document: &Document, setup: &Setup, downloading: bool) -> Result<(
     ] {
         flag(document, id, "disabled", disabled)?;
     }
+    text(document, "openrouter-connect", if signing_in { "Connecting…" } else { "Connect OpenRouter" })?;
     let heading = if setup.saving {
         "Saving setup".to_owned()
     } else {
@@ -145,9 +150,11 @@ pub fn render(document: &Document, setup: &Setup, downloading: bool) -> Result<(
             Status::Idle => match setup.choice {
                 Choice::Chrome => "Not checked yet".to_owned(),
                 Choice::Local(server) => format!("{} on this computer", server.name),
+                Choice::Provider if openrouter => "OpenRouter".to_owned(),
                 Choice::Provider => "Waiting for your key".to_owned(),
                 Choice::Agent => "Finish in the panel".to_owned(),
             },
+            Status::SigningIn => "Waiting for OpenRouter".to_owned(),
             Status::Checking => "Checking".to_owned(),
             Status::Ready => "Connection ready".to_owned(),
             Status::Downloadable => "Model download available".to_owned(),

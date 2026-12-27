@@ -121,7 +121,7 @@ pub fn mount() -> Result<(), JsValue> {
         let mut app = leaving.borrow_mut();
         app.alive = false;
         app.cancel();
-        if matches!(app.setup.status, Status::Checking | Status::Downloading) {
+        if matches!(app.setup.status, Status::Checking | Status::SigningIn | Status::Downloading) {
             app.setup.status = Status::Idle;
             app.setup.progress = None;
             app.setup.detail =
@@ -255,6 +255,12 @@ async fn load(shared: Shared) {
             }
         }
         app.setup.settle(answer.as_deref(), first_visit, open);
+        let hash = web_sys::window().and_then(|window| window.location().hash().ok());
+        if open && hash.as_deref() == Some("#openrouter") && let Some(service) = state::keyed("openrouter")
+        {
+            app.setup.service = service;
+            app.setup.choose(Choice::Provider);
+        }
         if !app.theme_changed {
             if let Ok(Some(theme)) = theme {
                 app.setup.theme = theme;
@@ -336,7 +342,8 @@ fn handle_click(app: Shared, id: &str) {
     }
     match id {
         "check-button" => check(app),
-        "key-connect" => connect_key(app),
+        "openrouter-connect" => connect_provider(app, true),
+        "key-connect" => connect_provider(app, false),
         "download-button" => {
             if download::start(app.clone()).is_err() {
                 let mut app = app.borrow_mut();
@@ -489,25 +496,32 @@ fn check(app: Shared) {
     });
 }
 
-/// Checks the pasted key with its service through the gateway, which stores it encrypted.
-fn connect_key(app: Shared) {
+/// Both paths check and encrypt the key in the worker.
+fn connect_provider(app: Shared, sign_in: bool) {
     let (generation, route, key, gateway) = {
         let mut app = app.borrow_mut();
-        if app.setup.saving || app.setup.status == Status::Checking {
+        if app.setup.saving || matches!(app.setup.status, Status::Checking | Status::SigningIn)
+            || (sign_in && app.setup.service.id != "openrouter")
+        {
             return;
         }
-        let Ok(input) = dom::element(&app.document, "key-input")
-            .and_then(|input| input.dyn_into::<HtmlInputElement>().map_err(Into::into))
-        else {
-            return;
+        let key = if sign_in {
+            None
+        } else {
+            let Ok(input) = dom::element(&app.document, "key-input")
+                .and_then(|input| input.dyn_into::<HtmlInputElement>().map_err(Into::into))
+            else {
+                return;
+            };
+            let key = input.value().trim().to_owned();
+            if key.is_empty() {
+                app.setup.status = Status::Error;
+                app.setup.detail = "Paste your API key.".into();
+                app.paint();
+                return;
+            }
+            Some(key)
         };
-        let key = input.value().trim().to_owned();
-        if key.is_empty() {
-            app.setup.status = Status::Error;
-            app.setup.detail = "Paste your API key.".into();
-            app.paint();
-            return;
-        }
         let Some(gateway) = app.gateway.clone() else {
             app.setup.status = Status::Error;
             app.setup.detail =
@@ -515,14 +529,21 @@ fn connect_key(app: Shared) {
             app.paint();
             return;
         };
-        let generation = app.setup.begin(Status::Checking);
-        app.setup.detail =
-            "Checking the key with the service. No prompt or page content is sent.".into();
+        let generation = if sign_in {
+            app.setup.detail = "Approve the connection in the OpenRouter tab.".into();
+            app.setup.begin(Status::SigningIn)
+        } else {
+            app.setup.detail = "Checking the key with the service. No prompt or page content is sent.".into();
+            app.setup.begin(Status::Checking)
+        };
         app.paint();
         (generation, app.setup.service.id, key, gateway)
     };
     spawn_local(async move {
-        let result = gateway.connect_key(route, key).await;
+        let result = match key {
+            Some(key) => gateway.connect_key(route, key).await,
+            None => metldr_core::gateway::connect_openrouter().await,
+        };
         let mut app = app.borrow_mut();
         if !app.alive || !app.setup.current(generation) {
             return;
@@ -548,6 +569,8 @@ fn connect_key(app: Shared) {
                 };
                 app.setup.detail = if app.setup.models.is_empty() {
                     "The key works, but the service listed no models for it."
+                } else if sign_in {
+                    "OpenRouter connected."
                 } else {
                     "Key accepted and kept encrypted in this browser. Choose a model, then save."
                 }

@@ -28,6 +28,7 @@ pub fn keyed(id: &str) -> Option<Service> {
 pub enum Status {
     Idle,
     Checking,
+    SigningIn,
     Ready,
     Downloadable,
     Downloading,
@@ -159,6 +160,7 @@ impl Setup {
                     server.address()
                 ),
             },
+            Choice::Provider if self.service.id == "openrouter" => "Connect your account or paste a key.".into(),
             Choice::Provider => "Paste your key. metldr checks it with the service and keeps it encrypted in this browser.".into(),
             Choice::Agent => "In the panel, choose Settings, then Installed agents.".into(),
         };

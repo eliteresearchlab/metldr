@@ -16,8 +16,11 @@ memchr = "=2.8.3"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"
 wasm-bindgen = { version = "=0.2.128", optional = true }
+js-sys = { version = "=0.3.105", optional = true }
+wasm-bindgen-futures = { version = "=0.4.78", optional = true }
 
 [features]
+sign-in = ["dep:wasm-bindgen", "dep:js-sys", "dep:wasm-bindgen-futures"]
 # The extension's own core module: the gateway, model store, search and stats in the browser.
 # Without it the core is its shared tables and on-device models, for any crate to link.
 web = [
@@ -34,14 +37,12 @@ web = [
 ]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-js-sys = { version = "=0.3.105", optional = true }
 metldr-chat-completions = { path = "../metldr-chat-completions", optional = true }
 metldr-conversation = { path = "../metldr-conversation", optional = true }
 metldr-google-interactions = { path = "../metldr-google-interactions", optional = true }
 metldr-messages = { path = "../metldr-messages", optional = true }
 metldr-responses = { path = "../metldr-responses", optional = true }
 metldr-sse = { path = "../metldr-sse", optional = true }
-wasm-bindgen-futures = { version = "=0.4.78", optional = true }
 web-sys = { version = "=0.3.105", optional = true, features = [
   "AbortSignal",
   "Crypto",
@@ -66,6 +67,8 @@ web-sys = { version = "=0.3.105", optional = true, features = [
   "RequestRedirect",
   "Response",
   "SubtleCrypto",
+  "Url",
+  "UrlSearchParams",
 ] }
 
 [lints.rust]

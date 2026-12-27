@@ -18,20 +18,14 @@ use crate::browser::{call, get, object, within};
 const REPLY_MS: f64 = 15_000.0;
 
 pub struct Gateway {
-    port: JsValue,
+    port: RefCell<JsValue>,
     next: Cell<u64>,
     pending: Rc<RefCell<HashMap<u64, Function>>>,
-    _listeners: [Closure<dyn FnMut(JsValue)>; 2],
+    listeners: [Closure<dyn FnMut(JsValue)>; 2],
 }
 
 impl Gateway {
     pub fn connect() -> Result<Rc<Self>, JsValue> {
-        let runtime = get(&get(&js_sys::global(), "chrome")?, "runtime")?;
-        let port = call(
-            &runtime,
-            "connect",
-            &[object(&[("name", "metldr-gateway".into())])?],
-        )?;
         let pending: Rc<RefCell<HashMap<u64, Function>>> = Rc::default();
         let replies = pending.clone();
         let on_message = Closure::<dyn FnMut(JsValue)>::new(move |message: JsValue| {
@@ -51,19 +45,35 @@ impl Gateway {
                 let _ = resolve.call1(&JsValue::NULL, &gone);
             }
         });
-        for (event, listener) in [("onMessage", &on_message), ("onDisconnect", &on_disconnect)] {
+        let gateway = Rc::new(Self {
+            port: RefCell::new(JsValue::NULL),
+            next: Cell::new(1),
+            pending,
+            listeners: [on_message, on_disconnect],
+        });
+        gateway.reconnect()?;
+        Ok(gateway)
+    }
+
+    fn reconnect(&self) -> Result<(), JsValue> {
+        let runtime = get(&get(&js_sys::global(), "chrome")?, "runtime")?;
+        let port = call(
+            &runtime,
+            "connect",
+            &[object(&[("name", "metldr-gateway".into())])?],
+        )?;
+        for (event, listener) in ["onMessage", "onDisconnect"]
+            .into_iter()
+            .zip(&self.listeners)
+        {
             call(
                 &get(&port, event)?,
                 "addListener",
                 &[listener.as_ref().clone()],
             )?;
         }
-        Ok(Rc::new(Self {
-            port,
-            next: Cell::new(1),
-            pending,
-            _listeners: [on_message, on_disconnect],
-        }))
+        self.port.replace(port);
+        Ok(())
     }
 
     /// Sends `op` with `fields` and waits for its reply; an error reply becomes its message.
@@ -77,7 +87,21 @@ impl Gateway {
         let reply = Promise::new(&mut |resolve, _| {
             pending.borrow_mut().insert(id, resolve);
         });
-        if call(&self.port, "postMessage", &[message]).is_err() {
+        // The worker can sleep while the reader approves a connection in another tab.
+        let post = || {
+            call(
+                &self.port.borrow(),
+                "postMessage",
+                std::slice::from_ref(&message),
+            )
+        };
+        if post()
+            .or_else(|_| {
+                self.reconnect()?;
+                post()
+            })
+            .is_err()
+        {
             self.pending.borrow_mut().remove(&id);
             return Err("The gateway is not reachable. Reload this page.".into());
         }

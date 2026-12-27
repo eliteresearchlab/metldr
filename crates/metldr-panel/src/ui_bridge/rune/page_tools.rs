@@ -39,7 +39,7 @@ struct Language {
 #[derive(Default)]
 struct Inbox {
     /// The model routes' settings changed (the setup page saved one).
-    routes: bool,
+    routes: Option<Value>,
     popup: Option<bool>,
     dictionaries: Option<Dictionaries>,
     cleared: Option<bool>,
@@ -92,7 +92,10 @@ impl PageTools {
                     }
                 }
                 if has(ROUTES) {
-                    inbox.borrow_mut().routes = true;
+                    let saved = crate::get(&changes, ROUTES).and_then(|c| crate::get(&c, "newValue"));
+                    let preferred = saved.and_then(|s| crate::get(&s, "preferred"));
+                    let route = preferred.ok().and_then(|value| gateway::json_of(&value));
+                    inbox.borrow_mut().routes = Some(route.unwrap_or_default());
                     if let Some(wake) = &wake {
                         wake();
                     }
@@ -132,10 +135,9 @@ impl PageTools {
         );
     }
 
-    /// Takes what arrived since the last frame; true when the section changes.
-    /// Whether the model routes' settings changed since the last call.
-    pub(super) fn take_routes_changed(&mut self) -> bool {
-        std::mem::take(&mut self.inbox.borrow_mut().routes)
+    /// The preferred route when setup changed in this or another tab.
+    pub(super) fn take_preferred(&mut self) -> Option<Value> {
+        self.inbox.borrow_mut().routes.take()
     }
 
     /// What redraws the panel once a request answers.

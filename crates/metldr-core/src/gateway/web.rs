@@ -143,6 +143,7 @@ mod dictionary;
 mod email;
 mod language;
 mod model;
+mod openrouter;
 mod stats;
 mod global_chat;
 mod idb;
@@ -525,6 +526,7 @@ async fn connect(
     key: Option<String>,
     endpoint: Option<String>,
     model: Option<String>,
+    select: bool,
 ) -> Result<RouteState, Error> {
     let route = super::route(id).ok_or("Unknown route.")?;
     let mut settings = settings().await;
@@ -563,13 +565,16 @@ async fn connect(
         },
     };
     let model = model.or_else(|| default_model(route, &listed));
+    if select && model.is_none() {
+        return Err("The service listed no chat models.".into());
+    }
     if let Some(key) = &key {
         keys::save(route.id, key).await?;
     }
     let custom = route.id == "chat" || route.kind == Kind::Local;
     let entry = json!({"endpoint": custom.then_some(&base), "model": model});
     settings["routes"][route.id] = entry;
-    if settings["preferred"].is_null() || settings["preferred"]["route"] == route.id {
+    if select || settings["preferred"].is_null() || settings["preferred"]["route"] == route.id {
         settings["preferred"] = json!({"route": route.id, "model": model});
     }
     write(SETTINGS, settings.clone()).await?;
@@ -900,7 +905,7 @@ fn handle(connection: u32, message: Value) {
                 endpoint,
                 model,
                 ..
-            } => connect(&route, key, endpoint, model)
+            } => connect(&route, key, endpoint, model, false)
                 .await
                 .map(|state| json!({"route": state})),
             Request::Forget { route, .. } => forget(&route).await.map(|()| json!({})),
