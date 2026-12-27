@@ -3,7 +3,7 @@
 //! them; this shows what it reports and asks it for changes.
 
 use super::*;
-use ::rune::{El, col, row};
+use ::rune::{El, col};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use wasm_bindgen::closure::Closure;
@@ -292,7 +292,7 @@ impl PageTools {
                     run: Box::new(move |s, _| s.page_tools.dictionary(json!({"type":"DICTIONARY", "action":"delete", "code":code, "on":false}))),
                 });
             }).label(format!("Delete {} dictionary", l.name)).has_popup("dialog");
-            row().w_full().gap(d::EDGE).items_center().child(switch.grow(1.0)).child(delete)
+            rows::entry(switch, delete)
         });
         out.child(rows::list(s, languages).key("page-tools-dictionaries").role("region").label("Dictionaries"))
     }

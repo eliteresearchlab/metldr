@@ -79,7 +79,7 @@ impl UiProviderConnection {
 impl ProviderConnectionState {
     pub(super) fn label(self) -> &'static str {
         match self {
-            ProviderConnectionState::Unmanaged => "Unmanaged",
+            ProviderConnectionState::Unmanaged => "Not set up",
             ProviderConnectionState::Removed => "Removed",
             ProviderConnectionState::Loading => "Loading…",
             ProviderConnectionState::Ready => "Ready",

@@ -293,8 +293,8 @@ impl Prompts {
         let t = s.preferences.typography();
         out.child(rows::list(s, self.list.iter().map(|prompt| {
             let name = prompt.name.clone();
-            let words = col().key(format!("prompt-edit-{name}")).label(format!("Edit /{name}"))
-                .grow(1.0).min_w(0.0).min_h(d::LIST_ROW).justify_center()
+            let words = rows::highlight(col()).key(format!("prompt-edit-{name}")).label(format!("Edit /{name}"))
+                .min_w(0.0).min_h(d::LIST_ROW).justify_center()
                 .child(t.text(format!("/{name}")).font(d::code(t)).color(s.preferences.palette().ink_2).truncate())
                 .child(t.text(prompt.opening()).font(d::hint(t)).color(s.preferences.palette().ink_2).truncate());
             let edit = rows::button(s, words, !self.busy, Cue::Press, move |s, tx| {
@@ -311,7 +311,7 @@ impl Prompts {
                 prompts.deleted = prompts.get(&name).cloned();
                 prompts.change(Change::Remove(name.clone()), wake);
             }).label(format!("Delete /{}", prompt.name));
-            row().w_full().gap(d::EDGE).items_center().child(edit).child(delete)
+            rows::entry(edit, delete)
         })))
     }
 

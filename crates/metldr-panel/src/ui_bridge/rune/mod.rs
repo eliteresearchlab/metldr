@@ -1780,8 +1780,8 @@ impl Destination {
                 Self::Summaries => tx.focus(format!("summary-mode-{}", s.page_tools.summaries.mode)),
                 Self::Dictionaries => tx.focus(s.page_tools.first_language()),
                 Self::Prompts => tx.focus(if s.page_tools.prompts.editor().is_some() { "prompt-name" } else { "prompt-import" }),
-                Self::Providers => tx.focus("settings-provider-refresh"),
-                Self::Agents => tx.focus("settings-agent-refresh"),
+                Self::Providers => tx.focus(Self::Provider(0).key()),
+                Self::Agents => tx.focus(Self::Agent(0).key()),
                 Self::OpenRouter if matches!(s.openrouter, OpenRouter::Connected) => tx.focus("openrouter-paste"),
                 _ => tx.focus("openrouter-connect"),
             }
@@ -1851,7 +1851,7 @@ fn settings_pane(s: &State, title: &str, body: El, wide: bool, index: bool, back
     let p = s.preferences.palette();
     let start = if !wide { d::INSET } else if index { d::SIDE } else { d::LEAD };
     let end = if wide { d::SIDE } else { d::INSET };
-    let icon = || row().size(d::TARGET, d::TARGET).center();
+    let icon = || row().size(d::TARGET, d::TARGET).radius(d::RADIUS).center();
     let mut head = row().w_full().min_h(d::HEADER).items_center().pl(start).pr(end - d::EDGE);
     if back {
         let up = icon().key("settings-up").label("Back").ml(-d::EDGE).child(rows::chevron(p, true));

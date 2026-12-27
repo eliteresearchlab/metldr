@@ -60,10 +60,18 @@ pub(super) fn button(s: &State, el: El, enabled: bool, cue: Cue, run: impl Fn(&m
     })
 }
 
+pub(super) fn highlight(item: El) -> El {
+    item.mx(-d::EDGE).px(d::EDGE).radius(d::RADIUS)
+}
+
+pub(super) fn entry(item: El, delete: El) -> El {
+    row().w_full().gap(2.0 * d::EDGE).items_center().child(item.grow(1.0)).child(delete)
+}
+
 fn line(s: &State, key: impl Into<String>, label: &str, enabled: bool) -> El {
     let t = s.preferences.typography();
     let ink = if enabled { t.ink } else { s.preferences.palette().ink_2 };
-    row().key(key).label(label).w_full().min_h(d::ROW).py(d::PAD).gap(d::GAP).items_center()
+    highlight(row()).key(key).label(label).self_stretch().min_h(d::ROW).py(d::PAD).gap(d::GAP).items_center()
         .child(t.legend(label).font(d::label(t)).color(ink).grow(1.0).min_w(0.0).wrap())
 }
 
@@ -74,8 +82,7 @@ pub(super) fn value(s: &State, key: impl Into<String>, label: &str, value: &str,
     let mut el = line(s, key, label, true);
     let ink = if current { p.ink } else { p.ink_2 };
     if current {
-        el = el.w(d::INDEX - 2.0 * (d::SIDE - d::EDGE)).ml(-d::EDGE).px(d::EDGE)
-            .fill(p.surface).checked(true).description("Current page");
+        el = el.fill(p.surface).checked(true).description("Current page");
     }
     if let Some(shortcut) = value.strip_prefix('/') {
         let (name, more) = shortcut.split_once(' ').unwrap_or((shortcut, ""));
@@ -114,7 +121,7 @@ pub(super) fn radio(s: &State, key: String, label: &str, detail: &str, checked: 
     let dot = el().size(d::GLYPH, d::GLYPH).radius(d::GLYPH / 2.0)
         .border(if checked { d::RADIO } else { d::RULE }, if checked { p.accent } else { p.ink_2 });
     let words = col().grow(1.0).child(t.legend(label).font(d::label(t)).wrap()).child(hint(s, detail));
-    let item = row().key(key).label(label).description(detail).min_h(d::LIST_ROW).w_full()
+    let item = highlight(row()).key(key).label(label).description(detail).min_h(d::LIST_ROW).self_stretch()
         .items_center().gap(d::EDGE).py(d::PAD).child(dot).child(words);
     choice::radio(feedback(item, p, enabled), !enabled, checked, choose)
 }
@@ -222,9 +229,10 @@ pub(super) fn select(s: &State, overlay: &mut Option<El>, key: &'static str, lab
         el().size(d::GLYPH, d::GLYPH).fill(theme::swatch(color.lch())).radius(d::GLYPH / 2.0).border(d::RULE, p.line_strong)
     });
     let enabled = enabled && !items.is_empty();
+    let arrows = el::icon(&PAIR, d::GLYPH).color(p.ink_2);
     let trigger = line(s, key, label, enabled).label(format!("{label}, {shown}")).children(chosen.and_then(sample))
         .child(t.text(shown).font(d::label(t)).color(p.ink_2).shrink().wrap())
-        .child(el::icon(&PAIR, d::GLYPH).color(p.ink_2));
+        .child(if open { arrows.key("settings-choice-end") } else { arrows });
     if !enabled { return trigger.role("combobox").disabled(true); }
     let list = "settings-options";
     if open {
@@ -239,7 +247,9 @@ pub(super) fn select(s: &State, overlay: &mut Option<El>, key: &'static str, lab
         let popup = col().key(list).min_w(d::MENU * t.scale).padding(d::MENU_PAD)
             .fill(p.surface).border(d::RULE, p.line).radius(d::MENU_RADIUS)
             .shadow(0.0, d::PAD, p.line.alpha(0.28)).children(options);
-        *overlay = Some(select::popup(popup, label, key, theme::pop_in(p), close));
+        let gap = (d::ROW - d::GLYPH) / 2.0 + d::MENU_PAD;
+        *overlay = Some(select::popup(popup, label, key, theme::pop_in(p), close)
+            .anchored_fit("settings-choice-end", ::rune::Side::Bottom, ::rune::Align::End, gap));
     }
     select::trigger(feedback(trigger, p, true), list, open, items, chosen, move |s: &mut State, open, _| {
         s.sound(Cue::Press);

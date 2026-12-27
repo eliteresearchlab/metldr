@@ -92,7 +92,7 @@ impl UiAgentConfiguration {
 impl AgentSettingState {
     pub(super) fn label(self) -> &'static str {
         match self {
-            AgentSettingState::Unmanaged => "Unmanaged",
+            AgentSettingState::Unmanaged => "Not set up",
             AgentSettingState::Ready => "Ready",
             AgentSettingState::Removed => "Removed",
             AgentSettingState::Unavailable => "Unavailable",

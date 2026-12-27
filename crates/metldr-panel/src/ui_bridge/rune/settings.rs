@@ -512,13 +512,14 @@ impl Settings {
         let is_provider = page.parent() == Target::Providers;
         let family = if is_provider { Family::Providers } else { Family::Agents };
         let mut out = col().w_full().gap(d::FIELD_GAP);
-        if page == page.parent() {
+        let refresh = || {
             let refreshing = self.pending == Some((page, false));
             let label = if refreshing { "Refreshing…" } else if is_provider { "Refresh providers" } else { "Refresh agents" };
             let key = if is_provider { "settings-provider-refresh" } else { "settings-agent-refresh" };
             let allowed = session.controls_ready() && session.settings.borrow().can_refresh(family);
-            out = out.child(rows::pending(rows::action(s, key, label, false, allowed, Cue::Press, move |s, _| Self::refresh(s, family)), refreshing).self_start());
-        }
+            let button = row().key(key).label(label).min_h(d::TARGET).items_center().child(rows::hint(s, label));
+            rows::pending(rows::button(s, button, allowed, Cue::Press, move |s, _| Self::refresh(s, family)), refreshing).self_start()
+        };
         if !connected { out = out.child(rows::status(s, "Refresh to reconnect, or reload the panel.", true)); }
         if session.settings.borrow().uncertain(family) {
             let error = if is_provider { "Couldn’t confirm the last provider change. Refresh before trying again." }
@@ -541,10 +542,10 @@ impl Settings {
                     Some(model) => col().w_full().child(item).child(rows::hint(s, model).pb(d::PAD)),
                     None => item,
                 }
-            }))),
+            }))).child(refresh()),
             Target::Agents => {
                 out = out.child(rows::list(s, (0..self.agents.len()).map(|i|
-                    Target::Agent(i).row(s, None, agent(i).map_or("Loading…", |r| r.state.label())))));
+                    Target::Agent(i).row(s, None, agent(i).map_or("Loading…", |r| r.state.label()))))).child(refresh());
                 if !agents.apps.is_empty() {
                     let apps = rows::list(s, agents.apps.iter().map(|app| {
                         let status = match (&app.config, app.local_config) {
@@ -576,7 +577,8 @@ impl Settings {
         let version = draft.version;
         let chat = draft.protocol == Protocol::ChatCompletions;
         let mut fields = col().w_full().gap(d::FIELD_GAP)
-            .child(rows::status(s, saved.map_or("Loading…", |r| r.state.label()), false));
+            .children(saved.is_none_or(|r| r.state != ProviderConnectionState::Unmanaged)
+                .then(|| rows::status(s, saved.map_or("Loading…", |r| r.state.label()), false)));
         if chat {
             thread_local! {
                 static ROUTES: Rc<[metldr_ui::select::Item]> = metldr_core::gateway::chat_routes()
@@ -642,7 +644,8 @@ impl Settings {
         let version = draft.version;
         let enabled = enabled && saved.is_some();
         let mut fields = col().w_full().gap(d::FIELD_GAP)
-            .child(rows::status(s, saved.map_or("Loading…", |r| r.state.label()), false));
+            .children(saved.is_none_or(|r| r.state != crate::model::AgentSettingState::Unmanaged)
+                .then(|| rows::status(s, saved.map_or("Loading…", |r| r.state.label()), false)));
         if let Some(r) = saved {
             if let Some(path) = &r.found {
                 fields = fields.child(rows::hint(s, format!("Found at {path}")));
