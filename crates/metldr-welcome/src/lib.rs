@@ -9,6 +9,8 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 mod controller;
 #[cfg(target_arch = "wasm32")]
+mod demo;
+#[cfg(target_arch = "wasm32")]
 mod dom;
 #[cfg(target_arch = "wasm32")]
 mod download;
@@ -16,8 +18,6 @@ mod download;
 mod gateway;
 #[cfg(target_arch = "wasm32")]
 mod guide_view;
-#[cfg(target_arch = "wasm32")]
-mod backdrop;
 #[cfg(target_arch = "wasm32")]
 mod setup_view;
 
