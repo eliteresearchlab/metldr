@@ -189,9 +189,10 @@ pub(super) fn input(s: &State, key: impl Into<String>, edit: &TextEdit, height: 
     let p = s.preferences.palette();
     let t = s.preferences.typography();
     let input = text_input(edit, d::input(t, height == d::SITES)).key(key)
-        .min_h(height).w_full().px(d::GAP).py(d::PAD).color(p.ink)
+        .px(d::GAP).w_full().color(p.ink)
         .caret(p.ink, p.selection).theme_caret(p).on_edit(edit_of);
-    if height > d::TARGET { input } else { frame(input.single_line(), p) }
+    if height > d::TARGET { input.min_h(height - 2.0 * d::PAD) }
+    else { frame(input.single_line().min_h(d::TARGET).py(d::PAD), p) }
 }
 
 fn frame(el: El, p: &Palette) -> El {
@@ -205,12 +206,14 @@ pub(super) fn field(s: &State, label: &str, control: El, height: f32, extra: Opt
     let control = control.label(label).invalid(error.is_some());
     if height == d::NUMBER {
         return col().w_full().gap(d::HINT)
-            .child(row().w_full().items_center().gap(d::GAP).child(title.grow(1.0).a11y_hidden()).child(control.w(d::NUMBER).align(::rune::Align::End)))
+            .child(row().w_full().items_center().gap(d::GAP).child(title.grow(1.0).a11y_hidden()).child(control.w(d::NUMBER)))
             .children(error.map(|e| status(s, e, true)));
     }
     let label_el = extra.unwrap_or(title);
     let control = if height > d::TARGET {
-        frame(col().w_full().h(height).scroll(::rune::ScrollSpec { stick_bottom:false }).child(control), p)
+        let viewport = col().w_full().h(height - 2.0 * d::PAD).scroll(::rune::ScrollSpec { stick_bottom:false })
+            .child(control);
+        frame(col().w_full().py(d::PAD).child(viewport), p)
     } else { control };
     field::field(label_el, control, label, field::Props { error, ..Default::default() },
         |e| hint(s, e).color(p.red)).gap(d::HINT).w_full()

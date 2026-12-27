@@ -193,7 +193,7 @@ impl SummarySettings {
         };
         let invalid = matches!(self.saved, Saved::Invalid).then_some("Enter zero or more words.");
         let words = rows::field(s, "Minimum words", input("summary-min-words", &self.min_words, d::TARGET,
-            |s| &mut s.page_tools.summaries.min_words), d::NUMBER, None, invalid);
+            |s| &mut s.page_tools.summaries.min_words).align(::rune::Align::End), d::NUMBER, None, invalid);
         let side = width >= d::SITE_COLUMNS;
         let sites = |label, hint: &str, input: El| {
             let title = t.legend(label).font(d::action(t));
