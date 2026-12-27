@@ -249,8 +249,10 @@ export function capturePage(find, about) {
     if (root.querySelector("#challenge-form,#px-captcha,iframe[src*='captcha-delivery.com']")
         || status >= 400 && root.querySelector("script[src*='/cdn-cgi/challenge-platform/']")) return "check";
     if (status >= 400) return String(status);
-    const passwords = root.querySelectorAll("form input[type='password']");
-    return Array.from(passwords).some(node => detached ? !node.closest("[hidden]") : node.checkVisibility()) ? "sign-in" : "";
+    for (const node of root.querySelectorAll("form input[type='password']")) {
+      if (detached ? !node.closest("[hidden]") : node.checkVisibility()) return "sign-in";
+    }
+    return "";
   };
   const entry = performance.getEntriesByType("navigation")[0];
   const status = entry?.name === location.href.split("#")[0] ? entry.responseStatus : 0;
@@ -266,13 +268,16 @@ export function capturePage(find, about) {
         if (link) break;
         const links = Array.from(pager.querySelectorAll("a[href]:not([aria-disabled=true],.disabled,[download])"));
         link = links.find(a => /^(?:next(?: page)?\s*[›»>→]?|[›»>→])$/i.test(clean(a.getAttribute("aria-label") || a.textContent)));
-        const current = pager.querySelector("[aria-current=page],.active,.current,strong,b");
+        const current = pager.querySelector("[aria-current=page],.active,.current,strong,b")
+          ?? links.find(a => URL.parse(a.getAttribute("href"), url)?.href === url)
+          ?? pager.querySelector("span:not(a span)");
         const number = Number(current?.textContent);
         if (!link && Number.isInteger(number) && number > 0) link = links.find(a => Number(a.textContent) === number + 1);
       }
       if (!link || link.closest("[aria-disabled=true],.disabled,[download]")) return "";
       const target = URL.parse(link.getAttribute("href"), url);
-      if (!target || target.origin !== location.origin || target.username || target.password || target.href.length > 2048) return null;
+      if (!target || target.origin !== location.origin) return null;
+      if (target.username || target.password || target.href.length > 2048) return null;
       target.hash = "";
       return target.href;
     };
@@ -286,23 +291,28 @@ export function capturePage(find, about) {
         else rows.push(row);
       };
       const main = root.querySelector("main,[role=main]") ?? root;
+      const requested = fields.map(name => name.toLowerCase());
       let best = 0, chosen;
       for (const table of main.querySelectorAll("table")) {
         if (skipped(table) || !table.rows.length || table.querySelector("table")) continue;
         const head = table.rows[0];
-        const names = placed(head, [], 1).map(text);
-        const score = fields.length ? fields.filter(f => names.some(n => n.toLowerCase() === f.toLowerCase())).length : names.length;
-        if (score > best) { best = score; chosen = { table, names }; }
+        const labels = placed(head, [], 1).map(text);
+        const header = head.closest("thead") || head.querySelector("th,[role=columnheader]")
+          || labels.some(label => requested.includes(label.toLowerCase()));
+        const names = labels.map((label, i) => header && label || `Column ${i + 1}`);
+        const keys = names.map(name => name.toLowerCase());
+        const indices = fields.length ? requested.map(key => keys.indexOf(key)) : names.map((_, i) => i);
+        const score = indices.filter(i => i >= 0).length;
+        if (score > best) { best = score; chosen = { table, names, indices, header }; }
       }
       if (chosen) {
-        const { table, names } = chosen;
-        const indices = fields.length ? fields.map(f => names.findIndex(n => n.toLowerCase() === f.toLowerCase())) : names.map((_, i) => i);
-        columns = indices.map((i, n) => names[i] || fields[n] || `Column ${n + 1}`);
+        const { table, names, indices, header } = chosen;
+        columns = indices.map((i, n) => names[i] || fields[n]);
         if (columns.length > 12) return { full: true, columns: [], rows, next: "", instead: "" };
         let group, spans;
         for (const row of table.rows) {
           if (full) break;
-          if (row === table.rows[0] || row.closest("thead,tfoot") || skipped(row)) continue;
+          if ((header && row === table.rows[0]) || row.closest("thead,tfoot") || skipped(row)) continue;
           if (group !== row.parentNode) { group = row.parentNode; spans = []; }
           const cells = placed(row, spans, row.rowIndex);
           add(indices.map(i => text(cells[i])));
@@ -315,12 +325,12 @@ export function capturePage(find, about) {
           if (!fields.length || fields.length === 1 && fields[0].toLowerCase() === "item") add([text(item)]);
           else {
             const parts = item.querySelectorAll("[itemprop],[data-label],[class],h1,h2,h3,h4,a");
-            add(fields.map(field => {
-              const key = field.toLowerCase();
+            add(requested.map(key => {
               for (const part of parts) {
                 if ([part.getAttribute("itemprop"), part.getAttribute("data-label"), ...part.classList].some(n => n?.toLowerCase() === key) && !skipped(part)) return text(part);
               }
-              return key === "name" ? text(item.querySelector("h1,h2,h3,h4,a")) : "";
+              const name = key === "name" && item.querySelector("h1,h2,h3,h4,a");
+              return name && !skipped(name) ? text(name) : "";
             }));
           }
         }
