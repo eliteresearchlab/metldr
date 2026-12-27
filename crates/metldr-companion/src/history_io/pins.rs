@@ -66,7 +66,12 @@ impl Pins {
         self.next_ticket = 0;
     }
 
-    pub(super) fn expire(&mut self, now: Instant) {
+    pub(crate) fn expire_idle(&mut self, now: Instant) -> Option<Instant> {
+        self.expire(now);
+        self.pins.iter().map(|pin| pin.last_used + IDLE_LIMIT).min()
+    }
+
+    fn expire(&mut self, now: Instant) {
         self.pins
             .retain(|pin| now.saturating_duration_since(pin.last_used) < IDLE_LIMIT);
     }
@@ -211,6 +216,7 @@ mod checks {
             now,
         )?;
         assert!(pins.page(&identity, "page", 1, now).is_ok());
+        assert_eq!(pins.expire_idle(now), Some(now + IDLE_LIMIT));
         assert!(
             pins.page(&identity, "page", u32::MAX, now + Duration::from_secs(29))
                 .is_err()
@@ -219,6 +225,7 @@ mod checks {
             pins.page(&identity, "page", 0, now + IDLE_LIMIT).is_err(),
             "invalid requests must not extend idle lifetime"
         );
+        assert_eq!(pins.expire_idle(now + IDLE_LIMIT), None);
         let identity = pins.insert(
             "new",
             DocumentKind::Run,

@@ -39,10 +39,6 @@ impl From<&Selection> for Scope {
 }
 
 impl Owner {
-    pub(super) fn expire_history(&mut self) {
-        self.history_pins.expire(Instant::now());
-    }
-
     pub(super) fn invalidate_history(&mut self) {
         self.history_pins.clear();
     }

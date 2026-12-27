@@ -2,12 +2,16 @@ use super::{Connection, KeyChange, Pending, Protocol, Selection, Slot};
 use crate::{Result, flow::Owner, https_profile::Profile};
 use metldr_native_credentials::CredentialId;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, thread::JoinHandle};
+use std::{
+    collections::BTreeMap,
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
 
 #[derive(Default)]
 pub(crate) struct Runtime {
     pub job: Option<JoinHandle<()>>,
-    pub started: Option<std::time::Instant>,
+    pub started: Option<Instant>,
     pub states: BTreeMap<Protocol, &'static str>,
     pub notice: Option<&'static str>,
     /// The System One connection, also published to `crate::decisions` for the browser tools.
@@ -30,19 +34,22 @@ pub(crate) enum Completion {
 }
 
 impl Runtime {
-    pub fn check_deadline(&self) -> Result<()> {
-        if self.job.is_some()
-            && self
-                .started
-                .is_some_and(|start| start.elapsed() >= std::time::Duration::from_secs(120))
-        {
+    pub fn check_deadline(&self) -> Result<Option<Instant>> {
+        if self.job.is_none() {
+            return Ok(None);
+        }
+        let deadline = self
+            .started
+            .ok_or("provider settings job missing start time")?
+            + Duration::from_secs(120);
+        if Instant::now() >= deadline {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "provider settings worker timed out; restart to recover",
             )
             .into());
         }
-        Ok(())
+        Ok(Some(deadline))
     }
 
     pub fn public(&self, settings: &super::Settings) -> Value {
@@ -204,7 +211,7 @@ impl Owner {
         next.providers.pending = Some(pending.clone());
         self.persist_settings(next)?;
         self.settings.notice = None;
-        self.settings.started = Some(std::time::Instant::now());
+        self.settings.started = Some(Instant::now());
         self.settings.job = Some(super::worker::save(
             self.disk.lease(),
             self.tx.clone(),
@@ -262,7 +269,7 @@ impl Owner {
             }
         }
         self.settings.notice = None;
-        self.settings.started = Some(std::time::Instant::now());
+        self.settings.started = Some(Instant::now());
         self.settings.job = Some(super::worker::load(
             self.disk.lease(),
             self.tx.clone(),
@@ -285,7 +292,7 @@ impl Owner {
             .scope
             .clone()
             .ok_or("provider cleanup scope missing")?;
-        self.settings.started = Some(std::time::Instant::now());
+        self.settings.started = Some(Instant::now());
         self.settings.job = Some(super::worker::cleanup(
             self.disk.lease(),
             self.tx.clone(),

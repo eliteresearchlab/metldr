@@ -6,6 +6,7 @@
 
 use crate::{Result, flow::Owner};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// A secret typed by the user. Its `Debug` and `Serialize` forms are redacted.
@@ -96,12 +97,16 @@ impl Owner {
     }
 
     /// Prevents a secret entry the user did not answer in time.
-    pub(crate) fn expire_secret_entry(&mut self) -> Result<()> {
-        let Some(pending) = self.browser_approval.as_ref().filter(|p| {
-            p.dispatch_revision.is_none() && p.secret_expires_ms.is_some_and(|at| now_ms() >= at)
-        }) else {
-            return Ok(());
-        };
+    pub(crate) fn expire_secret_entry(&mut self) -> Option<Instant> {
+        let pending = self
+            .browser_approval
+            .as_ref()
+            .filter(|p| p.dispatch_revision.is_none())?;
+        let remaining = pending.secret_expires_ms?.saturating_sub(now_ms());
+        if remaining > 0 {
+            // Consent uses wall time. Keep checking for clock jumps while the prompt is open.
+            return Some(Instant::now() + Duration::from_millis(remaining.min(20)));
+        }
         let (run, action) = (pending.run.clone(), pending.action.clone());
         let result = self
             .record_execution(&run, |edit, execution| {
@@ -111,7 +116,7 @@ impl Owner {
         if let Some(pending) = self.browser_approval.take() {
             pending.reply(result.map_err(|error| error.to_string()));
         }
-        Ok(())
+        None
     }
 
     /// Drops any approved secret of `run` that was not dispatched.
