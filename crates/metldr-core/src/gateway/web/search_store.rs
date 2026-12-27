@@ -557,7 +557,7 @@ pub(super) async fn search_index(text: String, source_of: JsValue) -> Result<(),
     done.map_err(js_error)
 }
 
-/// Indexes a source's summary once, as its own searchable entry.
+/// Indexes a source's summary as its own searchable entry, in place of an earlier one.
 pub(super) async fn search_index_summary(text: String, source_of: JsValue) -> Result<(), JsValue> {
     let mut source = source(source_of)?;
     if text.trim().is_empty() {
@@ -579,9 +579,10 @@ pub(super) async fn search_index_summary(text: String, source_of: JsValue) -> Re
         "title": title, "isSummary": true});
     source.source_id = id.clone();
     let mut done = Ok(());
-    if kept_hash(&db, &source).await.is_none_or(|(hash, _)| hash.is_null()) {
+    let hash = fingerprint(&text);
+    if kept_hash(&db, &source).await.is_none_or(|(kept, _)| kept["contentHash"] != *hash) {
         let summary = entry(format!("{}:{id}", source.source_type), &source, &text, meta);
-        done = keep(&db, &id, &fingerprint(&text), &[summary], &[]).await;
+        done = keep(&db, &id, &hash, &[summary], &[]).await;
     }
     db.close();
     prune().await;

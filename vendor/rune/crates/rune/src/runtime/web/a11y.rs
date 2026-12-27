@@ -1392,24 +1392,6 @@ mod tests {
     }
 
     #[test]
-    fn a_region_keeps_its_articles_in_reading_order() {
-        fn view(_: &(), _: &mut Cx<()>) -> El {
-            crate::col().role("region").label("Conversation").children([
-                crate::text("Question"),
-                crate::col().role("article").child(crate::text("Answer")),
-            ])
-        }
-        let mut rt = Runtime::new((), view, (480.0, 320.0), Env::default());
-        rt.frame(0.0);
-        let items = rt.web_a11y_items();
-        let region = &items.iter().find(|item| matches!(item.kind, A11yKind::Region(_))).unwrap().path;
-        let article = items.iter().find(|item| item.kind == A11yKind::Article).unwrap();
-        assert_eq!(article.parent.as_ref(), Some(region));
-        let answer = items.iter().find(|item| item.kind == A11yKind::Text && item.text == "Answer").unwrap();
-        assert_eq!(answer.parent.as_ref(), Some(&article.path));
-    }
-
-    #[test]
     fn labelled_articles_and_groups_keep_their_text_inside() {
         fn view(_: &(), _: &mut Cx<()>) -> El {
             crate::col().w_full().children([

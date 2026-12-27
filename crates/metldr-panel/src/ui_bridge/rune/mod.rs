@@ -1840,7 +1840,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(updates) = &state.updates {
         let presentation = updates.presentation.borrow();
         for message in &presentation.messages.messages {
-            if let Some(content) = message.text() {
+            // An answer that has not begun has nothing to read yet.
+            if let Some(content) = message.text().filter(|text| !text.is_empty()) {
                 let id = message.id();
                 let user = matches!(message, crate::ag_ui::AgUiMessage::User { .. });
                 // An answer is Markdown; what the reader wrote shows as written.

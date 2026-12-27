@@ -11,7 +11,7 @@ import { onceAccepted } from '../content-ui/accepted'
 chrome.runtime.onMessage.addListener((msg, _sender, respond) => {
   if (msg?.type !== 'GET_EMAIL_CONTENT') return false
   try {
-    const email = emailExtractor.lastRead() ?? emailFromDom()
+    const email = emailExtractor.lastRead(msg.emailId) ?? emailFromDom()
     respond(email ? { success: true, content: email.content, metadata: email.metadata } : { success: false, error: 'no email content found' })
   } catch (err) {
     console.error('metldr: email content extraction failed:', err)
