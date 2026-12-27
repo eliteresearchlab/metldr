@@ -344,7 +344,7 @@ impl State {
     }
 
     fn clear_draft(&mut self) {
-        self.dictation.cancel();
+        // A run can acknowledge the previous prompt after the next dictation has started.
         self.draft.clear();
         self.draft_changed();
         self.task_tab = Default::default();

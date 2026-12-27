@@ -25,6 +25,10 @@ enum Phase {
         pack: bool,
     },
     Recording(String),
+    Pending {
+        words: String,
+        message: &'static str,
+    },
     Denied,
     Error(String),
 }
@@ -37,14 +41,14 @@ impl Dictation {
     pub(super) fn active(&self) -> bool {
         matches!(
             self.phase,
-            Phase::Recording(_) | Phase::Waiting(_) | Phase::Offer { .. }
+            Phase::Recording(_) | Phase::Waiting(_) | Phase::Offer { .. } | Phase::Pending { .. }
         )
     }
 
     pub(super) fn label(&self) -> &'static str {
         match self.phase {
             Phase::Recording(_) => "Stop dictation",
-            Phase::Waiting(_) | Phase::Offer { .. } => "Cancel dictation",
+            Phase::Waiting(_) | Phase::Offer { .. } | Phase::Pending { .. } => "Cancel dictation",
             _ => "Start dictation",
         }
     }
@@ -63,7 +67,7 @@ impl Dictation {
         if matches!(self.phase, Phase::Idle) {
             return false;
         }
-        if self.active() {
+        if self.active() && !matches!(self.phase, Phase::Pending { .. }) {
             self.command("cancel");
         }
         self.phase = Phase::Idle;
@@ -108,6 +112,11 @@ pub(super) fn notice(state: &State) -> Option<El> {
             .child(typeface.legend(label).color(p.ink));
         metldr_ui::button::button(button, Default::default(), move |state: &mut State, tx| {
             let mic = &mut state.dictation;
+            if let Phase::Pending { words, .. } = &mut mic.phase {
+                let words = std::mem::take(words);
+                state.dictation.phase = transcript(state, tx, words);
+                return;
+            }
             mic.phase = Phase::Waiting(if command == "install" {
                 "Installing speech pack…"
             } else {
@@ -150,6 +159,11 @@ pub(super) fn notice(state: &State) -> Option<El> {
             actions = actions.child(action("Open site settings", "settings"));
             "Microphone blocked. Allow it for metldr in Chrome, then try again.".into()
         }
+        Phase::Pending { message, .. } => {
+            buttons = true;
+            actions = actions.child(action("Insert transcript", "insert"));
+            (*message).into()
+        }
         Phase::Error(message) => message.clone(),
     };
     let status = typeface.text(text).wrap().shrink().color(p.ink).role("status");
@@ -161,13 +175,22 @@ pub(super) fn notice(state: &State) -> Option<El> {
     )
 }
 
-fn insert(draft: &mut TextEdit, words: &str) -> Result<(), &'static str> {
-    let words = words.trim();
-    if words.is_empty() {
-        return Err("No speech detected. Try again.");
+fn transcript(state: &mut State, tx: &mut Tx, words: String) -> Phase {
+    if words.trim().is_empty() {
+        return Phase::Error("No speech detected. Try again.".into());
     }
+    if let Err(message) = insert(&mut state.draft, words.trim()) {
+        return Phase::Pending { words, message };
+    }
+    composer::close_menu(state);
+    state.draft_changed();
+    tx.focus("rune-composer-field");
+    Phase::Idle
+}
+
+fn insert(draft: &mut TextEdit, words: &str) -> Result<(), &'static str> {
     if draft.preedit.is_some() {
-        return Err("Finish typing the current word, then dictate again.");
+        return Err("Finish typing the current word, then insert the transcript.");
     }
     let at = if draft.anchor <= draft.focus { draft.range().1 } else { draft.range().0 };
     let (before, after) = draft.text.split_at(at);
@@ -175,7 +198,7 @@ fn insert(draft: &mut TextEdit, words: &str) -> Result<(), &'static str> {
     let right = after.starts_with(char::is_alphanumeric) && words.ends_with(char::is_alphanumeric);
     let len = words.len() + usize::from(left) + usize::from(right);
     if draft.text.len() + len > metldr_conversation::MAX_QUESTION_BYTES {
-        return Err("The transcript won’t fit. Shorten the draft and try again.");
+        return Err("Shorten the draft to make room for the transcript.");
     }
     let mut text = String::with_capacity(len);
     if left {
@@ -211,15 +234,7 @@ pub fn rune_chat_dictation(id: u32, event: String, detail: String) {
                     "permission" => Phase::Waiting("Check the microphone in the new tab."),
                     "denied" => Phase::Denied,
                     "cancel" => Phase::Idle,
-                    "text" => match insert(&mut state.draft, &detail) {
-                        Ok(()) => {
-                            composer::close_menu(state);
-                            state.draft_changed();
-                            tx.focus("rune-composer-field");
-                            Phase::Idle
-                        }
-                        Err(message) => Phase::Error(message.into()),
-                    },
+                    "text" => transcript(state, tx, detail),
                     _ => Phase::Error(detail),
                 };
             });
@@ -252,11 +267,22 @@ mod tests {
 
     #[test]
     fn speech_preserves_selected_unicode_and_overflow_preserves_the_draft() {
-        let mut draft = TextEdit::new("one 🦀two");
-        draft.set_selection(0, "one 🦀".len());
-        insert(&mut draft, " three ").unwrap();
-        assert_eq!(draft.text, "one 🦀three two");
-        assert!(insert(&mut draft, &"x".repeat(metldr_conversation::MAX_QUESTION_BYTES)).is_err());
-        assert_eq!(draft.text, "one 🦀three two");
+        let mut state = State::default();
+        let mut tx = Tx::default();
+        state.dictation.phase = Phase::Recording("on this device".into());
+        state.clear_draft();
+        assert!(state.dictation.recording());
+        let full = "x".repeat(metldr_conversation::MAX_QUESTION_BYTES);
+        state.replace_draft(&full);
+        let Phase::Pending { words, .. } = transcript(&mut state, &mut tx, " three ".into()) else { panic!() };
+        assert_eq!(state.draft.text, full);
+        state.replace_draft("one 🦀two");
+        state.draft.preedit = Some(("a".into(), None));
+        let Phase::Pending { words, .. } = transcript(&mut state, &mut tx, words) else { panic!() };
+        assert_eq!(state.draft.text, "one 🦀two");
+        state.draft.preedit = None;
+        state.draft.set_selection(0, "one 🦀".len());
+        assert!(matches!(transcript(&mut state, &mut tx, words), Phase::Idle));
+        assert_eq!(state.draft.text, "one 🦀three two");
     }
 }

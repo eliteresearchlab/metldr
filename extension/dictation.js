@@ -71,12 +71,15 @@ export function dictation(report) {
   }
 
   async function record(session) {
+    deadline(session, 30_000, () => finish(session, "error", "Dictation timed out. Try again."));
     const permission = await navigator.permissions.query({ name: "microphone" });
     if (current !== session) return;
     if (permission.state === "denied") return finish(session, "denied");
     if (permission.state === "prompt") {
       // A side panel cannot reliably present Chrome's permission bubble. Use a regular
       // extension tab of the same origin and release its stream immediately.
+      clearTimeout(session.timer);
+      session.waitingForPermission = true;
       const tab = await chrome.tabs.create({ url: chrome.runtime.getURL("microphone.html") });
       if (current !== session) return chrome.tabs.remove(tab.id);
       show(session, "permission");
@@ -145,12 +148,12 @@ export function dictation(report) {
       };
       speech.onerror = ({ error }) => {
         if (current !== session) return;
-        if (error === "not-allowed") finish(session, "denied");
+        if (text.trim() || error === "no-speech") finish(session, "text", text);
+        else if (error === "not-allowed") finish(session, "denied");
         else if (error === "language-not-supported" || error === "service-not-allowed") {
           speech.onend = null;
           fallback(session, "unavailable");
         }
-        else if (error === "no-speech") finish(session, "text", text);
         else finish(session, "error", "Chrome couldn’t recognize speech on this device. Try again.");
       };
       speech.onend = () => finish(session, "text", text);
@@ -183,7 +186,7 @@ export function dictation(report) {
   }, true);
   window.addEventListener("pagehide", cancel);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden && !current?.close) cancel();
+    if (document.hidden && !current?.waitingForPermission) cancel();
   });
 
   return async (action, id) => {
@@ -194,10 +197,6 @@ export function dictation(report) {
     }
     const session = current;
     if (session?.id !== id) return;
-    deadline(session, 30_000, () => {
-      session.close?.();
-      finish(session, "error", "Dictation timed out. Try again.");
-    });
     try {
       if (action === "start") await start(session);
       if (action === "stop") stop(session);
