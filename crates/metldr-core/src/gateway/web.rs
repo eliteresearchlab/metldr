@@ -6,8 +6,12 @@
 //! returns a key.
 
 use super::{Kind, Message, Protocol, ROUTES, Request, Role, Route, RouteState};
-use metldr_conversation::TextEvent;
-use metldr_sse::Turn;
+use metldr_chat_completions::Chat;
+use metldr_conversation::{TextEvent, Usage};
+use metldr_google_interactions::Interactions;
+use metldr_messages::Messages;
+use metldr_responses::Responses;
+use metldr_sse::{Turn, Wire};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -664,7 +668,7 @@ async fn reply(
         first.shared = crate::page::shared(first.text);
     }
     let mut text = String::new();
-    let mut on_event = |event: TextEvent| -> metldr_chat_completions::Result<()> {
+    let mut on_event = |event: TextEvent| -> metldr_sse::Result<()> {
         match event {
             TextEvent::Delta(delta) => {
                 text.push_str(&delta);
@@ -688,66 +692,37 @@ async fn reply(
             None
         }
         Protocol::ChatCompletions => {
-            let timeout = metldr_sse::Bounds::REPLY.secs;
-            let client =
-                metldr_chat_completions::Client::new(&url, &model, key.as_deref(), None, timeout)
-                    .map_err(|e| e.to_string())?;
-            Some(
-                client
-                    .turns(system, &turns, stop, &mut on_event)
-                    .await
-                    .map_err(|e| e.to_string())?,
-            )
+            Some(provider_reply::<Chat>(&url, &model, key, system, &turns, stop, &mut on_event).await?)
         }
         Protocol::Messages => {
-            let client = metldr_messages::Client::new(
-                &url,
-                &model,
-                key.as_deref().unwrap_or_default(),
-                None,
-            )
-            .map_err(|e| e.to_string())?;
-            Some(
-                client
-                    .turns(system, &turns, stop, &mut on_event)
-                    .await
-                    .map_err(|e| e.to_string())?,
-            )
+            Some(provider_reply::<Messages>(&url, &model, key, system, &turns, stop, &mut on_event).await?)
         }
         Protocol::Responses => {
-            let client = metldr_responses::Client::new(
-                &url,
-                &model,
-                key.as_deref().unwrap_or_default(),
-                None,
-            )
-            .map_err(|e| e.to_string())?;
-            Some(
-                client
-                    .turns(system, &turns, stop, &mut on_event)
-                    .await
-                    .map_err(|e| e.to_string())?,
-            )
+            Some(provider_reply::<Responses>(&url, &model, key, system, &turns, stop, &mut on_event).await?)
         }
-        Protocol::GoogleInteractions => {
-            let client = metldr_google_interactions::Client::new(
-                &url,
-                &model,
-                key.as_deref().unwrap_or_default(),
-                None,
-            )
-            .map_err(|e| e.to_string())?;
-            Some(
-                client
-                    .turns(system, &turns, stop, &mut on_event)
-                    .await
-                    .map_err(|e| e.to_string())?,
-            )
-        }
+        Protocol::GoogleInteractions => Some(
+            provider_reply::<Interactions>(&url, &model, key, system, &turns, stop, &mut on_event).await?,
+        ),
     };
     drop(on_event);
     // Every count, cached and written prompt tokens too, so the stats can price the answer.
     Ok((text, usage.map_or(Value::Null, |usage| json!(usage))))
+}
+
+/// Streams the provider's reply to `turns`.
+async fn provider_reply<W: Wire>(
+    url: &str,
+    model: &str,
+    key: Option<String>,
+    system: &str,
+    turns: &[Turn<'_>],
+    stop: &AtomicBool,
+    emit: &mut impl FnMut(TextEvent) -> metldr_sse::Result<()>,
+) -> Result<Usage, Error> {
+    let client = metldr_sse::Client::<W>::new(url, model, key.as_deref(), None, None);
+    let client = client.map_err(|e| e.to_string())?;
+    let usage = client.turns(system, turns, stop, emit).await;
+    usage.map_err(|e| e.to_string())
 }
 
 /// Chrome's built-in model, streamed in this worker; stop destroys the session.
@@ -756,7 +731,7 @@ async fn chrome_ai(
     messages: &[Message],
     schema: Option<&Value>,
     stop: &AtomicBool,
-    emit: &mut impl FnMut(TextEvent) -> metldr_chat_completions::Result<()>,
+    emit: &mut impl FnMut(TextEvent) -> metldr_sse::Result<()>,
 ) -> Result<(), Error> {
     let model = language_model().ok_or("Chrome's built-in AI is not available in this browser.")?;
     let (last, earlier) = messages.split_last().ok_or("Nothing to answer.")?;

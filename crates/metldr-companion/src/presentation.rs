@@ -4,7 +4,10 @@ use crate::{
     flow::{Event, Owner},
 };
 use metldr_conversation::ArtifactId;
-use metldr_responses::{Client, PresentationContent, PresentationInvocation, PresentationProgress};
+use metldr_responses::{
+    Client, PresentationContent, PresentationConversation, PresentationInvocation,
+    PresentationProgress,
+};
 use serde_json::json;
 use std::{
     sync::{
@@ -31,7 +34,7 @@ pub(super) async fn run(
     output: &mut DirectOutput<'_>,
     recorder: &mut crate::ledger::Recorder,
 ) -> Result<()> {
-    let mut conversation = client.start_presentation(system, input)?;
+    let mut conversation = PresentationConversation::start(client, system, input);
     let mut calls = 0;
     loop {
         recorder.begin_step();

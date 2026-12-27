@@ -1,6 +1,11 @@
-//! Bounded server-sent event framing for the provider clients.
+//! What the provider clients share: the HTTP requests, the bounded event framing, and one
+//! client and conversation over each provider's protocol.
 
-type Result<T> = std::result::Result<T, String>;
+mod client;
+
+pub use client::{Client, Conversation, Reply, Result, TIMEOUT_SECS, Wire};
+
+type Framed<T> = std::result::Result<T, String>;
 
 /// One turn of a plain text conversation sent to a provider.
 #[derive(Clone, Copy, Debug)]
@@ -48,10 +53,10 @@ impl Bounds {
     /// One browser step, or one short text.
     pub const STEP: Self = Self {
         text: 8_192,
-        block: 16_384,
-        events: 4_096,
-        stream: 524_288,
-        tokens: 2_048,
+        block: 65_536,
+        events: 16_384,
+        stream: 4_194_304,
+        tokens: 8_192,
         secs: 45,
         cut: false,
     };
@@ -107,7 +112,7 @@ impl Sse {
     /// Consumes `input` up to and including the line that completes the next event, and returns
     /// that event; returns `None` once `input` is used up. Line ends are found with a SIMD scan,
     /// and line bytes are copied in bulk.
-    pub fn next(&mut self, input: &mut &[u8]) -> Result<Option<(String, String)>> {
+    pub fn next(&mut self, input: &mut &[u8]) -> Framed<Option<(String, String)>> {
         while let Some((&first, rest)) = input.split_first() {
             if std::mem::take(&mut self.after_cr) && first == b'\n' {
                 *input = rest;
@@ -128,7 +133,7 @@ impl Sse {
         Ok(None)
     }
 
-    fn extend(&mut self, bytes: &[u8]) -> Result<()> {
+    fn extend(&mut self, bytes: &[u8]) -> Framed<()> {
         if self.line.len().saturating_add(bytes.len()) > self.bound {
             return Err(format!("{} SSE line exceeds bound", self.provider));
         }
@@ -136,7 +141,7 @@ impl Sse {
         Ok(())
     }
 
-    fn line(&mut self) -> Result<Option<(String, String)>> {
+    fn line(&mut self) -> Framed<Option<(String, String)>> {
         let line = std::str::from_utf8(&self.line)
             .map_err(|_| format!("{} SSE is not UTF8", self.provider))?;
         let line = if self.started {
@@ -173,7 +178,7 @@ impl Sse {
         Ok(frame)
     }
 
-    pub fn finish(self) -> Result<()> {
+    pub fn finish(self) -> Framed<()> {
         if self.line.is_empty() && self.data.is_empty() && self.event.is_empty() {
             Ok(())
         } else {

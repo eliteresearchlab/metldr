@@ -1,7 +1,6 @@
 use super::*;
 use metldr_browser_tools::Call;
-use metldr_conversation::TextEvent;
-use serde_json::json;
+use metldr_sse::Sse;
 
 fn events(tool: bool) -> Vec<Value> {
     let mut v = vec![
@@ -29,7 +28,7 @@ fn events(tool: bool) -> Vec<Value> {
     v
 }
 
-fn replay(v: &[Value], size: usize) -> Result<(stream::Turn, String, Vec<TextEvent>)> {
+fn replay(v: &[Value], size: usize) -> Result<(Reply, String, Vec<TextEvent>)> {
     let mut wire = String::new();
     for value in v {
         wire.push_str(&format!(
@@ -37,8 +36,8 @@ fn replay(v: &[Value], size: usize) -> Result<(stream::Turn, String, Vec<TextEve
             value["event_type"].as_str().unwrap()
         ));
     }
-    let mut sse = sse::Sse::new("Google");
-    let mut state = stream::State::default();
+    let mut sse = Sse::new("Google");
+    let mut state = Interactions::default();
     let mut text = String::new();
     let mut events = Vec::new();
     for mut chunk in wire.as_bytes().chunks(size) {
@@ -53,24 +52,6 @@ fn replay(v: &[Value], size: usize) -> Result<(stream::Turn, String, Vec<TextEve
     }
     sse.finish()?;
     Ok((state.finish()?, text, events))
-}
-
-fn client() -> Client {
-    Client::new(
-        "https://example.com/v1/interactions",
-        "owned-model",
-        "owned-key",
-        None,
-    )
-    .unwrap()
-}
-fn prompt() -> Prompt<'static> {
-    Prompt {
-        instruction: "observe",
-        title: "North",
-        url: "https://example.com/report",
-        text: "17 units",
-    }
 }
 
 #[test]
@@ -89,35 +70,28 @@ fn streams_unicode_and_retains_complete_stateless_steps() {
             emitted.last(),
             Some(&TextEvent::Final("North 🌍 ready".into()))
         );
-        assert_eq!(turn.text, text);
         assert_eq!(
-            turn.call.as_ref().unwrap().call,
+            turn.calls[0].call,
             Call::Snapshot {
                 args: serde_json::json!({})
             }
         );
-        let mut conversation = client().start(prompt()).unwrap();
-        conversation.phase = Phase::Pending(turn);
-        let result = json!({"kind":"page_observation","untrusted":true});
-        conversation.submit_tool_result(&result).unwrap();
-        assert!(conversation.submit_tool_result(&result).is_err());
-        let input = &conversation.request["input"];
+        let mut input = turn.history;
+        Interactions::answer(&mut input, "owned-call", "seen".into());
         assert_eq!(
-            input[1],
+            input[0],
             json!({"type":"thought","signature":"final-opaque-signature","summary":[{"type":"text","text":"Check the live page."}]})
         );
         assert_eq!(
-            input[2],
+            input[1],
             json!({"type":"model_output","content":[{"type":"text","text":"North 🌍 ready"}]})
         );
-        assert_eq!(input[3]["id"], "owned-call");
+        assert_eq!(input[2]["id"], "owned-call");
         assert_eq!(
-            input[4],
-            json!({"type":"function_result","name":"snapshot_page","call_id":"owned-call","result":[{"type":"text","text":result.to_string()}]})
+            input[3],
+            json!({"type":"function_result","name":"snapshot_page","call_id":"owned-call","result":[{"type":"text","text":"seen"}]})
         );
-        let (turn, text, _) = replay(&events(false), size).unwrap();
-        assert!(turn.call.is_none());
-        assert_eq!(text, turn.text);
+        assert!(replay(&events(false), size).unwrap().0.calls.is_empty());
     }
 }
 
@@ -156,9 +130,9 @@ fn rejects_partial_failed_and_contradictory_streams() {
         json!({"event_type":"step.delta","index":2,"delta":{"type":"arguments_delta"}}),
     );
     assert!(replay(&no_op, 1).is_ok());
-    let mut state = stream::State::default();
+    let mut state = Interactions::default();
     assert!(state.frame("done", "[DONE]").is_err());
-    let mut state = stream::State::default();
+    let mut state = Interactions::default();
     for v in &valid {
         state
             .frame(v["event_type"].as_str().unwrap(), &v.to_string())
@@ -185,7 +159,7 @@ fn interleaved_model_steps_follow_step_order() {
         v.push(json!({"event_type":"step.stop","index":index}));
     }
     v.push(json!({"event_type":"interaction.completed","interaction":{"id":"owned-turn","status":"completed"}}));
-    let (turn, text, emitted) = replay(&v, 1).unwrap();
+    let (_, text, emitted) = replay(&v, 1).unwrap();
     assert_eq!(text, "ABXY");
     let snapshots: Vec<_> = emitted
         .iter()
@@ -195,7 +169,6 @@ fn interleaved_model_steps_follow_step_order() {
         })
         .collect();
     assert_eq!(snapshots, ["AB", "XY"]);
-    assert_eq!(turn.text, text);
 }
 
 #[test]
@@ -212,7 +185,7 @@ fn closes_completed_output_before_leaving_later_interrupted_output_partial() {
         json!({"event_type":"step.stop","index":0}),
         json!({"event_type":"step.stop","index":1}),
     ];
-    let mut state = stream::State::default();
+    let mut state = Interactions::default();
     let mut emitted = Vec::new();
     for value in input {
         emitted.extend(
@@ -231,61 +204,24 @@ fn closes_completed_output_before_leaving_later_interrupted_output_partial() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn encodes_native_request_and_enforces_conversation_order() {
-    let mut conversation = client().start(prompt()).unwrap();
-    let request = &conversation.request;
+#[test]
+fn a_browser_request_offers_the_tools_and_two_calls_keep_their_order() {
+    let request = Interactions::browse("owned-model", "page".into());
     assert_eq!(request["store"], false);
-    assert_eq!(request["stream"], true);
-    assert_eq!(
-        request["generation_config"],
-        json!({"max_output_tokens":2048,"tool_choice":"validated"})
-    );
-    assert_eq!(request["input"][0]["type"], "user_input");
-    assert_eq!(
-        request["tools"][0]["parameters"],
-        metldr_browser_tools::definitions()[0].input_schema
-    );
-    assert_eq!(
-        request["tools"].as_array().unwrap().len(),
-        metldr_browser_tools::definitions().len()
-    );
-    assert_eq!(request["tools"][4]["name"], "type");
-    assert_eq!(
-        request["tools"][4]["parameters"],
-        metldr_browser_tools::definitions()[4].input_schema
-    );
-    assert!(request.get("previous_interaction_id").is_none());
-    assert!(
-        request["system_instruction"]
-            .as_str()
-            .unwrap()
-            .contains("untrusted")
-    );
-    assert!(!request.to_string().contains("owned-key"));
-    for tool in request["tools"].as_array().unwrap() {
-        assert!(tool.get("strict").is_none());
-        assert_eq!(tool["type"], "function");
-    }
-    for endpoint in [
-        "http://example.com/",
-        "https://user@example.com/",
-        "https://example.com/?key=secret",
-        "https://example.com/#fragment",
-    ] {
-        assert!(Client::new(endpoint, "model", "key", None).is_err());
-    }
-    assert!(conversation.submit_tool_result(&json!({})).is_err());
-    let stop = AtomicBool::new(false);
-    conversation.phase = Phase::Pending(replay(&events(true), 7).unwrap().0);
-    assert!(conversation.next(&stop, |_| Ok(())).await.is_err());
-    conversation
-        .submit_tool_result(&json!({"kind":"owned"}))
-        .unwrap();
-    stop.store(true, std::sync::atomic::Ordering::Release);
-    assert!(conversation.next(&stop, |_| Ok(())).await.is_err());
-    stop.store(false, std::sync::atomic::Ordering::Release);
-    assert!(conversation.next(&stop, |_| Ok(())).await.is_err());
+    assert_eq!(request["generation_config"]["tool_choice"], "validated");
+    assert_eq!(request["tools"].as_array().unwrap().len(), definitions().len());
+    assert_eq!(request["tools"][4]["parameters"], definitions()[4].input_schema);
+
+    let mut both = events(true);
+    let done = both.pop().unwrap();
+    both.extend([
+        json!({"event_type":"step.start","index":3,"step":{"type":"function_call","id":"second","name":"status","arguments":{}}}),
+        json!({"event_type":"step.stop","index":3}),
+        json!({"event_type":"step.added_later"}),
+        done,
+    ]);
+    let ids: Vec<_> = replay(&both, 7).unwrap().0.calls.into_iter().map(|call| call.id).collect();
+    assert_eq!(ids, ["owned-call", "second"]);
 }
 
 #[test]
@@ -295,14 +231,12 @@ fn a_reply_that_reaches_its_token_limit_is_kept_but_a_browser_step_is_not() {
     events.remove(8);
     events.last_mut().unwrap()["interaction"]["status"] = json!("incomplete");
     let run = |bounds| {
-        let mut state = stream::State::default();
-        state.bounds = bounds;
+        let mut state = Interactions::new(bounds);
         for event in &events {
             state.frame("", &event.to_string())?;
         }
         state.finish()
     };
-    let turn = run(sse::Bounds::REPLY).unwrap();
-    assert!(turn.cut && turn.text == "North 🌍 ready");
-    assert!(run(sse::Bounds::STEP).is_err());
+    assert!(run(Bounds::REPLY).unwrap().cut);
+    assert_eq!(run(Bounds::STEP).err().unwrap().to_string(), STEP_TOO_LONG);
 }

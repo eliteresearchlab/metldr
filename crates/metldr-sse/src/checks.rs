@@ -1,4 +1,8 @@
-use super::Sse;
+use super::{Bounds, Client, Conversation, Reply, Sse, Turn, Wire};
+use metldr_browser_tools::{Call, Invocation, Prompt};
+use metldr_conversation::TextEvent;
+use serde_json::{Value, json};
+use std::sync::atomic::AtomicBool;
 
 fn feed(parser: &mut Sse, byte: u8) -> Result<Option<(String, String)>, String> {
     parser.next(&mut &[byte][..])
@@ -169,5 +173,74 @@ fn a_key_goes_only_to_https_or_this_machine() {
     }
     for key in ["", "two words", "line\nbreak"] {
         assert!(!accepts("https://example.com/", false, key), "{key:?}");
+    }
+}
+
+/// A protocol that never reaches its service; its answers are the bare text.
+struct Plain;
+
+impl Wire for Plain {
+    const NAME: &'static str = "Plain";
+    const HISTORY: &'static str = "history";
+    type Events = Option<TextEvent>;
+
+    fn browse(_: &str, context: String) -> Value {
+        json!({"history":[context]})
+    }
+    fn text(_: &str, _: u32, _: &str, _: &[Turn<'_>]) -> Value {
+        Value::Null
+    }
+    fn answer(history: &mut Vec<Value>, id: &str, output: String) {
+        history.push(json!([id, output]));
+    }
+    fn new(_: Bounds) -> Self {
+        Self
+    }
+    fn frame(&mut self, _: &str, _: &str) -> super::Result<Option<TextEvent>> {
+        Ok(None)
+    }
+    fn finish(self) -> super::Result<Reply> {
+        Err("no response".into())
+    }
+}
+
+fn queued() -> Conversation<Plain> {
+    let client = Client::new("https://example.test/", "model", Some("key"), None, None).unwrap();
+    let mut conversation = client.start(Prompt {
+        instruction: "Inspect the page.",
+        title: "Page",
+        url: "https://example.test/",
+        text: "Data",
+    });
+    let call = |id: &str| Invocation { id: id.into(), call: Call::Snapshot { args: json!({}) } };
+    conversation.queue([call("first"), call("second")]);
+    conversation
+}
+
+#[tokio::test]
+async fn calls_that_arrive_together_run_one_by_one_and_a_failure_closes_the_conversation() {
+    let stop = AtomicBool::new(false);
+    let mut conversation = queued();
+    for (left, id) in [(2, "first"), (1, "second")] {
+        let call = conversation.next(&stop, left, |_| Ok(())).await.unwrap().unwrap();
+        assert_eq!(call.id, id);
+        conversation.submit_tool_result(&json!(id)).unwrap();
+        assert!(conversation.request()["history"].as_array().unwrap().contains(&json!([id, format!("\"{id}\"")])));
+    }
+    assert!(conversation.submit_tool_result(&json!("extra")).is_err());
+    let closed = conversation.next(&stop, 1, |_| Ok(())).await.unwrap_err();
+    assert_eq!(closed.to_string(), "Plain conversation is closed");
+
+    // A missing result, too few calls left and Stop each end it.
+    let mut missing = queued();
+    missing.next(&stop, 2, |_| Ok(())).await.unwrap();
+    let mut short = queued();
+    let mut stopped = queued();
+    assert!(missing.next(&stop, 1, |_| Ok(())).await.is_err());
+    assert!(short.next(&stop, 1, |_| Ok(())).await.is_err());
+    assert!(stopped.next(&AtomicBool::new(true), 2, |_| Ok(())).await.is_err());
+    for mut ended in [missing, short, stopped] {
+        assert!(ended.next(&stop, 2, |_| Ok(())).await.is_err());
+        assert!(ended.submit_tool_result(&json!(0)).is_err());
     }
 }

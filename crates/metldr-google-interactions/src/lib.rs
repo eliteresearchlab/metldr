@@ -1,109 +1,473 @@
-//! A Google Interactions API client: streams plain text and browser tool calls; one browser
-//! conversation owns the request history and pending tool result.
+//! A Google Interactions API client: streams plain text and browser tool calls.
+
+use metldr_browser_tools::{BROWSER_POLICY, Invocation, decode_call, definitions};
+use metldr_conversation::{ALL_REASONING, STEP_TOO_LONG, TextEvent, Usage};
+use metldr_sse::{Bounds, Reply, Result, Turn, Wire, http::Credential};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[cfg(test)]
 mod checks;
-mod client;
-use metldr_sse as sse;
-mod stream;
 
-pub use client::Client;
-pub use metldr_browser_tools::{Invocation, Prompt};
-use metldr_conversation::TextEvent;
-pub use metldr_conversation::Usage;
-pub use metldr_sse::Turn;
-use serde_json::{Value, json};
-use std::sync::atomic::AtomicBool;
+pub type Client = metldr_sse::Client<Interactions>;
 
-pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-
-pub struct Conversation {
-    client: Client,
-    request: Value,
-    phase: Phase,
-    usage: Option<Usage>,
+struct Step {
+    value: Value,
+    arguments: String,
+    text: String,
+    emitted: usize,
+    closed: bool,
 }
 
-enum Phase {
-    Ready,
-    Pending(stream::Turn),
-    Closed,
+/// One streamed interaction.
+#[derive(Default)]
+pub struct Interactions {
+    bounds: Bounds,
+    identity: Option<(String, Option<String>)>,
+    steps: BTreeMap<u64, Step>,
+    terminal: Option<String>,
+    announced_terminal: Option<String>,
+    done: bool,
+    events: usize,
+    text_bytes: usize,
+    cursor: u64,
+    usage: Usage,
 }
 
-impl Client {
-    pub fn start(self, prompt: Prompt<'_>) -> Result<Conversation> {
-        let request = self.request(prompt);
-        if serde_json::to_vec(&request)?.len() > 131_072 {
-            return Err("Google Interactions request exceeds bound".into());
+fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+    v[key]
+        .as_str()
+        .ok_or_else(|| "invalid Google Interactions string".into())
+}
+
+fn identity(v: &Value, key: &str) -> Result<String> {
+    let s = string(v, key)?;
+    if s.is_empty() || s.len() > 256 || s.chars().any(char::is_control) {
+        return Err("invalid Google Interactions identity".into());
+    }
+    Ok(s.into())
+}
+
+fn parts_text(value: &Value) -> Result<String> {
+    let mut text = String::new();
+    for part in value.as_array().ok_or("invalid Google text content")? {
+        if part["type"] != "text" {
+            return Err("unsupported Google content".into());
         }
-        Ok(Conversation {
-            client: self,
-            request,
-            phase: Phase::Ready,
-            usage: None,
+        text.push_str(string(part, "text")?);
+        if text.len() > 16_384 {
+            return Err("Google text content exceeds bound".into());
+        }
+    }
+    Ok(text)
+}
+
+impl Wire for Interactions {
+    const NAME: &'static str = "Google Interactions";
+    const HISTORY: &'static str = "input";
+
+    type Events = Vec<TextEvent>;
+
+    fn credential(key: &str) -> Credential<'_> {
+        Credential::Header("x-goog-api-key", key)
+    }
+
+    fn browse(model: &str, context: String) -> Value {
+        let tools: Vec<_> = definitions()
+            .into_iter()
+            .map(|definition| {
+                json!({"type":"function","name":definition.name,
+                "description":definition.description,"parameters":definition.input_schema})
+            })
+            .collect();
+        json!({"model":model,"system_instruction":BROWSER_POLICY,
+            "input":[{"type":"user_input","content":[{"type":"text","text":context}]}],
+            "stream":true,"store":false,"tools":tools,
+            "generation_config":{"max_output_tokens":Self::STEP.tokens,"tool_choice":"validated"}})
+    }
+
+    fn text(model: &str, tokens: u32, system: &str, turns: &[Turn<'_>]) -> Value {
+        let input: Vec<_> = turns
+            .iter()
+            .map(|turn| {
+                let kind = if turn.assistant { "model_output" } else { "user_input" };
+                json!({"type":kind,"content":[{"type":"text","text":turn.text}]})
+            })
+            .collect();
+        json!({"model":model,"system_instruction":system,"input":input,
+            "stream":true,"store":false,"generation_config":{"max_output_tokens":tokens}})
+    }
+
+    fn answer(history: &mut Vec<Value>, id: &str, output: String) {
+        let call = history.iter().rfind(|step| step["type"] == "function_call" && step["id"] == id);
+        let name = call.expect("the call precedes its answer")["name"].clone();
+        history.push(json!({"type":"function_result","name":name,"call_id":id,
+            "result":[{"type":"text","text":output}]}));
+    }
+
+    fn new(bounds: Bounds) -> Self {
+        Self { bounds, ..Self::default() }
+    }
+
+    fn frame(&mut self, event: &str, data: &str) -> Result<Vec<TextEvent>> {
+        self.events += 1;
+        if self.events > self.bounds.events {
+            return Err("Google event count exceeds bound".into());
+        }
+        if data == "[DONE]" {
+            if self.terminal.is_none() || self.done || !matches!(event, "" | "done") {
+                return Err("unexpected Google DONE trailer".into());
+            }
+            self.done = true;
+            return Ok(Vec::new());
+        }
+        if self.terminal.is_some() {
+            return Err("Google event after completion".into());
+        }
+        let value: Value = serde_json::from_str(data).map_err(|_| "invalid Google event JSON")?;
+        let kind = string(&value, "event_type")?;
+        if !event.is_empty() && event != kind {
+            return Err("Google event envelope mismatch".into());
+        }
+        if kind == "interaction.created" {
+            if self.identity.is_some() {
+                return Err("duplicate Google interaction creation".into());
+            }
+            let interaction = &value["interaction"];
+            let model = interaction
+                .get("model")
+                .map(|_| identity(interaction, "model"))
+                .transpose()?;
+            if interaction
+                .get("status")
+                .is_some_and(|v| !matches!(v.as_str(), Some("in_progress" | "queued")))
+            {
+                return Err("invalid Google creation status".into());
+            }
+            self.identity = Some((identity(interaction, "id")?, model));
+            return Ok(Vec::new());
+        }
+        if self.identity.is_none() {
+            return Err("Google event before creation".into());
+        }
+        match kind {
+            "interaction.status_update" => {
+                self.check_identity(&value, "interaction_id")?;
+                let status = string(&value, "status")?;
+                let known = matches!(
+                    status,
+                    "in_progress" | "queued" | "requires_action" | "completed"
+                );
+                if status == "incomplete" && !self.bounds.cut {
+                    return Err(STEP_TOO_LONG.into());
+                }
+                if !(known || status == "incomplete")
+                    || self
+                    .announced_terminal
+                    .as_ref()
+                    .is_some_and(|previous| previous != status)
+                {
+                    return Err(
+                        "Google interaction status changed after terminal announcement".into(),
+                    );
+                }
+                if matches!(status, "completed" | "requires_action" | "incomplete") {
+                    self.announced_terminal = Some(status.into());
+                }
+            }
+            "step.start" => {
+                let at = value["index"].as_u64().ok_or("invalid Google step index")?;
+                if at != self.steps.len() as u64 || at >= 64 {
+                    return Err("duplicate or unordered Google step".into());
+                }
+                let step = value["step"].clone();
+                if step
+                    .get("signature")
+                    .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > self.bounds.block))
+                {
+                    return Err("invalid Google signature".into());
+                }
+                let mut text = String::new();
+                let mut arguments = String::new();
+                match string(&step, "type")? {
+                    "model_output" => {
+                        if let Some(content) = step.get("content") {
+                            text = parts_text(content)?;
+                        }
+                        self.text_bytes = self.text_bytes.saturating_add(text.len());
+                        if self.text_bytes > self.bounds.text {
+                            return Err("Google text exceeds bound".into());
+                        }
+                    }
+                    "thought" => {
+                        if let Some(summary) = step.get("summary") {
+                            parts_text(summary)?;
+                        }
+                    }
+                    "function_call" => {
+                        let id = identity(&step, "id")?;
+                        identity(&step, "name")?;
+                        if self
+                            .steps
+                            .values()
+                            .any(|s| s.value["type"] == "function_call" && s.value["id"] == id)
+                        {
+                            return Err("duplicate Google call identity".into());
+                        }
+                        if let Some(value) = step.get("arguments") {
+                            let object = value
+                                .as_object()
+                                .ok_or("invalid Google initial arguments")?;
+                            if !object.is_empty() {
+                                arguments = value.to_string();
+                            }
+                        }
+                        if arguments.len() > 16_384 {
+                            return Err("Google arguments exceed bound".into());
+                        }
+                    }
+                    _ => return Err("unsupported Google step".into()),
+                }
+                self.steps.insert(
+                    at,
+                    Step {
+                        value: step,
+                        arguments,
+                        text,
+                        emitted: 0,
+                        closed: false,
+                    },
+                );
+            }
+            "step.delta" => {
+                let at = value["index"]
+                    .as_u64()
+                    .ok_or("invalid Google delta index")?;
+                let step = self.steps.get_mut(&at).ok_or("unknown Google step")?;
+                if step.closed {
+                    return Err("Google delta after step stop".into());
+                }
+                let delta = &value["delta"];
+                match (string(&step.value, "type")?, string(delta, "type")?) {
+                    ("model_output", "text") => {
+                        let text = string(delta, "text")?;
+                        self.text_bytes = self.text_bytes.saturating_add(text.len());
+                        if self.text_bytes > self.bounds.text {
+                            return Err("Google text exceeds bound".into());
+                        }
+                        step.text.push_str(text);
+                        if step.value.get("content").is_none() {
+                            step.value["content"] = json!([]);
+                        }
+                        let content = step.value["content"]
+                            .as_array_mut()
+                            .ok_or("invalid Google content")?;
+                        if let Some(last) = content.last_mut() {
+                            let Some(Value::String(last)) = last.get_mut("text") else {
+                                return Err("invalid Google Interactions string".into());
+                            };
+                            last.push_str(text);
+                        } else {
+                            content.push(json!({"type":"text","text":text}));
+                        }
+                    }
+                    ("thought", "thought_signature") => {
+                        if let Some(signature) = delta.get("signature") {
+                            let signature = signature
+                                .as_str()
+                                .filter(|s| s.len() <= self.bounds.block)
+                                .ok_or("invalid Google signature delta")?;
+                            step.value["signature"] = json!(signature);
+                        }
+                    }
+                    ("thought", "thought_summary") => {
+                        if let Some(content) = delta.get("content") {
+                            parts_text(&json!([content]))?;
+                            if step.value.get("summary").is_none() {
+                                step.value["summary"] = json!([]);
+                            }
+                            step.value["summary"]
+                                .as_array_mut()
+                                .ok_or("invalid Google thought summary")?
+                                .push(content.clone());
+                        }
+                    }
+                    ("function_call", "arguments_delta") => {
+                        if let Some(arguments) = delta.get("arguments") {
+                            let arguments =
+                                arguments.as_str().ok_or("invalid Google arguments delta")?;
+                            if step.arguments.len().saturating_add(arguments.len()) > 16_384 {
+                                return Err("Google arguments exceed bound".into());
+                            }
+                            step.arguments.push_str(arguments);
+                        }
+                    }
+                    _ => return Err("unsupported or mismatched Google delta".into()),
+                }
+            }
+            "step.stop" => {
+                let at = value["index"].as_u64().ok_or("invalid Google stop index")?;
+                let step = self
+                    .steps
+                    .get_mut(&at)
+                    .ok_or("unknown Google stopped step")?;
+                if step.closed {
+                    return Err("duplicate Google step stop".into());
+                }
+                if step.value["type"] == "function_call" {
+                    let arguments: Value = if step.arguments.is_empty() {
+                        json!({})
+                    } else {
+                        serde_json::from_str(&step.arguments)
+                            .map_err(|_| "invalid Google function arguments JSON")?
+                    };
+                    if !arguments.is_object() {
+                        return Err("Google arguments are not an object".into());
+                    }
+                    step.value["arguments"] = arguments;
+                }
+                step.closed = true;
+            }
+            "interaction.completed" => {
+                let interaction = &value["interaction"];
+                self.check_identity(interaction, "id")?;
+                if let Some(model) = interaction.get("model") {
+                    let model = model.as_str().ok_or("invalid Google completed model")?;
+                    if self
+                        .identity
+                        .as_ref()
+                        .and_then(|(_, m)| m.as_deref())
+                        .is_some_and(|m| m != model)
+                    {
+                        return Err("Google completed model changed".into());
+                    }
+                }
+                let cut = interaction["status"] == "incomplete";
+                if cut && !self.bounds.cut {
+                    return Err(STEP_TOO_LONG.into());
+                }
+                if cut {
+                    self.steps.values_mut().for_each(|step| step.closed = true);
+                }
+                if self.steps.values().any(|step| !step.closed) {
+                    return Err("unfinished Google step at completion".into());
+                }
+                if let Some(steps) = interaction.get("steps") {
+                    let reconstructed: Vec<_> =
+                        self.steps.values().map(|step| step.value.clone()).collect();
+                    if *steps != json!(reconstructed) {
+                        return Err("Google terminal steps differ".into());
+                    }
+                }
+                for key in [
+                    "total_tokens",
+                    "total_input_tokens",
+                    "total_output_tokens",
+                    "total_cached_tokens",
+                    "total_thought_tokens",
+                    "total_tool_use_tokens",
+                ] {
+                    if interaction["usage"]
+                        .get(key)
+                        .is_some_and(|v| !v.is_null() && v.as_u64().is_none())
+                    {
+                        return Err("invalid Google usage count".into());
+                    }
+                }
+                let count = |key: &str| interaction["usage"][key].as_u64();
+                let (answer, thought) =
+                    (count("total_output_tokens"), count("total_thought_tokens"));
+                self.usage = Usage {
+                    input: count("total_input_tokens"),
+                    cached: count("total_cached_tokens"),
+                    written: None,
+                    output: (answer.is_some() || thought.is_some())
+                        .then(|| answer.unwrap_or(0).saturating_add(thought.unwrap_or(0))),
+                    reasoning: thought,
+                };
+                let status = string(interaction, "status")?;
+                if self
+                    .announced_terminal
+                    .as_ref()
+                    .is_some_and(|previous| previous != status)
+                {
+                    return Err("Google terminal status contradicts announcement".into());
+                }
+                if !cut && !matches!(status, "completed" | "requires_action") {
+                    return Err("Google interaction did not complete successfully".into());
+                }
+                self.terminal = Some(status.into());
+            }
+            "error" => return Err("Google endpoint reported an error".into()),
+            // The service may add events; the completed steps are checked either way.
+            _ => {}
+        }
+        Ok(self.emit_ready())
+    }
+
+    fn finish(self) -> Result<Reply> {
+        let status = self
+            .terminal
+            .ok_or("Google stream ended without completion")?;
+        let mut calls = Vec::new();
+        let mut text = false;
+        let mut history = Vec::with_capacity(self.steps.len());
+        for step in self.steps.into_values() {
+            text |= !step.text.is_empty();
+            if step.value["type"] == "function_call" {
+                calls.push(Invocation {
+                    id: identity(&step.value, "id")?,
+                    call: decode_call(
+                        string(&step.value, "name")?,
+                        step.value["arguments"].clone(),
+                    )?,
+                });
+            }
+            history.push(step.value);
+        }
+        let cut = status == "incomplete";
+        if cut && !text {
+            return Err(ALL_REASONING.into());
+        }
+        if (status == "requires_action") == calls.is_empty() || (calls.is_empty() && !text) {
+            return Err("Google terminal status and output disagree".into());
+        }
+        Ok(Reply {
+            history,
+            calls,
+            usage: Some(self.usage),
+            cut,
         })
     }
 }
 
-impl Conversation {
-    /// Returns a call only after successful response and HTTP completion.
-    /// A final answer returns `None`; its text has already reached `emit`.
-    pub async fn next(
-        &mut self,
-        stop: &AtomicBool,
-        emit: impl FnMut(TextEvent) -> Result<()>,
-    ) -> Result<Option<Invocation>> {
-        match self.phase {
-            Phase::Ready => {}
-            Phase::Pending(_) => return Err("Google Interactions tool result missing".into()),
-            Phase::Closed => return Err("Google Interactions conversation is closed".into()),
+impl Interactions {
+    fn check_identity(&self, value: &Value, key: &str) -> Result<()> {
+        if identity(value, key)? != self.identity.as_ref().ok_or("missing Google identity")?.0 {
+            return Err("Google interaction identity changed".into());
         }
-        // An interrupted or failed request must never be replayed implicitly.
-        self.phase = Phase::Closed;
-        let turn = self.client.send(&self.request, stop, emit).await?;
-        self.usage = Some(turn.usage);
-        let invocation = turn.call.clone();
-        if invocation.is_some() {
-            self.phase = Phase::Pending(turn);
-        }
-        Ok(invocation)
-    }
-
-    /// Usage from the most recent completed response.
-    pub fn usage(&self) -> Option<Usage> {
-        self.usage
-    }
-
-    pub fn submit_tool_result(&mut self, result: &Value) -> Result<()> {
-        if !matches!(self.phase, Phase::Pending(_)) {
-            return Err("Google Interactions conversation has no pending tool call".into());
-        }
-        let output = serde_json::to_string(result)?;
-        if output.len() > 131_072 {
-            return Err("Google Interactions tool result exceeds bound".into());
-        }
-        let Phase::Pending(turn) = std::mem::replace(&mut self.phase, Phase::Closed) else {
-            unreachable!()
-        };
-        let invocation = turn
-            .call
-            .ok_or("Google Interactions turn has no tool call")?;
-        let input = self.request["input"]
-            .as_array_mut()
-            .ok_or("invalid Google Interactions request history")?;
-        let name = turn
-            .steps
-            .iter()
-            .find(|step| step["type"] == "function_call")
-            .and_then(|step| step["name"].as_str())
-            .ok_or("Google function name absent")?
-            .to_owned();
-        input.extend(turn.steps);
-        input.push(
-            json!({"type":"function_result","name":name,"call_id":invocation.id,
-            "result":[{"type":"text","text":output}]}),
-        );
-        self.phase = Phase::Ready;
         Ok(())
+    }
+
+    fn emit_ready(&mut self) -> Vec<TextEvent> {
+        let mut events = Vec::new();
+        while let Some(step) = self.steps.get_mut(&self.cursor) {
+            if step.value["type"] == "model_output" {
+                if step.emitted < step.text.len() {
+                    events.push(TextEvent::Delta(step.text[step.emitted..].to_owned()));
+                }
+                step.emitted = step.text.len();
+                if !step.closed {
+                    break;
+                }
+                if !step.text.is_empty() {
+                    events.push(TextEvent::Final(step.text.clone()));
+                }
+            } else if !step.closed {
+                break;
+            }
+            self.cursor += 1;
+        }
+        events
     }
 }

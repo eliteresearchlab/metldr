@@ -39,6 +39,11 @@ impl TextEvent {
 /// Why a reply has no text when the length limit went to the model's reasoning.
 pub const ALL_REASONING: &str =
     "The model spent the whole answer on thinking. Ask again or choose another model.";
+/// Why a browser step failed at the model's length limit.
+pub const STEP_TOO_LONG: &str =
+    "The model reached its length limit before it finished this step. Ask for less at once.";
+/// Why a service returned no answer.
+pub const DECLINED: &str = "The model declined this request. Rephrase it or choose another model.";
 
 pub const MAX_MESSAGES: usize = 64;
 pub const MAX_TOOLS: usize = 64;

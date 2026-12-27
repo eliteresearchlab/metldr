@@ -1871,7 +1871,10 @@ version = "0.1.0"
 dependencies = [
  "js-sys",
  "memchr",
+ "metldr-browser-tools",
+ "metldr-conversation",
  "reqwest",
+ "serde_json",
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",

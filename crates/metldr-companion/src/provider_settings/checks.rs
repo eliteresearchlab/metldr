@@ -127,15 +127,14 @@ fn replace(endpoint: &str, expected: u64, value: &str) -> Value {
 fn consume(profile: &Profile) {
     let stop = AtomicBool::new(false);
     let mut conversation = profile
-        .messages_client(&stop)
+        .client::<metldr_messages::Messages>()
         .unwrap()
-        .start(metldr_messages::Prompt {
+        .start(metldr_browser_tools::Prompt {
             instruction: "inspect",
             title: "Owned settings",
             url: "https://example.org/",
             text: "Owned text",
-        })
-        .unwrap();
+        });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -143,7 +142,7 @@ fn consume(profile: &Profile) {
     let mut output = String::new();
     assert!(
         runtime
-            .block_on(conversation.next(&stop, |chunk| {
+            .block_on(conversation.next(&stop, 1, |chunk| {
                 if let metldr_conversation::TextEvent::Delta(chunk) = chunk {
                     output.push_str(&chunk);
                 }

@@ -243,7 +243,8 @@ fn refusal(provider: &str, status: u16) -> String {
     why.into()
 }
 
-fn stopped(provider: &str, stop: &AtomicBool) -> Result<()> {
+/// An error once `stop` is set.
+pub fn stopped(provider: &str, stop: &AtomicBool) -> Result<()> {
     match stop.load(Ordering::Acquire) {
         true => Err(format!("{provider} request cancelled")),
         false => Ok(()),

@@ -1,4 +1,4 @@
-use crate::Result;
+use metldr_sse::Result;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 

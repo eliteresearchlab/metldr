@@ -140,8 +140,9 @@ async fn call(
             metldr_messages::Client::new(
                 endpoint,
                 MODEL,
-                KEY,
+                Some(KEY),
                 Some(include_bytes!("../../test-tls/ca.pem")),
+                None,
             )?
             .text(SYSTEM, INPUT, stop, emit)
             .await?;
@@ -150,8 +151,9 @@ async fn call(
             metldr_responses::Client::new(
                 endpoint,
                 MODEL,
-                KEY,
+                Some(KEY),
                 Some(include_bytes!("../../test-tls/ca.pem")),
+                None,
             )?
             .text(SYSTEM, INPUT, stop, emit)
             .await?;
@@ -160,8 +162,9 @@ async fn call(
             metldr_google_interactions::Client::new(
                 endpoint,
                 MODEL,
-                KEY,
+                Some(KEY),
                 Some(include_bytes!("../../test-tls/ca.pem")),
+                None,
             )?
             .text(SYSTEM, INPUT, stop, emit)
             .await?;
@@ -172,7 +175,7 @@ async fn call(
                 MODEL,
                 Some(KEY),
                 Some(include_bytes!("../../test-tls/ca.pem")),
-                metldr_chat_completions::DEFAULT_TIMEOUT_SECS,
+                None,
             )?
             .text(SYSTEM, INPUT, stop, emit)
             .await?;
@@ -183,14 +186,14 @@ async fn call(
 
 fn assert_request(protocol: Protocol, request: &Value) {
     let expected = match protocol {
-        Protocol::Messages => json!({"model":MODEL,"system":SYSTEM,"max_tokens":2048,"stream":true,
+        Protocol::Messages => json!({"model":MODEL,"system":SYSTEM,"max_tokens":8192,"stream":true,
             "messages":[{"role":"user","content":[{"type":"text","text":INPUT}]}]}),
         Protocol::Responses => json!({"model":MODEL,"instructions":SYSTEM,
             "input":[{"role":"user","content":[{"type":"input_text","text":INPUT}]}],
-            "stream":true,"store":false,"truncation":"disabled","max_output_tokens":2048}),
+            "stream":true,"store":false,"truncation":"disabled","max_output_tokens":8192}),
         Protocol::Google => json!({"model":MODEL,"system_instruction":SYSTEM,
             "input":[{"type":"user_input","content":[{"type":"text","text":INPUT}]}],
-            "stream":true,"store":false,"generation_config":{"max_output_tokens":2048}}),
+            "stream":true,"store":false,"generation_config":{"max_output_tokens":8192}}),
         Protocol::Chat => json!({"model":MODEL,
             "messages":[{"role":"system","content":SYSTEM},{"role":"user","content":INPUT}],
             "stream":true,"stream_options":{"include_usage":true},"max_tokens":4096}),
