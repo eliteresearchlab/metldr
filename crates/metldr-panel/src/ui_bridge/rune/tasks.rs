@@ -634,7 +634,6 @@ impl View<'_> {
                     };
                     let switch = row()
                         .w_full()
-                        .pl(30.0)
                         .min_h(44.0)
                         .items_center()
                         .gap(8.0)
@@ -648,15 +647,16 @@ impl View<'_> {
                         let step = &mut s.tasks.run.task.steps[index];
                         if is_type { step.ask = on } else { step.skip = on }
                     });
-                    line = col().w_full().child(line).child(switch);
+                    let mut options = col().w_full().pl(30.0).child(switch);
                     if is_type && !on && t.at.is_some() {
-                        line = line.child(self.field(
+                        options = options.child(self.field(
                             format!("value-{index}"),
                             "Saved value",
                             &t.answers[index],
                             move |s| &mut s.tasks.answers[index],
                         ));
                     }
+                    line = col().w_full().child(line).child(options);
                 }
             }
             item = item.child(line);
