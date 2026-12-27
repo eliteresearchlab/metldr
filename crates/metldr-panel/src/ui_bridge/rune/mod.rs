@@ -967,6 +967,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         match connected {
             Ok(core) => {
                 let (draft, focus_tab) = state.tabs.arrive(&core.scope.conversation);
+                state.conversations.update_titles(&mut state.tabs);
                 state
                     .conversations
                     .set_older_cursor(updates.presentation.borrow_mut().older_cursor.take(), false);
@@ -1085,7 +1086,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     if let Some(core) = state.core().cloned() {
         let running = state.running();
-        match state.conversations.poll(&core, running) {
+        match state.conversations.poll(&core, running, &mut state.tabs) {
             Some(conversations::Completion::Navigation(core)) => {
                 state.switch_core(core, &updates);
                 return true;
@@ -1109,7 +1110,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             }
             None => {}
         }
-        state.conversations.update_titles(&mut state.tabs);
         if updates.titles_dirty.get() && !state.conversations.busy && !state.running() {
             updates.titles_dirty.set(false);
             state.conversations.refresh_titles(&core, &updates);
@@ -1144,7 +1144,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         let presentation = updates.presentation.borrow();
         state
             .activities
-            .sync(&core, &updates, &presentation.messages.messages);
+            .sync(&core, &updates, &presentation.messages);
         if !presentation.messages.messages.is_empty() {
             // A later empty chat replays the home reveal.
             state.welcome_revealed = false;
