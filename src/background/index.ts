@@ -1,5 +1,5 @@
 import '@inboxsdk/core/background';
-import initWorker, { accept_panel, append_prompt, background_message, gateway_accept, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import initWorker, { accept_panel, append_prompt, background_message, gateway_accept, openrouter_return, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
 import { addressBarDraft } from '../omnibox';
 import workerWasmUrl from '../../crates/metldr-panel/pkg/metldr_panel_bg.wasm?url';
 
@@ -44,6 +44,13 @@ chrome.runtime.onConnect.addListener((port) => {
     console.error('metldr could not load its service worker module.', error);
     port.disconnect();
   });
+});
+
+chrome.webNavigation.onBeforeNavigate.addListener(({ tabId, frameId, url }) => {
+  if (frameId === 0) void loadWorker().then(() => openrouter_return(tabId, url)).catch(() => {});
+}, { url: [{ schemes: ['https'], hostEquals: `${chrome.runtime.id}.chromiumapp.org`, pathEquals: '/openrouter' }] });
+chrome.tabs.onRemoved.addListener(tabId => {
+  void loadWorker().then(() => openrouter_return(tabId)).catch(() => {});
 });
 
 chrome.omnibox.onInputEntered.addListener(text => {

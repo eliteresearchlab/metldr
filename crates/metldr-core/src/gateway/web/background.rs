@@ -67,11 +67,14 @@ async fn cache_ready() -> Result<(), String> {
     Ok(())
 }
 
-/// Runs `task` after every summary asked before it.
-async fn in_line(task: impl std::future::Future<Output = Value>) -> Value {
+/// Runs each task after the previous one in the same queue.
+pub(super) async fn in_line<T>(
+    queue: &'static std::thread::LocalKey<RefCell<Option<js_sys::Promise>>>,
+    task: impl std::future::Future<Output = T>,
+) -> T {
     let done: Rc<RefCell<Option<js_sys::Function>>> = Rc::default();
     let ours = js_sys::Promise::new(&mut |resolve, _| *done.borrow_mut() = Some(resolve));
-    let before = SUMMARY_TAIL.with_borrow_mut(|tail| tail.replace(ours));
+    let before = queue.with_borrow_mut(|tail| tail.replace(ours));
     if let Some(before) = before {
         let _ = JsFuture::from(before).await;
     }
@@ -90,11 +93,12 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
     let tab = sender["tab"]["id"].as_i64().map(|id| id as i32);
     let text = |key: &str| msg[key].as_str().unwrap_or_default().to_owned();
     let answer = match msg["type"].as_str().unwrap_or_default() {
+        "OPENROUTER_SIGN_IN" | "OPENROUTER_EXPIRE" => openrouter::request(&msg, &sender).await,
         "SUMMARIZE_EMAIL" => email_summary_answer(msg).await,
         "GET_REPLY_SUGGESTIONS" => kept_replies_answer(&text("emailId")).await,
         "GENERATE_REPLY_SUGGESTIONS" => replies_answer(&msg, tab).await,
         "SUMMARIZE_PAGE" => match msg["tabId"].as_i64().map(|id| id as i32).or(tab) {
-            Some(tab) => in_line(summarize(tab, msg)).await,
+            Some(tab) => in_line(&SUMMARY_TAIL, summarize(tab, msg)).await,
             None => json!({"success": false, "error": "no tab"}),
         },
         "INPAGE_PULL" => return inpage_pull(&sender, tab).await,

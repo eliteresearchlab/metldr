@@ -8,6 +8,13 @@ use serde::{Deserialize, Serialize};
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 pub mod web;
 
+#[cfg(any(test, feature = "sign-in", all(target_arch = "wasm32", feature = "web")))]
+mod sign_in;
+#[cfg(feature = "sign-in")]
+mod approval;
+#[cfg(feature = "sign-in")]
+pub use approval::connect_openrouter;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
