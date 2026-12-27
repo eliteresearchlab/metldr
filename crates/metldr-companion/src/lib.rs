@@ -12,8 +12,6 @@ mod agent;
 mod agent_model;
 mod agent_owner;
 mod agent_settings;
-// Connecting an app is called once its calls have a way to the browser.
-#[allow(dead_code)]
 mod apps;
 mod browser_action;
 mod browser_io;

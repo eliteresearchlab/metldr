@@ -22,7 +22,7 @@ use tokio::{
     time::{interval, timeout},
 };
 
-const REQUEST_MAX: usize = 32 * 1024;
+pub(super) const REQUEST_MAX: usize = 32 * 1024;
 const HEADERS_MAX: usize = 16 * 1024;
 const QUEUE_MAX: usize = 8;
 const CONNECTION_MAX: usize = 8;
@@ -69,6 +69,95 @@ impl Server {
         self.ready.clone()
     }
 
+    fn session(self) -> Session {
+        Session {
+            door: Door::Http {
+                listener: self.listener,
+                address: self.address,
+                capability: self.capability,
+            },
+            run: self.run,
+            ready: self.ready,
+        }
+    }
+
+    pub(super) async fn run(
+        self,
+        name: &str,
+        tools: Tools,
+        stop: &Arc<AtomicBool>,
+        failed: &Arc<AtomicBool>,
+        native: impl Future<Output = Result<Outcome>>,
+    ) -> (Outcome, bool) {
+        self.session().run(name, tools, stop, failed, native).await
+    }
+
+    #[cfg(test)]
+    async fn serve(
+        self,
+        tools: Tools,
+        stop: Arc<AtomicBool>,
+        done: Arc<AtomicBool>,
+        failed: Arc<AtomicBool>,
+    ) -> (Result<()>, bool) {
+        self.session().serve(tools, stop, done, failed).await
+    }
+}
+
+/// Where a run's tool calls come from.
+enum Door {
+    /// A launched agent, over loopback HTTP with a capability made for the run.
+    Http {
+        listener: TcpListener,
+        address: SocketAddr,
+        capability: String,
+    },
+    /// A desktop app the tab is lent to; the owner has already let the call in.
+    App {
+        calls: mpsc::Receiver<crate::apps::Call>,
+        count: u64,
+    },
+}
+
+enum Visit {
+    Http(TcpStream, SocketAddr, String),
+    App(Box<crate::apps::Call>, u64),
+}
+
+impl Door {
+    async fn visit(&mut self) -> std::io::Result<Visit> {
+        match self {
+            Self::Http { listener, address, capability } => {
+                Ok(Visit::Http(listener.accept().await?.0, *address, capability.clone()))
+            }
+            Self::App { calls, count } => match calls.recv().await {
+                Some(call) => {
+                    *count += 1;
+                    Ok(Visit::App(Box::new(call), *count))
+                }
+                None => std::future::pending().await,
+            },
+        }
+    }
+}
+
+/// One run's tool calls, from the first to the release of its tab.
+pub(super) struct Session {
+    door: Door,
+    run: String,
+    ready: Arc<AtomicBool>,
+}
+
+impl Session {
+    /// Serves the tab lent to a desktop app.
+    pub(super) fn lent(run: &str, calls: mpsc::Receiver<crate::apps::Call>) -> Self {
+        Self {
+            door: Door::App { calls, count: 0 },
+            run: run.to_owned(),
+            ready: Arc::default(),
+        }
+    }
+
     /// A browser release alone cannot confirm that the native session is safe to resume.
     pub(super) async fn run(
         self,
@@ -104,7 +193,7 @@ impl Server {
     }
 
     async fn serve(
-        self,
+        mut self,
         mut tools: Tools,
         stop: Arc<AtomicBool>,
         done: Arc<AtomicBool>,
@@ -175,9 +264,9 @@ impl Server {
                             joined = connections.join_next(), if !connections.is_empty() => {
                                 if let Some(Err(error)) = joined { dispatch_error.get_or_insert_with(|| error.to_string()); failed.store(true, Ordering::Release); }
                             }
-                            accepted = self.listener.accept(), if accepting && connections.len() < CONNECTION_MAX => {
+                            accepted = self.door.visit(), if accepting && connections.len() < CONNECTION_MAX => {
                                 match accepted {
-                                    Ok((stream, _)) => spawn_connection(&mut connections, stream, self.address, self.capability.clone(), self.run.clone(), tx.clone(), active.clone()),
+                                    Ok(visit) => spawn_connection(&mut connections, visit, self.run.clone(), tx.clone(), active.clone()),
                                     Err(error) => { dispatch_error.get_or_insert_with(|| error.to_string()); accepting = false; failed.store(true, Ordering::Release); }
                                 }
                             }
@@ -230,9 +319,9 @@ impl Server {
             }
 
             tokio::select! {
-                accepted = self.listener.accept(), if accepting && connections.len() < CONNECTION_MAX => {
+                accepted = self.door.visit(), if accepting && connections.len() < CONNECTION_MAX => {
                     match accepted {
-                        Ok((stream, _)) => spawn_connection(&mut connections, stream, self.address, self.capability.clone(), self.run.clone(), tx.clone(), active.clone()),
+                        Ok(visit) => spawn_connection(&mut connections, visit, self.run.clone(), tx.clone(), active.clone()),
                         Err(error) => { dispatch_error = Some(error.to_string()); accepting = false; failed.store(true, Ordering::Release); }
                     }
                 }
@@ -337,16 +426,53 @@ fn answer_tool(request: ToolRequest, result: Result<Arc<Value>>) {
 
 fn spawn_connection(
     tasks: &mut JoinSet<()>,
-    stream: TcpStream,
-    address: SocketAddr,
-    capability: String,
+    visit: Visit,
     run: String,
     tx: mpsc::Sender<Inbound>,
     active: Arc<Calls>,
 ) {
     tasks.spawn(async move {
-        let _ = handle_connection(stream, address, &capability, &run, tx, active).await;
+        match visit {
+            Visit::Http(stream, address, capability) => {
+                let _ = handle_connection(stream, address, &capability, &run, tx, active).await;
+            }
+            Visit::App(call, number) => handle_app_call(*call, number, &run, tx, active).await,
+        }
     });
+}
+
+/// Runs one call of a desktop app. The app may start again and count its calls from one, so the
+/// call takes a number of this run; its bridge puts the app's own id back.
+async fn handle_app_call(
+    call: crate::apps::Call,
+    number: u64,
+    run: &str,
+    tx: mpsc::Sender<Inbound>,
+    active: Arc<Calls>,
+) {
+    let crate::apps::Call { mut message, updates, mut reply, busy, .. } = call;
+    message["id"] = json!(number);
+    let mut work = Box::pin(process_message(message, run, tx.clone(), active.clone(), Some(updates)));
+    let answer = tokio::select! {
+        answer = &mut work => answer,
+        () = reply.closed() => {
+            let gone = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":number}});
+            let _ = process_message(gone, run, tx, active.clone(), None).await;
+            work.await
+        }
+    };
+    if !active.fence_response().await {
+        let _ = reply.send(answer.ok().flatten().unwrap_or_else(|| json_error("invalid tool call")));
+    }
+    drop(busy);
+}
+
+/// Answers a request that needs no tab: the handshake, a ping or the list of tools.
+pub(super) async fn answer_without_tab(message: Value) -> Option<String> {
+    let (tx, _) = mpsc::channel(1);
+    process_message(message, "", tx, Arc::default(), None)
+        .await
+        .unwrap_or_else(|error| Some(json_error(error)))
 }
 
 async fn handle_connection(
@@ -714,7 +840,7 @@ async fn write_http(stream: &mut TcpStream, status: u16, body: &str) -> Result<(
 fn rpc_error(id: Value, code: i32, message: &str) -> String {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}).to_string()
 }
-fn tool_error(id: Value, message: String) -> String {
+pub(super) fn tool_error(id: Value, message: String) -> String {
     json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":message}],"isError":true}}).to_string()
 }
 fn json_error(error: impl ToString) -> String {
@@ -743,7 +869,7 @@ fn validate_id(id: &Value) -> Result<()> {
     Ok(())
 }
 
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+pub(super) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     let mut difference = left.len() ^ right.len();
     for (index, expected) in right.iter().enumerate() {
         difference |= (left.get(index).copied().unwrap_or(0) ^ expected) as usize;

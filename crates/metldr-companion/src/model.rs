@@ -237,6 +237,20 @@ pub(super) enum Command {
         expected_revision: u64,
     },
     AgentRefresh,
+    /// Puts metldr into a desktop app's MCP settings, and takes it out again.
+    AppConnect {
+        app: String,
+    },
+    AppDisconnect {
+        app: String,
+    },
+    /// The reader's answers to an app that asks to use metldr.
+    AppAllow {
+        app: String,
+    },
+    AppDismiss {
+        app: String,
+    },
     BrowserReply {
         call: u64,
         run: String,
@@ -301,6 +315,11 @@ pub(super) enum ConversationAction {
         source: String,
         text: String,
         fingerprint: Option<String>,
+    },
+    /// Lends the chat's page to a connected desktop app until Stop.
+    AppLend {
+        app: String,
+        source: String,
     },
     BrowserDecision {
         action: String,

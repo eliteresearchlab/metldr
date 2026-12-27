@@ -89,6 +89,7 @@ pub(super) enum Event {
     CorrectionClosed {
         run: String,
     },
+    AppCall(crate::apps::Call),
     Provider(crate::provider_settings::Completion),
     BrowserIo(crate::browser_io::Call),
     Browser(crate::browser_owner::Event),
@@ -466,6 +467,10 @@ impl Owner {
                 expected_revision,
             } => self.agent_remove(id, agent, expected_revision),
             Command::AgentRefresh => self.agent_refresh(id),
+            Command::AppConnect { app } => self.app_connect(id, &app),
+            Command::AppDisconnect { app } => self.app_disconnect(id, &app),
+            Command::AppAllow { app } => self.app_allow(id, &app),
+            Command::AppDismiss { app } => self.app_dismiss(id, &app),
             Command::BrowserReply { call, run, result } => {
                 self.browser_io_reply(&run, call, result);
                 Ok(())
@@ -547,6 +552,7 @@ impl Owner {
                 text,
                 fingerprint,
             } => self.chat_start(id, scope, &source, &text, &fingerprint),
+            ConversationAction::AppLend { app, source } => self.app_lend(id, scope, &app, &source),
             ConversationAction::BrowserDecision {
                 action,
                 revision,
@@ -756,6 +762,7 @@ impl Owner {
         disconnected: bool,
     ) -> Result<()> {
         self.stopping.remove(run);
+        self.agent_runtime.apps.settled(run);
         let mut operation = self.operations.remove(run).ok_or({
             if self.operations.is_empty() {
                 "settlement without operation"

@@ -1,21 +1,49 @@
-//! Desktop apps that can use metldr's browser tools (B1.11): the entry in an app's own settings
-//! and the private receipt that takes it out again.
+//! Desktop apps that use metldr's browser tools on a tab the reader lends them (B1.11).
+//!
+//! What is on disk, an entry in the app's settings and a private key, only lets an app ask. A
+//! loan of one tab is made by a press in the panel and lives in memory until it ends.
 
+#[cfg(unix)]
+mod bridge;
 mod config;
 mod file;
+#[cfg(unix)]
+mod listener;
+mod loan;
+
+#[cfg(unix)]
+pub(super) use bridge::run as bridge;
 
 use crate::{Result, browser_mcp};
 use config::Format;
 use file::Settings;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
 };
+use tokio::sync::{mpsc, oneshot};
 
 /// The apps whose settings metldr can change.
 const APPS: [&str; 4] = ["claude_desktop", "codex_app", "opencode_desktop", "cursor"];
+/// How long `Not now` keeps an app from asking again.
+const QUIET: Duration = Duration::from_secs(60);
+
+/// One tool call from an app's bridge.
+pub(crate) struct Call {
+    app: String,
+    key: String,
+    pub(crate) message: Value,
+    pub(crate) updates: mpsc::Sender<String>,
+    pub(crate) reply: oneshot::Sender<String>,
+    /// Held while the call runs on a lent tab, so an idle loan can be told from a busy one.
+    pub(crate) busy: Option<Arc<()>>,
+}
 
 /// What metldr remembers of one connection, in a private file of its own.
 #[derive(Deserialize, Serialize)]
@@ -33,6 +61,27 @@ struct Receipt {
     key: String,
     /// Whether the reader answered the app's first use with Allow.
     allowed: bool,
+}
+
+struct Loan {
+    app: String,
+    run: String,
+    calls: mpsc::Sender<Call>,
+    busy: Arc<()>,
+}
+
+#[derive(Default)]
+pub(crate) struct Runtime {
+    /// The private folder of an installed companion; absent, no app can be connected.
+    root: Option<PathBuf>,
+    profile: String,
+    #[cfg(unix)]
+    listener: Option<listener::Listener>,
+    /// Apps that ask the reader; a time means `Not now` holds until then.
+    asks: BTreeMap<String, Option<Instant>>,
+    loan: Option<Loan>,
+    /// Why the last change to an app's settings was refused.
+    notice: Option<(String, String)>,
 }
 
 impl Receipt {
@@ -54,6 +103,10 @@ impl Receipt {
 
     fn save(&self, root: &Path, app: &str) -> Result<()> {
         file::publish(&Self::path(root, app), &serde_json::to_vec(self)?, 0o600, || Ok(()))
+    }
+
+    fn socket(&self, root: &Path) -> PathBuf {
+        root.join(format!("{}.sock", self.profile))
     }
 }
 
@@ -147,6 +200,210 @@ pub(super) fn disconnect_all(root: &Path) -> Vec<(&'static str, Result<()>)> {
         .collect()
 }
 
+impl Runtime {
+    /// The connections of the browser profile whose saved chats are at `state`.
+    pub(super) fn open(state: &Path) -> Self {
+        let root = crate::native::apps_root().filter(|root| root.parent() == state.parent());
+        let profile = sha256(state.as_os_str().as_encoded_bytes())[..16].to_owned();
+        Self { root, profile, ..Self::default() }
+    }
+
+    /// Where the row for `app` stands; `None` when it cannot be connected here.
+    pub(super) fn state(&self, app: &metldr_harness::detect::AppInfo) -> Option<&'static str> {
+        let root = self.root.as_ref()?;
+        let format = Format::of(app.key)?;
+        let Ok(Some(receipt)) = Receipt::load(root, app.key) else {
+            return app.path.is_some().then_some("off");
+        };
+        let present = Settings::open(&receipt.config)
+            .is_ok_and(|settings| settings.text().is_ok_and(|text| text.is_some_and(|text| format.holds(text, app.key))));
+        Some(match &receipt {
+            receipt if receipt.key.is_empty() => "revoked",
+            _ if !present => "off",
+            receipt if receipt.profile != self.profile => "elsewhere",
+            receipt if receipt.allowed => "allowed",
+            _ => "connected",
+        })
+    }
+
+    /// The run that held the lent tab ended.
+    pub(super) fn settled(&mut self, run: &str) {
+        self.loan.take_if(|loan| loan.run == run);
+    }
+
+    /// Adds what changes from moment to moment to the detected rows.
+    pub(super) fn describe(&self, rows: &mut Value) {
+        for row in rows.as_array_mut().into_iter().flatten() {
+            let Some(app) = row["app"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            row["asking"] = json!(self.asks.get(&app).is_some_and(Option::is_none));
+            if let Some((_, notice)) = self.notice.as_ref().filter(|(of, _)| *of == app) {
+                row["notice"] = json!(notice);
+            }
+        }
+    }
+
+    /// Listens while an app is connected to this profile, and not otherwise.
+    pub(super) fn listen(&mut self, tx: &std::sync::mpsc::SyncSender<crate::flow::Event>) -> Result<()> {
+        #[cfg(unix)]
+        {
+            let Some(root) = &self.root else {
+                return Ok(());
+            };
+            let mine = APPS.into_iter().any(|app| {
+                matches!(Receipt::load(root, app), Ok(Some(receipt)) if receipt.profile == self.profile && !receipt.key.is_empty())
+            });
+            if !mine {
+                self.listener = None;
+            } else if self.listener.is_none() {
+                let path = root.join(format!("{}.sock", self.profile));
+                self.listener = Some(listener::Listener::open(path, tx.clone())?);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = tx;
+        Ok(())
+    }
+
+    /// The connection a caller proved with its key.
+    fn admitted(&self, app: &str, key: &str) -> Option<Receipt> {
+        Format::of(app)?;
+        let receipt = Receipt::load(self.root.as_ref()?, app).ok()??;
+        (receipt.profile == self.profile
+            && receipt.key.len() == 64
+            && browser_mcp::constant_time_eq(key.as_bytes(), receipt.key.as_bytes()))
+        .then_some(receipt)
+    }
+
+    /// Whether this asks the reader anew.
+    fn ask(&mut self, app: &str) -> bool {
+        let quiet = match self.asks.get(app) {
+            Some(None) => true,
+            Some(Some(until)) => Instant::now() < *until,
+            None => false,
+        };
+        if !quiet {
+            self.asks.insert(app.to_owned(), None);
+        }
+        !quiet
+    }
+}
+
+impl crate::flow::Owner {
+    /// Answers a call that may not reach the browser, or hands it to the tab lent to its app.
+    pub(super) fn app_call(&mut self, call: Call) -> Result<()> {
+        let apps = &mut self.agent_runtime.apps;
+        let id = call.message["id"].clone();
+        let refuse = |call: Call, reason: String| {
+            let _ = call.reply.send(browser_mcp::tool_error(id, reason));
+        };
+        let Some(receipt) = apps.admitted(&call.app, &call.key) else {
+            refuse(call, "This app is not connected to metldr. Connect it under Agents in metldr's settings.".into());
+            return Ok(());
+        };
+        let app = call.app.clone();
+        let name = label(&app);
+        if let Some(loan) = apps.loan.as_ref().filter(|loan| loan.app == app && receipt.allowed) {
+            let call = Call { busy: Some(loan.busy.clone()), ..call };
+            if let Err(mpsc::error::TrySendError::Full(call)) = loan.calls.try_send(call) {
+                refuse(call, "Too many browser steps are waiting. Call this tool again after one ends.".into());
+            }
+            return Ok(());
+        }
+        if !self.operations.is_empty() {
+            // An agent metldr itself runs may read the same settings; it has browser tools of its own.
+            refuse(call, "metldr is working on another task in this browser. If you run inside that task, use its own browser tools. Otherwise call this tool again when the task ends.".into());
+            return Ok(());
+        }
+        refuse(call, if receipt.allowed {
+            format!("No tab is lent to {name}. Ask the user to open the page, then the metldr side panel, and choose Lend this tab. Then call this tool again.")
+        } else {
+            format!("The user has not allowed {name} to use metldr yet. Ask them to open the metldr side panel and choose Allow, then call this tool again.")
+        });
+        if apps.ask(&app) {
+            self.show_apps()?;
+        }
+        Ok(())
+    }
+
+    /// Shows a change that is not part of any chat.
+    fn show_apps(&mut self) -> Result<()> {
+        let current = crate::settings_records::viewed_run(&self.state);
+        self.record_change(|edit, scope| Ok(((), Some(edit.refresh_view(scope, current.as_deref())?))))
+    }
+
+    /// Carries out `change` for one app; a refusal is a sentence in its row, not an error.
+    fn change_app(&mut self, id: &str, app: &str, change: impl FnOnce(&mut Runtime, &Path) -> Result<()>) -> Result<()> {
+        let apps = &mut self.agent_runtime.apps;
+        let root = apps.root.clone().filter(|_| Format::of(app).is_some());
+        let root = root.ok_or("this app cannot be connected")?;
+        apps.notice = None;
+        let changed = change(apps, &root).and_then(|()| apps.listen(&self.tx));
+        if let Err(error) = changed {
+            let reason = match error.downcast_ref::<std::io::Error>() {
+                Some(error) => format!("Its settings file could not be changed: {error}."),
+                None => error.to_string(),
+            };
+            apps.notice = Some((app.to_owned(), reason));
+        }
+        self.agent_runtime.detect_again();
+        self.show_apps()?;
+        self.reply_view(Some(id), "view", true)
+    }
+
+    pub(super) fn app_connect(&mut self, id: &str, app: &str) -> Result<()> {
+        let config = crate::agent_settings::desktop_apps().into_iter().find(|found| found.key == app);
+        let command = std::env::current_exe()?.canonicalize()?;
+        let tx = self.tx.clone();
+        self.change_app(id, app, |apps, root| {
+            let config = config.and_then(|found| found.path).ok_or("This app was not found.")?;
+            let command = command.to_str().ok_or("The companion's folder has a name metldr cannot write.")?;
+            crate::native::private_folder(root)?;
+            connect(root, &apps.profile, app, &config, command)?;
+            apps.listen(&tx).or_else(|error| disconnect(root, app).and(Err(error)))
+        })
+    }
+
+    pub(super) fn app_disconnect(&mut self, id: &str, app: &str) -> Result<()> {
+        self.agent_runtime.apps.asks.remove(app);
+        if let Some(loan) = self.agent_runtime.apps.loan.as_ref().filter(|loan| loan.app == app) {
+            let run = loan.run.clone();
+            let prefix: String = id.chars().take(40).collect();
+            if let Err(error) = self.stop_run(&format!("{prefix}-loan"), &run) {
+                if crate::flow::fatal(error.as_ref()) {
+                    return Err(error);
+                }
+                if let Some(operation) = self.operations.get(&run) {
+                    operation.stop.store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
+        }
+        self.change_app(id, app, |_, root| disconnect(root, app))
+    }
+
+    pub(super) fn app_allow(&mut self, id: &str, app: &str) -> Result<()> {
+        self.change_app(id, app, |apps, root| {
+            let mut receipt = Receipt::load(root, app)?.ok_or("This app is not connected.")?;
+            if receipt.profile != apps.profile || receipt.key.is_empty() {
+                return Err("This app is not connected.".into());
+            }
+            receipt.allowed = true;
+            receipt.save(root, app)
+        })
+    }
+
+    /// `Not now`: the app stays connected and may ask again after a while.
+    pub(super) fn app_dismiss(&mut self, id: &str, app: &str) -> Result<()> {
+        self.change_app(id, app, |apps, _| {
+            if let Some(ask) = apps.asks.get_mut(app) {
+                *ask = Some(Instant::now() + QUIET);
+            }
+            Ok(())
+        })
+    }
+}
+
 #[cfg(all(test, unix))]
 mod checks {
     use super::*;
@@ -180,6 +437,12 @@ mod checks {
         // Another profile takes the connection over with a new key.
         connect(&root, "two", "cursor", &config, "/bin/metldr").unwrap();
         assert!(load().is_some_and(|moved| moved.profile == "two" && moved.key != receipt.key));
+        let apps = |profile: &str| Runtime { root: Some(root.clone()), profile: profile.into(), ..Runtime::default() };
+        let key = load().unwrap().key;
+        assert!(apps("two").admitted("cursor", &key).is_some());
+        assert!(apps("two").admitted("cursor", &receipt.key).is_none(), "the old key is dead");
+        assert!(apps("one").admitted("cursor", &key).is_none(), "another profile lends nothing");
+        assert!(apps("two").admitted("../cursor", &key).is_none());
 
         disconnect(&root, "cursor").unwrap();
         assert_eq!(fs::read(&config).unwrap(), first);

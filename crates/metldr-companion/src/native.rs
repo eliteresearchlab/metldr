@@ -2,8 +2,7 @@ mod config;
 mod install;
 mod installation;
 pub(super) use config::Fixture;
-#[cfg(test)]
-pub(super) use installation::private_folder;
+pub(super) use installation::{apps_root, private_folder};
 
 #[cfg(test)]
 pub(super) use crate::wire::read_frame;
@@ -30,6 +29,12 @@ pub(super) fn run() -> Result<()> {
     if let Some(result) = install::command(&args) {
         return result;
     }
+    #[cfg(unix)]
+    if let [command, flag, app] = args.as_slice()
+        && (command.as_str(), flag.as_str()) == ("mcp", "--app")
+    {
+        return crate::apps::bridge(app);
+    }
     let config = Config::load(&args)?;
     if let Mode::Bridge = config.mode {
         let bridge = config
@@ -46,6 +51,7 @@ pub(super) fn run() -> Result<()> {
     let scope = history.selection()?;
     let state = history.edit(|edit| edit.project(&scope, None))?;
     let mut agent_runtime = crate::agent_settings::Runtime::default();
+    agent_runtime.apps = crate::apps::Runtime::open(&config.state);
     for kind in crate::agent_settings::Kind::ALL {
         if matches!(
             state.agent_settings.slot(kind).selection,
@@ -114,6 +120,8 @@ pub(super) fn run() -> Result<()> {
     })?;
     owner.transport.start(owner.tx.clone())?;
     owner.refresh_agent_profiles();
+    // Without its socket a connected app is told to ask for metldr; the chats work as before.
+    let _ = owner.agent_runtime.apps.listen(&owner.tx);
     if owner.state.providers.slots.values().any(|s| {
         matches!(
             s.selection,
@@ -178,6 +186,7 @@ pub(super) fn run() -> Result<()> {
                 owner.correction_finished(&run, &request, outcome)?;
             }
             Event::CorrectionClosed { run } => owner.correction_closed(&run)?,
+            Event::AppCall(call) => owner.app_call(call)?,
             Event::Provider(completion) => owner.provider_completed(completion)?,
             Event::BrowserIo(call) => owner.browser_io_call(call)?,
             Event::Browser(event) => owner.browser_event(event)?,

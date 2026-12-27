@@ -171,41 +171,11 @@ impl Owner {
             }
         };
         let digest = crate::agent_model::digest(&identity)?;
-        if self.duplicate(scope, id, &digest)? {
+        let Some((run, source)) =
+            self.admit_browser(id, scope, source_id, text, &digest, route.launch(digest.clone()))?
+        else {
             return Ok(());
-        }
-        self.require_conversation(scope)?;
-        if !self.operations.is_empty() {
-            return Err("another run is active".into());
-        }
-        if !metldr_conversation::valid_question(text) {
-            return Err("invalid browser task instruction".into());
-        }
-        let (run, source) = self.record_change(|edit, _| {
-            let source = edit
-                .selected_source(scope)?
-                .filter(|source| source.id == source_id)
-                .ok_or("browser task source is stale")?;
-            let run = edit.id()?;
-            edit.admit(
-                scope,
-                id,
-                Run {
-                    id: run.clone(),
-                    source: source.id.clone(),
-                    kind: "browser".into(),
-                    question: Some(text.into()),
-                    status: Status::Running,
-                    output: metldr_conversation::Content::native(),
-                    error: None,
-                    corrections: Vec::new(),
-                    ledger: None,
-                },
-                route.launch(digest),
-            )?;
-            let projection = edit.project(scope, Some(&run))?;
-            Ok(((run, source), Some(projection)))
-        })?;
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let client = Client {
@@ -266,6 +236,55 @@ impl Owner {
             },
         );
         self.emit(self.started_reply(id, scope, &run)?)
+    }
+}
+
+impl Owner {
+    /// Saves a new browser run on the chat's page; `None` when this request already made one.
+    pub(super) fn admit_browser(
+        &mut self,
+        id: &str,
+        scope: &crate::history::Selection,
+        source_id: &str,
+        text: &str,
+        digest: &str,
+        launch: crate::agent_model::Launch,
+    ) -> Result<Option<(String, crate::model::Source)>> {
+        if self.duplicate(scope, id, digest)? {
+            return Ok(None);
+        }
+        self.require_conversation(scope)?;
+        if !self.operations.is_empty() {
+            return Err("another run is active".into());
+        }
+        if !metldr_conversation::valid_question(text) {
+            return Err("invalid browser task instruction".into());
+        }
+        self.record_change(|edit, _| {
+            let source = edit
+                .selected_source(scope)?
+                .filter(|source| source.id == source_id)
+                .ok_or("browser task source is stale")?;
+            let run = edit.id()?;
+            edit.admit(
+                scope,
+                id,
+                Run {
+                    id: run.clone(),
+                    source: source.id.clone(),
+                    kind: "browser".into(),
+                    question: Some(text.into()),
+                    status: Status::Running,
+                    output: metldr_conversation::Content::native(),
+                    error: None,
+                    corrections: Vec::new(),
+                    ledger: None,
+                },
+                launch,
+            )?;
+            let projection = edit.project(scope, Some(&run))?;
+            Ok((Some((run, source)), Some(projection)))
+        })
     }
 }
 

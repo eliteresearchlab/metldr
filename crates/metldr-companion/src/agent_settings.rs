@@ -275,6 +275,8 @@ impl Settings {
 
 #[derive(Default)]
 pub(crate) struct Runtime {
+    /// Desktop apps connected to this browser profile.
+    pub apps: crate::apps::Runtime,
     pub states: BTreeMap<Kind, &'static str>,
     /// Installed agents and desktop apps, refreshed at most every 10 seconds.
     detected: std::cell::RefCell<Option<(std::time::Instant, Value)>>,
@@ -295,18 +297,23 @@ impl Kind {
         .harness()
     }
 }
-fn detect() -> Value {
-    use metldr_harness::detect;
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+/// The desktop apps metldr knows, as they are on this computer now.
+pub(super) fn desktop_apps() -> Vec<metldr_harness::detect::AppInfo> {
+    let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
+    metldr_harness::detect::desktop_apps(&home(), metldr_harness::detect::Os::current(), app_data.as_deref())
+}
+fn detect(connections: &crate::apps::Runtime) -> Value {
     let path = std::env::var_os("PATH");
-    let agents: serde_json::Map<String, Value> = detect::executables(path.as_deref(), &home)
+    let agents: serde_json::Map<String, Value> = metldr_harness::detect::executables(path.as_deref(), &home())
         .into_iter()
         .map(|(id, found)| (id.key().to_owned(), json!(found)))
         .collect();
-    let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
-    let apps: Vec<_> = detect::desktop_apps(&home, detect::Os::current(), app_data.as_deref())
+    let apps: Vec<_> = desktop_apps()
         .into_iter()
-        .map(|app| json!({"app":app.key,"label":app.label,"config":app.config,"local_config":app.local_config}))
+        .map(|app| json!({"app":app.key,"label":app.label,"config":app.config,"local_config":app.local_config,"state":connections.state(&app)}))
         .collect();
     json!({"agents":agents,"apps":apps})
 }
@@ -318,7 +325,7 @@ impl Runtime {
             Some((at, value)) if now.duration_since(*at) <= std::time::Duration::from_secs(10) => {
                 value
             }
-            slot => &slot.insert((now, detect())).1,
+            slot => &slot.insert((now, detect(&self.apps))).1,
         };
         let agents: Vec<_> = Kind::ALL
             .into_iter()
@@ -341,7 +348,12 @@ impl Runtime {
         let mut view = json!({"busy":busy});
         view["agents"] = Value::Array(agents);
         view["apps"] = detected["apps"].clone();
+        self.apps.describe(&mut view["apps"]);
         view
+    }
+    /// The next view looks at the agents and apps again.
+    pub fn detect_again(&mut self) {
+        *self.detected.get_mut() = None;
     }
 }
 impl Owner {

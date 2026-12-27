@@ -22,6 +22,7 @@ impl Owner {
             | Action::ResponsesTask { .. }
             | Action::GoogleTask { .. }
             | Action::ChatTask { .. }
+            | Action::AppLend { .. }
             | Action::HarnessPrompt { .. }
             | Action::HarnessFollowUp { .. } => (),
             Action::Capture { .. }
@@ -117,6 +118,9 @@ impl Owner {
                 Launch::ConfiguredChat { binding, .. },
             ) if fingerprint == &binding.fingerprint => {
                 json!({"source":source,"text":text,"origin":origin,"route":binding.public_chat_completions()})
+            }
+            (Action::AppLend { app, source }, Launch::App { app: original, .. }) if app == original => {
+                json!({"operation":"app_lend","app":app,"source":source})
             }
             (
                 Action::HarnessPrompt { .. } | Action::HarnessFollowUp { .. },

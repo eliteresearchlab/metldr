@@ -190,6 +190,7 @@ pub(super) fn run_record(state: &Store, record: &crate::model::Run, live: bool) 
         }),
         Launch::LegacyUnspecified => json!({"kind":"legacy_unspecified"}),
         Launch::Fixture { .. } => json!({"kind":"fixture"}),
+        Launch::App { app, .. } => json!({"kind":"app","app":app,"label":launch.label()}),
         Launch::Harness {
             harness,
             workflow,
