@@ -1,10 +1,8 @@
-//! Built-in model prices in USD per million tokens, as of 14 November 2026, for the providers
-//! metldr connects to.
+//! Built-in model prices in USD per million tokens, as of 14 November 2026 (the Claude 5.6
+//! models as of 10 December 2026), for the providers metldr connects to.
 
 use crate::Usage;
 use std::sync::OnceLock;
-
-pub const PRICES_AS_OF: &str = "14 November 2026";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Price {

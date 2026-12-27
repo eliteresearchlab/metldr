@@ -94,8 +94,8 @@ pub(crate) enum Profile {
         trust_pem: Option<Vec<u8>>,
         /// Response timeout a Chat Completions connection set; others use their client default.
         timeout_secs: Option<u16>,
-        /// The built Chat Completions client, reused by every conversation on this binding.
-        chat: std::sync::Arc<std::sync::OnceLock<metldr_chat_completions::Client>>,
+        /// The set up connection, reused by every conversation on this binding.
+        http: std::sync::Arc<std::sync::OnceLock<metldr_sse::http::Http>>,
     },
 }
 
@@ -116,7 +116,7 @@ fn validate_endpoint(endpoint: &str) -> Result<Url> {
     // Plain HTTP only reaches a local server; bind_parts limits it to Chat Completions.
     if endpoint.len() > 1024
         || (url.scheme() != "https"
-            && !(url.scheme() == "http" && url.host_str().is_some_and(metldr_chat_completions::loopback_host)))
+            && !(url.scheme() == "http" && url.host_str().is_some_and(metldr_sse::http::loopback_host)))
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -244,7 +244,7 @@ fn bind_parts(
     {
         return Err("only Chat Completions connections can omit the key or set a timeout".into());
     }
-    if timeout_secs.is_some_and(|secs| !metldr_chat_completions::TIMEOUT_SECS.contains(&secs)) {
+    if timeout_secs.is_some_and(|secs| !metldr_sse::TIMEOUT_SECS.contains(&secs)) {
         return Err("Provider response timeout is out of range".into());
     }
     if pem.as_ref().is_some_and(|bytes| bytes.len() > 16_384) {
@@ -284,7 +284,7 @@ fn bind_parts(
         credential,
         trust_pem: pem,
         timeout_secs,
-        chat: Default::default(),
+        http: Default::default(),
     })
 }
 
@@ -340,10 +340,10 @@ impl Profile {
         let header = self.credential()?;
         match &mut self {
             Self::Https {
-                credential, chat, ..
+                credential, http, ..
             } => {
                 *credential = Credential::Pinned(std::sync::Arc::new(header));
-                *chat = Default::default();
+                *http = Default::default();
             }
             Self::Fixture { .. } => return Err("fixture profile cannot be managed".into()),
         }
@@ -357,89 +357,51 @@ impl Profile {
         }
     }
 
-    pub fn messages_client(
-        &self,
-        stop: &std::sync::atomic::AtomicBool,
-    ) -> Result<metldr_messages::Client> {
-        if stop.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("Messages request cancelled".into());
-        }
-        let (endpoint, model, pem) = match self {
+    /// A client for this connection in the protocol it was bound to.
+    pub fn client<W: metldr_sse::Wire>(&self) -> Result<metldr_sse::Client<W>> {
+        let (endpoint, model, pem, timeout_secs) = match self {
             Self::Fixture { endpoint } => (
                 endpoint.as_str(),
                 FIXTURE_MODEL,
                 Some(include_bytes!("../test-tls/ca.pem").as_slice()),
+                None,
             ),
             Self::Https {
-                binding, trust_pem, ..
-            } => (
-                binding.endpoint.as_str(),
-                binding.model.as_str(),
-                trust_pem.as_deref(),
-            ),
+                binding,
+                trust_pem,
+                timeout_secs,
+                http,
+                ..
+            } => {
+                if let Some(http) = http.get() {
+                    return metldr_sse::Client::over(http.clone(), &binding.model, *timeout_secs);
+                }
+                (
+                    binding.endpoint.as_str(),
+                    binding.model.as_str(),
+                    trust_pem.as_deref(),
+                    *timeout_secs,
+                )
+            }
         };
-        let key = self.credential()?;
-        let client = metldr_messages::Client::new(
-            endpoint,
-            model,
-            key.to_str().map_err(|_| "invalid Messages credential")?,
-            pem,
-        )?;
-        if stop.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("Messages request cancelled".into());
-        }
-        Ok(client)
-    }
-
-    pub fn responses_client(
-        &self,
-        stop: &std::sync::atomic::AtomicBool,
-    ) -> Result<metldr_responses::Client> {
-        if stop.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("Responses request cancelled".into());
-        }
-        let Self::Https {
-            binding, trust_pem, ..
+        let key = match self {
+            Self::Https {
+                credential: Credential::None,
+                ..
+            } => None,
+            _ => Some(self.credential()?),
+        };
+        let key = key.as_ref().map(|key| key.to_str()).transpose();
+        let key = key.map_err(|_| "invalid Provider credential")?;
+        let client = metldr_sse::Client::new(endpoint, model, key, pem, timeout_secs)?;
+        // Only a pinned key is kept: an environment or vault read stays per call.
+        if let Self::Https {
+            credential: Credential::Pinned(_) | Credential::None,
+            http,
+            ..
         } = self
-        else {
-            return Err("Responses requires HTTPS".into());
-        };
-        let key = self.credential()?;
-        let client = metldr_responses::Client::new(
-            &binding.endpoint,
-            &binding.model,
-            key.to_str().map_err(|_| "invalid Responses credential")?,
-            trust_pem.as_deref(),
-        )?;
-        if stop.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("Responses request cancelled".into());
-        }
-        Ok(client)
-    }
-
-    pub fn google_client(
-        &self,
-        stop: &std::sync::atomic::AtomicBool,
-    ) -> Result<metldr_google_interactions::Client> {
-        if stop.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("Google Interactions request cancelled".into());
-        }
-        let Self::Https {
-            binding, trust_pem, ..
-        } = self
-        else {
-            return Err("Google Interactions requires HTTPS".into());
-        };
-        let key = self.credential()?;
-        let client = metldr_google_interactions::Client::new(
-            &binding.endpoint,
-            &binding.model,
-            key.to_str()
-                .map_err(|_| "invalid Google Interactions credential")?,
-            trust_pem.as_deref(),
-        )?;
-        if stop.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("Google Interactions request cancelled".into());
+        {
+            let _ = http.set(client.http.clone());
         }
         Ok(client)
     }
@@ -460,49 +422,6 @@ impl Profile {
             key,
             trust_pem.as_deref(),
         )?)
-    }
-
-    pub fn chat_client(
-        &self,
-        stop: &std::sync::atomic::AtomicBool,
-    ) -> Result<metldr_chat_completions::Client> {
-        if stop.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("Chat request cancelled".into());
-        }
-        let Self::Https {
-            binding,
-            trust_pem,
-            credential,
-            timeout_secs,
-            chat,
-        } = self
-        else {
-            return Err("Chat Completions requires HTTPS".into());
-        };
-        if let Some(client) = chat.get() {
-            return Ok(client.clone());
-        }
-        let key = match credential {
-            Credential::None => None,
-            _ => Some(self.credential()?),
-        };
-        let client = metldr_chat_completions::Client::new(
-            &binding.endpoint,
-            &binding.model,
-            key.as_ref()
-                .map(|key| key.to_str().map_err(|_| "invalid Chat credential"))
-                .transpose()?,
-            trust_pem.as_deref(),
-            timeout_secs.unwrap_or(metldr_chat_completions::DEFAULT_TIMEOUT_SECS),
-        )?;
-        if stop.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("Chat request cancelled".into());
-        }
-        // Only a pinned key is cached: an environment or vault read stays per call.
-        if matches!(credential, Credential::Pinned(_) | Credential::None) {
-            let _ = chat.set(client.clone());
-        }
-        Ok(client)
     }
 
     pub fn public(&self) -> serde_json::Value {

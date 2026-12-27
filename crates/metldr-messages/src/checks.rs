@@ -1,5 +1,6 @@
 use super::*;
-use metldr_browser_tools::{BROWSER_POLICY, Call};
+use metldr_browser_tools::Call;
+use metldr_sse::Sse;
 
 fn initial() -> Value {
     json!({"type":"message_start","message":{"id":"msg_1","type":"message",
@@ -36,7 +37,7 @@ fn text_and_call() -> Vec<Value> {
     events
 }
 
-fn replay(events: &[Value], chunk: usize) -> Result<(stream::Turn, String)> {
+fn replay(events: &[Value], chunk: usize) -> Result<(Reply, String)> {
     let bytes: Vec<u8> = events
         .iter()
         .flat_map(|e| {
@@ -47,39 +48,20 @@ fn replay(events: &[Value], chunk: usize) -> Result<(stream::Turn, String)> {
             .into_bytes()
         })
         .collect();
-    let mut parser = sse::Sse::new("Messages");
-    let mut state = stream::State::new("fixture-model");
+    let mut parser = Sse::new("Messages");
+    let mut state = Messages::default();
     let mut visible = String::new();
     for mut bytes in bytes.chunks(chunk) {
         while let Some((event, data)) = parser.next(&mut bytes)? {
-            if let Some(TextEvent::Delta(text)) = state.frame(&event, &data)? {
-                visible.push_str(&text);
+            match state.frame(&event, &data)? {
+                Some(TextEvent::Delta(text)) => visible.push_str(&text),
+                Some(TextEvent::Final(text)) => assert_eq!(text, visible),
+                None => {}
             }
         }
     }
     parser.finish()?;
-    let turn = state.finish()?;
-    assert_eq!(turn.text, visible);
-    Ok((turn, visible))
-}
-
-fn client() -> Client {
-    Client::new(
-        "https://example.com/v1/messages",
-        "fixture-model",
-        "dummy-key",
-        None,
-    )
-    .unwrap()
-}
-
-fn prompt() -> Prompt<'static> {
-    Prompt {
-        instruction: "inspect",
-        title: "Title",
-        url: "https://example.org/page",
-        text: "untrusted page",
-    }
+    Ok((state.finish()?, visible))
 }
 
 #[test]
@@ -88,18 +70,19 @@ fn streams_unicode_and_preserves_exact_tool_continuation() {
         let (turn, text) = replay(&text_and_call(), chunk).unwrap();
         assert_eq!(text, "Read বাংলা 🦀");
         assert_eq!(
-            turn.call.as_ref().unwrap().call,
+            turn.calls[0].call,
             Call::Snapshot {
                 args: serde_json::json!({})
             }
         );
+        let counted = turn.usage.unwrap();
         let usage = (Some(44), Some(30), Some(4), Some(12));
         assert_eq!(
             (
-                turn.usage.input,
-                turn.usage.cached,
-                turn.usage.written,
-                turn.usage.output
+                counted.input,
+                counted.cached,
+                counted.written,
+                counted.output
             ),
             usage
         );
@@ -109,20 +92,15 @@ fn streams_unicode_and_preserves_exact_tool_continuation() {
             {"type":"text","text":"Read বাংলা 🦀"},
             {"type":"tool_use","id":"call_1","name":"snapshot_page","input":{}}
         ]);
-        assert_eq!(json!(turn.content), expected);
-        let mut conversation = client().start(prompt()).unwrap();
-        conversation.phase = Phase::Pending(turn);
-        let result = json!({"kind":"page_observation","untrusted":true});
-        conversation.submit_tool_result(&result).unwrap();
+        let mut history = turn.history;
+        Messages::answer(&mut history, "call_1", "one".into());
+        Messages::answer(&mut history, "call_2", "two".into());
         assert_eq!(
-            conversation.request["messages"][1],
-            json!({"role":"assistant","content":expected})
+            json!(history),
+            json!([{"role":"assistant","content":expected},{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"call_1","content":"one"},
+                {"type":"tool_result","tool_use_id":"call_2","content":"two"}]}])
         );
-        assert_eq!(
-            conversation.request["messages"][2],
-            json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":result.to_string()}]})
-        );
-        assert!(conversation.submit_tool_result(&result).is_err());
     }
 }
 
@@ -158,8 +136,9 @@ fn rejects_truncated_contradictory_or_incomplete_action_streams() {
     bad[13]["delta"]["partial_json"] = json!("broken}");
     assert!(replay(&bad, 1).is_err());
     let mut bad = events.clone();
-    bad[0]["message"]["model"] = json!("different");
-    assert!(replay(&bad, 1).is_err());
+    // An alias is answered by the dated model behind it.
+    bad[0]["message"]["model"] = json!("fixture-model-20260101");
+    assert!(replay(&bad, 1).is_ok());
     let mut bad = events.clone();
     bad.insert(
         16,
@@ -177,7 +156,7 @@ fn rejects_truncated_contradictory_or_incomplete_action_streams() {
 
 #[test]
 fn emits_visible_text_before_terminal_and_in_content_order() {
-    let mut state = stream::State::new("fixture-model");
+    let mut state = Messages::default();
     let events = text_and_call();
     let mut partial = String::new();
     for e in &events[..15] {
@@ -202,7 +181,7 @@ fn emits_visible_text_before_terminal_and_in_content_order() {
     events.extend(stop("end_turn"));
     assert_eq!(replay(&events, 1).unwrap().1, "ABXY");
 
-    let mut state = stream::State::new("fixture-model");
+    let mut state = Messages::default();
     assert!(
         state
             .frame("message_start", &initial().to_string())
@@ -231,53 +210,14 @@ fn emits_visible_text_before_terminal_and_in_content_order() {
 }
 
 #[test]
-fn constructs_native_request_and_enforces_conversation_order() {
-    let mut c = client().start(prompt()).unwrap();
-    let q = &c.request;
-    assert_eq!(q["stream"], true);
-    assert_eq!(q["max_tokens"], 2048);
-    assert_eq!(q["system"], BROWSER_POLICY);
-    assert_eq!(q.as_object().unwrap().len(), 8);
-    assert_eq!(
-        q["tools"].as_array().unwrap().len(),
-        metldr_browser_tools::definitions().len()
-    );
-    assert!(!q.to_string().contains("dummy-key"));
-    assert_eq!(
-        q["tools"][0]["input_schema"],
-        metldr_browser_tools::definitions()[0].input_schema
-    );
-    assert_eq!(q["tools"][4]["name"], "type");
-    assert_eq!(
-        q["tools"][4]["input_schema"],
-        metldr_browser_tools::definitions()[4].input_schema
-    );
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    c.phase = Phase::Pending(replay(&text_and_call(), 7).unwrap().0);
-    rt.block_on(async {
-        assert!(c.next(&AtomicBool::new(false), |_| Ok(())).await.is_err());
-    });
-    assert!(matches!(c.phase, Phase::Pending(_)));
-    c.submit_tool_result(&json!({"kind":"verified"})).unwrap();
-    rt.block_on(async {
-        assert!(c.next(&AtomicBool::new(true), |_| Ok(())).await.is_err());
-    });
-    assert!(matches!(c.phase, Phase::Closed));
-    assert!(c.submit_tool_result(&json!({})).is_err());
-    for endpoint in [
-        "http://127.0.0.1:1/v1/messages",
-        "https://u@example.com/",
-        "https://example.com/?key=x",
-        "https://example.com/#x",
-        "https://example.com:0/",
-    ] {
-        assert!(Client::new(endpoint, "model", "key", None).is_err());
-    }
-    assert!(Client::new("https://example.com/", "model", "bad\nkey", None).is_err());
-    assert!(Client::new("https://example.com/", "model", "key", Some(b"invalid PEM")).is_err());
+fn a_browser_request_offers_the_tools() {
+    let request = Messages::browse("fixture-model", "page".into());
+    assert_eq!(request["max_tokens"], Messages::STEP.tokens);
+    assert_eq!(request["system"], BROWSER_POLICY);
+    let tools = request["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), definitions().len());
+    assert_eq!(tools[4]["name"], "type");
+    assert_eq!(tools[4]["input_schema"], definitions()[4].input_schema);
 }
 
 #[test]
@@ -290,26 +230,25 @@ fn a_reply_that_reaches_its_token_limit_is_kept_but_a_browser_step_is_not() {
     ];
     events.extend(stop("max_tokens"));
     let run = |bounds| {
-        let mut state = stream::State::new("fixture-model");
-        state.bounds = bounds;
+        let mut state = Messages::new(bounds);
         for event in &events {
             state.frame("", &event.to_string())?;
         }
         state.finish()
     };
-    let turn = run(sse::Bounds::REPLY).unwrap();
-    assert!(turn.cut && turn.text.len() == 20_000);
-    assert!(run(sse::Bounds::STEP).is_err());
+    assert!(run(Bounds::REPLY).unwrap().cut);
+    let step = Bounds { text: 65_536, ..Bounds::STEP };
+    assert_eq!(run(step).err().unwrap().to_string(), STEP_TOO_LONG);
 }
 
 #[test]
 fn a_repeated_page_is_saved_and_a_single_text_is_not() {
-    let page = sse::Turn { shared: 4, ..sse::Turn::user("page question") };
-    let request = client().text_request("Be brief.", &[page]);
+    let page = Turn { shared: 4, ..Turn::user("page question") };
+    let request = Messages::text("fixture-model", 2048, "Be brief.", &[page]);
     let content = &request["messages"][0]["content"];
     assert_eq!(content[0]["text"], "page");
     assert_eq!(content[0]["cache_control"], request["cache_control"]);
     assert_eq!(content[1], json!({"type":"text","text":" question"}));
-    let single = client().text_request("Be brief.", &[sse::Turn::user("word")]);
+    let single = Messages::text("fixture-model", 2048, "Be brief.", &[Turn::user("word")]);
     assert!(!single.to_string().contains("cache_control"));
 }

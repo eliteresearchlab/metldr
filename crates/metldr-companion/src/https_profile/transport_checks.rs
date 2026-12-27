@@ -85,13 +85,12 @@ fn generated_answers_stream_over_tls_and_close_on_callback_or_terminal_failure()
         let client = metldr_responses::Client::new(
             &endpoint,
             "model",
-            "dummy-owned-browser-fixture",
+            Some("dummy-owned-browser-fixture"),
             Some(include_bytes!("../../test-tls/ca.pem")),
+            None,
         )
         .unwrap();
-        let mut conversation = client
-            .start_presentation("present", "show an interactive answer")
-            .unwrap();
+        let mut conversation = metldr_responses::PresentationConversation::start(client, "present", "show an interactive answer");
         let stop = std::sync::atomic::AtomicBool::new(false);
         let mut updates = Vec::new();
         let result = runtime.block_on(conversation.next(
@@ -379,10 +378,10 @@ fn keyless_chat_profile_sends_no_key_and_keeps_existing_fingerprints() {
         .unwrap()
         .block_on(
             profile
-                .chat_client(&stop)
+                .client::<metldr_chat_completions::Chat>()
                 .unwrap()
                 .text("system", "input", &stop, |event| {
-                    if let metldr_chat_completions::TextEvent::Delta(delta) = event {
+                    if let metldr_conversation::TextEvent::Delta(delta) = event {
                         text.push_str(&delta);
                     }
                     Ok(())
@@ -423,10 +422,10 @@ fn chat_rejects_malformed_siblings_and_changed_reused_ids_before_yielding() {
             };
             let (endpoint, worker) = scripted(replies, "dummy-owned-browser-fixture", true);
             let client = metldr_chat_completions::Client::new(&endpoint, "model", Some("dummy-owned-browser-fixture"),
-                Some(include_bytes!("../../test-tls/ca.pem")), metldr_chat_completions::DEFAULT_TIMEOUT_SECS).unwrap();
-            let mut conversation = client.start(metldr_chat_completions::Prompt {
+                Some(include_bytes!("../../test-tls/ca.pem")), None).unwrap();
+            let mut conversation = client.start(metldr_browser_tools::Prompt {
                 instruction:"inspect",title:"Title",url:"https://example.org/",text:"Text"
-            }).unwrap();
+            });
             let stop = std::sync::atomic::AtomicBool::new(false);
             if !malformed {
                 let first = conversation.next(&stop, 8, |_| Ok(())).await.unwrap().unwrap();
@@ -466,10 +465,10 @@ fn verifies_public_messages_tls_and_does_not_follow_redirects() {
             ];
             let body=events.iter().map(|e|format!("event: {}\ndata: {e}\n\n",e["type"].as_str().unwrap())).collect::<String>();
             let (endpoint,worker)=server(status,&body);
-            let model=metldr_messages::Client::new(&endpoint,FIXTURE_MODEL,"dummy-owned-browser-fixture",if trusted {Some(include_bytes!("../../test-tls/ca.pem").as_slice())} else {None}).unwrap();
-            let mut conversation=model.start(metldr_messages::Prompt {instruction:"inspect",title:"Title",url:"https://example.org/",text:"Text"}).unwrap();
+            let model=metldr_messages::Client::new(&endpoint,FIXTURE_MODEL,Some("dummy-owned-browser-fixture"),if trusted {Some(include_bytes!("../../test-tls/ca.pem").as_slice())} else {None},None).unwrap();
+            let mut conversation=model.start(metldr_browser_tools::Prompt {instruction:"inspect",title:"Title",url:"https://example.org/",text:"Text"});
             let mut text=String::new();
-            let result=conversation.next(&std::sync::atomic::AtomicBool::new(false),|chunk|{if let metldr_conversation::TextEvent::Delta(chunk)=chunk {text.push_str(&chunk)};Ok(())}).await;
+            let result=conversation.next(&std::sync::atomic::AtomicBool::new(false),1,|chunk|{if let metldr_conversation::TextEvent::Delta(chunk)=chunk {text.push_str(&chunk)};Ok(())}).await;
             match expected {
                 None=>{assert!(result.unwrap().is_none());assert_eq!(text,"TLS result");}
                 Some(expected)=>{let error=result.err().unwrap().to_string();assert_eq!(error,expected);assert!(!error.contains("dummy-owned-browser-fixture"));}
@@ -560,11 +559,12 @@ fn public_responses_presentation_preserves_text_and_opaque_tool_continuation_ove
     let client = metldr_responses::Client::new(
         &endpoint,
         "model",
-        "dummy-owned-browser-fixture",
+        Some("dummy-owned-browser-fixture"),
         Some(include_bytes!("../../test-tls/ca.pem")),
+        None,
     )
     .unwrap();
-    let mut conversation = client.start_presentation("present", "show sales").unwrap();
+    let mut conversation = metldr_responses::PresentationConversation::start(client, "present", "show sales");
     let stop = std::sync::atomic::AtomicBool::new(false);
     let mut rendered = String::new();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -597,15 +597,6 @@ fn public_responses_presentation_preserves_text_and_opaque_tool_continuation_ove
         assert_eq!(table.columns(), ["Quarter", "Sales"]);
         assert_eq!(table.rows()[1], ["Q2", "$250"]);
         assert_eq!(table.source(), "User-provided data");
-        assert_eq!(
-            conversation
-                .next(&stop, |_| Ok(()), |_| Ok(()))
-                .await
-                .err()
-                .unwrap()
-                .to_string(),
-            "Responses tool result missing"
-        );
         conversation
             .submit_tool_result(
                 &json!({"status":"saved","artifactId":"artifact-owned"}),
@@ -658,11 +649,12 @@ fn public_responses_presentation_preserves_text_and_opaque_tool_continuation_ove
     let client = metldr_responses::Client::new(
         &endpoint,
         "model",
-        "dummy-owned-browser-fixture",
+        Some("dummy-owned-browser-fixture"),
         Some(include_bytes!("../../test-tls/ca.pem")),
+        None,
     )
     .unwrap();
-    let mut conversation = client.start_presentation("present", "show sales").unwrap();
+    let mut conversation = metldr_responses::PresentationConversation::start(client, "present", "show sales");
     let stop = std::sync::atomic::AtomicBool::new(false);
     let error = runtime
         .block_on(conversation.next(
@@ -699,8 +691,9 @@ fn public_responses_presentation_preserves_text_and_opaque_tool_continuation_ove
     let client = metldr_responses::Client::new(
         &endpoint,
         "model",
-        "dummy-owned-browser-fixture",
+        Some("dummy-owned-browser-fixture"),
         Some(include_bytes!("../../test-tls/ca.pem")),
+        None,
     )
     .unwrap();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -823,10 +816,10 @@ fn local_http_chat_endpoint_reaches_loopback_only() {
         runtime
             .block_on(
                 profile
-                    .chat_client(&stop)
+                    .client::<metldr_chat_completions::Chat>()
                     .unwrap()
                     .text("system", "input", &stop, |event| {
-                        if let metldr_chat_completions::TextEvent::Delta(delta) = event {
+                        if let metldr_conversation::TextEvent::Delta(delta) = event {
                             text.push_str(&delta);
                         }
                         Ok(())

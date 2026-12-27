@@ -118,15 +118,14 @@ fn consume(scope: &str, id: &str, length: usize) {
     assert!(!public.contains(scope));
     assert!(!public.contains(id));
     let stop = AtomicBool::new(false);
-    let client = profile.messages_client(&stop).unwrap();
+    let client = profile.client::<metldr_messages::Messages>().unwrap();
     let mut conversation = client
-        .start(metldr_messages::Prompt {
+        .start(metldr_browser_tools::Prompt {
             instruction: "inspect",
             title: "Owned vault",
             url: "https://example.org/",
             text: "Owned text",
-        })
-        .unwrap();
+        });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -134,7 +133,7 @@ fn consume(scope: &str, id: &str, length: usize) {
     let mut output = String::new();
     assert!(
         runtime
-            .block_on(conversation.next(&stop, |chunk| {
+            .block_on(conversation.next(&stop, 1, |chunk| {
                 if let metldr_conversation::TextEvent::Delta(chunk) = chunk {
                     output.push_str(&chunk);
                 }

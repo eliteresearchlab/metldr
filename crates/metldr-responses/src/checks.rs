@@ -1,5 +1,5 @@
 use super::*;
-use stream::Turn;
+use metldr_sse::Sse;
 
 fn events(tool: bool) -> Vec<Value> {
     let response = json!({"id":"resp_owned","object":"response","model":"resolved-model-2026",
@@ -58,7 +58,7 @@ fn events(tool: bool) -> Vec<Value> {
     events
 }
 
-fn replay(events: &[Value], chunk_size: usize) -> Result<(Turn, String)> {
+fn replay(events: &[Value], chunk_size: usize) -> Result<(Completed, String)> {
     let stream: String = events
         .iter()
         .map(|event| {
@@ -69,8 +69,8 @@ fn replay(events: &[Value], chunk_size: usize) -> Result<(Turn, String)> {
             )
         })
         .collect();
-    let mut sse = sse::Sse::new("Responses");
-    let mut state = stream::State::default();
+    let mut sse = Sse::new("Responses");
+    let mut state = Responses::default();
     let mut text = String::new();
     for mut chunk in stream.as_bytes().chunks(chunk_size) {
         while let Some((event, data)) = sse.next(&mut chunk)? {
@@ -82,7 +82,7 @@ fn replay(events: &[Value], chunk_size: usize) -> Result<(Turn, String)> {
         }
     }
     sse.finish()?;
-    Ok((state.finish()?, text))
+    Ok((state.complete()?, text))
 }
 
 #[test]
@@ -90,28 +90,21 @@ fn streams_unicode_and_preserves_finalized_opaque_tool_history() {
     for size in [1, 2, 7, 127, 4096] {
         let (turn, text) = replay(&events(false), size).unwrap();
         assert_eq!(text, "North 🌍 ready");
-        assert_eq!(turn.text, text);
-        assert!(turn.call.is_none());
+        assert!(turn.calls.is_empty());
         assert_eq!(turn.output[1]["phase"], "final_answer");
         let (tool, text) = replay(&events(true), size).unwrap();
         assert!(text.is_empty());
-        assert_eq!(tool.call.as_ref().unwrap().name, "snapshot_page");
-        let mut conversation = client().start(prompt()).unwrap();
-        conversation.phase = Phase::Pending(tool);
-        let result = json!({"kind":"page_observation","untrusted":true});
-        conversation.submit_tool_result(&result).unwrap();
-        assert!(conversation.submit_tool_result(&result).is_err());
-        let request = conversation.request;
+        assert_eq!(tool.calls[0].name, "snapshot_page");
+        let mut input = tool.output;
+        Responses::answer(&mut input, "call_owned", "seen".into());
         assert_eq!(
-            request["input"][1]["encrypted_content"],
+            input[0]["encrypted_content"],
             "opaque-final-owned"
         );
-        assert_eq!(request["input"][2]["id"], "fc_owned");
-        assert_eq!(request["input"][3]["call_id"], "call_owned");
-        assert_ne!(request["input"][3]["call_id"], request["input"][2]["id"]);
+        assert_eq!(input[1]["id"], "fc_owned");
         assert_eq!(
-            serde_json::from_str::<Value>(request["input"][3]["output"].as_str().unwrap()).unwrap(),
-            result
+            input[2],
+            json!({"type":"function_call_output","call_id":"call_owned","output":"seen"})
         );
     }
     let mut optional_status = events(true);
@@ -150,7 +143,7 @@ fn rejects_partial_calls_identity_changes_and_false_completion() {
     let mut after = valid.clone();
     after.push(json!({"type":"response.in_progress","sequence_number":999}));
     assert!(replay(&after, 4096).is_err());
-    let mut sse = sse::Sse::new("Responses");
+    let mut sse = Sse::new("Responses");
     sse.next(&mut &b"data: {}"[..]).unwrap();
     assert!(sse.finish().is_err());
 }
@@ -177,16 +170,14 @@ fn interleaved_parts_follow_output_order() {
     for (at, event) in interleaved.iter_mut().enumerate() {
         event["sequence_number"] = json!(at);
     }
-    let (turn, rendered) = replay(&interleaved, 1).unwrap();
-    assert_eq!(turn.text, "ABXY");
-    assert_eq!(rendered, turn.text);
+    assert_eq!(replay(&interleaved, 1).unwrap().1, "ABXY");
 }
 
 #[test]
 fn emits_completed_messages_before_an_interrupted_current_message() {
-    let mut state = stream::State::default();
+    let mut state = Responses::default();
     let mut sequence = 0;
-    let mut send = |state: &mut stream::State, event: Value| {
+    let mut send = |state: &mut Responses, event: Value| {
         let mut event = event;
         event["sequence_number"] = json!(sequence);
         sequence += 1;
@@ -299,14 +290,14 @@ fn accepts_only_the_source_table_presentation_shape() {
         "components":[{"id":"root","component":"Table","title":"Quarterly sales",
             "columns":["Quarter","Sales"],"rows":[["Q1","$100"],["Q2","$250"]],
             "source":"User-provided data"}]});
-    let presentation = client::decode_presentation("render_a2ui", &args).unwrap();
+    let presentation = presentation::decode("render_a2ui", &args).unwrap();
     assert_eq!(presentation.surface_id, "surface_1");
     let PresentationContent::Table(table) = presentation.content else {
         panic!("expected a table")
     };
     assert_eq!(table.title(), "Quarterly sales");
     assert_eq!(table.rows()[1], ["Q2", "$250"]);
-    assert!(client::decode_presentation("snapshot_page", &args).is_err());
+    assert!(presentation::decode("snapshot_page", &args).is_err());
 
     for (key, value) in [
         ("catalogId", json!("other")),
@@ -316,14 +307,14 @@ fn accepts_only_the_source_table_presentation_shape() {
     ] {
         let mut invalid = args.clone();
         invalid[key] = value;
-        assert!(client::decode_presentation("render_a2ui", &invalid).is_err());
+        assert!(presentation::decode("render_a2ui", &invalid).is_err());
     }
     let mut wrong_component = args.clone();
     wrong_component["components"][0]["id"] = json!("other");
-    assert!(client::decode_presentation("render_a2ui", &wrong_component).is_err());
+    assert!(presentation::decode("render_a2ui", &wrong_component).is_err());
     let mut bad_rows = args;
     bad_rows["components"][0]["rows"][0] = json!(["short"]);
-    assert!(client::decode_presentation("render_a2ui", &bad_rows).is_err());
+    assert!(presentation::decode("render_a2ui", &bad_rows).is_err());
 }
 
 #[test]
@@ -338,7 +329,7 @@ fn chart_tools_decode_strict_props_and_keep_root_identity() {
         if kind == metldr_conversation::ChartKind::Pie {
             accepted["data"][1]["value"] = json!(2);
         }
-        let presentation = client::decode_presentation(name, &accepted).unwrap();
+        let presentation = presentation::decode(name, &accepted).unwrap();
         assert_eq!(presentation.surface_id, "root");
         let PresentationContent::Chart(chart) = presentation.content else {
             panic!("expected chart")
@@ -347,72 +338,20 @@ fn chart_tools_decode_strict_props_and_keep_root_identity() {
         assert_eq!(chart.title(), "Revenue");
         assert_eq!(chart.data().len(), 2);
     }
-    assert!(client::decode_presentation("pieChart", &args).is_err());
+    assert!(presentation::decode("pieChart", &args).is_err());
     let mut extra = args.clone();
     extra["provenance"] = json!("model claimed");
-    assert!(client::decode_presentation("barChart", &extra).is_err());
+    assert!(presentation::decode("barChart", &extra).is_err());
     let mut long_label = args;
     long_label["data"][0]["label"] = json!("😀".repeat(101));
-    assert!(client::decode_presentation("barChart", &long_label).is_err());
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn presentation_pending_turn_keeps_exact_tool_continuation() {
-    let args = json!({"surfaceId":"surface_1","catalogId":"copilotkit://open-generative-ui-tables",
-        "components":[{"id":"root","component":"Table","title":"Quarterly sales",
-            "columns":["Quarter","Sales"],"rows":[["Q1","$100"],["Q2","$250"]],
-            "source":"User-provided data"}]});
-    let encoded = args.to_string();
-    let mut frames = events(true);
-    frames[3]["item"]["name"] = json!("render_a2ui");
-    frames[3]["item"]["arguments"] = json!("");
-    frames[4]["delta"] = json!(encoded);
-    frames[5]["delta"] = json!("");
-    frames[6]["arguments"] = json!(encoded);
-    frames[7]["item"]["name"] = json!("render_a2ui");
-    frames[7]["item"]["arguments"] = json!(encoded);
-    frames[8]["response"]["output"][1]["name"] = json!("render_a2ui");
-    frames[8]["response"]["output"][1]["arguments"] = json!(encoded);
-    let (turn, _) = replay(&frames, 37).unwrap();
-
-    let mut conversation = client()
-        .start_presentation("Show a table", "Present the sales")
-        .unwrap();
-    assert_eq!(conversation.request["tools"].as_array().unwrap().len(), 4);
-    assert_eq!(conversation.request["tools"][0]["name"], "render_a2ui");
-    assert_eq!(conversation.request["tools"][1]["name"], "barChart");
-    assert_eq!(conversation.request["tools"][2]["name"], "pieChart");
-    conversation.phase = Phase::Pending(turn);
-    let stop = AtomicBool::new(false);
-    assert!(
-        conversation
-            .next(&stop, |_| Ok(()), |_| Ok(()))
-            .await
-            .is_err()
-    );
-    conversation
-        .submit_tool_result(&json!({"accepted":true}), |_| Ok(()))
-        .unwrap();
-
-    assert_eq!(
-        conversation.request["input"][1]["encrypted_content"],
-        "opaque-final-owned"
-    );
-    assert_eq!(conversation.request["input"][2]["id"], "fc_owned");
-    assert_eq!(conversation.request["input"][3]["call_id"], "call_owned");
-    assert_eq!(
-        serde_json::from_str::<Value>(conversation.request["input"][3]["output"].as_str().unwrap())
-            .unwrap(),
-        json!({"accepted":true})
-    );
-    assert!(matches!(conversation.phase, Phase::Ready));
+    assert!(presentation::decode("barChart", &long_label).is_err());
 }
 
 #[test]
 fn presentation_fragmentation_has_a_separate_bounded_event_budget() {
     let created = &events(true)[0];
     for (limit, accepted) in [(4_096, false), (65_536, true)] {
-        let mut state = presentation(limit);
+        let mut state = presenting(limit);
         state
             .frame("response.created", &created.to_string())
             .unwrap();
@@ -454,8 +393,8 @@ fn generated_progress_preserves_closed_values_and_requires_terminal_agreement() 
                 )
             })
             .collect();
-        let mut decoder = sse::Sse::with_bound("Responses", 1_048_576);
-        let mut state = presentation(65_536);
+        let mut decoder = Sse::with_bound("Responses", 1_048_576);
+        let mut state = presenting(65_536);
         let mut progress = Vec::new();
         for mut chunk in wire.as_bytes().chunks(size) {
             while let Some((event, data)) = decoder.next(&mut chunk).unwrap() {
@@ -477,8 +416,8 @@ fn generated_progress_preserves_closed_values_and_requires_terminal_agreement() 
             serde_json::to_value(progress[1].view()).unwrap()["generating"],
             true
         );
-        let turn = state.finish().unwrap();
-        let final_source = turn.call.unwrap().generated.unwrap();
+        let mut turn = state.complete().unwrap();
+        let final_source = turn.calls.remove(0).generated.unwrap();
         assert_eq!(
             serde_json::to_value(final_source.view()).unwrap()["generating"],
             false
@@ -486,7 +425,7 @@ fn generated_progress_preserves_closed_values_and_requires_terminal_agreement() 
     }
 
     for mismatch in [false, true] {
-        let mut state = presentation(65_536);
+        let mut state = presenting(65_536);
         for frame in &frames[..8] {
             state.frame("", &frame.to_string()).unwrap();
             state.presentation_progress().unwrap();
@@ -496,100 +435,23 @@ fn generated_progress_preserves_closed_values_and_requires_terminal_agreement() 
             terminal["response"]["output"][1]["arguments"] = json!("{}");
             assert!(state.frame("", &terminal.to_string()).is_err());
         }
-        assert!(state.finish().is_err());
+        assert!(state.complete().is_err());
     }
 }
 
 #[test]
-fn constructs_direct_stateless_request_without_provider_credentials() {
-    let conversation = client().start(prompt()).unwrap();
-    let request = conversation.request;
-    assert_eq!(request["model"], "configured-alias");
-    assert_eq!(request["stream"], true);
+fn a_browser_request_never_claims_strict_for_optional_fields_and_keeps_nothing_at_the_service() {
+    let request = Responses::browse("configured-alias", "page".into());
     assert_eq!(request["store"], false);
     assert_eq!(request["parallel_tool_calls"], false);
     assert_eq!(request["include"], json!(["reasoning.encrypted_content"]));
-    assert!(request.get("previous_response_id").is_none());
-    assert!(!request.to_string().contains("Bearer owned"));
-    assert_eq!(
-        request["tools"].as_array().unwrap().len(),
-        metldr_browser_tools::definitions().len()
-    );
-    for tool in request["tools"].as_array().unwrap() {
-        assert_eq!(tool["strict"], true);
-        assert!(tool["parameters"]["required"].is_array());
+    let tools = request["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), definitions().len());
+    for tool in tools {
+        // The service refuses a strict tool with a property that is not required.
+        assert_eq!(tool["strict"], false);
         assert_eq!(tool["parameters"]["additionalProperties"], false);
     }
-    assert_eq!(request["tools"][4]["name"], "type");
-    assert_eq!(
-        request["tools"][4]["parameters"],
-        metldr_browser_tools::definitions()[4].input_schema
-    );
-}
-
-fn client() -> Client {
-    Client::new(
-        "https://example.com/v1/responses",
-        "configured-alias",
-        "owned",
-        None,
-    )
-    .unwrap()
-}
-
-fn prompt() -> Prompt<'static> {
-    Prompt {
-        instruction: "observe",
-        title: "North",
-        url: "https://example.com/article",
-        text: "17 units",
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn enforces_order_and_rejects_unsafe_configuration() {
-    for endpoint in [
-        "http://example.com/v1/responses",
-        "https://user@example.com/",
-        "https://example.com/?key=secret",
-        "https://example.com/#fragment",
-        "https://example.com:0/",
-    ] {
-        assert!(Client::new(endpoint, "model", "owned", None).is_err());
-    }
-    for (model, key) in [
-        ("", "owned"),
-        ("invalid model", "owned"),
-        ("model", ""),
-        ("model", "invalid\r\nkey"),
-    ] {
-        assert!(Client::new("https://example.com/", model, key, None).is_err());
-    }
-    assert!(Client::new("https://example.com/", "model", "owned", Some(b"invalid")).is_err());
-    let large = "x".repeat(131_073);
-    assert!(
-        client()
-            .start(Prompt {
-                text: &large,
-                ..prompt()
-            })
-            .is_err()
-    );
-    let stop = AtomicBool::new(false);
-    let mut conversation = client().start(prompt()).unwrap();
-    assert!(conversation.submit_tool_result(&json!({})).is_err());
-    let (turn, _) = replay(&events(true), 1).unwrap();
-    conversation.phase = Phase::Pending(turn);
-    assert!(conversation.next(&stop, |_| Ok(())).await.is_err());
-    conversation
-        .submit_tool_result(&json!({"kind":"owned_result"}))
-        .unwrap();
-    assert!(conversation.submit_tool_result(&json!({})).is_err());
-    stop.store(true, std::sync::atomic::Ordering::Release);
-    assert!(conversation.next(&stop, |_| Ok(())).await.is_err());
-    stop.store(false, std::sync::atomic::Ordering::Release);
-    assert!(conversation.next(&stop, |_| Ok(())).await.is_err());
-    assert!(conversation.submit_tool_result(&json!({})).is_err());
 }
 
 #[test]
@@ -603,28 +465,25 @@ fn a_reply_that_reaches_its_token_limit_is_kept_but_a_browser_step_is_not() {
     last["response"]["incomplete_details"] = json!({"reason":"max_output_tokens"});
     events.push(last);
     let run = |bounds| {
-        let mut state = stream::State::new(bounds, false);
+        let mut state = Responses::new(bounds);
         for event in &events {
             state.frame("", &event.to_string())?;
         }
         state.finish()
     };
-    let turn = run(sse::Bounds::REPLY).unwrap();
-    assert!(turn.cut && turn.text == "North 🌍 ready");
-    assert!(run(sse::Bounds::STEP).is_err());
+    assert!(run(Bounds::REPLY).unwrap().cut);
+    assert_eq!(run(Bounds::STEP).err().unwrap().to_string(), STEP_TOO_LONG);
 }
 
 #[test]
 fn a_repeated_page_is_marked_for_the_models_that_need_it() {
-    let page = sse::Turn { shared: 4, ..sse::Turn::user("page question") };
+    let page = Turn { shared: 4, ..Turn::user("page question") };
     for (model, parts) in [("gpt-5.6-sol", 2), ("gpt-6-luna", 2), ("gpt-5.5", 1), ("o3", 1)] {
-        let client = Client::new("https://example.com/v1", model, "owned", None).unwrap();
-        let request = client.text_request("Be brief.", &[page]);
+        let request = Responses::text(model, 2048, "Be brief.", &[page]);
         assert_eq!(request["input"][0]["content"].as_array().unwrap().len(), parts, "{model}");
     }
 }
 
-fn presentation(events: usize) -> stream::State {
-    let bounds = metldr_sse::Bounds { block: 393_216, events, ..metldr_sse::Bounds::STEP };
-    stream::State::new(bounds, true)
+fn presenting(events: usize) -> Responses {
+    Responses::presentation(Bounds { events, ..presentation::BOUNDS })
 }

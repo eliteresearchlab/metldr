@@ -1,6 +1,5 @@
 mod engine;
 mod fields;
-mod protocol;
 
 pub(super) use fields::Refusal;
 pub(crate) use fields::Tools;
@@ -19,7 +18,10 @@ use std::{
     thread,
 };
 
-use metldr_browser_tools::Invocation;
+use metldr_chat_completions::Chat;
+use metldr_google_interactions::Interactions;
+use metldr_messages::Messages;
+use metldr_responses::Responses;
 
 const MAX_TOOL_CALLS: usize = 8;
 
@@ -223,17 +225,36 @@ impl Owner {
                     .enable_all()
                     .build()?;
                 runtime.block_on(async {
-                    let protocol =
-                        protocol::Protocol::open(&route, &source.page, &instruction, &worker_stop)?;
                     let recorder = &mut recorder;
-                    let mut tools = Tools::new(
-                        client.clone(),
-                        (&source.page).into(),
-                        events,
-                        worker_stop.clone(),
-                    );
-                    let result =
-                        execute(protocol, &mut tools, &client, &worker_stop, recorder).await;
+                    let page = &source.page;
+                    let mut tools =
+                        Tools::new(client.clone(), page.into(), events, worker_stop.clone());
+                    let prompt = metldr_browser_tools::Prompt {
+                        instruction: &instruction,
+                        title: &page.title,
+                        url: &page.url,
+                        text: &page.text,
+                    };
+                    let (browser, stop) = (&mut tools, &worker_stop);
+                    let result = match &route {
+                        Route::Messages(profile) => {
+                            execute::<Messages>(profile, prompt, browser, &client, stop, recorder)
+                                .await
+                        }
+                        Route::Responses(profile) => {
+                            execute::<Responses>(profile, prompt, browser, &client, stop, recorder)
+                                .await
+                        }
+                        Route::Google(profile) => {
+                            execute::<Interactions>(
+                                profile, prompt, browser, &client, stop, recorder,
+                            )
+                            .await
+                        }
+                        Route::Chat(profile) => {
+                            execute::<Chat>(profile, prompt, browser, &client, stop, recorder).await
+                        }
+                    };
                     let detached = tools.close().await;
                     match (result, detached) {
                         (_, Err(error)) => Err(error),
@@ -262,23 +283,25 @@ impl Owner {
     }
 }
 
-async fn execute(
-    mut protocol: protocol::Protocol,
+async fn execute<W: metldr_sse::Wire>(
+    profile: &Profile,
+    prompt: metldr_browser_tools::Prompt<'_>,
     tools: &mut Tools,
     client: &Client,
     stop: &AtomicBool,
     recorder: &mut crate::ledger::Recorder,
 ) -> Result<()> {
+    let mut conversation = profile.client::<W>()?.start(prompt);
     let mut output = crate::direct_output::DirectOutput::new(&client.run, &client.tx);
     for used in 0..=MAX_TOOL_CALLS {
         recorder.begin_step();
-        let invocation = protocol
+        let invocation = conversation
             .next(stop, MAX_TOOL_CALLS - used, |event| {
                 recorder.text();
                 output.accept(event)
             })
             .await?;
-        recorder.end_step(protocol.usage(), invocation.is_some());
+        recorder.end_step(conversation.usage(), invocation.is_some());
         let Some(invocation) = invocation else {
             return Ok(());
         };
@@ -292,7 +315,7 @@ async fn execute(
             }
             Err(error) => return Err(error),
         };
-        protocol.continuation(&result)?;
+        conversation.submit_tool_result(&result)?;
     }
     Err("browser task step limit reached".into())
 }

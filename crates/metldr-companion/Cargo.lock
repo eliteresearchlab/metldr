@@ -929,6 +929,7 @@ dependencies = [
  "metldr-opencode-session",
  "metldr-pi-session",
  "metldr-responses",
+ "metldr-sse",
  "metldr-system-one",
  "neo_frizbee",
  "redb",
@@ -1058,7 +1059,10 @@ version = "0.1.0"
 dependencies = [
  "js-sys",
  "memchr",
+ "metldr-browser-tools",
+ "metldr-conversation",
  "reqwest",
+ "serde_json",
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",

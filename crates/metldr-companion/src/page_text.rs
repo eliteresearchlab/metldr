@@ -152,14 +152,14 @@ impl Owner {
                         }
                         Protocol::Messages => {
                             profile
-                                .messages_client(&worker_stop)?
+                                .client::<metldr_messages::Messages>()?
                                 .text(ANSWER, &input, &worker_stop, &mut emit)
                                 .await?
                         }
                         Protocol::Responses => {
                             drop(emit);
                             return crate::presentation::run(
-                                profile.responses_client(&worker_stop)?,
+                                profile.client()?,
                                 ANSWER,
                                 &input,
                                 &worker_run,
@@ -172,13 +172,13 @@ impl Owner {
                         }
                         Protocol::GoogleInteractions => {
                             profile
-                                .google_client(&worker_stop)?
+                                .client::<metldr_google_interactions::Interactions>()?
                                 .text(ANSWER, &input, &worker_stop, &mut emit)
                                 .await?
                         }
                         Protocol::ChatCompletions => {
                             profile
-                                .chat_client(&worker_stop)?
+                                .client::<metldr_chat_completions::Chat>()?
                                 .text(ANSWER, &input, &worker_stop, &mut emit)
                                 .await?
                         }
