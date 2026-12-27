@@ -221,31 +221,30 @@ export function capturePage(find, about) {
   let breaks = 0;
   // The cells of a table row, each in its own column: a cell merged over other rows or columns is
   // marked there as the same, and an empty one stays, so every value reads under its heading.
-  const [SAME, EMPTY] = ['"', "-"];
-  const grids = new WeakMap();
-  const placed = (row) => {
-    const group = row.parentElement;
-    if (!grids.has(group)) {
-      const rows = new Map(), below = [];
-      for (const { cells } of [...group.children].slice(0, BLOCK_LIMIT)) {
-        const line = [];
-        const covered = () => { for (; below[line.length] > 0; line.push(SAME)) below[line.length]--; };
-        for (const cell of cells ?? []) {
-          if (!cell.checkVisibility()) continue;
-          covered();
-          for (let wide = 0; wide < cell.colSpan && line.length < 100; wide++) {
-            below[line.length] = (cell.rowSpan || Infinity) - 1;
-            line.push(wide ? SAME : cell);
-          }
-        }
-        covered();
-        rows.set(cells, line);
+  const placed = (row, spans, index) => {
+    const line = [];
+    const covered = () => {
+      while (spans[line.length] > index) line.push(null);
+    };
+    for (const cell of row.cells) {
+      const visible = cell.hasAttributes()
+        ? !skipped(cell)
+        : cell.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+      // Invisible cells that still occupy space leave a blank column.
+      if (!visible && !cell.checkVisibility()) continue;
+      covered();
+      const end = index + (cell.rowSpan || Infinity);
+      for (let wide = 0; wide < cell.colSpan && line.length < 100; wide++) {
+        spans[line.length] = end;
+        line.push(wide ? null : visible ? cell : "");
       }
-      grids.set(group, rows);
     }
-    return grids.get(group).get(row.cells) ?? [...row.cells];
+    covered();
+    return line;
   };
   const walk = (element, depth) => {
+    // Spans end at the row group boundary. Keep only the columns this walk reaches.
+    let spans, row = 0;
     for (const node of inside(element)) {
       if (truncated) return;
       if (node.nodeType === Node.TEXT_NODE) {
@@ -256,6 +255,7 @@ export function capturePage(find, about) {
       if (node.nodeType !== Node.ELEMENT_NODE) continue;
       if (node.matches(MATH)) { pending += formula(node); continue; }
       const tag = node.tagName;
+      if (tag === "TR") row++;
       if (skipped(node) || (LISTS.has(tag) && contents(node))) continue;
       if (tag === "BR") {
         pending += " ";
@@ -276,13 +276,26 @@ export function capturePage(find, about) {
         if (!/^[\d\s]*$/u.test(text)) push(`pre${language(node)}`, 0, text);
       }
       else if (tag === "BLOCKQUOTE") { flush(); push("quote", 0, clean(inline(node))); }
-      // A row holding a table or code, or with one cell, is page layout, not data: read inside it.
-      else if (tag === "TR" && (node.cells.length < 2 || node.querySelector("table,pre"))) { flush(); walk(node, depth); flush(); }
       else if (tag === "TR") {
         flush();
-        const cells = placed(node).map((cell) => (cell === SAME ? cell : clean(inline(cell)) || EMPTY));
-        while (cells.at(-1) === EMPTY) cells.pop();
-        if (cells.some((cell) => cell !== SAME && cell !== EMPTY)) push("row", 0, cells.join(" | "));
+        const cells = placed(node, spans ??= [], row);
+        // A single cell beside a span from above still belongs in its column.
+        if (node.querySelector("table,pre") || (node.cells.length < 2 && cells.length <= (node.cells[0]?.colSpan ?? 0))) {
+          walk(node, depth);
+          flush();
+          continue;
+        }
+        let hasText = false, length = 0;
+        for (let i = 0; i < cells.length; i++) {
+          const cell = cells[i];
+          let text = cell === null ? '"' : "";
+          if (cell) text = clean(cell.childElementCount ? inline(cell) : cell.textContent);
+          if (text) length = i + 1;
+          if (cell && text) hasText = true;
+          cells[i] = text || "-";
+        }
+        cells.length = length;
+        if (hasText) push("row", 0, cells.join(" | "));
       }
       else if (tag === "IMG") pending += pictured(node);
       else if (tag === "PICTURE") continue;
