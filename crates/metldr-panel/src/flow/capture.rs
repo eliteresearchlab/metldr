@@ -106,9 +106,7 @@ pub(super) fn selected(flow: &FlowClient) -> impl Future<Output = Result<Value>>
     async move {
         let (selected, epoch, grant, permission) = prepared?;
         if permission.await.map_err(js_error)?.as_bool() != Some(true) {
-            return Err(FlowError::Host(
-                "Access to the selected site was not granted.".into(),
-            ));
+            return Err(withheld());
         }
         let current = flow.inner.active_tab().await?;
         if flow.inner.selection_epoch.get() != epoch
@@ -144,19 +142,24 @@ fn changed() -> FlowError {
     )
 }
 
-pub(super) async fn check_access(url: &str) -> Result<()> {
-    let grant = json_js(&json!({"origins":[crate::site::permission(url)?]}))?;
-    let granted = await_call(
-        &chrome_api("permissions").map_err(js_error)?,
-        "contains",
-        &[grant],
-    )
-    .await
-    .map_err(js_error)?;
-    if granted.as_bool() != Some(true) {
-        return Err(FlowError::Host(
-            "Access to the selected site was not granted.".into(),
-        ));
+pub(crate) async fn check_access(url: &str, ask: bool) -> Result<()> {
+    if access(&[&crate::site::permission(url)?], ask).await? { Ok(()) } else { Err(withheld()) }
+}
+
+/// Whether Chrome lets metldr reach `sites`. With `ask`, Chrome asks the reader for the ones they
+/// had withheld; it only does so just after a press or a key.
+pub(crate) async fn access(sites: &[&str], ask: bool) -> Result<bool> {
+    let grant = [json_js(&json!({"origins":sites}))?];
+    let permissions = chrome_api("permissions").map_err(js_error)?;
+    for method in if ask { &["contains", "request"][..] } else { &["contains"] } {
+        let granted = await_call(&permissions, method, &grant).await;
+        if granted.ok().and_then(|granted| granted.as_bool()) == Some(true) {
+            return Ok(true);
+        }
     }
-    Ok(())
+    Ok(false)
+}
+
+fn withheld() -> FlowError {
+    FlowError::Host("metldr may not read this site. Allow it when Chrome asks, or in the extension's site access.".into())
 }

@@ -20,6 +20,8 @@ use crate::{
 };
 
 mod capture;
+#[cfg(feature = "rune-ui")]
+pub(crate) use capture::{access, check_access};
 mod history;
 mod protocol;
 #[cfg(feature = "rune-ui")]
@@ -1150,7 +1152,7 @@ impl Connection {
         Ok(Array::from(&tabs).get(0))
     }
     async fn inject(&self, tab: i32, document: Option<&str>, url: &str) -> Result<JsValue> {
-        capture::check_access(url).await?;
+        capture::check_access(url, false).await?;
         let mut target = json!({"tabId":tab});
         if let Some(document) = document {
             target["documentIds"] = json!([document]);
@@ -1164,7 +1166,7 @@ impl Connection {
         )
         .await
         .map_err(js_error)?;
-        capture::check_access(url).await?;
+        capture::check_access(url, false).await?;
         let item = Array::from(&values).get(0);
         if get(&item, "frameId").map_err(js_error)?.as_f64() != Some(0.0) {
             return Err(FlowError::Host(
