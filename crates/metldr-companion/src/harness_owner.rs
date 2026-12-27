@@ -10,7 +10,7 @@ use crate::{
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, atomic::AtomicBool, mpsc},
+    sync::{Arc, atomic::AtomicBool},
     thread,
 };
 
@@ -123,7 +123,7 @@ impl Owner {
         native: Option<String>,
         selection: Option<crate::harness_model::Selection>,
         sticky: bool,
-        ack: mpsc::SyncSender<std::result::Result<bool, String>>,
+        ack: impl crate::flow::Ack<bool>,
     ) -> Result<()> {
         let result = self.native_change(run, move |_, launch, w| {
             crate::harness_model::valid_session(&w.harness, &session)?;

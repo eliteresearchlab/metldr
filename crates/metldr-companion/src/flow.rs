@@ -56,6 +56,20 @@ pub(super) fn acknowledge<T>(ack: impl Ack<T>, result: Result<T>) -> Result<()> 
     }
 }
 
+pub(super) enum BindingReply {
+    Blocking(SyncSender<std::result::Result<bool, String>>),
+    Async(OwnerReply<bool>),
+}
+
+impl Ack<bool> for BindingReply {
+    fn ack(self, value: std::result::Result<bool, String>) {
+        match self {
+            Self::Blocking(tx) => tx.ack(value),
+            Self::Async(tx) => tx.ack(value),
+        }
+    }
+}
+
 pub(super) enum Event {
     CorrectionReady {
         run: String,
@@ -135,7 +149,7 @@ pub(super) enum Event {
         selection: Option<crate::harness_model::Selection>,
         /// Whether the selection binds the session (OpenCode) or only the turn (Codex).
         sticky: bool,
-        ack: std::sync::mpsc::SyncSender<std::result::Result<bool, String>>,
+        ack: BindingReply,
     },
     HarnessActivity {
         run: String,

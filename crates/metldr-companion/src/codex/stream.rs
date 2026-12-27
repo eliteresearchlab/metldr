@@ -27,7 +27,7 @@ pub(super) async fn run(
         selection: Some(selection),
         // The provider and model belong to the turn; a later turn may use others.
         sticky: false,
-        ack,
+        ack: crate::flow::BindingReply::Blocking(ack),
     })?;
     if !committed.recv_timeout(Duration::from_secs(5))?? || stop.load(Ordering::Acquire) {
         return Ok(Outcome::Cancelled);

@@ -33,21 +33,31 @@ impl Prompt {
 }
 
 fn input(history: &[Run], source: &Source, prompt: &Prompt) -> Result<String> {
-    let mut history: Vec<_> = history
-        .iter()
-        .map(|run| json!({"kind":run.kind,"question":run.question,"output":run.output.text()}))
-        .collect();
+    // Escaping can only grow the text. If a turn cannot fit, no older turn survives.
+    let mut remaining = INPUT_MAX;
+    let mut turns = Vec::with_capacity(history.len());
+    for run in history.iter().rev() {
+        let output = run.output.text();
+        let Some(left) = remaining.checked_sub(output.len()) else {
+            break;
+        };
+        remaining = left;
+        turns.push(json!({"kind":run.kind,"question":run.question,"output":output}));
+    }
+    turns.reverse();
+    let mut body = json!({"request":prompt,"source":{"title":source.page.title,
+        "url":source.page.url,"text":source.page.text},"history":[]});
+    body["history"] = serde_json::Value::Array(turns);
     loop {
-        let input = json!({"request":prompt,"source":{"title":source.page.title,
-            "url":source.page.url,"text":source.page.text},"history":history})
-        .to_string();
+        let input = body.to_string();
         if input.len() <= INPUT_MAX {
             return Ok(input);
         }
-        if history.is_empty() {
+        let turns = body["history"].as_array_mut().expect("history is an array");
+        if turns.is_empty() {
             return Err("saved page and request exceed the text context limit".into());
         }
-        history.remove(0);
+        turns.remove(0);
     }
 }
 
