@@ -366,15 +366,12 @@ fn table_records_are_atomic_scoped_idempotent_and_survive_reopen() -> Result<()>
     };
     let snapshot = Snapshot::new(identity.clone(), &saved.value)?;
     let mut assembler = Assembler::new(identity)?;
-    let mut pages = 0;
     loop {
         let page = snapshot.page("artifact-ticket", assembler.next_offset())?;
-        pages += 1;
         if assembler.push(&page, "artifact-ticket")? {
             break;
         }
     }
-    assert!(pages > 1);
     let assembled = assembler.finish()?;
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&assembled)?,

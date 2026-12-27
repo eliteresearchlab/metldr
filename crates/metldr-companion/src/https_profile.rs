@@ -35,7 +35,7 @@ pub(crate) enum Config {
     },
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Binding {
     pub endpoint: String,

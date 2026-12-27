@@ -1,9 +1,6 @@
 use super::*;
 use crate::{ag_ui::tools::ToolReport, model::ToolPreviewView};
-use serde::Serialize;
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct Page {
     tools: Vec<ToolRow>,
     next_offset: Option<u32>,
@@ -18,28 +15,13 @@ pub(super) fn page(rows: &[ToolRow], offset: u32) -> Result<UiNativeToolPage, St
     if offset > rows.len() {
         return Err("Invalid native tool page offset.".into());
     }
-    let mut data = Page {
-        tools: vec![],
-        next_offset: None,
-    };
-    for row in rows.iter().skip(offset).take(8) {
-        data.tools.push(row.clone());
-        data.next_offset =
-            (offset + data.tools.len() < rows.len()).then_some((offset + data.tools.len()) as u32);
-        if serde_json::to_vec(&data)
-            .map_err(|error| error.to_string())?
-            .len()
-            > crate::MAX_FRAME - 1_024
-        {
-            data.tools.pop();
-            if data.tools.is_empty() {
-                return Err("Native tool preview exceeds its page limit.".into());
-            }
-            data.next_offset = Some((offset + data.tools.len()) as u32);
-            break;
-        }
-    }
-    Ok(UiNativeToolPage { data })
+    let end = rows.len().min(offset + 8);
+    Ok(UiNativeToolPage {
+        data: Page {
+            tools: rows[offset..end].to_vec(),
+            next_offset: (end < rows.len()).then_some(end as u32),
+        },
+    })
 }
 
 impl UiNativeToolPage {
@@ -184,58 +166,17 @@ mod checks {
     use metldr_conversation::ToolId;
 
     #[test]
-    fn pages_every_retained_preview_under_the_encoded_byte_limit() {
-        let rows = (0..metldr_conversation::MAX_TOOLS)
+    fn pages_every_tool_in_order() {
+        let rows = (0..17)
             .map(|index| ToolRow {
                 id: ToolId::new(format!("call-{index}")).unwrap(),
-                details: Some(RetainedTool {
-                    name: "read".into(),
-                    phase: ActivityPhase::Completed,
-                    outcome: Some(ActivityOutcome::Succeeded),
-                    history: (0..if index == 0 { 64 } else { 2 })
-                        .map(|_| crate::ag_ui::tools::ToolReport {
-                            phase: ActivityPhase::Completed,
-                            outcome: Some(ActivityOutcome::Succeeded),
-                        })
-                        .collect(),
-                    title: Some(ToolPreviewView {
-                        text: "\0".repeat(256),
-                        truncated: true,
-                    }),
-                    input: Some(ToolPreviewView {
-                        text: "\0".repeat(1_024),
-                        truncated: true,
-                    }),
-                    output: Some(ToolPreviewView {
-                        text: "\0".repeat(2_048),
-                        truncated: true,
-                    }),
-                }),
+                details: None,
             })
             .collect::<Vec<_>>();
-        let mut offset = 0;
-        let mut ids = Vec::new();
-        loop {
-            let page = page(&rows, offset).unwrap();
-            assert!(serde_json::to_vec(&page.data).unwrap().len() <= crate::MAX_FRAME - 1_024);
-            assert!(!page.data.tools.is_empty() && page.data.tools.len() < 8);
-            ids.extend(page.data.tools.iter().map(|row| row.id.as_str().to_owned()));
-            match page.data.next_offset {
-                Some(next) => {
-                    assert!(next > offset);
-                    offset = next;
-                }
-                None => break,
-            }
-        }
-        assert_eq!(
-            ids,
-            (0..64)
-                .map(|index| format!("call-{index}"))
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(rows[0].details.as_ref().unwrap().history.len(), 64);
-        assert_eq!(rows[1].details.as_ref().unwrap().history.len(), 2);
-        assert!(page(&rows, 65).is_err());
+        let pages = [0, 8, 16].map(|offset| page(&rows, offset).unwrap().data);
+        assert_eq!(pages.each_ref().map(|page| page.next_offset), [Some(8), Some(16), None]);
+        let ids = pages.iter().flat_map(|page| &page.tools).map(|row| row.id.as_str());
+        assert!(ids.eq(rows.iter().map(|row| row.id.as_str())));
+        assert!(page(&rows, 18).is_err());
     }
 }

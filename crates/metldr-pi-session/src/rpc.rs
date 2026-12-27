@@ -2,18 +2,15 @@ use crate::Result;
 use serde_json::Value;
 use std::{
     io::{self, BufRead, BufReader, Read},
-    sync::mpsc::Sender,
+    sync::mpsc::SyncSender,
 };
 
-const MAX_LINE: usize = 64 * 1024;
-const MAX_TOTAL: usize = 1024 * 1024;
-const MAX_RECORDS: usize = 2048;
+/// The longest record: when a run ends, Pi repeats all its messages and tool results in one.
+const MAX_LINE: usize = 32 * 1024 * 1024;
 
-pub(crate) fn read_stdout(reader: impl Read, tx: Sender<Result<Value>>) {
+pub(crate) fn read_stdout(reader: impl Read, tx: SyncSender<Result<Value>>) {
     let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
-    let mut total = 0;
-    let mut records = 0;
     loop {
         line.clear();
         let mut ended = false;
@@ -33,7 +30,7 @@ pub(crate) fn read_stdout(reader: impl Read, tx: Sender<Result<Value>>) {
                 return;
             }
             let take = memchr::memchr(b'\n', available).map_or(available.len(), |i| i + 1);
-            if line.len() + take > MAX_LINE || total + take > MAX_TOTAL {
+            if line.len() + take > MAX_LINE {
                 let _ = tx.send(Err(invalid("Pi RPC output exceeded its size limit")));
                 return;
             }
@@ -41,7 +38,6 @@ pub(crate) fn read_stdout(reader: impl Read, tx: Sender<Result<Value>>) {
             line.extend_from_slice(&available[..take]);
             reader.consume(take);
         }
-        total += line.len();
         if line.last() == Some(&b'\n') {
             line.pop();
         }
@@ -50,11 +46,6 @@ pub(crate) fn read_stdout(reader: impl Read, tx: Sender<Result<Value>>) {
         }
         if line.is_empty() {
             continue;
-        }
-        records += 1;
-        if records > MAX_RECORDS {
-            let _ = tx.send(Err(invalid("Pi RPC output exceeded its record limit")));
-            return;
         }
         let parsed = std::str::from_utf8(&line)
             .map_err(|e| invalid(e.to_string()))
@@ -89,16 +80,21 @@ mod tests {
             b"{}\n",
             b"\xff\n",
         ] {
-            let (tx, rx) = std::sync::mpsc::channel();
+            let (tx, rx) = std::sync::mpsc::sync_channel(4);
             read_stdout(input, tx);
             assert!(rx.recv().unwrap().is_err());
             assert!(rx.recv().is_err());
         }
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
         read_stdout(b"{\"type\":\"ready\"}\r\n".as_slice(), tx);
         assert_eq!(rx.recv().unwrap().unwrap()["type"], "ready");
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
         read_stdout(vec![b'x'; MAX_LINE + 1].as_slice(), tx);
         assert!(rx.recv().unwrap().is_err());
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let long = "{\"type\":\"message_update\"}\n".repeat(5_000);
+        let reader = std::thread::spawn(move || read_stdout(long.as_bytes(), tx));
+        assert_eq!(rx.iter().filter(Result::is_ok).count(), 5_000);
+        reader.join().unwrap();
     }
 }

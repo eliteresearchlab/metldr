@@ -5,6 +5,7 @@ use crate::{
     history::schema::*,
     model::Status,
 };
+use metldr_conversation::MAX_REPORTS;
 
 impl Edit<'_> {
     pub(crate) fn put_native(&mut self, execution: &Execution, mut task: NativeTask) -> Result<()> {
@@ -55,8 +56,8 @@ impl Edit<'_> {
             }
             if before.run.status.terminal() {
                 if before.run.status != Status::Interrupted
-                    || serde_json::to_vec(&before.run)? != serde_json::to_vec(&task.run)?
-                    || serde_json::to_vec(&before.launch)? != serde_json::to_vec(&task.launch)?
+                    || before.run != task.run
+                    || before.launch != task.launch
                     || task.workflow.revision != before.workflow.revision
                     || task.workflow.pending()
                     || task.workflow.bound()
@@ -78,9 +79,8 @@ impl Edit<'_> {
                     })?;
             }
             self.native_state(&task)?;
-            let run_changed = serde_json::to_vec(&before.run)? != serde_json::to_vec(&task.run)?;
-            let launch_changed =
-                serde_json::to_vec(&before.launch)? != serde_json::to_vec(&task.launch)?;
+            let run_changed = before.run != task.run;
+            let launch_changed = before.launch != task.launch;
             if !run_changed && !launch_changed && !workflow_changed {
                 return Ok(());
             }
@@ -128,7 +128,6 @@ impl Edit<'_> {
                 Ok(())
             })?;
             self.changed = true;
-            self.native_task(execution, &task.run.id)?;
             Ok(())
         })();
         self.checked(result)
@@ -136,23 +135,6 @@ impl Edit<'_> {
 }
 
 fn validate_launch(before: &Launch, after: &Launch) -> Result<()> {
-    fn prefix(before: &[Activity], after: &[Activity]) -> Result<()> {
-        if after.len() < before.len() {
-            return Err("native activity history changed".into());
-        }
-        let mut expected = before.to_vec();
-        for (old, new) in before.iter().zip(after) {
-            if serde_json::to_vec(old)? != serde_json::to_vec(new)?
-                && let Some(call) = &new.call
-            {
-                crate::tool_report::coalesce(&mut expected, call.clone());
-            }
-        }
-        if serde_json::to_vec(&expected)? != serde_json::to_vec(&after[..before.len()])? {
-            return Err("native activity history changed".into());
-        }
-        Ok(())
-    }
     match (before, after) {
         (
             Launch::Harness {
@@ -173,8 +155,25 @@ fn validate_launch(before: &Launch, after: &Launch) -> Result<()> {
             if old.is_some() && old != new {
                 return Err("harness launch selection changed".into());
             }
-            prefix(a, b)
+            if !continues(a, b) && !(a.len() == MAX_REPORTS && continues(&a[1..], b)) {
+                return Err("native activity history changed".into());
+            }
+            Ok(())
         }
         _ => Err("native launch kind changed".into()),
     }
+}
+
+/// Saved reports stay as they are: a running tool may gain progress and new reports follow them.
+/// Only a full list gives up its oldest report.
+fn continues(before: &[Activity], after: &[Activity]) -> bool {
+    after.len() >= before.len()
+        && before.iter().zip(after).enumerate().all(|(at, (old, new))| {
+            old == new
+                || new.call.as_ref().is_some_and(|call| {
+                    let mut expected = before[at..].to_vec();
+                    crate::tool_report::coalesce(&mut expected, call.clone());
+                    expected[0] == *new
+                })
+        })
 }

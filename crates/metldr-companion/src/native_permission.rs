@@ -62,8 +62,10 @@ impl Owner {
         let bytes = serde_json::to_vec(&details)?;
         if !active
             || !canonical_shape
-            || bytes.len() > 8192
-            || details["input"].as_str().is_none_or(|s| s.len() > 8192)
+            || bytes.len() > 2 * metldr_conversation::MAX_REVIEW_BYTES
+            || details["input"]
+                .as_str()
+                .is_none_or(|s| s.len() > metldr_conversation::MAX_REVIEW_BYTES)
             || details["tool"]
                 .as_str()
                 .is_none_or(|s| s.is_empty() || s.len() > 128 || s.chars().any(char::is_control))
@@ -125,9 +127,7 @@ impl Owner {
             }
         };
         let projected = json!({"v":crate::WIRE_VERSION,"request":null,"kind":"changed","view":view,"ended":false});
-        if serde_json::to_vec(&projected["view"]["native_permissions"])?.len() > 8192
-            || serde_json::to_vec(&projected)?.len() > crate::FRAME_MAX.saturating_sub(256)
-        {
+        if serde_json::to_vec(&projected)?.len() > crate::FRAME_MAX - 256 {
             let ack = self
                 .native_permissions
                 .remove(&request)

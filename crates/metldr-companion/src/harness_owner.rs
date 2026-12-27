@@ -153,12 +153,15 @@ impl Owner {
             else {
                 return Err("harness activity has no launch".into());
             };
-            if events.len() >= 64 || !activity.valid() {
+            if !activity.valid() {
                 return Err("invalid harness activity".into());
             }
             if let Some(call) = &activity.call {
                 task.output
                     .observe_tool(metldr_conversation::ToolId::new(call.id.clone())?)?;
+            }
+            if events.len() == metldr_conversation::MAX_REPORTS {
+                events.remove(0);
             }
             events.push(activity);
             Ok(true)

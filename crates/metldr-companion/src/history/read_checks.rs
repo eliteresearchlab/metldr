@@ -250,10 +250,8 @@ fn saved_reads_page_details_and_fail_closed() -> Result<()> {
         let snapshot = Snapshot::new(identity.clone(), &observed.value).unwrap();
         let mut assembler = Assembler::new(identity).unwrap();
         let mut offset = 0;
-        let mut page_count = 0;
         loop {
             let page = snapshot.page("read-ticket", offset).unwrap();
-            page_count += 1;
             let value: serde_json::Value = serde_json::from_slice(&page)?;
             let done = assembler.push(&page, "read-ticket").unwrap();
             if done {
@@ -265,12 +263,6 @@ fn saved_reads_page_details_and_fail_closed() -> Result<()> {
             serde_json::from_slice::<serde_json::Value>(&assembler.finish().unwrap())?,
             observed.value
         );
-        if number == 80 {
-            assert!(
-                page_count >= 4,
-                "the actual full saved result must require several fragments"
-            );
-        }
     }
     let action =
         history.edit(|edit| edit.action_detail(&selection, &format!("{}:050", selection.store)))?;

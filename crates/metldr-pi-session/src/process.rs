@@ -8,6 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+const COMMAND_MAX: usize = 128 * 1024;
+/// How long Pi may take to accept a command, which can be longer than its pipe holds.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+/// Records read ahead of the run; Pi waits when they are not taken.
+const PENDING_RECORDS: usize = 256;
+
 pub(crate) struct Session {
     child: Child,
     stdin: Option<SyncSender<WriteRequest>>,
@@ -66,7 +72,7 @@ impl Session {
             .stderr
             .take()
             .ok_or_else(|| io::Error::other("Pi stderr was not piped"))?;
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(PENDING_RECORDS);
         let (stdin_tx, stdin_rx) = mpsc::sync_channel(1);
         let writer = thread::spawn(move || write_stdin(stdin, stdin_rx));
         let stdout = thread::spawn(move || crate::rpc::read_stdout(out, tx));
@@ -92,9 +98,9 @@ impl Session {
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "Pi session is closed"))?;
         let mut bytes = serde_json::to_vec(&value)?;
-        if bytes.len() > 32 * 1024 {
+        if bytes.len() > COMMAND_MAX {
             return Err(
-                io::Error::new(io::ErrorKind::InvalidInput, "Pi command exceeds 32 KiB").into(),
+                io::Error::new(io::ErrorKind::InvalidInput, "Pi command is too long").into(),
             );
         }
         bytes.push(b'\n');
@@ -113,7 +119,7 @@ impl Session {
                 ));
             }
         }
-        match result.recv_timeout(Duration::from_millis(250)) {
+        match result.recv_timeout(WRITE_TIMEOUT) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => self.poison_writer(error),
             Err(mpsc::RecvTimeoutError::Timeout) => self.poison_writer(io::Error::new(
@@ -180,6 +186,7 @@ impl Session {
             .any(|reader| reader.as_ref().is_some_and(|t| !t.is_finished()))
             && Instant::now() < deadline
         {
+            while self.rx.try_recv().is_ok() {}
             thread::sleep(Duration::from_millis(5));
         }
         let mut drained = true;
@@ -308,8 +315,8 @@ mod tests {
         let empty = serde_json::to_vec(&serde_json::json!({"payload":""}))
             .unwrap()
             .len();
-        let command = serde_json::json!({"payload":"x".repeat(32 * 1024 - empty)});
-        assert_eq!(serde_json::to_vec(&command).unwrap().len(), 32 * 1024);
+        let command = serde_json::json!({"payload":"x".repeat(COMMAND_MAX - empty)});
+        assert_eq!(serde_json::to_vec(&command).unwrap().len(), COMMAND_MAX);
         let started = Instant::now();
         let error = (0..64)
             .find_map(|_| session.send(command.clone()).err())

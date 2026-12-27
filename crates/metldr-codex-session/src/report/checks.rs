@@ -67,16 +67,11 @@ fn native_reports_bound_text_and_reject_conflicting_lifecycles() {
     value["item"]["status"] = json!("inProgress");
     assert!(reports.decode(&value, true, &turn).is_err());
     reports.clear();
-    for n in 0..32 {
+    for n in 0..300 {
         reports
             .decode(&dynamic(&format!("call-{n}"), "completed"), false, &turn)
             .unwrap();
     }
-    assert!(
-        reports
-            .decode(&dynamic("overflow", "completed"), false, &turn)
-            .is_err()
-    );
     for bad in [
         json!({"item":{"type":"dynamicToolCall"}}),
         json!({"item":{"type":"fileChange","id":"p","status":"completed","changes":[{"path":"x","diff":7,"kind":{"type":"add"}}]}}),

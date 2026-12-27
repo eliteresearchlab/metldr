@@ -45,12 +45,23 @@ pub const STEP_TOO_LONG: &str =
 /// Why a service returned no answer.
 pub const DECLINED: &str = "The model declined this request. Rephrase it or choose another model.";
 
-pub const MAX_MESSAGES: usize = 64;
-pub const MAX_TOOLS: usize = 64;
-const MAX_ENTRIES: usize = 132;
+/// What a run keeps. A longer run goes on: its oldest messages and tools make room for the newest.
+pub const MAX_MESSAGES: usize = 256;
+pub const MAX_TOOLS: usize = 256;
+/// Tool reports kept with a run: a start and an end for each tool.
+pub const MAX_REPORTS: usize = 2 * MAX_TOOLS;
+pub const MAX_TEXT_BYTES: usize = 65_536;
+/// The longest question or correction.
+pub const MAX_QUESTION_BYTES: usize = 16_384;
+/// The longest review of one step an agent asks permission for.
+pub const MAX_REVIEW_BYTES: usize = 65_536;
+
+/// Whether `text` can be sent as a question or a correction.
+pub fn valid_question(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= MAX_QUESTION_BYTES
+}
 pub const MAX_ARTIFACTS: usize = 4;
 const MAX_ID_BYTES: usize = 128;
-const MAX_TEXT_BYTES: usize = 8192;
 
 #[cfg(test)]
 mod checks {
@@ -219,6 +230,33 @@ mod checks {
     }
 
     #[test]
+    fn a_long_run_keeps_its_newest_messages_tools_and_text() {
+        let mut content = Content::native();
+        for number in 1..=600 {
+            let id = |kind| format!("{kind}-{number}");
+            content.observe_tool(ToolId::new(id("tool")).unwrap()).unwrap();
+            content
+                .change(Change::Append {
+                    key: MessageKey::native(id("message")).unwrap(),
+                    text: format!("step {number} "),
+                })
+                .unwrap();
+        }
+        let display = Display::new(content.projection()).unwrap();
+        let kept = display.entries().collect::<Vec<_>>();
+        assert_eq!(kept.len(), MAX_MESSAGES + MAX_TOOLS);
+        assert!(matches!(kept.last(), Some(EntryRef::Message { text: "step 600 ", .. })));
+        content
+            .change(Change::Final {
+                key: MessageKey::native("answer".into()).unwrap(),
+                text: "x".repeat(MAX_TEXT_BYTES),
+            })
+            .unwrap();
+        assert_eq!(content.text(), "x".repeat(MAX_TEXT_BYTES));
+        content.validate().unwrap();
+    }
+
+    #[test]
     fn transitions_projection_bounds_and_serde_are_validated() {
         let mut content = Content::native();
         let first = MessageKey::native("first".into()).unwrap();
@@ -274,25 +312,15 @@ mod checks {
                 text: "x".repeat(MAX_TEXT_BYTES),
             })
             .unwrap();
-        assert!(
+        for text in ["é", "more"] {
             bounded
                 .change(Change::Append {
                     key: key.clone(),
-                    text: "y".into(),
+                    text: text.into(),
                 })
-                .is_err()
-        );
-        assert_eq!(bounded.text().len(), MAX_TEXT_BYTES);
-        let unchanged = bounded.clone();
-        assert!(
-            bounded
-                .change(Change::Append {
-                    key: key.clone(),
-                    text: "é".into(),
-                })
-                .is_err()
-        );
-        assert_eq!(bounded, unchanged);
+                .unwrap();
+        }
+        assert!(bounded.len() <= MAX_TEXT_BYTES && bounded.text().ends_with("keep here._"));
         assert!(matches!(
             Display::new(bounded.projection()).unwrap().entries().next(),
             Some(EntryRef::Message {
@@ -331,7 +359,7 @@ mod checks {
                 key: MessageKey::Observed { ordinal: 0 },
                 text: String::new(),
             }),
-            Err("observed message ordinal must be between 1 and 64".into())
+            Err("message ordinal must be positive".into())
         );
         complete.end(Ending::Complete).unwrap();
         let complete_display = Display::new(complete.projection()).unwrap();

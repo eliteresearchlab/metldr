@@ -1,5 +1,5 @@
 use crate::flow::Event;
-use crate::{Result, TEXT_MAX};
+use crate::Result;
 use serde_json::Value;
 use std::{
     io::{self, Read, Write},
@@ -107,7 +107,7 @@ pub(super) fn provider(
                             output_bytes = output_bytes
                                 .checked_add(text.len())
                                 .ok_or("provider output exceeds bound")?;
-                            if output_bytes > TEXT_MAX {
+                            if output_bytes > 8_192 {
                                 return Err("provider output exceeds bound".into());
                             }
                             tx.send(Event::Text {

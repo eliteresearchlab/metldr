@@ -59,18 +59,10 @@ pub(super) async fn page(
     } else {
         None
     };
-    let page = Page {
+    Ok(Page {
         conversations: native.conversations,
         older_cursor,
-    };
-    if serde_json::to_vec(&page)
-        .map_err(|error| protocol(&error.to_string()))?
-        .len()
-        > crate::MAX_FRAME
-    {
-        return Err(protocol("conversation page exceeds its frame limit"));
-    }
-    Ok(page)
+    })
 }
 
 fn decode_cursor(cursor: &str) -> Result<Continuation, FlowError> {

@@ -1,8 +1,10 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::content::{ArtifactPresentation, Completion, Entry};
 use crate::key::validate_id;
-use crate::{ArtifactId, MAX_ENTRIES, MAX_MESSAGES, MAX_TEXT_BYTES, MAX_TOOLS, MessageKey, ToolId};
+use crate::{ArtifactId, MAX_MESSAGES, MAX_TEXT_BYTES, MAX_TOOLS, MessageKey, ToolId};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -118,17 +120,13 @@ pub(crate) fn from_native_entries(entries: &[Entry], length: usize) -> Projectio
 
 fn validate_projection(projection: &Projection) -> Result<(), String> {
     if projection.output.len() > MAX_TEXT_BYTES {
-        return Err("content exceeds 8192 UTF-8 bytes".into());
+        return Err("content is too long".into());
     }
     if projection.conversation.is_empty() {
         return Ok(());
     }
-    if projection.conversation.len() > MAX_ENTRIES {
-        return Err("too many conversation entries".into());
-    }
     let mut cursor = 0;
-    let mut messages: Vec<&MessageKey> = Vec::new();
-    let mut tools: Vec<&ToolId> = Vec::new();
+    let (mut messages, mut tools) = (HashSet::new(), HashSet::new());
     let mut artifacts: Vec<&ArtifactId> = Vec::new();
     let mut open_text = false;
     for entry in &projection.conversation {
@@ -140,10 +138,9 @@ fn validate_projection(projection: &Projection) -> Result<(), String> {
                 completion,
             } => {
                 key.validate()?;
-                if messages.contains(&key) {
+                if !messages.insert(key) {
                     return Err("duplicate message key".into());
                 }
-                messages.push(key);
                 if *start != cursor
                     || *end < *start
                     || *end > projection.output.len()
@@ -157,10 +154,9 @@ fn validate_projection(projection: &Projection) -> Result<(), String> {
             }
             ProjectedEntry::Tool { id } => {
                 validate_id(id.as_str(), "tool id")?;
-                if tools.contains(&id) {
+                if !tools.insert(id) {
                     return Err("duplicate tool id".into());
                 }
-                tools.push(id);
             }
             ProjectedEntry::Artifact { id, presentation } => {
                 if open_text {

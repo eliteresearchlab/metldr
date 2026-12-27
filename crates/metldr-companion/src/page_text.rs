@@ -14,7 +14,7 @@ use std::{
     thread,
 };
 
-const INPUT_MAX: usize = 24_576;
+const INPUT_MAX: usize = 131_072;
 
 #[cfg(test)]
 mod checks;
@@ -66,7 +66,7 @@ impl Owner {
     ) -> Result<()> {
         if prompt
             .question()
-            .is_some_and(|text| text.trim().is_empty() || text.len() > 1024)
+            .is_some_and(|text| !metldr_conversation::valid_question(text))
         {
             return Err("invalid page question".into());
         }

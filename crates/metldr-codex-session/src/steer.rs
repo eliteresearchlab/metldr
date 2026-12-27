@@ -25,7 +25,7 @@ impl CodexSession {
             || self.steering.is_some()
             || self.turn.as_ref() != Some(expected)
             || text.trim().is_empty()
-            || text.len() > 1024
+            || text.len() > crate::PROMPT_MAX
         {
             return Err(invalid("Codex correction is invalid, pending or stale"));
         }

@@ -34,6 +34,11 @@ pub(crate) fn field(value: &Value, name: &str) -> Result<String> {
         .ok_or_else(|| invalid("Codex response field missing or invalid"))
 }
 
+/// The longest prompt: a question, the page it is about and the browser rules.
+const PROMPT_MAX: usize = 128 * 1024;
+/// The largest change or command a person can review whole.
+const REVIEW_MAX: usize = 64 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadId(String);
 impl ThreadId {
@@ -182,7 +187,7 @@ impl CodexSession {
             || self.inputs.turn_pending()
             || self.steering.is_some()
             || text.is_empty()
-            || text.len() > 32 * 1024
+            || text.len() > PROMPT_MAX
         {
             return Err(invalid("Codex prompt is invalid or session is busy"));
         }

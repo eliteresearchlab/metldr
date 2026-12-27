@@ -1,11 +1,11 @@
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const FRAME_MAX: usize = 65_536;
 #[cfg(test)]
 const STORE_MAX: usize = 49_152;
-const TEXT_MAX: usize = 8_192;
+/// The page text a run starts with; the agent reads more with its browser tools.
+const PAGE_MAX: usize = 8_192;
 const CONFIG_MAX: usize = 4_096;
-use metldr_history_pages::WIRE_VERSION;
+use metldr_history_pages::{MAX_FRAME as FRAME_MAX, WIRE_VERSION};
 const STORE_VERSION: u8 = 9;
 
 mod agent;

@@ -1,10 +1,10 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashSet};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::key::validate_id;
 use crate::projection::{Projection, from_native_entries};
-use crate::{ArtifactId, MAX_ENTRIES, MAX_MESSAGES, MAX_TEXT_BYTES, MAX_TOOLS, MessageKey, ToolId};
+use crate::{ArtifactId, MAX_MESSAGES, MAX_TEXT_BYTES, MAX_TOOLS, MessageKey, ToolId};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,45 +116,57 @@ impl Content {
         }
     }
 
+    /// Applies one change. A refused change leaves the content as it was.
     pub fn change(&mut self, change: Change) -> Result<bool, String> {
-        if let (ContentKind::Native(entries), Change::Append { key, text }) = (&self.0, &change)
-            && let Some(index) = find_message(entries, key)
-        {
-            key.validate()?;
-            let remaining = MAX_TEXT_BYTES - self.len();
-            let ContentKind::Native(entries) = &mut self.0 else {
-                unreachable!()
-            };
-            let Entry::Message {
-                text: current,
-                completion,
-                ..
-            } = &mut entries[index]
-            else {
-                unreachable!()
-            };
-            if *completion != Completion::Streaming {
-                return Err("cannot append to a completed message".into());
-            }
-            if text.len() > remaining {
-                return Err("content exceeds 8192 UTF-8 bytes".into());
-            }
-            current.push_str(text);
-            return Ok(!text.is_empty());
-        }
-        let mut next = self.clone();
-        let changed = next.apply(change)?;
+        let changed = self.apply(change)?;
         if changed {
-            next.validate()?;
-            *self = next;
+            self.make_room();
         }
         Ok(changed)
+    }
+
+    /// Drops the oldest messages and tools until the rest fits, so a run of any length
+    /// keeps its newest part. One text that is too long by itself keeps its beginning.
+    fn make_room(&mut self) {
+        let mut bytes = self.len();
+        let entries = match &mut self.0 {
+            ContentKind::Flat(text) => return cut(text),
+            ContentKind::Native(entries) => entries,
+        };
+        let (mut messages, mut tools) = (0, 0);
+        for entry in entries.iter() {
+            match entry {
+                Entry::Message { .. } => messages += 1,
+                Entry::Tool { .. } => tools += 1,
+                Entry::Artifact { .. } => (),
+            }
+        }
+        if bytes <= MAX_TEXT_BYTES && messages <= MAX_MESSAGES && tools <= MAX_TOOLS {
+            return;
+        }
+        entries.retain_mut(|entry| match entry {
+            Entry::Message { text, .. } => {
+                let old = messages > 1 && (bytes > MAX_TEXT_BYTES || messages > MAX_MESSAGES);
+                if old {
+                    messages -= 1;
+                    bytes -= text.len();
+                } else {
+                    cut(text);
+                }
+                !old
+            }
+            Entry::Tool { .. } if tools > MAX_TOOLS => {
+                tools -= 1;
+                false
+            }
+            _ => true,
+        });
     }
 
     fn apply(&mut self, change: Change) -> Result<bool, String> {
         match (&mut self.0, change) {
             (ContentKind::Flat(text), Change::FlatAppend(delta)) => {
-                if delta.is_empty() {
+                if delta.is_empty() || text.ends_with(CUT) {
                     return Ok(false);
                 }
                 text.push_str(&delta);
@@ -181,8 +193,11 @@ impl Content {
                             completion: Completion::Streaming,
                             ..
                         } => {
+                            if text.is_empty() || current.ends_with(CUT) {
+                                return Ok(false);
+                            }
                             current.push_str(&text);
-                            Ok(!text.is_empty())
+                            Ok(true)
                         }
                         Entry::Message { .. } => Err("cannot append to a completed message".into()),
                         Entry::Tool { .. } | Entry::Artifact { .. } => unreachable!(),
@@ -197,8 +212,9 @@ impl Content {
                     }
                 }
             }
-            (ContentKind::Native(entries), Change::Final { key, text }) => {
+            (ContentKind::Native(entries), Change::Final { key, mut text }) => {
                 key.validate()?;
+                cut(&mut text);
                 match find_message(entries, &key) {
                     Some(index) => match &mut entries[index] {
                         Entry::Message {
@@ -275,28 +291,17 @@ impl Content {
                     *previous_completion = completion;
                     return Ok(true);
                 }
-                if entries.iter().any(|entry| {
-                    matches!(
-                        entry,
-                        Entry::Message {
-                            completion: Completion::Streaming,
-                            ..
-                        }
-                    )
-                }) {
-                    return Err("artifact requires completed preceding text".into());
-                }
                 if revision != 1 || completion != ArtifactCompletion::Streaming {
                     return Err("generated artifact must begin at streaming revision one".into());
                 }
-                entries.push(Entry::Artifact {
+                push_artifact(
+                    entries,
                     id,
-                    presentation: ArtifactPresentation::Generated {
+                    ArtifactPresentation::Generated {
                         revision,
                         completion,
                     },
-                });
-                Ok(true)
+                )
             }
             (ContentKind::Flat(_), _) => Err("native changes require native content".into()),
             (ContentKind::Native(_), Change::FlatAppend(_)) => {
@@ -306,8 +311,7 @@ impl Content {
     }
 
     pub fn observe_tool(&mut self, id: ToolId) -> Result<bool, String> {
-        let mut next = self.clone();
-        let ContentKind::Native(entries) = &mut next.0 else {
+        let ContentKind::Native(entries) = &mut self.0 else {
             return Err("tools require native content".into());
         };
         if entries
@@ -317,8 +321,7 @@ impl Content {
             return Ok(false);
         }
         entries.push(Entry::Tool { id });
-        next.validate()?;
-        *self = next;
+        self.make_room();
         Ok(true)
     }
 
@@ -358,14 +361,10 @@ impl Content {
         match &self.0 {
             ContentKind::Flat(text) => check_text(text),
             ContentKind::Native(entries) => {
-                let mut messages: Vec<&MessageKey> = Vec::new();
-                let mut tools: Vec<&ToolId> = Vec::new();
+                let (mut messages, mut tools) = (HashSet::new(), HashSet::new());
                 let mut bytes = 0;
                 let mut artifacts: Vec<&ArtifactId> = Vec::new();
                 let mut open_text = false;
-                if entries.len() > MAX_ENTRIES {
-                    return Err("too many conversation entries".into());
-                }
                 for entry in entries {
                     match entry {
                         Entry::Message {
@@ -374,20 +373,17 @@ impl Content {
                             completion,
                         } => {
                             key.validate()?;
-                            if messages.contains(&key) {
+                            if !messages.insert(key) {
                                 return Err("duplicate message key".into());
                             }
-                            messages.push(key);
                             bytes += text.len();
-                            check_text(text)?;
                             open_text |= *completion == Completion::Streaming;
                         }
                         Entry::Tool { id } => {
                             validate_id(id.as_str(), "tool id")?;
-                            if tools.contains(&id) {
+                            if !tools.insert(id) {
                                 return Err("duplicate tool id".into());
                             }
-                            tools.push(id);
                         }
                         Entry::Artifact { id, presentation } => {
                             if open_text {
@@ -413,7 +409,7 @@ impl Content {
                     return Err("too many observed tools".into());
                 }
                 if bytes > MAX_TEXT_BYTES {
-                    return Err("content exceeds 8192 UTF-8 bytes".into());
+                    return Err("content is too long".into());
                 }
                 Ok(())
             }
@@ -484,24 +480,44 @@ fn append_artifact(
             Err("artifact cannot change presentation kind".into())
         };
     }
-    if entries.iter().any(|entry| {
-        matches!(
-            entry,
-            Entry::Message {
-                completion: Completion::Streaming,
-                ..
+    push_artifact(entries, id, presentation)
+}
+
+fn push_artifact(
+    entries: &mut Vec<Entry>,
+    id: ArtifactId,
+    presentation: ArtifactPresentation,
+) -> Result<bool, String> {
+    let mut artifacts = 0;
+    for entry in entries.iter() {
+        match entry {
+            Entry::Message { completion: Completion::Streaming, .. } => {
+                return Err("artifact requires completed preceding text".into());
             }
-        )
-    }) {
-        return Err("artifact requires completed preceding text".into());
+            Entry::Artifact { .. } => artifacts += 1,
+            _ => (),
+        }
+    }
+    if artifacts >= crate::MAX_ARTIFACTS {
+        return Err("too many artifact references".into());
     }
     entries.push(Entry::Artifact { id, presentation });
     Ok(true)
 }
 
+/// Ends a text that was too long to keep whole.
+const CUT: &str = "\n\n_The rest of this answer is too long to keep here._";
+
+fn cut(text: &mut String) {
+    if text.len() > MAX_TEXT_BYTES {
+        text.truncate(text.floor_char_boundary(MAX_TEXT_BYTES - CUT.len()));
+        text.push_str(CUT);
+    }
+}
+
 fn check_text(text: &str) -> Result<(), String> {
     if text.len() > MAX_TEXT_BYTES {
-        Err("content exceeds 8192 UTF-8 bytes".into())
+        Err("content is too long".into())
     } else {
         Ok(())
     }

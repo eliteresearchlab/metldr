@@ -15,7 +15,8 @@ use crate::{
     model::{FlowError, RunId, RunView},
 };
 
-const MESSAGE_BUDGET: usize = crate::MAX_FRAME - 4_096;
+/// About how much text one page of history loads.
+const MESSAGE_BUDGET: usize = 65_536;
 const MAX_CURSOR: usize = 2_048;
 const MAX_RUN_MESSAGES: usize = 1
     + metldr_conversation::MAX_MESSAGES
@@ -89,13 +90,13 @@ async fn pack(
     anchor: metldr_history_pages::Counter,
 ) -> Result<Page, FlowError> {
     let mut reverse = Vec::new();
-    let mut encoded_bytes = 2;
+    let mut bytes = 0;
     for summary in summaries {
         let reference = summary.reference();
         let run = flow.history_run(&state.context, &reference).await?;
         let messages = run_messages(&run, reference.clone());
         let already = reverse.len();
-        if !append_reverse(&mut reverse, &mut encoded_bytes, &messages, MESSAGE_BUDGET)? {
+        if !append_reverse(&mut reverse, &mut bytes, &messages, MESSAGE_BUDGET) {
             state.pending = Some(Pending {
                 run: reference.clone(),
                 remaining_messages: messages.len() - (reverse.len() - already),
@@ -124,8 +125,8 @@ async fn pack_pending(
     }
     let prefix = &messages[..pending.remaining_messages];
     let mut reverse = Vec::new();
-    let mut encoded_bytes = 2;
-    let complete = append_reverse(&mut reverse, &mut encoded_bytes, prefix, MESSAGE_BUDGET)?;
+    let mut bytes = 0;
+    let complete = append_reverse(&mut reverse, &mut bytes, prefix, MESSAGE_BUDGET);
     if !complete {
         let emitted = reverse.len();
         state.pending = Some(Pending {
@@ -137,29 +138,21 @@ async fn pack_pending(
     finish(reverse, Some(state))
 }
 
+/// Adds the newest of `messages` that fit the page; `false` when some are left for the next one.
 fn append_reverse(
     reverse: &mut Vec<AgUiMessage>,
-    encoded_bytes: &mut usize,
+    bytes: &mut usize,
     messages: &[AgUiMessage],
     budget: usize,
-) -> Result<bool, FlowError> {
+) -> bool {
     for message in messages.iter().rev() {
-        let encoded = serde_json::to_vec(&message).map_err(|error| protocol(&error.to_string()))?;
-        let addition = encoded.len() + usize::from(!reverse.is_empty());
-        if *encoded_bytes + addition > budget {
-            if reverse.is_empty() {
-                return Err(protocol("saved message exceeds archive page limit"));
-            }
-            return Ok(false);
+        *bytes += message.text().map_or(0, str::len) + 128;
+        if !reverse.is_empty() && (*bytes > budget || reverse.len() == MAX_HISTORY_MESSAGES) {
+            return false;
         }
         reverse.push(message.clone());
-        if reverse.len() > MAX_HISTORY_MESSAGES {
-            reverse.pop();
-            return Ok(false);
-        }
-        *encoded_bytes += addition;
     }
-    Ok(true)
+    true
 }
 
 fn finish(mut reverse: Vec<AgUiMessage>, state: Option<Continuation>) -> Result<Page, FlowError> {
@@ -173,18 +166,10 @@ fn finish(mut reverse: Vec<AgUiMessage>, state: Option<Continuation>) -> Result<
     } else {
         None
     };
-    let page = Page {
+    Ok(Page {
         messages: reverse,
         older_cursor,
-    };
-    if serde_json::to_vec(&page)
-        .map_err(|error| protocol(&error.to_string()))?
-        .len()
-        > crate::MAX_FRAME
-    {
-        return Err(protocol("archive page exceeds its frame limit"));
-    }
-    Ok(page)
+    })
 }
 
 fn decode_cursor(cursor: &str) -> Result<Continuation, FlowError> {
@@ -336,13 +321,12 @@ mod tests {
         );
         let older = message("old", "older text");
         let messages = vec![older, newest];
-        let budget = serde_json::to_vec(&messages[1]).unwrap().len() + 2;
+        let budget = messages[1].text().unwrap().len() + 128;
         let mut packed = Vec::new();
-        let mut encoded_bytes = 2;
-        assert!(!append_reverse(&mut packed, &mut encoded_bytes, &messages, budget).unwrap());
+        let mut bytes = 0;
+        assert!(!append_reverse(&mut packed, &mut bytes, &messages, budget));
         assert_eq!(packed, vec![messages[1].clone()]);
         assert_eq!(packed[0].text(), messages[1].text());
-        assert_eq!(encoded_bytes, serde_json::to_vec(&packed).unwrap().len());
 
         let mut messages = vec![AgUiMessage::User {
             id: "0123456789abcdef0123456789abcdef:9:question".into(),
@@ -354,17 +338,16 @@ mod tests {
                     "0123456789abcdef0123456789abcdef:9:native:{}",
                     format!("{ordinal:03}").repeat(42)
                 ),
-                &"\0".repeat(128),
+                &"x".repeat(1_500),
             ));
         }
-        assert!(serde_json::to_vec(&messages).unwrap().len() > crate::MAX_FRAME);
         let mut newest = Vec::new();
-        let mut bytes = 2;
-        assert!(!append_reverse(&mut newest, &mut bytes, &messages, MESSAGE_BUDGET).unwrap());
+        let mut bytes = 0;
+        assert!(!append_reverse(&mut newest, &mut bytes, &messages, MESSAGE_BUDGET));
         let remaining = messages.len() - newest.len();
         let newest = finish(newest, None).unwrap();
         let mut older = Vec::new();
-        let mut bytes = 2;
+        let mut bytes = 0;
         assert!(
             append_reverse(
                 &mut older,
@@ -372,7 +355,6 @@ mod tests {
                 &messages[..remaining],
                 MESSAGE_BUDGET
             )
-            .unwrap()
         );
         let older = finish(older, None).unwrap();
         assert_eq!(
@@ -427,15 +409,13 @@ mod tests {
             })
         );
 
-        let suffix_bytes = serde_json::to_vec(&messages[2]).unwrap().len()
-            + serde_json::to_vec(&messages[3]).unwrap().len()
-            + 2;
+        let suffix_bytes = "after".len() + 2 * 128;
         let mut newest = Vec::new();
-        let mut bytes = 2;
-        assert!(!append_reverse(&mut newest, &mut bytes, &messages, suffix_bytes).unwrap());
+        let mut bytes = 0;
+        assert!(!append_reverse(&mut newest, &mut bytes, &messages, suffix_bytes));
         let remaining = messages.len() - newest.len();
         let mut older = Vec::new();
-        let mut bytes = 2;
+        let mut bytes = 0;
         assert!(
             append_reverse(
                 &mut older,
@@ -443,7 +423,6 @@ mod tests {
                 &messages[..remaining],
                 MESSAGE_BUDGET
             )
-            .unwrap()
         );
         older.reverse();
         newest.reverse();

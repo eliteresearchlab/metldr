@@ -1,17 +1,14 @@
-use crate::MAX_FRAME;
 use std::collections::HashSet;
 
 use metldr_conversation::{
-    ArtifactCompletion, ArtifactPresentation, Completion, EntryRef, MAX_MESSAGES,
+    ArtifactCompletion, ArtifactPresentation, Completion, EntryRef,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::model::{RunId, RunStatus, RunView};
 
-const MAX_TEXT: usize = 8_192;
 const MAX_ID: usize = 512;
-pub(crate) const MAX_HISTORY_MESSAGES: usize =
-    16 * (MAX_MESSAGES + metldr_conversation::MAX_ARTIFACTS + metldr_conversation::MAX_TOOLS + 2);
+pub(crate) const MAX_HISTORY_MESSAGES: usize = 4_096;
 
 mod message;
 pub(crate) mod run_details;
@@ -190,27 +187,19 @@ impl RunStream {
             return Err("invalid AG-UI thread, run, or message count".into());
         }
         let mut ids = HashSet::with_capacity(prior_messages.len());
-        let mut text_bytes = 0;
         for message in &prior_messages {
             if !valid_id(message.id()) || !ids.insert(message.id()) {
                 return Err("invalid or duplicate AG-UI message id".into());
             }
-            let text = message.text().unwrap_or("");
-            text_bytes += text.len();
-            if text.len() > MAX_TEXT || text_bytes > MAX_FRAME {
-                return Err("AG-UI history exceeds the conversation text bound".into());
-            }
         }
-        let stream = Self {
+        Ok(Self {
             thread_id,
             run_id: ui_run_id,
             prior_messages,
             messages: Vec::new(),
             started: false,
             finished: false,
-        };
-        stream.check_frame_bound()?;
-        Ok(stream)
+        })
     }
 
     pub(crate) fn push(&mut self, run: &RunView) -> Result<Vec<Event>, String> {
@@ -291,36 +280,23 @@ impl RunStream {
         {
             return Err("AG-UI run message id duplicates conversation history".into());
         }
-        let texts = current
-            .iter()
-            .filter_map(EntryState::text)
-            .collect::<Vec<_>>();
-        if texts.len() > MAX_MESSAGES
-            || current.len() - texts.len()
-                > metldr_conversation::MAX_ARTIFACTS + metldr_conversation::MAX_TOOLS + 1
-            || texts
-                .iter()
-                .map(|message| message.content.len())
-                .sum::<usize>()
-                > MAX_TEXT
-        {
-            return Err("AG-UI run exceeds conversation message or text bounds".into());
-        }
         if let Some(last) = self
             .messages
             .iter()
             .rposition(|entry| matches!(entry, EntryState::Artifact { .. }))
-            && (current.len() <= last
-                || self.messages[..=last]
-                    .iter()
-                    .zip(&current)
-                    .any(|(old, next)| {
-                        old.id() != next.id() || !valid_artifact_transition(old, next)
-                    }))
-            {
-                return Err("saved artifact position or identity changed".into());
+        {
+            // A long run drops its oldest messages and tools; what stays before the last artifact
+            // keeps its order, and no artifact goes away.
+            let mut next = current.iter().peekable();
+            for old in &self.messages[..=last] {
+                let kept = next.next_if(|entry| {
+                    entry.id() == old.id() && valid_artifact_transition(old, entry)
+                });
+                if kept.is_none() && matches!(old, EntryState::Artifact { .. }) {
+                    return Err("saved artifact position or identity changed".into());
+                }
             }
-        let was_started = self.started;
+        }
         let terminal = status.is_terminal();
         let mut events = Vec::new();
         if !self.started {
@@ -433,44 +409,6 @@ impl RunStream {
         if terminal {
             events.push(self.terminal_event(status, error));
         }
-        if serde_json::to_vec(&events)
-            .map_err(|error| error.to_string())?
-            .len()
-            > MAX_FRAME
-        {
-            events = self.end_open_messages();
-            if !was_started {
-                events.push(Event::RunStarted {
-                    thread_id: self.thread_id.clone(),
-                    run_id: self.run_id.clone(),
-                });
-            }
-            events.push(Event::MessagesSnapshot {
-                messages: self.snapshot_messages(&current),
-            });
-            if !terminal {
-                events.extend(Self::open_messages(&current));
-            }
-            if terminal {
-                events.push(self.terminal_event(status, error));
-            }
-        }
-        if serde_json::to_vec(&events)
-            .map_err(|error| error.to_string())?
-            .len()
-            > MAX_FRAME
-        {
-            return Err("AG-UI event batch exceeds the panel frame bound".into());
-        }
-        if serde_json::to_vec(&Event::MessagesSnapshot {
-            messages: self.snapshot_messages(&current),
-        })
-        .map_err(|error| error.to_string())?
-        .len()
-            > MAX_FRAME
-        {
-            return Err("AG-UI snapshot exceeds the panel frame bound".into());
-        }
         self.messages = current;
         self.started = true;
         self.finished = terminal;
@@ -531,19 +469,6 @@ impl RunStream {
                 unreachable!("nonterminal status has no AG-UI terminal event")
             }
         }
-    }
-
-    fn check_frame_bound(&self) -> Result<(), String> {
-        if serde_json::to_vec(&Event::MessagesSnapshot {
-            messages: self.snapshot_messages(&self.messages),
-        })
-        .map_err(|error| error.to_string())?
-        .len()
-            > MAX_FRAME
-        {
-            return Err("AG-UI snapshot exceeds the panel frame bound".into());
-        }
-        Ok(())
     }
 }
 
@@ -700,10 +625,10 @@ mod tests {
             ])
         );
 
-        let mut bounded = RunStream::new(
+        let mut long = RunStream::new(
             "thread".into(),
             "run".into(),
-            (0..15)
+            (0..64)
                 .map(|index| AgUiMessage::User {
                     id: format!("history:{index}"),
                     content: "h".repeat(4_000),
@@ -711,29 +636,15 @@ mod tests {
                 .collect(),
         )
         .unwrap();
-        assert!(
-            bounded
-                .push_messages(
-                    vec![message(
-                        "run:native:answer",
-                        &"x".repeat(MAX_TEXT),
-                        Completion::Streaming
-                    )],
-                    RunStatus::Complete,
-                    None,
-                )
-                .is_err()
-        );
-        assert!(!bounded.started);
-        assert!(!bounded.finished);
-        assert!(bounded.messages.is_empty());
-        assert!(matches!(
-            bounded
-                .push_messages(vec![], RunStatus::Running, None)
-                .unwrap()
-                .first(),
-            Some(Event::RunStarted { .. })
-        ));
+        let answer = "x".repeat(metldr_conversation::MAX_TEXT_BYTES);
+        let events = long
+            .push_messages(
+                vec![message("run:native:answer", &answer, Completion::StreamEnded)],
+                RunStatus::Complete,
+                None,
+            )
+            .unwrap();
+        assert!(matches!(events.last(), Some(Event::RunFinished { .. })));
     }
 
     #[test]

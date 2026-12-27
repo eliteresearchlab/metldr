@@ -49,7 +49,7 @@ impl Edit<'_> {
             || run
                 .question
                 .as_ref()
-                .is_none_or(|q| q.trim().is_empty() || q.len() > 1024)
+                .is_none_or(|q| !metldr_conversation::valid_question(q))
             || serde_json::to_vec(&run.output)?
                 != serde_json::to_vec(&metldr_conversation::Content::native())?
         {

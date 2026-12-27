@@ -51,7 +51,7 @@ impl<'a> Input<'a> {
             ),
             _ => return Err("invalid native command".into()),
         };
-        if text.trim().is_empty() || text.len() > 1024 {
+        if !metldr_conversation::valid_question(text) {
             return Err("invalid native prompt".into());
         }
         let moved = match command {

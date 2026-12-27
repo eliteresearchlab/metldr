@@ -299,7 +299,7 @@ pub(crate) fn validate(state: &Store) -> Result<()> {
         if run.kind != "agent" || (run.id == w.last_run && run.source != w.source.id) || &w.harness != harness {
             return Err("invalid harness task record".into());
         }
-        if activity.len() > 64 || activity.iter().any(|a| !a.valid()) {
+        if activity.len() > metldr_conversation::MAX_REPORTS || activity.iter().any(|a| !a.valid()) {
             return Err("invalid harness activity".into());
         }
         if let Some(selection) = selection {

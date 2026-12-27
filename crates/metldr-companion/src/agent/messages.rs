@@ -31,8 +31,7 @@ impl Messages {
                     .ok_or("Pi delta has no assistant start")?;
                 let text = event["assistantMessageEvent"]["delta"]
                     .as_str()
-                    .filter(|text| text.len() <= crate::TEXT_MAX)
-                    .ok_or("invalid or oversized Pi text delta")?
+                    .ok_or("invalid Pi text delta")?
                     .to_owned();
                 Ok(Some(Change::Append { key, text }))
             }
@@ -48,11 +47,7 @@ impl Messages {
                 for part in parts {
                     match part["type"].as_str() {
                         Some("text") => {
-                            let value = part["text"].as_str().ok_or("invalid Pi final text")?;
-                            if text.len().saturating_add(value.len()) > crate::TEXT_MAX {
-                                return Err("Pi final text exceeds prototype bound".into());
-                            }
-                            text.push_str(value);
+                            text.push_str(part["text"].as_str().ok_or("invalid Pi final text")?);
                         }
                         Some("thinking" | "toolCall") => (),
                         _ => return Err("unsupported Pi assistant content".into()),

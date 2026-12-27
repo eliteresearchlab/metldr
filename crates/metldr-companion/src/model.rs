@@ -1,4 +1,4 @@
-use crate::{Result, TEXT_MAX};
+use crate::{PAGE_MAX, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -90,7 +90,7 @@ impl Status {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Run {
     pub(super) id: String,
@@ -118,11 +118,10 @@ impl Run {
                 self.kind.as_str(),
                 "summary" | "answer" | "agent" | "browser"
             )
-            || self.output.len() > TEXT_MAX
             || self
                 .question
                 .as_ref()
-                .is_some_and(|s| s.is_empty() || s.len() > 1024)
+                .is_some_and(|s| s.is_empty() || s.len() > metldr_conversation::MAX_QUESTION_BYTES)
             || self.error.as_ref().is_some_and(|s| s.len() > 256)
         {
             return Err("invalid saved run".into());
@@ -457,7 +456,7 @@ pub(super) fn check_page_fields(page: &Page) -> Result<()> {
         || page.title.is_empty()
         || page.title.len() > 256
         || page.text.is_empty()
-        || page.text.len() > TEXT_MAX
+        || page.text.len() > PAGE_MAX
     {
         return Err("invalid or oversized page".into());
     }
