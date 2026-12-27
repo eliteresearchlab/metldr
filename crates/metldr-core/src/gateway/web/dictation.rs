@@ -11,7 +11,7 @@ pub(super) async fn offer() -> Value {
         return json!({});
     };
     let ready = routes.iter().filter(|r| r["state"] == "ready");
-    let preferred = &found["preferred"]["route"];
+    let preferred = found["preferred"]["route"].as_str();
     let offers = ready.filter_map(|r| {
         let route = super::super::route(r["route"].as_str()?)?;
         let endpoint = r["endpoint"].as_str()?;
@@ -20,7 +20,7 @@ pub(super) async fn offer() -> Value {
             r["models"].as_array().into_iter().flatten().filter_map(Value::as_str),
         )?;
         Some((
-            (route.kind == Kind::Local, r["route"] != *preferred),
+            route.transcription_priority(preferred),
             json!({
                 "name":route.name, "route":route.id, "endpoint":endpoint, "model":model
             }),
@@ -80,7 +80,7 @@ pub(super) async fn transcribe(
     body.append_with_str("model", &target.model).map_err(|_| FAILED)?;
     // OpenAI's current model takes a list of languages and refuses the older single field.
     let field = if route.id == "openai" { "languages[]" } else { "language" };
-    body.append_with_str(field, &language).map_err(|_| FAILED)?;
+    body.append_with_str(field, super::super::transcription_language(&language)).map_err(|_| FAILED)?;
 
     let init = web_sys::RequestInit::new();
     let headers = web_sys::Headers::new().map_err(|_| FAILED)?;
@@ -106,10 +106,12 @@ pub(super) async fn transcribe(
         404 => return Err("This server does not offer transcription. Check its settings.".into()),
         _ => return Err(FAILED.into()),
     }
-    let value = JsFuture::from(response.json().map_err(|_| FAILED)?)
-        .await
-        .map_err(|_| FAILED)?;
-    let text = get(&value, "text").as_string().ok_or(FAILED)?;
+    #[derive(serde::Deserialize)]
+    struct Transcript {
+        text: String,
+    }
+    let body = read_bounded(&response, 128 * 1024).await.map_err(|_| FAILED)?;
+    let Transcript { text } = serde_json::from_slice(&body).map_err(|_| FAILED)?;
     if text.len() > metldr_conversation::MAX_QUESTION_BYTES {
         return Err("The transcript is too long. Dictate a shorter message.".into());
     }

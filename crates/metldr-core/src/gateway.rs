@@ -258,7 +258,22 @@ pub fn chat_routes() -> impl Iterator<Item = &'static Route> {
     ROUTES.iter().filter(|route| route.protocol == Protocol::ChatCompletions && !route.base.is_empty())
 }
 
+/// Browser locale names that differ from the transcription language codes.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
+fn transcription_language(language: &str) -> &str {
+    match language {
+        "nb" => "no",
+        "fil" => "tl",
+        other => other,
+    }
+}
+
 impl Route {
+    #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
+    fn transcription_priority(&self, preferred: Option<&str>) -> (bool, bool) {
+        (Some(self.id) != preferred, self.kind != Kind::Local)
+    }
+
     /// Reuse the route's own base for audio. A custom address is eligible only on loopback
     /// and only when its model list advertises speech recognition.
     #[cfg(any(test, all(target_arch = "wasm32", feature = "web")))]
@@ -502,6 +517,12 @@ mod tests {
 
     #[test]
     fn transcription_stays_on_a_known_service_or_a_local_speech_server() {
+        assert_eq!(["nb", "nn", "fil", "en"].map(transcription_language), ["no", "nn", "tl", "en"]);
+        let first = |preferred| ["openai", "ollama", "groq"].into_iter()
+            .min_by_key(|id| route(id).unwrap().transcription_priority(preferred)).unwrap();
+        assert_eq!(first(None), "ollama");
+        assert_eq!(first(Some("ollama")), "ollama");
+        assert_eq!(first(Some("groq")), "groq");
         let model = |id, base| route(id).unwrap().transcription_model(base, ["chat", "whisper-1"]);
         assert_eq!(model("openai", route("openai").unwrap().base), Some("gpt-transcribe"));
         assert_eq!(model("groq", route("groq").unwrap().base), Some("whisper-large-v3-turbo"));

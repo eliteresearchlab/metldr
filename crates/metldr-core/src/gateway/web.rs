@@ -351,14 +351,30 @@ async fn get_json(
     if response.status() != 200 {
         return Err(response.status());
     }
-    let body = JsFuture::from(response.array_buffer().map_err(|_| 0u16)?)
-        .await
-        .map_err(|_| 0u16)?;
-    let body = js_sys::Uint8Array::new(&body);
-    if body.length() as usize > bound {
-        return Err(0);
+    read_bounded(&response, bound).await.map_err(|_| 0)
+}
+
+/// Stop reading as soon as the response exceeds its limit, even without Content-Length.
+async fn read_bounded(response: &web_sys::Response, bound: usize) -> Result<Vec<u8>, JsValue> {
+    let stream = response.body().ok_or(JsValue::NULL)?;
+    let reader: web_sys::ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
+    let mut body = Vec::new();
+    loop {
+        let part = JsFuture::from(reader.read()).await?;
+        if get(&part, "done").is_truthy() {
+            break;
+        }
+        let chunk = get(&part, "value").dyn_into::<js_sys::Uint8Array>()?;
+        let start = body.len();
+        let len = chunk.length() as usize;
+        if len > bound - start {
+            let _ = JsFuture::from(reader.cancel()).await;
+            return Err(JsValue::NULL);
+        }
+        body.resize(start + len, 0);
+        chunk.copy_to(&mut body[start..]);
     }
-    Ok(body.to_vec())
+    Ok(body)
 }
 
 async fn models(route: &Route, base: &str, key: Option<&str>, ms: u32) -> Result<Vec<String>, u16> {
