@@ -194,40 +194,53 @@ fn validate_launch(before: &Launch, after: &Launch) -> Result<()> {
 /// Saved reports stay as they are: a running tool may gain progress and new reports follow them.
 /// Only a full list gives up its oldest report.
 fn continues(before: &[Activity], after: &[Activity]) -> bool {
-    after.len() >= before.len()
-        && before.iter().zip(after).enumerate().all(|(at, (old, new))| {
-            old == new
-                || new.call.as_ref().is_some_and(|call| {
-                    // A later report for this call owns progress or has already closed it.
-                    if before[at + 1..].iter().any(|report| {
-                        report.call.as_ref().is_some_and(|later| later.id == call.id)
-                    }) {
-                        return false;
-                    }
-                    let mut expected = old.clone();
-                    crate::tool_report::coalesce(std::slice::from_mut(&mut expected), call.clone());
-                    expected == *new
-                })
-        })
+    if after.len() < before.len() {
+        return false;
+    }
+    for (at, old) in before.iter().enumerate() {
+        let new = &after[at];
+        if old == new {
+            continue;
+        }
+        let Some(call) = &new.call else { return false };
+        // A later report for this call owns progress or has already closed it.
+        if before[at + 1..].iter().any(|report| {
+            report
+                .call
+                .as_ref()
+                .is_some_and(|later| later.id == call.id)
+        }) {
+            return false;
+        }
+        let mut expected = old.clone();
+        crate::tool_report::coalesce(std::slice::from_mut(&mut expected), call.clone());
+        if expected != *new {
+            return false;
+        }
+    }
+    true
 }
 
 #[test]
-fn only_the_last_report_for_a_call_can_gain_progress() {
-    use crate::tool_report::{Call, Preview};
+fn only_the_last_report_for_a_call_can_gain_progress() -> Result<()> {
+    use crate::tool_report::{Call, Preview, coalesce};
     let started = Activity {
         tool: "search".into(),
         phase: "started".into(),
         outcome: None,
-        call: Some(Call::new("one").unwrap()),
+        call: Some(Call::new("one")?),
     };
     let mut before = [started.clone(), started];
-    before[1].call = Some(Call::new("two").unwrap());
+    before[1].call = Some(Call::new("two")?);
     let mut after = before.clone();
-    after[0].call.as_mut().unwrap().output = Some(Preview::text("partial", 2048));
+    let mut progress = Call::new("one")?;
+    progress.output = Some(Preview::text("partial", 2048));
+    assert!(coalesce(&mut after, progress));
     assert!(continues(&before, &after));
 
     before[1].phase = "completed".into();
     before[1].call = before[0].call.clone();
     after[1] = before[1].clone();
     assert!(!continues(&before, &after));
+    Ok(())
 }
