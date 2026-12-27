@@ -683,7 +683,7 @@ impl Protocol {
                 || (latest.sequence < view.sequence && !view.is_older_than(latest))
         });
         if accept {
-            self.latest = Some(view.clone());
+            self.latest = Some(view);
         }
         if !accept && !reconnect {
             return Vec::new();

@@ -42,7 +42,7 @@ impl PageSession {
                 {
                     continue;
                 }
-                if page.accept(checked).is_err() {
+                if page.update(checked, |_| ()).is_err() {
                     break;
                 }
                 if flow.source_epoch() == epoch {

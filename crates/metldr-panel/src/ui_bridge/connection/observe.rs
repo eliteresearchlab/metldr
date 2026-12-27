@@ -38,7 +38,7 @@ impl PageSession {
                 }
                 match next {
                     Some(Ok(Some(view))) => {
-                        if page.accept(view).is_err() {
+                        if page.update(view, |_| ()).is_err() {
                             break;
                         }
                     }

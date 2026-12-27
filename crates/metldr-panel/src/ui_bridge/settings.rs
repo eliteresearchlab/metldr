@@ -97,7 +97,7 @@ pub(super) struct Work {
 impl Work {
     pub(super) async fn current_flow(&self) -> Result<FlowClient, FlowError> {
         let flow = self.page.flow.borrow().clone();
-        self.page.accept(flow.current_page().await?)?;
+        self.page.update(flow.current_page().await?, |_| ())?;
         Ok(flow)
     }
 
@@ -128,7 +128,7 @@ impl Work {
                 drop(recovery);
                 (flow, current)
             } else {
-                let current = self.page.accept(flow.current_page().await?)?;
+                let current = self.page.update(flow.current_page().await?, PageView::clone)?;
                 (flow, current)
             };
             if server_busy(&current) {
@@ -148,8 +148,8 @@ impl Work {
         result: Result<PageView, FlowError>,
     ) -> Result<js_sys::Undefined, FlowError> {
         let result = match result {
-            Ok(view) => match self.page.accept(view) {
-                Ok(view) => Ok(view),
+            Ok(view) => match self.page.update(view, server_busy) {
+                Ok(busy) => Ok(busy),
                 Err(error) => {
                     *self.page.settings.borrow_mut() = Operation::Unknown(self.family);
                     self.finished = true;
@@ -160,7 +160,7 @@ impl Work {
             Err(error) => Err(error),
         };
         match &result {
-            Ok(view) => self.page.settings.borrow_mut().confirmed(server_busy(view)),
+            Ok(busy) => self.page.settings.borrow_mut().confirmed(*busy),
             Err(error) => self.page.settings.borrow_mut().failed(error),
         }
         self.finished = true;

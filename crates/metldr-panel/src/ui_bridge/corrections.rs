@@ -203,7 +203,7 @@ impl Core {
                         *core.correction_operation.borrow_mut() = Operation::Waiting(pending);
                     }
                     core.page.notify();
-                    let _ = core.current().await;
+                    let _ = core.current(|_| ()).await;
                     Ok(())
                 }
                 Err(error) => {
@@ -244,7 +244,7 @@ impl Core {
                 ));
             }
         } else {
-            self.current().await?;
+            self.current(|_| ()).await?;
         }
         Ok(())
     }
@@ -332,7 +332,7 @@ async fn reconcile(core: &Core, flow: &FlowClient, pending: &Pending) -> Reconci
         return Reconciled::Unknown;
     }
     let observed_sequence = view.sequence;
-    let Ok(accepted) = core.accept(view) else {
+    let Ok(sequence) = core.accept(view, |view| view.sequence) else {
         return Reconciled::Unknown;
     };
     if core.correction_operation.borrow().recorded(pending) {
@@ -345,7 +345,7 @@ async fn reconcile(core: &Core, flow: &FlowClient, pending: &Pending) -> Reconci
         }
         core.page.notify();
         Reconciled::Admitted
-    } else if accepted.sequence != observed_sequence {
+    } else if sequence != observed_sequence {
         Reconciled::Unknown
     } else {
         proof

@@ -94,7 +94,7 @@ impl UiSourceSnapshot {
 
 pub(super) async fn refresh(core: &Core) -> Result<(), FlowError> {
     let _read = core.begin_read()?;
-    core.current().await?;
+    core.current(|_| ()).await?;
     Ok(())
 }
 

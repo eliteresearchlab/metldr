@@ -618,7 +618,7 @@ impl State {
                 .flow()
                 .decide_plan(core.scope.clone(), plan.run.clone(), plan.revision, approve)
                 .await
-                .and_then(|view| core.accept(view).map(|_| ()));
+                .and_then(|view| core.accept(view, |_| ()));
             finish_plan(&core.plan_operation, &plan.run, plan.revision);
             updates.finish(result);
         });
@@ -646,7 +646,7 @@ impl State {
                 .flow()
                 .set_approval_mode(core.scope.clone(), mode)
                 .await
-                .and_then(|view| core.accept(view).map(|_| ()));
+                .and_then(|view| core.accept(view, |_| ()));
             updates.finish(result);
         });
     }
