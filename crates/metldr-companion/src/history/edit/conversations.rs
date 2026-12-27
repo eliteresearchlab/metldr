@@ -1,7 +1,12 @@
 use super::{Cursor, Edit, Selection, selection, storage};
-use crate::{Result, history::schema::*, model::{Status, valid_request_id}, tool_report::Preview};
+use crate::{
+    Result,
+    history::{schema::*, summary},
+    model::{Status, valid_request_id},
+    tool_report::Preview,
+};
 use metldr_history_pages::Counter;
-use redb::{ReadableTable, ReadableTableMetadata};
+use redb::{ReadableTable, ReadableTableMetadata, Table};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -61,6 +66,12 @@ pub(crate) struct ConversationPage {
     pub anchor: Counter,
     pub conversations: Vec<ConversationSummary>,
     pub next: Option<Cursor>,
+}
+
+struct LastRuns<'a> {
+    order: Table<'a, (&'static str, u64), &'static str>,
+    headers: Table<'a, &'static str, summary::RunFields<'static>>,
+    active: Table<'a, &'static str, ()>,
 }
 
 impl Edit<'_> {
@@ -226,22 +237,15 @@ impl Edit<'_> {
                 next: None,
             };
             let end = cursor.map_or(anchor, |cursor| cursor.before.0 - 1);
-            let order = storage(|| {
-                let table = self.write.open_table(CONVERSATION_ORDER)?;
-                table
-                    .range(..=end)?
-                    .rev()
-                    .take(if unfinished { SEARCHED } else { PAGE + 1 })
-                    .map(|entry| {
-                        entry
-                            .map(|(number, id)| (number.value(), id.value().to_owned()))
-                            .map_err(Into::into)
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })?;
+            let order = storage(|| Ok(self.write.open_table(CONVERSATION_ORDER)?))?;
+            let rows = storage(|| Ok(self.write.open_table(CONVERSATIONS)?))?;
+            let runs = self.last_runs()?;
+            let entries = storage(|| Ok(order.range(..=end)?))?;
             let mut last = 0;
-            for (number, id) in &order {
-                let status = self.last_status(id)?;
+            for entry in entries.rev().take(SEARCHED) {
+                let (number, id) = storage(|| Ok(entry?))?;
+                let (number, id) = (number.value(), id.value());
+                let status = self.last_status(&runs, id)?;
                 if unfinished && !status.is_some_and(Status::unfinished) {
                     continue;
                 }
@@ -249,13 +253,10 @@ impl Edit<'_> {
                     page.next = Some(Cursor { anchor: Counter(anchor), before: Counter(last) });
                     break;
                 }
-                last = *number;
-                let conversation = self.saved_conversation(id)?;
-                if storage(|| conversation_number(&self.profile, id))? != *number {
-                    return storage(|| Err("conversation order differs".into()));
-                }
+                last = number;
+                let conversation = self.ordered_conversation(&rows, number, id)?;
                 page.conversations.push(ConversationSummary {
-                    id: id.clone(),
+                    id: conversation.id,
                     title: Preview::text(&conversation.title, TITLE),
                     status,
                 });
@@ -280,24 +281,20 @@ impl Edit<'_> {
                 return Err("invalid saved chat search".into());
             }
             let anchor = self.profile.next - 1;
-            let order = storage(|| {
-                let table = self.write.open_table(CONVERSATION_ORDER)?;
-                table
+            let chats = storage(|| {
+                let order = self.write.open_table(CONVERSATION_ORDER)?;
+                let rows = self.write.open_table(CONVERSATIONS)?;
+                order
                     .range(..=anchor)?
                     .rev()
                     .take(SEARCHED)
                     .map(|entry| {
-                        entry
-                            .map(|(_, id)| id.value().to_owned())
-                            .map_err(Into::into)
+                        let (number, id) = entry?;
+                        let chat = self.ordered_conversation(&rows, number.value(), id.value())?;
+                        Ok((chat.id, chat.title))
                     })
                     .collect::<Result<Vec<_>>>()
             })?;
-            let mut chats = Vec::with_capacity(order.len());
-            for id in order {
-                let title = self.saved_conversation(&id)?.title;
-                chats.push((id, title));
-            }
             let patterns = neo_frizbee::Pattern::parse_query(query)
                 .into_iter()
                 .map(|pattern| {
@@ -321,12 +318,13 @@ impl Edit<'_> {
                 conversations: Vec::new(),
                 next: None,
             };
+            let runs = self.last_runs()?;
             for found in &matches {
                 if page.conversations.len() == PAGE {
                     break;
                 }
                 let (id, title) = &chats[found.index as usize];
-                let status = self.last_status(id)?;
+                let status = self.last_status(&runs, id)?;
                 if !unfinished || status.is_some_and(Status::unfinished) {
                     page.conversations.push(ConversationSummary {
                         id: id.clone(),
@@ -339,22 +337,39 @@ impl Edit<'_> {
         })())
     }
 
-    /// How the chat's last run stands; `None` for a chat that never ran.
-    fn last_status(&self, id: &str) -> Result<Option<Status>> {
+    fn last_runs(&self) -> Result<LastRuns<'_>> {
         storage(|| {
-            let last = self
-                .write
-                .open_table(RUN_ORDER)?
-                .range((id, 0)..=(id, u64::MAX))?
-                .next_back()
-                .transpose()?
-                .map(|(_, run)| run.value().to_owned());
-            let Some(last) = last else { return Ok(None) };
-            let run = self.saved_run_header(&last)?.ok_or("listed run is absent")?;
-            if run.conversation != id {
-                return Err("listed run ownership differs".into());
+            Ok(LastRuns {
+                order: self.write.open_table(RUN_ORDER)?,
+                headers: self.write.open_table(summary::RUN_HEADERS)?,
+                active: self.write.open_table(ACTIVE_RUNS)?,
+            })
+        })
+    }
+
+    fn last_status(&self, runs: &LastRuns<'_>, chat: &str) -> Result<Option<Status>> {
+        storage(|| {
+            let mut range = runs.order.range((chat, 0)..=(chat, u64::MAX))?;
+            let Some((key, id)) = range.next_back().transpose()? else {
+                return Ok(None);
+            };
+            let id = id.value();
+            let header = runs.headers.get(id)?.ok_or("listed run is absent")?;
+            let fields = header.value();
+            let status = summary::checked_status(fields)?;
+            let (conversation, _, source, ..) = fields;
+            let number = id.rsplit(':').next().and_then(|n| n.parse::<u64>().ok());
+            if conversation != chat
+                || !self.valid_id(id)
+                || !self.valid_id(source)
+                || number != Some(key.value().1)
+            {
+                return Err("listed run order or ownership differs".into());
             }
-            Ok(Some(run.status))
+            if runs.active.get(id)?.is_some() == status.terminal() {
+                return Err("saved active run index differs".into());
+            }
+            Ok(Some(status))
         })
     }
 
@@ -368,25 +383,28 @@ impl Edit<'_> {
     pub(super) fn saved_conversation(&self, id: &str) -> Result<Conversation> {
         storage(|| {
             let number = conversation_number(&self.profile, id)?;
-            let row: Conversation = decode(
-                self.write
-                    .open_table(CONVERSATIONS)?
-                    .get(id)?
-                    .ok_or("conversation is absent")?
-                    .value(),
-            )?;
+            let order = self.write.open_table(CONVERSATION_ORDER)?;
+            if order.get(number)?.is_none_or(|v| v.value() != id) {
+                return Err("saved conversation differs".into());
+            }
+            self.ordered_conversation(&self.write.open_table(CONVERSATIONS)?, number, id)
+        })
+    }
+
+    fn ordered_conversation(
+        &self,
+        rows: &Table<'_, &'static str, &'static [u8]>,
+        number: u64,
+        id: &str,
+    ) -> Result<Conversation> {
+        storage(|| {
+            if conversation_number(&self.profile, id)? != number {
+                return Err("conversation order differs".into());
+            }
+            let row: Conversation = decode(rows.get(id)?.ok_or("conversation is absent")?.value())?;
             if row.id != id
-                || row.title.len() > 256
-                || row
-                    .source
-                    .as_ref()
-                    .is_some_and(|source| !self.valid_id(source))
-                || self
-                    .write
-                    .open_table(CONVERSATION_ORDER)?
-                    .get(number)?
-                    .map(|value| value.value() == id)
-                    != Some(true)
+                || row.title.len() > TITLE
+                || row.source.as_ref().is_some_and(|source| !self.valid_id(source))
             {
                 return Err("saved conversation differs".into());
             }
