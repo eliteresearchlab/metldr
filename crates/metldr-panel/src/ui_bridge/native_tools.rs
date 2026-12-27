@@ -4,8 +4,9 @@ use crate::ag_ui::{
     tools::{self, ToolGroupReference, ToolRow},
 };
 
-mod display;
-pub use display::UiNativeToolPage;
+fn page(rows: &[ToolRow], offset: u32) -> Result<run_reference::Page<'_, ToolRow>, &'static str> {
+    run_reference::page(rows, offset, 8).ok_or("Invalid native tool page offset.")
+}
 
 pub struct UiNativeTools {
     core: Rc<Core>,
@@ -41,7 +42,7 @@ impl UiNativeTools {
         self.reference.report_count
     }
 
-    pub fn page(&self, offset: u32) -> Result<UiNativeToolPage, JsValue> {
+    pub(super) fn page(&self, offset: u32) -> Result<run_reference::Page<'_, ToolRow>, JsValue> {
         self.core.ensure_current().map_err(js_error)?;
         if matches!(self.reference.origin, RunOrigin::Live) {
             let view = self.core.page.view.borrow();
@@ -54,12 +55,31 @@ impl UiNativeTools {
         }
         self.last_page(offset)
     }
+
+    /// The page as last read, while the activity's update loads.
+    pub(super) fn last_page(&self, offset: u32) -> Result<run_reference::Page<'_, ToolRow>, JsValue> {
+        self.core.ensure_current().map_err(js_error)?;
+        page(&self.rows, offset).map_err(crate::err)
+    }
 }
 
-impl UiNativeTools {
-    /// The page as last read, while the activity's update loads.
-    pub(super) fn last_page(&self, offset: u32) -> Result<UiNativeToolPage, JsValue> {
-        self.core.ensure_current().map_err(js_error)?;
-        display::page(&self.rows, offset).map_err(|message| crate::err(&message))
+#[cfg(test)]
+mod checks {
+    use super::*;
+    use metldr_conversation::ToolId;
+
+    #[test]
+    fn pages_every_tool_in_order() {
+        let rows = (0..17)
+            .map(|index| ToolRow {
+                id: ToolId::new(format!("call-{index}")).unwrap(),
+                details: None,
+            })
+            .collect::<Vec<_>>();
+        let pages = [0, 8, 16].map(|offset| page(&rows, offset).unwrap());
+        assert_eq!(pages.each_ref().map(|page| page.next_offset), [Some(8), Some(16), None]);
+        let ids = pages.iter().flat_map(|page| page.rows).map(|row| row.id.as_str());
+        assert!(ids.eq(rows.iter().map(|row| row.id.as_str())));
+        assert!(page(&rows, 18).is_err());
     }
 }
