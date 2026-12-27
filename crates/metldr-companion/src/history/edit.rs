@@ -429,17 +429,17 @@ impl Edit<'_> {
     }
 
     pub(crate) fn run(&self, expected: &Execution, id: &str) -> Result<Run> {
-        self.checked(self.run_inner(expected, id))
+        self.checked(self.run_record(expected, id)).map(|run| run.value)
     }
 
-    fn run_inner(&self, expected: &Execution, id: &str) -> Result<Run> {
+    fn run_record(&self, expected: &Execution, id: &str) -> Result<Record<Run>> {
         self.require_execution(expected, id)?;
         let run = self.saved_run(id)?.ok_or("unknown history run")?;
         if run.conversation != expected.conversation {
             return Err("run belongs to a different conversation".into());
         }
         self.validate_artifacts(expected, &run.value)?;
-        Ok(run.value)
+        Ok(run)
     }
 
     pub(crate) fn admit(

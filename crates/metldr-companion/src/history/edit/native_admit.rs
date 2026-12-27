@@ -60,9 +60,7 @@ impl Edit<'_> {
         }
         let exists = self.native_workflow_saved(name)?;
         let (workflow_revision, initial) = if exists {
-            let (latest, target) = self.native_latest(scope, name)?;
-            let execution = self.current_execution(scope, &latest)?;
-            let before = self.native_task(&execution, &latest)?;
+            let (before, target) = self.latest_native_task(scope, name)?;
             if !before.run.status.terminal() {
                 return Err("native workflow still has active work".into());
             }
