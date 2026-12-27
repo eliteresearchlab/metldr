@@ -1,8 +1,10 @@
 //! Downloadable dictionaries for the word popup: the languages offered, where each letter's
-//! file lives, and the records a letter file becomes, one per word with all its senses.
+//! file lives, and the records a letter file becomes, one per word with all its senses, stored
+//! many to a group.
 
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, collections::HashMap};
+use serde_json::Value;
+use std::{borrow::Cow, collections::{BTreeMap, HashMap}};
 
 const BASE: &str =
     "https://media.githubusercontent.com/media/WhiteHades/wikitionary-dictionary-json/master/dist";
@@ -51,6 +53,27 @@ pub fn letter_url(code: &str, index: usize) -> Option<String> {
     Some(format!("{BASE}/{folder}/{letter}.json"))
 }
 
+/// With 512 groups per initial letter, the largest English group is about 48 KiB.
+const GROUPS: u32 = 512;
+
+/// The group that holds `word`, by its first letter and its FNV-1a hash. Stored dictionaries are
+/// keyed by it, so it never changes.
+pub fn group(word: &str) -> u32 {
+    let first = match word.bytes().next() {
+        Some(b @ b'a'..=b'z') => b - b'a',
+        _ => 26,
+    };
+    let hash = word.bytes().fold(0x811c_9dc5, |hash: u32, b| (hash ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    u32::from(first) * GROUPS + hash % GROUPS
+}
+
+/// The record of `word` in its group's `json`, where each line is a record that starts with its word.
+pub fn find(json: &[u8], word: &str) -> Option<Value> {
+    let start = format!("{{\"word\":{},", Value::from(word));
+    let line = json.split(|&b| b == b'\n').find(|line| line.starts_with(start.as_bytes()))?;
+    serde_json::from_slice(line).ok()
+}
+
 #[derive(Deserialize)]
 struct Entry<'a> {
     #[serde(borrow)]
@@ -71,10 +94,10 @@ struct Record<'a> {
     more: Vec<(&'a str, &'a str)>,
 }
 
-/// A letter file, `[{word, pos, definition}]` with one entry per sense, as a JSON array of
-/// records keyed by the lowercase word, each holding every sense in file order, and how many
-/// records it holds. None when the file is not that shape.
-pub fn records(body: &[u8]) -> Option<(Vec<u8>, usize)> {
+/// A letter file, `[{word, pos, definition}]` with one entry per sense, as one record per lowercase
+/// word, each holding every sense in file order: a line of JSON for each, by [`group`], and how many
+/// there are. None when the file is not that shape.
+pub fn records(body: &[u8]) -> Option<(BTreeMap<u32, Vec<u8>>, usize)> {
     let entries: Vec<Entry> = serde_json::from_slice(body).ok()?;
     let mut index = HashMap::with_capacity(entries.len());
     let mut records: Vec<Record> = Vec::with_capacity(entries.len());
@@ -99,9 +122,14 @@ pub fn records(body: &[u8]) -> Option<(Vec<u8>, usize)> {
             }
         }
     }
-    let mut out = Vec::with_capacity(body.len() + records.len() * 4);
-    serde_json::to_writer(&mut out, &records).ok()?;
-    Some((out, records.len()))
+    drop(index);
+    let mut groups: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+    for record in &records {
+        let json = groups.entry(group(&record.word)).or_default();
+        serde_json::to_writer(&mut *json, record).ok()?;
+        json.push(b'\n');
+    }
+    Some((groups, records.len()))
 }
 
 /// `word` as lookups key it, borrowed when it already is: most dictionary words are.
@@ -127,12 +155,16 @@ mod checks {
             {"word":"A","pos":"symbol","definition":"1. Grade."},
             {"word":"ab","pos":"noun","definition":""},
             {"word":"ab","pos":"noun","definition":"1. Muscle."}]"#;
-        let (json, count) = records(file).unwrap();
+        let (groups, count) = records(file).unwrap();
         assert_eq!(count, 2);
+        // These ids are in stored dictionaries.
+        assert_eq!((group("a"), group("ab"), group("été")), (300, 458, 13335));
         assert_eq!(
-            String::from_utf8(json).unwrap(),
-            r#"[{"word":"a","pos":"letter","definition":"1. First.","more":[["symbol","1. Grade."]]},{"word":"ab","pos":"noun","definition":"1. Muscle."}]"#
+            find(&groups[&group("a")], "a").unwrap(),
+            serde_json::json!({"word":"a","pos":"letter","definition":"1. First.","more":[["symbol","1. Grade."]]})
         );
+        assert_eq!(find(&groups[&group("ab")], "ab").unwrap()["definition"], "1. Muscle.");
+        assert!(find(&groups[&group("ab")], "abc").is_none());
         assert_eq!(
             letter_url("nb", 25).unwrap(),
             format!("{BASE}/Norwegian%20(Bokm%C3%A5l)/z.json")

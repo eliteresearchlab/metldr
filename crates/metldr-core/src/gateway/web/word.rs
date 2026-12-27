@@ -2,9 +2,10 @@
 //! the free dictionary API, then the model the reader chose for page tools.
 
 use super::*;
-use crate::word::{self, Context, Lookup};
+use super::dictionary::group_key;
+use crate::{dictionary, word::{self, Context, Lookup}};
 use serde::Deserialize;
-use web_sys::IdbDatabase;
+use web_sys::{IdbDatabase, IdbKeyRange};
 
 const API_MS: u32 = 8_000;
 
@@ -101,6 +102,15 @@ async fn read(db: &IdbDatabase, language: &str, word: &str) -> Option<Lookup> {
         .transaction_with_str(language)
         .and_then(|tx| tx.object_store(language))
         .ok()?;
-    let record = idb::done(&store.get(&word.into()).ok()?).await.ok()?;
-    word::from_local(&from_js(&record), language)
+    let group = dictionary::group(word);
+    let letters = IdbKeyRange::bound(&group_key(group, 0), &group_key(group, dictionary::LETTERS.len())).ok()?;
+    // Queue the legacy lookup first so its result is ready when the groups arrive.
+    let single = store.get(&word.into()).ok()?;
+    let groups: js_sys::Array = idb::done(&store.get_all_with_key(&letters).ok()?).await.ok()?.unchecked_into();
+    // Later letter files take precedence, as they did when each word had its own record.
+    let found = groups.iter().rev().find_map(|group| {
+        dictionary::find(&js_sys::Uint8Array::new(&get(&group, "json")).to_vec(), word)
+    });
+    let record = found.or_else(|| single.result().ok().map(|value| from_js(&value)))?;
+    word::from_local(&record, language)
 }
