@@ -7,6 +7,15 @@ use super::preferences::{Palette, Typography};
 use ::rune::{El, Link, LinkPaint, Span, Tx, col, row};
 use rune_markdown::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+mod export;
+
+/// Which table in this message has its save menu open.
+#[derive(Clone, Copy)]
+pub(super) struct Tables<'a> {
+    pub id: &'a str,
+    pub open: Option<usize>,
+}
+
 const BODY: f32 = 13.0;
 /// Lists and quotes nested deeper than this show as the text they are, so a hostile answer
 /// cannot exhaust the stack.
@@ -56,9 +65,11 @@ struct Builder<'a> {
     code: Option<String>,
     align: Vec<Alignment>,
     rows: Vec<Vec<Inline>>,
+    tables: Tables<'a>,
+    table_index: usize,
 }
 
-pub(super) fn view(source: &str, typography: Typography, palette: &Palette) -> El {
+pub(super) fn view(source: &str, typography: Typography, palette: &Palette, tables: Tables<'_>) -> El {
     let mut b = Builder {
         palette,
         typography,
@@ -67,6 +78,8 @@ pub(super) fn view(source: &str, typography: Typography, palette: &Palette) -> E
         code: None,
         align: Vec::new(),
         rows: Vec::new(),
+        tables,
+        table_index: 0,
     };
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     for event in Parser::new_ext_with_max_block_depth(source, options, DEPTH) {
@@ -236,8 +249,9 @@ impl Builder<'_> {
     }
 
     fn table(&mut self) {
-        let grid = grid("Table", std::mem::take(&mut self.rows), &self.align, self.typography, self.palette);
-        self.push(grid);
+        let rows = std::mem::take(&mut self.rows);
+        self.push(grid("Table", rows, &self.align, self.typography, self.palette, self.tables, self.table_index));
+        self.table_index += 1;
     }
 }
 
@@ -260,10 +274,11 @@ fn text(mut inline: Inline, font: ::rune::TextStyle, typography: Typography, pal
 }
 
 /// A table of plain text, drawn as an answer's own.
-pub(super) fn table(name: &str, columns: &[String], rows: &[Vec<String>], typography: Typography, palette: &Palette) -> El {
+pub(super) fn table(table: &metldr_conversation::Table, typography: Typography, palette: &Palette, tables: Tables<'_>) -> El {
+    let (columns, rows) = (table.columns(), table.rows());
     let line = |cells: &[String]| cells.iter().map(|text| Inline { text: text.clone(), ..Inline::default() }).collect();
     let rows = std::iter::once(line(columns)).chain(rows.iter().map(|row| line(row))).collect();
-    grid(name, rows, &vec![Alignment::None; columns.len()], typography, palette)
+    grid(table.title(), rows, &vec![Alignment::None; columns.len()], typography, palette, tables, 0)
 }
 
 /// Whether a cell holds a number, with a sign, a currency or a short unit.
@@ -276,7 +291,16 @@ fn numeric(cell: &Inline) -> bool {
 /// longest word, or its longest cell when it aligns right, so numbers stay whole; the rest is
 /// shared by how much each holds. A column of numbers aligns right unless the answer says how.
 /// Columns that cannot fit the narrowest panel scroll sideways.
-fn grid(name: &str, rows: Vec<Vec<Inline>>, align: &[Alignment], typography: Typography, palette: &Palette) -> El {
+fn grid(
+    name: &str,
+    rows: Vec<Vec<Inline>>,
+    align: &[Alignment],
+    typography: Typography,
+    palette: &Palette,
+    tables: Tables<'_>,
+    index: usize,
+) -> El {
+    let actions = export::actions(tables, index, &rows, typography, palette);
     let right: Vec<bool> = align.iter().enumerate().map(|(n, align)| match align {
         Alignment::None => rows.len() > 1 && rows[1..].iter().all(|row| row.get(n).is_some_and(numeric)),
         align => *align == Alignment::Right,
@@ -317,7 +341,8 @@ fn grid(name: &str, rows: Vec<Vec<Inline>>, align: &[Alignment], typography: Typ
         }
         table = table.child(line);
     }
-    if scrolls { row().w_full().scroll_x().child(table.min_w(least)) } else { table }
+    let table = if scrolls { row().w_full().scroll_x().child(table.min_w(least)) } else { table };
+    col().w_full().child(table).child(actions)
 }
 
 #[cfg(test)]
@@ -328,7 +353,7 @@ mod tests {
     fn drawn(theme: &'static str, source: &str) -> String {
         fn view((theme, source): &(&'static str, String), _: &mut Cx<(&'static str, String)>) -> El {
             let palette = Palette::for_theme(theme);
-            super::view(source, Typography::new(1.0, &palette), &palette)
+            super::view(source, Typography::new(1.0, &palette), &palette, super::Tables { id: "answer", open: None })
         }
         let mut rt = Runtime::new((theme, source.to_owned()), view, (325.0, 800.0), Env::new(true, 2.0));
         rt.frame(0.0);

@@ -254,6 +254,19 @@ impl Gateway {
         cited.into_iter().filter_map(|n| Some((n, sections.opening(n, 8)?, page.clone()))).collect()
     }
 
+    /// A download uses the title only while the tab still belongs to this chat.
+    pub(super) async fn file_title(&self) -> Option<String> {
+        if let Some(name) = self.page.borrow().as_deref().and_then(|url| url.strip_prefix(DOCUMENT)) {
+            return Some(name.to_owned());
+        }
+        let key = self.key.borrow().clone();
+        let (_, url, tab) = active_tab_info().await.ok()?;
+        if page_key(&url) != key {
+            return None;
+        }
+        crate::string_property(&tab, "title").ok()
+    }
+
     /// The citations under answer `id`.
     pub(super) fn citations(&self, id: &str) -> Option<Rc<Vec<Citation>>> {
         self.citations.borrow().get(id).cloned()
@@ -974,8 +987,7 @@ fn summary_text(summary: &Value) -> Option<String> {
     Some(text)
 }
 
-/// The active tab: its id and address.
-async fn active_tab() -> Result<(f64, String), FlowError> {
+async fn active_tab_info() -> Result<(f64, String, JsValue), FlowError> {
     let failure = || FlowError::Host("Select a browser tab.".into());
     let tabs = crate::chrome_api("tabs").map_err(|_| failure())?;
     let query = crate::flow::json_value(&json!({"active":true,"lastFocusedWindow":true}))?;
@@ -983,7 +995,12 @@ async fn active_tab() -> Result<(f64, String), FlowError> {
     let tab = js_sys::Array::from(&found.map_err(|_| failure())?).get(0);
     let id = crate::get(&tab, "id").ok().and_then(|id| id.as_f64()).ok_or_else(failure)?;
     let url = crate::string_property(&tab, "url").map_err(|_| failure())?;
-    Ok((id, url))
+    Ok((id, url, tab))
+}
+
+/// The active tab: its id and address.
+async fn active_tab() -> Result<(f64, String), FlowError> {
+    active_tab_info().await.map(|(id, url, _)| (id, url))
 }
 
 /// Selects `words` in the active tab when it shows `page` and scrolls them into view; goes to
