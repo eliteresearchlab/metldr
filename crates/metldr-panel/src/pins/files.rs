@@ -1,6 +1,7 @@
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::Blob;
+pub(crate) mod backup;
 pub(crate) mod save;
 
 pub(crate) const READ_ERROR: &str = "This file could not be read.";

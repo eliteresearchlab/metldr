@@ -1,5 +1,4 @@
-//! Read-only local references. A preview stays in this panel until the reader
-//! explicitly copies its text into the draft.
+//! Local references. Sharing and updating a file require separate actions.
 use super::*;
 use super::theme::{chat, settings as d};
 use metldr_ui::menu;
@@ -9,6 +8,7 @@ use crate::pins::{self as storage, Pin, files};
 use std::sync::Arc;
 mod cells;
 mod edit;
+mod recovery;
 mod json;
 pub(super) mod pages;
 use storage::sheets::reader::{Reader, Request};
@@ -106,6 +106,7 @@ pub(super) struct Panel {
     preview: Option<Preview>,
     workbook: Option<cells::Workbook>,
     saved: Option<String>,
+    recovery: Option<recovery::List>,
     reader: Reader,
     viewer: Option<pages::Viewer>,
     pdf: Rc<crate::flow::PdfRead>,
@@ -131,7 +132,7 @@ pub(super) fn open(state: &mut State, tx: &mut Tx) {
     state.source_engaged = false;
     state.pins = Some(Panel {
         chat: Rc::new(chat), alive: Arc::new(()), pins: vec![], preview: None, menu: None,
-        reader: Reader::default(), workbook: None, saved: None, viewer: None, pdf: Rc::default(),
+        reader: Reader::default(), workbook: None, saved: None, recovery: None, viewer: None, pdf: Rc::default(),
         busy: false, error: String::new(),
     });
     tx.focus("pins-back");
@@ -146,6 +147,7 @@ pub(super) fn close(state: &mut State, tx: &mut Tx) {
 #[derive(Clone)]
 enum Action {
     List,
+    Recovery(recovery::Action),
     Pin(bool),
     Remove(String),
     Enable(String, bool),
@@ -161,6 +163,7 @@ enum Action {
 
 enum Outcome {
     List(Vec<Pin>),
+    Recovery(recovery::List),
     Preview(Preview),
     Page(pages::Page),
     Opened,
@@ -192,6 +195,9 @@ async fn perform(chat: Rc<Chat>, alive: std::sync::Weak<()>, version: u64, actio
             String::new()
         } else { "Could not open the selection. Choose a file inside the pinned folder.".into() }
     };
+    if let Action::Recovery(action) = action {
+        return action.run(alive).await;
+    }
     if let Action::Preview(id, owner) = action {
         let root = access(chat.clone(), id.clone()).await.map_err(|_| changed)?;
         check().map_err(|_| changed)?;
@@ -315,6 +321,7 @@ fn run(state: &mut State, action: Action) {
     let chat = panel.chat.clone();
     let focus = match &action {
         Action::List => None,
+        Action::Recovery(_) => Some("recovery-back".into()),
         Action::Pin(true) => Some("pin-folder".into()),
         Action::Pin(false) | Action::Remove(_) => Some("pin-file".into()),
         Action::Enable(id, _) => Some(format!("pin-more-{id}")),
@@ -363,6 +370,7 @@ fn run(state: &mut State, action: Action) {
                             return;
                         }
                         Ok(Outcome::List(pins)) => panel.pins = pins,
+                        Ok(Outcome::Recovery(list)) => panel.recovery = Some(list),
                         Ok(Outcome::Preview(file)) => panel.preview = Some(file),
                         Ok(Outcome::Page(page)) => {
                             if let Some(pdf) = panel.viewer.as_mut() {
@@ -402,6 +410,8 @@ impl Panel {
         }
         if self.busy {
             body = body.child(rows::status(state, "Waiting for Chrome…", false));
+        } else if let Some(list) = &self.recovery {
+            body = body.child(list.view(state));
         } else if let Some(file) = &self.preview {
             body = body.child(match self.viewer.as_ref().and_then(|pdf| pdf.page.as_ref()) {
                 Some(page) => page.view(state, &file.name),
@@ -429,6 +439,8 @@ impl Panel {
                 body = body.child(col().w_full().children(self.pins.iter().map(|pin| self.entry(state, pin))));
             }
             body = body.child(rows::hint(state, "Pins stay in this chat. After a restart, allow reading again."));
+            body = body.child(rows::action(state, "pin-recovery", "Recovery copies", false, true, Cue::Page,
+                |s, _| run(s, Action::Recovery(recovery::Action::List))).self_start());
         }
         let page = screen(state, "Pinned files", "pins", body, close);
         // Keep the modal above the entire list, outside its scroll clip and focus order.
@@ -500,6 +512,11 @@ fn dismiss(state: &mut State) {
 pub(super) fn back(state: &mut State, tx: &mut Tx) {
     if let Some(panel) = &mut state.pins {
         if panel.busy { return close(state, tx); }
+        if panel.recovery.take().is_some() {
+            panel.error.clear();
+            tx.focus("pin-recovery");
+            return;
+        }
         if let Some(id) = panel.menu.take() {
             tx.focus(format!("pin-more-{id}"));
             return;
