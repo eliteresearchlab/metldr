@@ -114,10 +114,17 @@ async fn sleep(ms: i32) {
 /// The cache's content fingerprint as the extension wrote it: length, first and last 200
 /// UTF-16 units.
 fn fingerprint(text: &str) -> String {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let head = String::from_utf16_lossy(&units[..units.len().min(200)]);
+    let len = text.encode_utf16().count();
+    let mut units: Vec<u16> = text.encode_utf16().take(200).collect();
+    let head = String::from_utf16_lossy(&units);
+    if len > 200 {
+        // The last 200 characters contain the last 200 units, even across a surrogate pair.
+        let start = text.char_indices().rev().nth(199).map_or(0, |(i, _)| i);
+        units.clear();
+        units.extend(text[start..].encode_utf16());
+    }
     let tail = String::from_utf16_lossy(&units[units.len().saturating_sub(200)..]);
-    format!("{}:{head}:{tail}", units.len())
+    format!("{len}:{head}:{tail}")
 }
 
 /// The keys from `from` up to, not including, `to`.
