@@ -624,6 +624,8 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
                 tx.focus("rune-current-page");
             } else if state.gateway().is_some() {
                 tx.focus("rune-attach-document");
+            } else {
+                tx.focus("pins-open");
             }
             true
         } else {
@@ -803,12 +805,13 @@ fn menu(state: &State, running: bool) -> Option<El> {
                     rows = rows.child(metldr_ui::combobox::option(page, state.capture_disabled(), state.source_engaged, capture));
                 }
                 if query.is_empty() {
-                    // Without the companion a PDF becomes the chat's source; with it, files wait.
-                    let can_attach = state.gateway().is_some();
-                    let (name, said) = if can_attach { ("Attach a PDF or picture", "") } else { ("Photos and files", "Unavailable") };
-                    let files = menu_line(typography, p, "rune-attach-document".into(), Some((&PAPERCLIP, 16.0)), name, said, false).min_h(44.0);
-                    rows = rows.child(metldr_ui::combobox::option(files, !can_attach, false, State::pick_document));
+                    if state.gateway().is_some() {
+                        let files = menu_line(typography, p, "rune-attach-document".into(), Some((&PAPERCLIP, 16.0)), "Attach a PDF or picture", "", false).min_h(44.0);
+                        rows = rows.child(metldr_ui::combobox::option(files, false, false, State::pick_document));
+                    }
                     if marker.is_none() {
+                        let pins = menu_line(typography, p, "pins-open".into(), Some((&PAPERCLIP, 16.0)), "Pinned files and folders", "", false).min_h(44.0);
+                        rows = rows.child(metldr_ui::combobox::option(pins, !super::pins::available(state), false, super::pins::open));
                         let teach = menu_line(typography, p, "rune-teach".into(), Some((&TEACH, 15.0)), "Teach a task", "", false);
                         rows = rows.child(metldr_ui::combobox::option(teach, running, false, tasks::teach));
                     }

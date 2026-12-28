@@ -28,6 +28,8 @@ mod display;
 #[cfg(feature = "rune-ui")]
 mod preferences;
 #[cfg(feature = "rune-ui")]
+mod pins;
+#[cfg(feature = "rune-ui")]
 mod projects;
 mod reading;
 #[cfg(feature = "rune-ui")]
@@ -44,11 +46,17 @@ const PANEL_PORT: &str = "metldr-first-flow";
 use metldr_history_pages::MAX_FRAME;
 const MAX_PAGE: usize = 8_192;
 
+#[cfg(any(feature = "rune-ui", feature = "worker", test))]
+fn prompt_room(draft: &str) -> usize {
+    let separator = if draft.is_empty() { 0 } else { 2 };
+    metldr_conversation::MAX_QUESTION_BYTES.saturating_sub(draft.len() + separator)
+}
+
 /// Fit only the incoming question to the space left in the prompt, including the paragraph break.
 #[cfg(any(feature = "rune-ui", feature = "worker", test))]
 fn prompt_suffix(draft: &str, mut question: String) -> (String, bool) {
     let separator = if draft.is_empty() { "" } else { "\n\n" };
-    let room = metldr_conversation::MAX_QUESTION_BYTES.saturating_sub(draft.len() + separator.len());
+    let room = prompt_room(draft);
     let clipped = question.len() > room;
     question.truncate(question.floor_char_boundary(room));
     if question.trim().is_empty() {
@@ -61,8 +69,13 @@ fn prompt_suffix(draft: &str, mut question: String) -> (String, bool) {
 
 #[cfg(feature = "worker")]
 #[wasm_bindgen::prelude::wasm_bindgen]
-pub fn append_prompt(mut draft: String, question: String) -> String {
+pub fn append_prompt(draft: String, question: String) -> String {
     let (suffix, _) = prompt_suffix(&draft, question);
+    append_suffix(draft, suffix)
+}
+
+#[cfg(any(feature = "rune-ui", feature = "worker"))]
+fn append_suffix(mut draft: String, suffix: String) -> String {
     if draft.is_empty() {
         return suffix;
     }
