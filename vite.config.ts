@@ -70,7 +70,11 @@ const inboxSDKPageWorld = (): Plugin => ({
   name: 'inboxsdk-page-world',
   generateBundle() {
     const script = readFileSync(resolve('node_modules/@inboxsdk/core/pageWorld.js'), 'utf8')
-    const { code } = transformSync(script, { minify: true, legalComments: 'inline' })
+    // Marks the plain licence comments of bundled packages, so minifying keeps them all.
+    const marked = script
+      .replace(/^(?:\/\/.*\n)+/gm, lines => /copyright/i.test(lines) ? lines.replace(/^\/\//gm, '//!') : lines)
+      .replace(/^\/\*(?!!)(?=(?:(?!\*\/)[^])*?copyright)/gim, '/*!')
+    const { code } = transformSync(marked, { minify: true, legalComments: 'inline' })
     this.emitFile({ type: 'asset', fileName: 'pageWorld.js', source: code })
   }
 })
