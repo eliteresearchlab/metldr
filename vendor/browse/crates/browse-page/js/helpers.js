@@ -147,10 +147,17 @@
     // ref keeps meaning that element even when a lookalike is inserted before it.
     rememberRefs(refs) {
       this.refElements = new Map()
+      this.optionLists = new WeakMap()
       for (const ref of refs) {
         try {
           const { matches } = this.refMatches(ref.role, ref.name, ref.selector)
-          if (matches.length === 1) this.refElements.set(ref.id, new WeakRef(matches[0]))
+          if (matches.length !== 1) continue
+          const node = matches[0]
+          if (ref.role === "option") {
+            const list = node.closest('[role="listbox"]')
+            if (list) this.optionLists.set(node, new WeakRef(list))
+          }
+          this.refElements.set(ref.id, new WeakRef(node))
         } catch {}
       }
       return this.refElements.size
@@ -161,6 +168,9 @@
     refResolve(id, role, name, selector) {
       const naming = createNaming()
       const remembered = this.refElements?.get(id)?.deref()
+      // A replacement option or a different owning list needs a fresh ref, even with the same id.
+      if (role === "option" && (!remembered?.isConnected ||
+          this.optionLists?.get(remembered)?.deref() !== remembered.closest('[role="listbox"]'))) return "none"
       if (remembered && remembered.isConnected) {
         if (role == null) return remembered
         if (naming.roleFor(remembered) !== role || (name != null && naming.identityNameFor(remembered, role) !== name)) return "none"
@@ -520,16 +530,21 @@
       const id = !direct && (control.getAttribute("aria-controls") || control.getAttribute("aria-owns"))
       let list = direct ? control.closest('[role="listbox"]') : control
       if (!list) return "unsupported"
+      if (direct && this.optionLists?.get(control)?.deref() !== list) return "stale"
       if (id) {
         if (/\s/.test(id)) return "ambiguous"
         const linked = control.getRootNode().querySelectorAll("#" + CSS.escape(id))
         if (linked.length > 1) return "ambiguous"
         list = linked[0]
         if (list && !list.matches('[role="listbox"]')) return "unsupported"
+      } else if (!list.matches('[role="listbox"]')) {
+        const contained = list.querySelectorAll('[role="listbox"]')
+        if (contained.length > 1) return "ambiguous"
+        list = contained[0]
       }
       const naming = createNaming()
       const matches = Array.from(list?.querySelectorAll('[role="option"]') || []).filter(option =>
-        naming.accessibleName(option) === choice)
+        option.closest('[role="listbox"]') === list && naming.accessibleName(option) === choice)
       if (matches.length > 1) return "ambiguous"
       const option = matches[0]
       if (direct && option !== control) return "missing"
@@ -551,7 +566,8 @@
       const selected = option.isConnected && option.getAttribute("aria-selected") === "true" &&
         (list?.getAttribute("aria-multiselectable") === "true" ||
           (list && (list === control || control === option) && !hiddenFromAria(option) &&
-            list.querySelectorAll('[role="option"][aria-selected="true"]').length === 1))
+            !Array.from(list.querySelectorAll('[role="option"][aria-selected="true"]')).some(other =>
+              other !== option && other.closest('[role="listbox"]') === list)))
       const value = control.isConnected && (control.value === choice || control.getAttribute("aria-valuetext") === choice)
       // A list's own text can change just because its options disappeared.
       const display = !control.isConnected || control.contains(option) || control.matches('[role="listbox"]')
