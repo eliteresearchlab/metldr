@@ -127,7 +127,7 @@ impl Actor {
             if let Some(id) = id {
                 let frame = self.contexts.context(&id).ok_or("target frame is stale")?;
                 let site = frame.origin.as_ref().ok_or("unknown target frame origin")?;
-                if Some(site) != frames[0].origin.as_ref() {
+                if site == "://" || Some(site) != frames[0].origin.as_ref() {
                     element.frame_origin = Some(site.clone());
                 }
                 if !frames.contains(&frame) {

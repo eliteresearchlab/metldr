@@ -309,9 +309,11 @@ impl ContextMap {
             return None;
         }
         let execution = frame.context.as_ref()?;
-        // The frame tree can name the URL's site even when the sandbox has an opaque origin.
+        // Chrome's frame tree can name a sandbox's URL site or mark inherited srcdoc as opaque.
+        // The live execution context reports the origin in which input would run.
         let origin = match (execution.origin.as_deref(), frame.origin.as_deref()) {
-            (Some("://" | "null"), _) | (_, Some("://" | "null")) => Some("://".into()),
+            (Some("://" | "null"), _) => Some("://".into()),
+            (Some(site), Some("://")) if frame.url == "about:srcdoc" => Some(site.to_owned()),
             (Some(site), Some(tree)) if site == tree => Some(site.to_owned()),
             _ => None,
         };
