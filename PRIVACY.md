@@ -54,7 +54,9 @@ Chrome asks for microphone access when you set up dictation. You can revoke it i
 
 When you choose Teach a task, metldr watches the selected tab until you stop, leave the tab or close the panel. You review the steps before saving. Saved steps include the starting address, sites, control names and values you keep. Saving an edit replaces the previous steps. Choose Ask each time to remove a saved value. When you run the task, metldr enters the values on the recorded sites. The task itself stays in this browser.
 
-When you schedule a task, metldr opens its starting address in a background tab at the times you chose, also with the panel closed, and does the steps you allowed on the recorded sites. Tasks with a password, code or card field cannot be scheduled. Schedules and their results stay in this browser. Chrome's alarms permission is used only to start these runs.
+For each eligible step, metldr saves a fingerprint of the page address and the link or form destination on this device. It keeps the fingerprint with the task so a schedule can stop if a target changes. A fingerprint can reveal whether a guessed address matches. Steps with credentials, queries or fragments in these addresses cannot run on a schedule. Older tasks without fingerprints still work by hand.
+
+When you schedule a task, metldr opens its starting address in a background tab at the times you chose, even with the panel closed. Chrome shows a debugging banner while metldr uses the debugger to detect page questions in that tab. It stops if the page needs your input. Tasks with a password, code or card field cannot be scheduled. Schedules and their results stay in this browser. Chrome's alarms permission is used only to start these runs.
 
 When you paste, drop or choose a picture, metldr resizes it on this device and removes camera and location metadata. When you send the question, the model you choose receives the picture without its file name. Earlier pictures can go to the selected model again with later questions while they fit in the conversation.
 

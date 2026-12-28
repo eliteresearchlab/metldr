@@ -18,12 +18,28 @@ pub struct Control {
     pub get: bool,
     pub control: String,
     pub destination: String,
+    #[serde(default, deserialize_with = "fingerprint", skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
     pub navigates: bool,
     pub english: bool,
     #[serde(skip_serializing)]
     pub repeat: bool,
     #[serde(default, deserialize_with = "option_action")]
     pub option: String,
+}
+
+// The recorder and scanner send the same tuple synchronously, even as a click navigates.
+// Only its digest survives in a task, a correction or a schedule.
+fn fingerprint<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    use sha2::{Digest, Sha256};
+    let value = String::deserialize(d)?;
+    if value.starts_with('[') {
+        Ok(format!("{:x}", Sha256::digest(value.as_bytes())))
+    } else if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(value)
+    } else {
+        Ok(String::new())
+    }
 }
 
 fn consequence(name: &str) -> Option<&'static str> {

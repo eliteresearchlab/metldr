@@ -22,6 +22,9 @@ function taskPage({ listen, origin, hidden = false, action, label, role, choice,
   const submitter = form => form && elements(form).find(el => el.type === "submit");
   const masked = el => el.type === "password" || getComputedStyle(el).webkitTextSecurity !== "none";
   const english = () => /^en(?:-|$)/i.test(document.documentElement.lang);
+  // Even empty query and fragment delimiters distinguish addresses. Never copy private parts.
+  const cleanAddress = url => url && (url.protocol === "http:" || url.protocol === "https:")
+    && url.href === url.origin + url.pathname;
   const choices = (el, value) => Array.from(el.options).filter(o => !o.disabled && clean(o.label) === value);
   const rules = fields.trim().split(/\s+/);
   function sensitive(text) {
@@ -53,12 +56,17 @@ function taskPage({ listen, origin, hidden = false, action, label, role, choice,
       control = caption && visible && caption !== visible ? caption + " / " + visible : caption || visible;
     }
     const url = dest && URL.parse(dest, location.href);
+    const fieldForm = field && !form && el.form;
+    const route = fieldForm ? URL.parse(read(fieldForm, "action"), location.href) : url;
+    const verb = fieldForm ? read(fieldForm, "method") : method || "";
     let role = field ? el.type : el.localName;
     if (!field && role !== "button") role = el.getAttribute("role") || role;
     const target = {
       role, label: label || el.type || el.localName,
       hint, private: secret, submit, get, control,
       destination: dest ? url?.origin ?? "null" : "",
+      fingerprint: !secret && cleanAddress(new URL(location.href)) && (!(dest || fieldForm) || cleanAddress(route))
+        ? JSON.stringify([location.href, route?.href || "", verb]) : "",
     };
     if (el.matches("a[href],[role=link]")) {
       target.navigates = !!url && url.href.split("#")[0] !== location.href.split("#")[0];
@@ -81,7 +89,7 @@ function taskPage({ listen, origin, hidden = false, action, label, role, choice,
     return true;
   }
 
-  // Keep page addresses and node identities in the isolated document, never in a saved task.
+  // Keep the full scan address and node identities in this document for the final check.
   if (!globalThis[key]) {
     const clear = () => {
       removeEventListener("pagehide", clear);
@@ -95,7 +103,8 @@ function taskPage({ listen, origin, hidden = false, action, label, role, choice,
   const now = performance.now();
   // Chrome slows the timers of a hidden page, so its quiet moments say less.
   const settling = last && now - last.time < (hidden ? 1500 : last.changed ? 180 : 800);
-  if (!action) return settling ? {pending:true} : {candidates:[], path:location.pathname};
+  const path = cleanAddress(new URL(location.href)) ? location.pathname : null;
+  if (!action) return settling ? {pending:true} : {candidates:[], path};
   const found = [];
   for (const el of document.querySelectorAll(controls)) {
     if (el.matches(":disabled,[aria-disabled=true],[readonly]") || !el.checkVisibility({visibilityProperty:true,opacityProperty:true})) continue;
@@ -122,7 +131,7 @@ function taskPage({ listen, origin, hidden = false, action, label, role, choice,
     }
   }
   const candidates = found.map(item => item.target);
-  if (!apply) return {candidates, path: location.pathname};
+  if (!apply) return {candidates, path};
   delete state.match;
   if (candidates.length !== apply.candidates.length ||
       candidates.some((c, i) => Object.keys(c).some(k => c[k] !== apply.candidates[i][k]))) return false;

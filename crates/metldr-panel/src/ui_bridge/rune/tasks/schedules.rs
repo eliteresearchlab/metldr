@@ -10,7 +10,7 @@ const REPEATS: [(Repeat, &str); 5] = [
     (Repeat::Weekly, "Every week"),
     (Repeat::Monthly, "Every month"),
 ];
-const RULES: &str = "It runs in a background tab, with this panel open or closed. It stops if a control is missing or different. If you open its tab during a run, the run stops. A failed run leaves its tab open. After three failures in a row it pauses.";
+const RULES: &str = "Chrome shows a debugging banner while metldr controls a background tab, even with this panel closed. It checks target fingerprints saved on this device. The run stops if a target changes or you open the tab. Failed runs leave the tab open. Three consecutive failures after startup pause the schedule.";
 const LATE: &str = "If Chrome is closed or offline at that time, it runs when it can that day. After that day the run is missed. If a run is still going when the next one is due, the next one is skipped.";
 
 #[derive(Default)]

@@ -204,6 +204,9 @@ pub fn barred(task: &Task) -> Option<String> {
         if step.manual() {
             return Some(format!("Step {n} needs you, so this task cannot run on a schedule. You can still run it yourself."));
         }
+        if step.target.fingerprint.is_empty() {
+            return Some(format!("Step {n} has no saved target fingerprint. Teach the task again on pages without a query or fragment to schedule it. You can still run it yourself."));
+        }
         // A second press on the same control right after the first always needs the reader. A form
         // or a link that opens another page leaves a new control to press.
         let last = i.checked_sub(1).map(|i| &steps[i]);
@@ -299,7 +302,7 @@ impl Schedule {
             self.tries += 1;
             self.next = Some(run.due);
         } else {
-            self.record(run.due, Outcome::Failed, why);
+            self.record(run.due, Outcome::Failed, &format!("Could not start. {why}"));
         }
         again
     }
@@ -474,6 +477,7 @@ mod tests {
             assert_eq!(s.unloaded("The page did not load."), again);
         }
         assert_eq!((s.runs[0].outcome, s.failures, s.tries), (Outcome::Failed, 0, 0));
+        assert_eq!(s.runs[0].why, "Could not start. The page did not load.");
         assert_eq!(s.next, Some(due + DAY));
         s.correct(due - MINUTE, &london);
         assert_eq!(s.next, Some(due + DAY), "a small step back repeats nothing");
@@ -490,7 +494,7 @@ mod tests {
         let step = |action, role: &str, label: &str| Step {
             origin: "https://shop.test".into(),
             action,
-            target: Control { label: label.into(), role: role.into(), ..Default::default() },
+            target: Control { label: label.into(), role: role.into(), fingerprint: "0".repeat(64), ..Default::default() },
             value: String::new(),
             ask: action == Action::Type,
             skip: false,
@@ -528,5 +532,23 @@ mod tests {
         let mut old = serde_json::to_value(&task).unwrap();
         old.as_object_mut().unwrap().remove("shortened");
         assert!(barred(&serde_json::from_value(old).unwrap()).is_some());
+        task.shortened = false;
+        task.steps[0].target.fingerprint.clear();
+        let legacy = serde_json::from_value(serde_json::to_value(task).unwrap()).unwrap();
+        assert!(barred(&legacy).is_some_and(|why| why.contains("Teach the task again")));
+    }
+
+    #[test]
+    fn a_changed_page_or_link_changes_the_saved_target() {
+        let target = |page: &str, link: &str| -> Control {
+            let fingerprint = serde_json::to_string(&(page, link, "")).unwrap();
+            serde_json::from_value(serde_json::json!({"fingerprint":fingerprint})).unwrap()
+        };
+        let taught = target("/invoices", "/invoice/42");
+        let saved = serde_json::to_string(&taught).unwrap();
+        assert!(!saved.contains("invoice"));
+        assert_eq!(serde_json::from_str::<Control>(&saved).unwrap(), taught);
+        assert_ne!(target("/archive", "/invoice/42"), taught);
+        assert_ne!(target("/invoices", "/invoice/99"), taught);
     }
 }
