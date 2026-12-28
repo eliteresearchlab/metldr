@@ -137,18 +137,29 @@ struct Matrix<'a> {
     slots: Vec<usize>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 /// In rising order: a readable table without the asked columns says more than a layout table.
 pub enum CollectError {
     Rejected,
     Mismatch,
     Limit,
     Ambiguous,
+    Choose(Vec<usize>),
 }
 
 use CollectError::*;
 
 impl Grid {
+    /// A short local label. The position distinguishes identical captions.
+    pub fn label(&self, position: usize) -> String {
+        let caption = self.caption.as_deref().unwrap_or_default().trim();
+        if caption.is_empty() {
+            format!("Table {position}, {} rows, {} columns", self.n_rows, self.n_cols)
+        } else {
+            format!("Table {position}, {caption:.80}")
+        }
+    }
+
     fn expand(&self) -> Result<Matrix<'_>, CollectError> {
         let (n, w) = (self.n_rows, self.n_cols);
         if n > MAX_ROWS + 1 || w > MAX_COLS {
@@ -259,7 +270,7 @@ impl Matrix<'_> {
         hash
     }
 
-    fn read(&self, fields: &[&str], continuing: bool) -> Result<(Collected, usize), CollectError> {
+    fn read(&self, fields: &[&str], continuing: bool, best: usize) -> Result<(Collected, usize), CollectError> {
         let g = self.grid;
         if matches!(g.attrs.role.as_str(), "presentation" | "none")
             || g.attrs.class.split_whitespace().any(|s| matches!(s, "layout" | "navbox" | "navigation" | "menu"))
@@ -300,7 +311,7 @@ impl Matrix<'_> {
                 return Err(Rejected);
             }
             let w = g.n_cols;
-            let mut records = Vec::with_capacity(g.n_rows - 1);
+            let mut records = Vec::with_capacity(g.n_rows - usize::from(header));
             for r in usize::from(header)..g.n_rows {
                 if repeated(r) {
                     continue;
@@ -407,11 +418,17 @@ impl Matrix<'_> {
         if matched == 0 {
             return Err(Mismatch);
         }
+        // Asking for all columns gives every readable table the same rank.
+        let matched = if fields.is_empty() { 1 } else { matched };
+        if matched <= best {
+            return Ok((result, matched));
+        }
         if result.columns.len() > 12 || result.columns.iter().any(|c| c.encode_utf16().count() > 200) {
             result.columns.clear();
             result.full = true;
         } else {
             result.digest = self.digest(header);
+            result.rows.reserve(table.records.len());
             let mut budget = MAX_BYTES;
             for record in table.records {
                 // Without its label a total would read as one more item. Any other row stays.
@@ -450,25 +467,32 @@ impl Matrix<'_> {
     }
 }
 
-/// Prefer the first data table matching the most requested fields.
+/// Only a unique best match can be collected without asking the reader.
 pub fn collect(grids: &[Grid], fields: &[&str], continuing: bool) -> Result<Collected, CollectError> {
     if fields.len() > 12 || fields.iter().any(|f| f.encode_utf16().count() > 200) {
         return Err(Limit);
     }
     let mut best = Err(if grids.is_empty() { Mismatch } else { Rejected });
     let mut score = 0;
-    for grid in grids {
-        match grid.expand().and_then(|m| m.read(fields, continuing)) {
-            Ok((page, matched)) if matched >= fields.len() => return Ok(page),
+    let mut first = 0;
+    let mut tied = Vec::new();
+    for (index, grid) in grids.iter().enumerate() {
+        match grid.expand().and_then(|m| m.read(fields, continuing, score)) {
             Ok((page, matched)) if matched > score => {
                 best = Ok(page);
                 score = matched;
+                first = index;
+                tied.clear();
+            }
+            Ok((_, matched)) if matched == score => {
+                if tied.is_empty() { tied.push(first); }
+                tied.push(index);
             }
             Ok(_) => {}
             Err(issue) => best = best.map_err(|previous| previous.max(issue)),
         }
     }
-    best
+    if tied.is_empty() { best } else { Err(Choose(tied)) }
 }
 
 #[cfg(test)]
@@ -505,6 +529,16 @@ mod tests {
             grid.n_cols = grid.n_cols.max(col);
         }
         grid
+    }
+
+    #[test]
+    fn a_tie_needs_a_choice_unless_a_better_match_follows() {
+        let partial = || grid(&[&["Item", "Price"], &["Soap", "5"], &["Rice", "7"]]);
+        let mut tables = vec![partial(), partial()];
+        assert_eq!(collect(&tables, &["Price"], false).err(), Some(Choose(vec![0, 1])));
+        assert_eq!(collect(&tables, &[], false).err(), Some(Choose(vec![0, 1])));
+        tables.push(grid(&[&["Price", "Tax"], &["8", "2"], &["4", "1"]]));
+        assert_eq!(collect(&tables, &["Price", "Tax"], true).unwrap().rows, [["8", "2"], ["4", "1"]]);
     }
 
     #[test]

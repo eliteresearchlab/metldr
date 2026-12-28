@@ -48,7 +48,17 @@ struct Page {
 }
 
 impl Page {
+    fn use_table(&mut self, table: tables::Collected) {
+        self.table = true;
+        self.columns = table.columns;
+        self.rows = table.rows;
+        self.digest = Some(table.digest);
+        self.full = table.full;
+        if self.instead == "sign-in" { self.instead.clear(); }
+    }
+
     fn collect_locally(&self, names: &[String]) -> bool {
+        if !self.grids.is_empty() { return true }
         // Only a confirmed mismatch of named fields goes back to ordinary chat.
         self.full || names.is_empty() || self.columns.len() == names.len()
             && self.columns.iter().zip(names).all(|(path, name)| {
@@ -76,13 +86,16 @@ async fn read_page(tab: f64, mut collect: serde_json::Value) -> Result<Page, &'s
     let fields: Vec<_> = collect["fields"].as_array().ok_or(FAILED)?.iter().filter_map(|s| s.as_str()).collect();
     let grids = std::mem::take(&mut page.grids);
     match tables::collect(&grids, &fields, collect["source"] != collect["url"]) {
-        Ok(table) => {
+        Ok(table) => page.use_table(table),
+        Err(_) if !page.instead.is_empty() && page.instead != "sign-in" => {}
+        Err(Choose(indices)) => {
+            // Keep only matching snapshots until the reader picks one. No refetch or model call.
+            page.grids = grids.into_iter().enumerate()
+                .filter_map(|(i, grid)| indices.binary_search(&i).is_ok().then_some(grid)).collect();
             page.table = true;
-            page.columns = table.columns;
-            page.rows = table.rows;
-            page.digest = Some(table.digest);
-            page.full = table.full;
-            if page.instead == "sign-in" { page.instead.clear(); }
+            page.instead.clear();
+            page.columns = fields.into_iter().map(str::to_owned).collect();
+            page.rows.clear();
         }
         Err(_) if !page.instead.is_empty() => {}
         Err(Mismatch) => {}
@@ -102,6 +115,8 @@ async fn read_page(tab: f64, mut collect: serde_json::Value) -> Result<Page, &'s
 pub(super) struct Collection {
     #[serde(skip)]
     running: Option<Rc<()>>,
+    #[serde(skip)]
+    choice: Option<Box<Page>>,
     chat: String,
     pub(super) after: usize,
     question: String,
@@ -176,6 +191,9 @@ impl Collection {
     }
 
     fn report(&self) -> String {
+        if self.choice.is_some() {
+            return "Which table should I collect rows from?".into();
+        }
         let (rows, pages) = (self.rows.len(), self.visited.len());
         let row = if rows == 1 { "row" } else { "rows" };
         let page = if pages == 1 { "page" } else { "pages" };
@@ -211,6 +229,7 @@ impl Collection {
 
     fn pause(&mut self) {
         self.running = None;
+        self.choice = None;
         if self.reason.is_empty() {
             self.reason = "Stopped.".into();
         }
@@ -244,6 +263,10 @@ impl Updates {
 
     pub(super) fn collecting(&self) -> bool {
         self.collection.borrow().as_ref().is_some_and(|c| c.running.is_some())
+    }
+
+    pub(super) fn choosing_table(&self) -> bool {
+        self.collection.borrow().as_ref().is_some_and(|c| c.choice.is_some())
     }
 
     pub(super) fn stop_rows(&self) -> bool {
@@ -301,6 +324,11 @@ impl Updates {
                     let mut slot = updates.collection.borrow_mut();
                     let Some(c) = slot.as_mut() else { return };
                     match read {
+                        Ok(page) if !page.grids.is_empty() => {
+                            c.choice = Some(Box::new(page));
+                            updates.changed();
+                            return;
+                        }
                         Ok(page) => c.accept(page),
                         Err(reason) => c.reason = reason.into(),
                     }
@@ -385,13 +413,32 @@ impl State {
                     state.clear_draft();
                     updates.start_rows(Collection {
                         chat, after, question, next: Some(source.clone()), source, visited: vec![], columns: vec![], rows: vec![],
-                        reason: String::new(), running: None, digest: None, pager: false, table: false,
+                        reason: String::new(), running: None, choice: None, digest: None, pager: false, table: false,
                     }, Some(page));
                     tx.focus("collect-stop");
                 });
             });
         });
         true
+    }
+
+    fn choose_table(&mut self, token: &Rc<()>, index: usize, tx: &mut Tx) {
+        let Some(updates) = &self.updates else { return };
+        let mut slot = updates.collection.borrow_mut();
+        let Some(c) = slot.as_mut() else { return };
+        if !c.running.as_ref().is_some_and(|run| Rc::ptr_eq(run, token))
+            || self.collection_chat().as_ref() != Some(&c.chat) { return }
+        let Some(page) = &mut c.choice else { return };
+        let Some(grid) = page.grids.get(index) else { return };
+        let fields: Vec<_> = page.columns.iter().map(String::as_str).collect();
+        let Ok(table) = tables::collect(std::slice::from_ref(grid), &fields, !c.visited.is_empty()) else { return };
+        page.use_table(table);
+        page.grids.clear();
+        let Some(first) = c.choice.take() else { return };
+        let Some(collection) = slot.take() else { return };
+        drop(slot);
+        updates.start_rows(collection, Some(*first));
+        tx.focus("collect-stop");
     }
 
     fn resume_rows(&mut self, tx: &mut Tx) {
@@ -416,6 +463,13 @@ impl Collection {
         let question = asked(text, p, state.thread_rect.get()[2] >= 640.0);
         let status = t.text(self.report()).color(p.ink).wrap_anywhere().role("status");
         let mut body = col().w_full().gap(8.0).child(question).child(status);
+        if let (Some(page), Some(token)) = (&self.choice, &self.running) {
+            for (index, grid) in page.grids.iter().enumerate() {
+                let token = Rc::clone(token);
+                body = body.child(conversations::entry(p, t, &grid.label(index + 1), format!("pick-table-{index}"),
+                    &conversations::SUMMARY, true, true, move |state, tx| state.choose_table(&token, index, tx)));
+            }
+        }
         if self.running.is_none() {
             if self.next.is_some() && state.collection_chat().is_some() {
                 let resume = conversations::sheet_button(p, t, "Continue", "collect-resume".into(), !state.running(), State::resume_rows);
@@ -443,7 +497,7 @@ mod tests {
         Collection {
             question: "collect ID and price from every page".into(), source: "one".into(),
             next: Some("one".into()), chat: "chat".into(), after: 0, visited: vec![],
-            columns: vec![], rows: vec![], reason: String::new(), running: None, digest: None, pager: false, table: false,
+            columns: vec![], rows: vec![], reason: String::new(), running: None, choice: None, digest: None, pager: false, table: false,
         }
     }
 
