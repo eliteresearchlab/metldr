@@ -128,18 +128,49 @@ chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
 // one its page would load (Gmail's or every other page's).
 async function injectOpenTabs(): Promise<void> {
   const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*', 'file:///*'] });
-  await Promise.all(tabs.map(tab => {
-    if (tab.id === undefined || tab.discarded) return undefined;
+  for (const tab of tabs) {
+    if (tab.id === undefined || tab.discarded) continue;
     const gmail = tab.url?.startsWith('https://mail.google.com/') === true;
-    return chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [gmail ? 'gmail.js' : 'content.js'] })
+    void chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [gmail ? 'gmail.js' : 'content.js'] })
       .catch(() => undefined);
-  }));
+  }
 }
 
+// Installation can precede the first normal window. Keep the request through a
+// worker restart, and serialize window events so only one can open the tab.
+const WELCOME_KEY = 'metldr.welcomePending';
+let welcomePending: boolean | undefined;
+let welcomeWork = Promise.resolve();
+
+function openWelcome(install = false): void {
+  if (!install && welcomePending === false) return;
+  welcomeWork = welcomeWork.then(async () => {
+    if (install) {
+      welcomePending = true;
+      await chrome.storage.session.set({ [WELCOME_KEY]: true }).catch(() => {});
+    }
+    welcomePending ??= (await chrome.storage.session.get(WELCOME_KEY))[WELCOME_KEY] === true;
+    if (!welcomePending) return;
+
+    const windows = await chrome.windows.getAll({ windowTypes: ['normal'] });
+    const target = windows.find(w => w.focused && !w.incognito) ?? windows.find(w => !w.incognito);
+    if (target?.id === undefined) return;
+
+    const url = chrome.runtime.getURL('welcome.html');
+    if (!(await chrome.tabs.query({ url })).length) {
+      await chrome.tabs.create({ windowId: target.id, url });
+    }
+    welcomePending = false;
+    await chrome.storage.session.remove(WELCOME_KEY);
+  }).catch(() => console.error('metldr could not open the welcome page.'));
+}
+
+chrome.windows.onCreated.addListener(window => {
+  if (window.type === 'normal' && !window.incognito) openWelcome();
+});
+
 chrome.runtime.onInstalled.addListener((details) => {
-  if (details.reason === 'install') {
-    chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') });
-  }
+  if (details.reason === 'install') openWelcome(true);
   if (details.reason === 'install' || details.reason === 'update') {
     injectOpenTabs().catch(error => console.error('metldr could not reach the open tabs.', error));
   }
