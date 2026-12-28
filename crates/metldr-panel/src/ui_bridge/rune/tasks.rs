@@ -929,11 +929,17 @@ pub(super) fn view(state: &State) -> El {
         }
         _ => {}
     }
-    if matches!(t.screen, Plan | Consent | Scheduled) {
-        foot = foot.child(row().w_full().justify_end().children(v.schedule_action(t)));
-    }
     if !task.url.is_empty() && !matches!(t.screen, Plan | Scheduled) {
         body = body.child(v.steps(t));
+    }
+    if matches!(t.screen, Plan | Consent | Scheduled) {
+        let action = row().w_full().justify_end().children(v.schedule_action(t));
+        if t.screen == Consent {
+            // The approval follows the last switch, even when the steps need to scroll.
+            body = body.child(action);
+        } else {
+            foot = foot.child(action);
+        }
     }
     if !t.error.is_empty() {
         foot = foot.child(v.text(&t.error).color(p.red).role("alert"));

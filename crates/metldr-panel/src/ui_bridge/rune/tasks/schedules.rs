@@ -10,7 +10,7 @@ const REPEATS: [(Repeat, &str); 5] = [
     (Repeat::Weekly, "Every week"),
     (Repeat::Monthly, "Every month"),
 ];
-const RULES: &str = "Chrome shows a debugging banner while metldr controls a background tab, even with this panel closed. It checks target fingerprints saved on this device. The run stops if a target changes or you open the tab. Failed runs after startup leave the tab open. Three consecutive failures after startup pause the schedule.";
+const RULES: &str = "Chrome shows a debugging banner while metldr controls a background tab, even with the panel closed. It checks local target fingerprints and stops if a target changes or you open the tab. After startup, a failed run leaves the tab open. Three such failures in a row pause the schedule.";
 const LATE: &str = "If Chrome is closed or offline at that time, it runs when it can that day. After that day the run is missed. If a run is still going when the next one is due, the next one is skipped.";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -478,7 +478,7 @@ impl View<'_> {
                     format!("Match “{}”", t.form.title.text)
                 }));
             match title.mode {
-                TitleMode::Ask => out = out.child(self.note("Asks you before running it each time the title matches.")),
+                TitleMode::Ask => out = out.child(self.note("Ask before each run.")),
                 TitleMode::Automatic => {
                     if let Some(minutes) = title.interval {
                         out = out.child(self.note(format!(
@@ -486,11 +486,11 @@ impl View<'_> {
                             minutes_words(minutes)
                         )));
                     }
-                    out = out.child(self.note("The page can trigger this task repeatedly whenever its title changes."));
+                    out = out.child(self.note("The page can trigger this task repeatedly."));
                 }
             }
             return out
-                .child(self.note("A page title is untrusted and never grants access. A match only concerns the task you already allowed for this address."))
+                .child(self.note("A page title is untrusted and never grants access to other tasks or sites."))
                 .child(self.note(RULES));
         }
         self.when(plan, t.draft.next)
