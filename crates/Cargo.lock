@@ -2724,6 +2724,7 @@ dependencies = [
 name = "metldr-panel"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "js-sys",
  "metldr-answer-codec",
  "metldr-conversation",
@@ -2736,6 +2737,7 @@ dependencies = [
  "rune-markdown",
  "serde",
  "serde_json",
+ "unicode-normalization",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

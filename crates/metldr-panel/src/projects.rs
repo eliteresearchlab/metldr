@@ -2,7 +2,13 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub(crate) mod archive;
+pub(crate) mod blobs;
+mod paths;
+
 const VERSION: u8 = 1;
+pub(crate) const MAX_FILE: u32 = 64 << 20;
+const MAX_PROJECT: u32 = 256 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -49,15 +55,54 @@ pub(crate) fn is_project_key(key: &str) -> bool {
 pub(crate) struct Project {
     pub(crate) name: String,
     pub(crate) brief: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) files: BTreeMap<String, File>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct File {
+    pub(crate) revision: String,
+    pub(crate) size: u32,
+    pub(crate) crc: u32,
 }
 
 impl Project {
+    pub(crate) fn check_file(&self, path: &str, size: u32, replacing: bool) -> Result<(), &'static str> {
+        if self.files.contains_key(path) != replacing {
+            return Err("Choose a different name or reopen the saved file.");
+        }
+        if !replacing {
+            if self.files.len() >= u16::MAX as usize { return Err("Too many files for a ZIP."); }
+            paths::validate_paths(self.files.keys().map(String::as_str).chain([path]))?;
+        }
+        if size > MAX_FILE { return Err("Each file can be up to 64 MiB."); }
+        let mut remaining = MAX_PROJECT - size;
+        for (name, file) in &self.files {
+            if name != path {
+                remaining = remaining.checked_sub(file.size).ok_or("Project files can use up to 256 MiB in total.")?;
+            }
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
         if self.name.trim().is_empty() || self.name.chars().any(char::is_control) {
             return Err("Enter a project name on one line.");
         }
         if self.brief.len() > metldr_conversation::MAX_QUESTION_BYTES {
             return Err("Shorten the brief so it fits in a prompt.");
+        }
+        if !self.files.is_empty() {
+            paths::validate_paths(self.files.keys())?;
+            if self.files.len() > u16::MAX as usize { return Err("Too many files for a ZIP."); }
+            let mut remaining = MAX_PROJECT;
+            for file in self.files.values() {
+                if file.size > MAX_FILE || !crate::ag_ui::valid_id(&file.revision) {
+                    return Err("Invalid project file.");
+                }
+                remaining = remaining.checked_sub(file.size).ok_or("Project files exceed 256 MiB.")?;
+            }
         }
         Ok(())
     }
@@ -117,8 +162,11 @@ impl Catalog {
 
     pub(crate) fn save(&mut self, id: &str, new: bool, name: &str, brief: &str) -> Result<(), &'static str> {
         if self.projects.contains_key(id) == new { return Err("Reopen Projects and try again."); }
-        let project = Project { name: name.into(), brief: brief.into() };
+        let mut project = Project { name: name.into(), brief: brief.into(), files: BTreeMap::new() };
         project.validate()?;
+        if let Some(old) = self.projects.get_mut(id) {
+            project.files = std::mem::take(&mut old.files);
+        }
         self.projects.insert(id.into(), project);
         Ok(())
     }
@@ -158,6 +206,25 @@ impl Catalog {
 #[cfg(test)]
 mod checks {
     use super::*;
+
+    #[test]
+    fn files_survive_brief_changes_and_only_replacements_reclaim_space() {
+        let mut catalog = Catalog::default();
+        let mut p: Project = serde_json::from_str(r#"{"name":"One","brief":""}"#).unwrap();
+        for i in 0..4 {
+            let path = format!("folder/{i}");
+            p.check_file(&path, MAX_FILE, false).unwrap();
+            p.files.insert(path, File { revision: i.to_string(), size: MAX_FILE, crc: 0 });
+        }
+        p.validate().unwrap();
+        assert!(p.check_file("new", 1, false).is_err());
+        assert!(p.check_file("folder/0", MAX_FILE + 1, true).is_err());
+        assert!(p.check_file("folder/0", MAX_FILE, true).is_ok());
+        assert!(p.check_file("Folder/0", 0, false).is_err());
+        catalog.projects.insert("p".into(), p.clone());
+        catalog.save("p", false, "Two", "updated").unwrap();
+        assert_eq!(catalog.projects["p"].files, p.files);
+    }
 
     #[test]
     fn move_and_delete_keep_chats_separate_after_reload() {
