@@ -235,12 +235,8 @@ impl Session {
             }
             if !stop.load(Ordering::Acquire) && !failed.load(Ordering::Acquire) && !done.load(Ordering::Acquire) && !fatal_cancel && dispatch_error.is_none()
                 && let Some(request) = pending.pop_front() {
-                    if active.begin(&request)? {
-                        answer_tool(request, Err(WITHDRAWN.into()));
-                        continue;
-                    }
-                    if request.budget.expired() {
-                        answer_tool(request, Err("browser tool deadline expired".into()));
+                    if let Some(reason) = active.begin(&request)? {
+                        answer_tool(request, Err(reason.into()));
                         continue;
                     }
                     let local_cancel = request.cancel.clone();
@@ -394,6 +390,8 @@ impl Session {
     }
 }
 
+const LATE: &str = "An earlier browser step still waits, so this one did not start. Call this tool again when that step ends.";
+
 struct ToolRequest {
     identity: String,
     call: Call,
@@ -421,11 +419,17 @@ struct Calls {
 }
 
 impl Calls {
-    /// Gives `request` its turn; true when its app already gave up on it.
-    fn begin(&self, request: &ToolRequest) -> Result<bool> {
+    /// Gives the call its turn or returns the reason it cannot start.
+    fn begin(&self, request: &ToolRequest) -> Result<Option<&'static str>> {
         let mut running = self.running.lock().map_err(|_| "MCP cancellation state poisoned")?;
+        if self.lent.is_some() && request.cancel.load(Ordering::Acquire) {
+            return Ok(Some(WITHDRAWN));
+        }
+        if !request.budget.start_work() {
+            return Ok(Some(if self.lent.is_some() { LATE } else { "browser tool deadline expired" }));
+        }
         *running = Some(request.identity.clone());
-        Ok(self.lent.is_some() && request.cancel.load(Ordering::Acquire))
+        Ok(None)
     }
 
     /// Drops a call of a desktop app that ran out of time before its turn, so it did nothing;
@@ -790,7 +794,7 @@ async fn process_message(
                 }
                 Some(Ok(Err(error))) => return Ok(Some(tool_error(id, error))),
                 _ if active.drop_late(&identity, &call_cancel)? => {
-                    return Ok(Some(tool_error(id, "An earlier browser step still waits, so this one did not start. Call this tool again when that step ends.".into())));
+                    return Ok(Some(tool_error(id, LATE.into())));
                 }
                 _ => {
                     call_cancel.store(true, Ordering::Release);

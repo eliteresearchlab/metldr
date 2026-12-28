@@ -38,6 +38,16 @@ impl Budget {
         })))
     }
 
+    /// Start with the full work limit only if the queue deadline has not passed.
+    pub(crate) fn start_work(&self) -> bool {
+        let Ok(mut clock) = self.0.lock() else { return false };
+        if clock.elapsed() >= clock.limit {
+            return false;
+        }
+        clock.phase = Phase::Working(Instant::now());
+        true
+    }
+
     pub(crate) fn expired(&self) -> bool {
         self.0
             .lock()
@@ -82,13 +92,18 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn review_preserves_the_remaining_work_budget_and_other_requests_expire() {
         let budget = Budget::new(Duration::from_secs(30));
+        let observer = budget.clone();
+        advance(Duration::from_secs(29)).await;
+        assert!(budget.start_work());
         advance(Duration::from_secs(12)).await;
+        assert!(!observer.expired());
         let review = budget.pause().unwrap();
         let queued = Budget::new(Duration::from_secs(30));
         advance(Duration::from_secs(90)).await;
         assert!(budget.review_elapsed().is_some());
         assert!(!budget.expired());
         assert!(queued.expired());
+        assert!(!queued.start_work());
         assert!(queued.pause().is_err());
         drop(review);
         assert!(budget.review_elapsed().is_none());
