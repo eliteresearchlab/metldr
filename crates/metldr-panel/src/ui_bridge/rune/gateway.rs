@@ -24,6 +24,8 @@ pub(super) const DOCUMENT: &str = "file:";
 const SAVED: &str = "metldr.gateway.chat:";
 /// The saved pages' keys, least recent first; past [`KEPT_CHATS`] the oldest chat goes.
 const INDEX: &str = "metldr.gateway.chats";
+/// Pages explicitly removed in the same write as the index, until both stores agree.
+const REMOVALS: &str = "metldr.gateway.chatRemovals";
 const KEPT_CHATS: usize = 50;
 /// Turns sent to the model: the first exchange (with the page) and the latest ones.
 const KEPT_TURNS: usize = 24;
@@ -1040,6 +1042,7 @@ async fn locked<T: 'static>(work: impl std::future::Future<Output = Result<T, Js
 
 /// Sweep only with positive evidence from storage, never from a panel's page list.
 async fn sweep() -> Result<(), JsValue> {
+    finish_removals().await?;
     let keys = crate::await_call(&store::local()?, "getKeys", &[]).await?;
     if !js_sys::Array::is_array(&keys) { return Err(JsValue::NULL); }
     let pages: Vec<_> = js_sys::Array::from(&keys).iter()
@@ -1048,6 +1051,7 @@ async fn sweep() -> Result<(), JsValue> {
 }
 
 async fn load(key: String, snapshot: Snapshot) -> Result<Option<Saved>, JsValue> {
+    if finish_removals().await?.contains(&key) { return Ok(None); }
     let raw = store::value(&format!("{SAVED}{key}")).await?.as_string();
     let Some(raw) = raw else { return Ok(None) };
     let mut chat: Saved = serde_json::from_str(&raw).map_err(|_| JsValue::NULL)?;
@@ -1060,24 +1064,58 @@ async fn load(key: String, snapshot: Snapshot) -> Result<Option<Saved>, JsValue>
 
 /// Propose a new index without changing the committed one. Only the caller that
 /// successfully writes this index may remove the pages that fell off it.
-fn reindex(current: &[String], key: &str, keep: bool) -> (Vec<String>, Vec<String>) {
+fn reindex(current: &[String], mut pending: Vec<String>, key: &str, keep: bool) -> Option<(Vec<String>, Vec<String>)> {
+    if pending.iter().any(|page| page == key) { return None; }
     let mut pages: Vec<_> = current.iter().filter(|page| *page != key).cloned().collect();
     if keep { pages.push(key.to_owned()); }
-    let mut gone: Vec<_> = pages.drain(..pages.len().saturating_sub(KEPT_CHATS)).collect();
-    if !keep { gone.push(key.to_owned()); }
-    (pages, gone)
+    pending.extend(pages.drain(..pages.len().saturating_sub(KEPT_CHATS)));
+    if !keep { pending.push(key.to_owned()); }
+    Some((pages, pending))
 }
 
 #[test]
 fn a_failed_write_leaves_the_committed_index_for_the_next_panel() {
     let current: Vec<_> = (0..KEPT_CHATS).map(|i| i.to_string()).collect();
-    let (committed, _) = reindex(&current, "A", true);
+    let (committed, _) = reindex(&current, vec![], "A", true).unwrap();
     // Another window's proposed write fails. Its eviction cannot affect the next read.
-    let (_, pending) = reindex(&committed, "failed", true);
-    let (next, gone) = reindex(&committed, "B", true);
+    let (_, pending) = reindex(&committed, vec![], "failed", true).unwrap();
+    let (next, gone) = reindex(&committed, vec![], "B", true).unwrap();
     assert_eq!(pending, ["1"]);
     assert_eq!(gone, pending);
     assert_eq!(&next[KEPT_CHATS - 2..], ["A", "B"]);
+}
+
+#[test]
+fn an_interrupted_removal_blocks_the_old_writer_and_survives_other_saves() {
+    let (pages, pending) = reindex(&["A".into()], vec![], "A", false).unwrap();
+    assert!(reindex(&pages, pending.clone(), "A", true).is_none());
+    let (pages, pending) = reindex(&pages, pending, "B", true).unwrap();
+    assert_eq!(pages, ["B"]);
+    assert_eq!(pending, ["A"]);
+}
+
+async fn list(name: &str) -> Result<Vec<String>, JsValue> {
+    let value = store::value(name).await?;
+    if value.is_undefined() { return Ok(Vec::new()); }
+    serde_json::from_str(&value.as_string().ok_or(JsValue::NULL)?).map_err(|_| JsValue::NULL)
+}
+
+/// A closed panel may have committed the index but only part of the cleanup.
+/// Retry the named pages only. Older unindexed chats may still be in use.
+async fn finish_removals() -> Result<Vec<String>, JsValue> {
+    let pending = list(REMOVALS).await?;
+    if !pending.is_empty()
+        && remove(&pending).await.is_ok()
+        && pictures::archive::update(pictures::archive::Change::Remove, &pending).await.is_ok()
+        && clear_removals().await.is_ok()
+    {
+        return Ok(Vec::new());
+    }
+    Ok(pending)
+}
+
+async fn clear_removals() -> Result<(), JsValue> {
+    crate::await_call(&store::local()?, "remove", &[REMOVALS.into()]).await.map(|_| ())
 }
 
 async fn remove(gone: &[String]) -> Result<(), JsValue> {
@@ -1088,19 +1126,23 @@ async fn remove(gone: &[String]) -> Result<(), JsValue> {
 
 /// Read, check and commit the chat and its index under the same cross-window lock.
 async fn write(key: String, snapshot: Snapshot, chat: Option<Saved>) -> Result<(), JsValue> {
+    let pending = finish_removals().await?;
     let name = format!("{SAVED}{key}");
     if store::value(&name).await?.as_string() != *snapshot.borrow() {
         storage_error(key, "This chat changed in another panel, so reopen it before saving.");
         return Ok(());
     }
-    let current: Vec<String> = match store::value(INDEX).await?.as_string() {
-        Some(raw) => serde_json::from_str(&raw).map_err(|_| JsValue::NULL)?,
-        None => Vec::new(),
+    let current = list(INDEX).await?;
+    let Some((pages, gone)) = reindex(&current, pending, &key, chat.is_some()) else {
+        storage_error(key, "Chrome has not finished deleting this chat.");
+        return Ok(());
     };
-    let (pages, gone) = reindex(&current, &key, chat.is_some());
     let index = serde_json::to_string(&pages).map_err(|_| JsValue::NULL)?;
     let raw = chat.as_ref().map(serde_json::to_string).transpose().map_err(|_| JsValue::NULL)?;
     let mut pairs = vec![(INDEX, JsValue::from_str(&index))];
+    if !gone.is_empty() {
+        pairs.push((REMOVALS, serde_json::to_string(&gone).map_err(|_| JsValue::NULL)?.into()));
+    }
     if let Some(text) = &raw { pairs.push((&name, JsValue::from_str(text))); }
     store::keep(&pairs).await?;
     snapshot.replace(raw);
@@ -1114,6 +1156,10 @@ async fn write(key: String, snapshot: Snapshot, chat: Option<Saved>) -> Result<(
     };
     let confirmed = if removed.is_ok() { gone.as_slice() } else { &[] };
     let archived = pictures::archive::update(change, confirmed).await;
+    if !confirmed.is_empty() && archived.is_ok() {
+        // Repeating the cleanup is safe if Chrome closes before this last step.
+        let _ = clear_removals().await;
+    }
     match chat {
         Some(chat) if archived.is_err() && !chat.pictures.is_empty() => {
             storage_error(key, "Chrome saved the chat text but could not save its pictures.");
