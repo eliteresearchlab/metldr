@@ -2,12 +2,64 @@ import { dictation } from "./dictation.js";
 import { taskBridge } from "./tasks.js";
 import { capturePage } from "./page-capture.js";
 
-if (globalThis.chrome?.runtime?.onMessage) {
+const preview = location.hash.startsWith("#preview");
+if (!preview && globalThis.chrome?.runtime?.onMessage) {
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
     if (message?.type !== "SCHEDULE_VISIBILITY_QUERY" || document.hidden) return false;
     respond({ visible: true });
     return false;
   });
+}
+
+// The browser keeps only a random ticket in its history. Only the tab we created
+// can redeem it, once, and it receives the revision descriptor, never the bytes.
+function openPreview(descriptor) {
+  const ticket = crypto.randomUUID();
+  const page = chrome.runtime.getURL("chat.html");
+  const created = chrome.tabs.create({ url: page + "#preview=" + ticket });
+  const expire = () => {
+    descriptor = null;
+    chrome.runtime.onMessage.removeListener(claim);
+    clearTimeout(timer);
+  };
+  function claim(message, sender, respond) {
+    if (message?.preview !== ticket || sender.id !== chrome.runtime.id || sender.frameId !== 0
+        || sender.url?.split("#")[0] !== page || !sender.tab) return false;
+    created.then(tab => {
+      if (!descriptor || tab.id !== sender.tab.id) return respond(null);
+      const file = descriptor;
+      expire();
+      respond(file);
+    }, () => respond(null));
+    return true;
+  }
+  const timer = setTimeout(expire, 30_000);
+  chrome.runtime.onMessage.addListener(claim);
+  created.catch(expire);
+  return created;
+}
+
+async function showPreview(chat, files, wantFonts) {
+  const ticket = location.hash.slice("#preview=".length);
+  history.replaceState(null, "", "#preview");
+  let expired = false;
+  const changed = (changes, area) => {
+    if (area !== "local" || !(changes.dataUse || changes["metldr.projects"])) return;
+    expired = true;
+    const catalog = changes.dataUse ? null : changes["metldr.projects"].newValue;
+    chat.invalidate_saved_preview(typeof catalog === "string" ? catalog : null);
+  };
+  chrome.storage.onChanged.addListener(changed);
+  window.addEventListener("pagehide", () => {
+    expired = true;
+    chrome.storage.onChanged.removeListener(changed);
+    chat.stop_saved_preview();
+    document.body.replaceChildren();
+  }, { once: true });
+  const descriptor = ticket && await chrome.runtime.sendMessage({ preview: ticket }).catch(() => null);
+  if (!document.querySelector("canvas")) return;
+  const thumbnailOnly = (blob, kind) => picture(blob, kind, chat);
+  chat.start_saved_preview(files, wantFonts, thumbnailOnly, expired ? null : descriptor || null);
 }
 
 function listenForDrafts(chat) {
@@ -267,10 +319,15 @@ if (!(await canDraw())) {
   const [files] = await Promise.all([fonts, init()]);
   // The chat asks for the other scripts and symbols (about 2.6 MB), the CJK collection (about
   // 19.5 MB) and the colour emoji (about 10.5 MB) only once it lays out text that needs them.
-  start_rune_chat(capturePage, documents(chat), readChatPdf, files,
-    group => addGroup(add_rune_chat_fonts, group), () => listenForDrafts(chat),
-    dictation(chat.rune_chat_dictation), taskBridge(chat), () => listenForSchedule(chat));
-  window.addEventListener("pagehide", stop_rune_chat, { once: true });
+  const wantFonts = group => addGroup(add_rune_chat_fonts, group);
+  if (preview) {
+    await showPreview(chat, files, wantFonts);
+  } else {
+    start_rune_chat(capturePage, documents(chat), readChatPdf, files,
+      wantFonts, () => listenForDrafts(chat), dictation(chat.rune_chat_dictation),
+      taskBridge(chat), () => listenForSchedule(chat), openPreview);
+    window.addEventListener("pagehide", stop_rune_chat, { once: true });
+  }
   // Two frames in, the chat has drawn; the italics and extended Latin follow.
   nextFrame().then(nextFrame).then(() => addGroup(add_rune_chat_fonts, "fallbacks"));
 } catch (error) {

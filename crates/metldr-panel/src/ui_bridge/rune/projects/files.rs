@@ -5,6 +5,7 @@ use js_sys::{Array, Uint8Array};
 use std::collections::BTreeSet;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::Blob;
+pub(in super::super) mod preview;
 
 const READ_ERROR: &str = "Could not read that file. Reopen Projects and try again.";
 const LARGE: &str = "Each file can be up to 64 MiB.";
@@ -70,6 +71,13 @@ struct Editor {
     removing: bool,
     dirty: bool,
     discard: Option<fn(&mut State, &mut Tx)>,
+}
+
+impl Editor {
+    fn can_preview(&self) -> bool {
+        self.original.is_some() && !self.dirty && !self.removing && self.discard.is_none()
+            && self.text.preedit.is_none() && self.path.preedit.is_none()
+    }
 }
 
 pub(super) fn confirm_discard(s: &mut State, tx: &mut Tx, action: fn(&mut State, &mut Tx)) -> bool {
@@ -203,7 +211,7 @@ async fn export_body(id: &str, file: &File) -> Result<Blob, &'static str> {
     Ok(body)
 }
 
-async fn preview(name: String, body: Blob, original: Option<String>) -> Result<Editor, JsValue> {
+async fn prepare(name: String, body: Blob, original: Option<String>) -> Result<Editor, JsValue> {
     let mut e = Editor { original, ..Default::default() };
     e.path.replace_text(name);
     let limit = metldr_conversation::MAX_QUESTION_BYTES as u32;
@@ -239,7 +247,7 @@ fn show(state: &mut State, name: &str) {
     spawn_local(async move {
         let result = async {
             let body = read(&id, &file).await?;
-            let mut e = preview(name.clone(), body, Some(name)).await?;
+            let mut e = prepare(name.clone(), body, Some(name)).await?;
             if e.source.is_none() {
                 e.formatted = pins::Formatted::new(&e.path.text, &e.text.text, true);
             }
@@ -282,7 +290,7 @@ fn pick(state: &mut State, _: &mut Tx) {
             let name = original.clone().or_else(|| crate::string_property(&file, "name").ok())?;
             let body = file.dyn_into::<Blob>().ok()?;
             if body.size() > MAX_FILE as f64 { return Some(Err(LARGE)); }
-            Some(preview(name, body, original).await.map_err(|_| READ_ERROR))
+            Some(prepare(name, body, original).await.map_err(|_| READ_ERROR))
         }.await.unwrap_or(Err(READ_ERROR));
         update(move |s, tx| match result {
             Ok(mut e) => {
@@ -412,7 +420,8 @@ impl View {
         let Some(project) = s.projects.selected() else { return body };
         let detail = self.selection.is_some() || self.editor.is_some();
         let back_label = if detail { "Back to files" } else { "Back to project" };
-        body = body.child(button(back_label, "file-back", back));
+        let saved = self.editor.as_ref().filter(|e| e.discard.is_none()).and_then(|e| e.original.as_ref());
+        if saved.is_none() { body = body.child(button(back_label, "file-back", back)); }
         if let Some(e) = &self.editor {
             if e.discard.is_some() {
                 return body.child(t.text("Discard unsaved file changes?").role("alert"))
@@ -422,21 +431,29 @@ impl View {
                     }))
                     .child(button("Discard changes", "file-discard", discard));
             }
-            if let Some(path) = &e.original {
-                body = body.child(t.text(path).font(d::group(t)).wrap_anywhere().role("heading"));
+            if let Some(path) = saved {
+                let mut header = rows::file_header(s, "file-back", back_label, path, back);
+                let enabled = !s.projects.busy && e.can_preview();
                 if let Some(format) = &e.formatted {
                     let label = if format.source { "Show preview" } else { "Show source" };
-                    let enabled = !s.projects.busy && !e.dirty && e.text.preedit.is_none() && !e.removing;
-                    body = body.child(rows::action(s, "file-preview", label, false, enabled, Cue::Press, |s, tx| {
+                    header = header.child(rows::action(s, "file-preview", label, false, enabled, Cue::Press, |s, tx| {
                         if s.projects.busy { return; }
                         let e = editor(s);
-                        if e.dirty || e.text.preedit.is_some() || e.removing { return; }
+                        if !e.can_preview() { return; }
                         if let Some(format) = &mut e.formatted {
                             format.source = !format.source;
                             tx.focus("file-preview");
                         }
-                    }).ml(0.0).radius(super::super::theme::chat::ROW).self_start());
-                    if !format.source { return body.child(format.view(s, &e.text.text)); }
+                    }).ml(0.0).radius(theme::chat::ROW));
+                }
+                if enabled {
+                    let open = conversations::icon_button(&rows::EXTERNAL, d::ICON, d::TARGET, theme::chat::ROW, p)
+                        .key("file-preview-tab").label("Open preview in new tab");
+                    header = header.child(rows::button(s, open, true, Cue::Press, preview::open));
+                }
+                body = body.child(header);
+                if let Some(format) = &e.formatted && !format.source {
+                    return body.child(format.view(s, &e.text.text));
                 }
             } else {
                 let path = rows::input(s, "file-path", &e.path, d::TARGET, |s| &mut editor(s).path)

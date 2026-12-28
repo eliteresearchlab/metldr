@@ -54,7 +54,7 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 // Scheduled tasks. The worker module decides; the bridge acts on the run's own tab and gives each
-// command one answer. Calling without a command stops the tab and releases a pending wait.
+// command one answer. Only a run that reaches its first step needs the tab bridge.
 const SCHEDULES = 'metldr.schedules';
 const SCHEDULE_TABS = 'metldr.scheduleTabs';
 const SCHEDULE_NOTIFICATIONS = 'metldr.scheduleNotifications';
@@ -67,25 +67,37 @@ const scheduleTabsReady = chrome.storage.session.get(SCHEDULE_TABS).then(saved =
   return true;
 }).catch(() => false);
 const saveScheduleTabs = () => chrome.storage.session.set({ [SCHEDULE_TABS]: [...scheduleTabs] });
-let answered: (event: string) => void = () => {};
-const inTab = taskBridge({ rune_task: (_, event) => answered(event) }, async id => {
+let inTab: ReturnType<typeof taskBridge> | undefined;
+let answered: ((event?: string) => void) | undefined;
+
+async function ownScheduleTab(id: number) {
   if (!await scheduleTabsReady) throw Error('Could not check schedule tabs.');
   scheduleTabs.add(id);
   await saveScheduleTabs();
-});
-function runStep(command?: string) {
-  if (command === undefined) {
-    inTab('{"stop":true}');
-    answered('{}');
-    return;
-  }
-  return new Promise<string>(resolve => {
-    const timer = setTimeout(resolve, 25_000, '{"error":"The page did not answer.","lost":true}');
+}
+
+// Release the wait and retire the bridge session before a late result can reach another step.
+function stopStep() {
+  answered?.();
+  inTab?.('{"stop":true}');
+}
+
+function runStep(command?: string, timeout?: number) {
+  if (command === undefined) return stopStep();
+  const send = inTab ??= taskBridge({ rune_task: (_, event) => answered?.(event) }, ownScheduleTab);
+  return new Promise<string | undefined>((resolve, reject) => {
+    const timer = setTimeout(stopStep, timeout);
     answered = event => {
+      answered = undefined;
       clearTimeout(timer);
       resolve(event);
     };
-    inTab(command);
+    try {
+      send(command);
+    } catch (error) {
+      reject(error);
+      stopStep();
+    }
   });
 }
 

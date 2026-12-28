@@ -9,7 +9,7 @@ const PAIR: Icon = Icon {
     name: "settings-pair", view: 16.0,
     body: r#"<path d="m4.8 6 3.2-3.2L11.2 6m-6.4 4 3.2 3.2 3.2-3.2" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
-const EXTERNAL: Icon = Icon {
+pub(super) const EXTERNAL: Icon = Icon {
     name: "settings-external", view: 16.0,
     body: r#"<path d="M4 12 12 4M5 4h7v7" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
@@ -17,6 +17,15 @@ const EXTERNAL: Icon = Icon {
 pub(super) fn chevron(p: &Palette, back: bool) -> El {
     el::icon(&super::composer::CHEVRON, if back { d::ICON } else { d::GLYPH })
         .icon_rotation(if back { 1.0 } else { -1.0 } * std::f32::consts::FRAC_PI_2).color(p.ink_2)
+}
+
+pub(super) fn file_header(s: &State, key: &str, label: &str, name: &str, back: fn(&mut State, &mut Tx)) -> El {
+    let (p, t) = (s.preferences.palette(), s.preferences.typography());
+    let cancel = row().key(key).label(label).size(d::TARGET, d::TARGET)
+        .center().radius(theme::chat::ROW).child(chevron(p, true));
+    row().w_full().gap(d::HINT).items_center()
+        .child(button(s, cancel, true, Cue::Press, back))
+        .child(t.text(name).font(d::group(t)).role("heading").grow(1.0).shrink().min_w(0.0).wrap_anywhere())
 }
 
 pub(super) fn group(s: &State, name: &str, level: u32, body: El) -> El {

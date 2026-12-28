@@ -125,14 +125,25 @@ async fn claim(
 
 /// Asks the tab bridge for one step and gives its one answer.
 async fn ask(bridge: &Function, command: Value) -> Result<Value, Halt> {
+    const STEP_MS: i32 = 25_000;
     stopped()?;
     let answer = async {
-        let sent = bridge.call1(&JsValue::UNDEFINED, &command.to_string().into())?;
+        let sent = bridge.call2(&JsValue::UNDEFINED, &command.to_string().into(), &STEP_MS.into())?;
         JsFuture::from(sent.dyn_into::<Promise>()?).await
     };
-    let text = answer.await.ok().and_then(|text| text.as_string()).unwrap_or_default();
+    let reply = answer.await;
     stopped()?;
-    let event: Value = serde_json::from_str(&text).map_err(|_| "The page is unavailable.")?;
+    let reply = reply.map_err(|_| "The page is unavailable.")?;
+    let text = if reply.is_undefined() { None } else { Some(reply.as_string().ok_or("The page is unavailable.")?) };
+    step_answer(text.as_deref())
+}
+
+// A deadline releases the wait without a page event. Only a lost first load may be retried.
+fn step_answer(text: Option<&str>) -> Result<Value, Halt> {
+    let Some(text) = text else {
+        return Err(Halt { why: "The page did not answer.".into(), lost: true });
+    };
+    let event: Value = serde_json::from_str(text).map_err(|_| "The page is unavailable.")?;
     match event["error"].as_str() {
         Some(why) => Err(Halt { why: why.into(), lost: event["lost"] == true }),
         None => Ok(event),
@@ -650,4 +661,13 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
         Ok(())
     })
     .await?
+}
+
+#[test]
+fn step_deadline_is_a_lost_answer_but_bad_data_is_not() {
+    let late = step_answer(None).err().unwrap();
+    assert!(late.lost);
+    assert_eq!(late.why, "The page did not answer.");
+    assert!(!step_answer(Some("invalid")).err().unwrap().lost);
+    assert!(matches!(step_answer(Some(r#"{"performed":true}"#)), Ok(event) if event["performed"] == true));
 }

@@ -538,12 +538,7 @@ pub(super) fn back(state: &mut State, tx: &mut Tx) {
 }
 
 fn header(state: &State, name: &str) -> El {
-    let (p, t) = (state.preferences.palette(), state.preferences.typography());
-    let cancel = row().key("pin-cancel").label("Cancel").size(d::TARGET, d::TARGET)
-        .center().radius(chat::ROW).child(rows::chevron(p, true));
-    row().w_full().gap(d::HINT).items_center()
-        .child(rows::button(state, cancel, true, Cue::Press, back))
-        .child(t.text(name).font(d::group(t)).role("heading").grow(1.0).shrink().min_w(0.0).wrap_anywhere())
+    rows::file_header(state, "pin-cancel", "Cancel", name, back)
 }
 
 fn plain(state: &State, text: &str, mono: bool) -> El {

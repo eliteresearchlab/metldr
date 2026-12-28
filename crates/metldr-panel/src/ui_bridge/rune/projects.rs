@@ -2,6 +2,7 @@
 use super::*;
 use crate::projects::{Catalog, ChatLink, Project, is_project_key};
 mod files;
+pub(super) use files::preview;
 
 const KEY: &str = "metldr.projects";
 const CHANGED: &str = "Projects changed in another panel. Reopen Projects to load the changes.";
@@ -23,6 +24,7 @@ pub(super) struct Projects {
     editing: bool,
     deleting: bool,
     files: Option<files::View>,
+    preview: preview::Tab,
     name: TextEdit,
     brief: TextEdit,
     error: String,
@@ -116,6 +118,16 @@ fn update(f: impl FnOnce(&mut State, &mut Tx) + Send + 'static) {
             host.update(move |s, tx| {
                 s.projects.busy = false;
                 f(s, tx);
+            });
+        }
+    });
+}
+
+pub(super) fn preview_failed() {
+    HOST.with_borrow(|host| {
+        if let Some(handle) = host {
+            handle.update(|state, _| {
+                if state.projects.open { state.projects.error = "Could not open the preview tab.".into(); }
             });
         }
     });

@@ -54,7 +54,11 @@ export class WordFrame {
       if (Date.now() - this.lastDoubleClick < 300 && this.pending) this.cancelPending()
       else if (this.shown && event.target !== this.frame) this.hide()
     }, { signal })
-    document.addEventListener('keydown', event => { if (event.key === 'Escape' && this.shown) this.hide() }, { signal })
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return
+      this.cancelPending()
+      if (this.shown) this.hide()
+    }, { signal })
     window.addEventListener('scroll', () => this.place(), { passive: true, capture: true, signal })
     window.addEventListener('resize', () => this.place(), { signal })
     // The frame asks the extension for its job, and the extension asks this script.
@@ -145,6 +149,9 @@ export class WordFrame {
   }
 
   private removeFrame(): void {
+    this.job = null
+    this.anchor = null
+    this.shown = false
     window.removeEventListener('message', this.onFrameMessage)
     this.frame?.remove()
     this.frame = null
