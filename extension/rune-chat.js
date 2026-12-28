@@ -30,7 +30,7 @@ async function load(url) {
 
 async function loadFile(name) {
   const response = await load(`/chat/fonts/${name}`);
-  return new Uint8Array(await response.arrayBuffer());
+  return response.arrayBuffer();
 }
 
 const loadFiles = names => Promise.all(names.map(loadFile));
