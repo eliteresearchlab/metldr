@@ -2244,6 +2244,7 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     let lamp = if error.is_some() { p.red } else if running || gateway.summarizing() { p.orange } else { p.green };
     let status = match (&error, running, gateway.everywhere()) {
         (Some(_), ..) => "Not answered",
+        (_, true, _) if state.updates.as_ref().is_some_and(|u| u.choosing_table()) => "Waiting",
         (_, true, _) => "Answering",
         _ if gateway.summarizing() => "Summarizing",
         (_, _, true) => "Searching all",

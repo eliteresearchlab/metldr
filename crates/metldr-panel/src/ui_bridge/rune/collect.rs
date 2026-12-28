@@ -58,6 +58,7 @@ impl Page {
     }
 
     fn collect_locally(&self, names: &[String]) -> bool {
+        if !self.grids.is_empty() { return true }
         // Only a confirmed mismatch of named fields goes back to ordinary chat.
         self.full || names.is_empty() || self.columns.len() == names.len()
             && self.columns.iter().zip(names).all(|(path, name)| {
@@ -87,15 +88,16 @@ async fn read_page(tab: f64, mut collect: serde_json::Value) -> Result<Page, &'s
     let grids = std::mem::take(&mut page.grids);
     match tables::collect(&grids, &fields, collect["source"] != collect["url"]) {
         Ok(table) => page.use_table(table),
-        Err(Choose(indices)) if page.instead.is_empty() => {
+        Err(_) if !page.instead.is_empty() && page.instead != "sign-in" => {}
+        Err(Choose(indices)) => {
             // Keep only matching snapshots until the reader picks one. No refetch or model call.
             page.grids = grids.into_iter().enumerate()
                 .filter_map(|(i, grid)| indices.binary_search(&i).is_ok().then_some(grid)).collect();
             page.table = true;
+            page.instead.clear();
             page.columns = fields.into_iter().map(str::to_owned).collect();
             page.rows.clear();
         }
-        Err(Choose(_)) => {}
         Err(_) if !page.instead.is_empty() => {}
         Err(Mismatch) => {}
         Err(Ambiguous) => return Err("More than one column matches. Use full headings or collect all rows."),
@@ -264,6 +266,10 @@ impl Updates {
         self.collection.borrow().as_ref().is_some_and(|c| c.running.is_some())
     }
 
+    pub(super) fn choosing_table(&self) -> bool {
+        self.collection.borrow().as_ref().is_some_and(|c| c.choice.is_some())
+    }
+
     pub(super) fn stop_rows(&self) -> bool {
         let mut slot = self.collection.borrow_mut();
         let Some(c) = slot.as_mut().filter(|c| c.running.is_some()) else { return false };
@@ -429,13 +435,11 @@ impl State {
         let Ok(table) = tables::collect(std::slice::from_ref(grid), &fields, !c.visited.is_empty()) else { return };
         page.use_table(table);
         page.grids.clear();
-        let first = c.choice.take();
-        let collection = slot.take();
+        let Some(first) = c.choice.take() else { return };
+        let Some(collection) = slot.take() else { return };
         drop(slot);
-        if let Some(collection) = collection {
-            updates.start_rows(collection, first.map(|page| *page));
-            tx.focus("collect-stop");
-        }
+        updates.start_rows(collection, Some(*first));
+        tx.focus("collect-stop");
     }
 
     fn resume_rows(&mut self, tx: &mut Tx) {
