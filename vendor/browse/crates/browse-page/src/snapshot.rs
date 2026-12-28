@@ -367,6 +367,12 @@ fn frame_timeout(remaining: u64, frames_left: usize) -> u64 {
     remaining.min(MAX_FRAME_TIMEOUT_MS.max(remaining / frames_left.max(1) as u64))
 }
 
+// A child whose setup failed can still have a DOM node. Leave the rest of the
+// snapshot budget for reading attached frames and returning the main page.
+fn attachment_wait(timeout_ms: u64) -> Duration {
+    Duration::from_millis(timeout_ms.min(MAX_FRAME_TIMEOUT_MS))
+}
+
 fn frame_skip_note(count: usize, reason: &str) -> String {
     format!("- ... {count} iframe {} not captured ({reason})", if count == 1 { "content" } else { "contents" })
 }
@@ -428,7 +434,7 @@ async fn capture_frames<'a>(
         let child = with_deadline(frame_deadline, async {
             let found = page.call_element_result(frame, "first", vec![v(selector)], selector.contains(" >> ")).await?;
             match found {
-                ElementOr::Element(element) => page.content_frame(&element, Duration::from_millis(timeout)).await,
+                ElementOr::Element(element) => page.content_frame(&element, attachment_wait(timeout)).await,
                 ElementOr::Status(_) => bail!("gone"),
             }
         })
@@ -1014,7 +1020,7 @@ fn aria_frame<'a>(
             let frame_deadline = deadline.min(Instant::now() + Duration::from_millis(timeout));
             frames.budget -= 1;
             let child_depth = depth.map(|d| d - depths[&reference].as_i64().unwrap_or(0) - 1);
-            let child_frame = match page.content_frame(&element, Duration::from_millis(timeout)).await {
+            let child_frame = match page.content_frame(&element, attachment_wait(timeout)).await {
                 Ok(child) => child,
                 Err(_) => {
                     note(frames, Some("content not captured (the iframe is gone or has no frame attached)".into()));
@@ -1170,6 +1176,8 @@ mod tests {
 
     #[test]
     fn frame_timeouts_share_the_deadline() {
+        assert_eq!(attachment_wait(frame_timeout(DEFAULT_TIMEOUT_MS, 1)), Duration::from_secs(1));
+        assert_eq!(attachment_wait(500), Duration::from_millis(500));
         assert_eq!(frame_timeout(8_000, 4), 2_000);
         assert_eq!(frame_timeout(2_000, 8), 1_000);
         assert_eq!(frame_timeout(500, 8), 500);
