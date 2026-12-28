@@ -340,11 +340,11 @@ async fn click(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     run_action(&c, AfterOptions::default(), move |c, input| {
         Box::pin(async move {
             let mut out = Map::new();
-            let at = match (&spec, point) {
+            let (at, target) = match (&spec, point) {
                 (Some(spec), _) => {
                     let (resolved, at) = actions::locate(&c.page, &c.tab_state, input, spec, options).await?;
                     out.insert("clicked".into(), target_label(spec, &resolved.label));
-                    at
+                    (at, Some(resolved.element))
                 }
                 (None, Some(point)) => {
                     if let Some((width, height)) = input.viewport_size().await
@@ -352,12 +352,12 @@ async fn click(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
                             bail!("x/y ({}, {}) is outside the viewport ({width}×{height} CSS pixels); x/y are viewport coordinates. Scroll first, or click a ref", point.x, point.y);
                         }
                     out.insert("clicked".into(), json!({ "x": point.x, "y": point.y }));
-                    point
+                    (point, None)
                 }
                 (None, None) => unreachable!(),
             };
             let held = actions::with_modifiers(input, &modifiers).await?;
-            input.click(at, &button, count).await?;
+            input.click(at, &button, count, target.as_ref()).await?;
             actions::release_modifiers(input, &held).await?;
             Ok(out)
         })
@@ -474,8 +474,8 @@ async fn fill_one(c: &Ctx, input: &mut Input<'_>, field: &Field, timeout: Durati
                 if kind == "radio" && !desired {
                     bail!("{} is a radio button; check another option instead of unchecking it", label);
                 }
-                let (_, at) = actions::locate(&c.page, &c.tab_state, input, &field.spec, PointerOptions { timeout, force, position: None, hit_test: true, enabled: true }).await?;
-                input.click(at, "left", 1).await?;
+                let at = actions::exact_point(&c.page, input, &resolved, PointerOptions { timeout, force, position: None, hit_test: true, enabled: true }).await?;
+                input.click(at, "left", 1, Some(&resolved.element)).await?;
                 let now = c.page.call_element(&resolved.element, "isChecked", vec![], true).await.ok().and_then(|v| v.as_bool());
                 if now == Some(current) {
                     bail!("Clicking {} did not change its checked state", label);
@@ -499,7 +499,8 @@ async fn fill_one(c: &Ctx, input: &mut Input<'_>, field: &Field, timeout: Durati
             match state.as_str() {
                 Some("needsinput") => {
                     // Input goes to whatever has focus: make sure that is the field.
-                    if c.page.call_element(&resolved.element, "isFocused", vec![], false).await?.as_bool() != Some(true) {
+                    if c.page.call_element(&resolved.element, "isFocused", vec![], false).await?.as_bool() != Some(true)
+                        || focus_left_frame(c, &resolved.element.frame).await? {
                         bail!("{} did not take focus (it may be disabled, hidden, covered or not editable), so nothing was typed", label);
                     }
                     if text.is_empty() {
@@ -524,27 +525,37 @@ async fn fill_one(c: &Ctx, input: &mut Input<'_>, field: &Field, timeout: Durati
 
 const FRAME_INTERRUPTION: &str = "Focus moved into a frame; take a new snapshot";
 
-async fn focus_in_frame(c: &Ctx) -> Result<bool> {
-    Ok(c.page.call_value(&c.page.main_frame(), "focusInFrame", vec![], false).await? != false)
+async fn focus_left_frame(c: &Ctx, frame: &str) -> Result<bool> {
+    if c.page.call_value(frame, "focusInFrame", vec![], false).await? != false {
+        return Ok(true);
+    }
+    // A child document can keep its activeElement when a sibling takes focus.
+    let mut current = frame.to_owned();
+    let main = c.page.main_frame();
+    while current != main {
+        let owner = c.page.frame_owner(&current).await?;
+        if c.page.call_element(&owner, "isFocused", vec![], false).await? != true {
+            return Ok(true);
+        }
+        current = owner.frame;
+    }
+    Ok(false)
 }
 
-async fn focus_target(c: &Ctx, input: &mut Input<'_>, args: &Value) -> Result<Option<Value>> {
+async fn focus_target(c: &Ctx, input: &mut Input<'_>, args: &Value) -> Result<(Option<Value>, String)> {
     let Some(spec) = Spec::from_args(args) else {
-        if focus_in_frame(c).await? {
-            bail!("Focus is inside a frame. Use the field ref from a new snapshot");
-        }
-        return Ok(None);
+        return Ok((None, c.page.main_frame()));
     };
     let timeout = timeout_arg(args, ACTION_TIMEOUT_MS);
     if input.human() {
         // A person clicks into the field before typing, unless it already has focus.
         let resolved = target::resolve(&c.page, &c.tab_state, &spec, ResolveOptions { timeout, act: true }).await?;
         if c.page.call_element(&resolved.element, "isFocused", vec![], false).await?.as_bool() == Some(true) {
-            return Ok(Some(target_label(&spec, &resolved.label)));
+            return Ok((Some(target_label(&spec, &resolved.label)), resolved.element.frame));
         }
         let (resolved, at) = actions::locate(&c.page, &c.tab_state, input, &spec, pointer_options(args, true)).await?;
         let was_focused = c.page.call_element(&resolved.element, "isFocused", vec![], false).await?.as_bool() == Some(true);
-        input.click(at, "left", 1).await?;
+        input.click(at, "left", 1, Some(&resolved.element)).await?;
         let label = target_label(&spec, &resolved.label);
         // The click lands mid-field; typing into a field that wasn't focused appends, unless a position was given.
         if !was_focused && args.get("position").is_none() {
@@ -557,7 +568,7 @@ async fn focus_target(c: &Ctx, input: &mut Input<'_>, args: &Value) -> Result<Op
                 bail!("{} did not take focus (it may be disabled or not focusable), so no keys were sent", label);
             }
         }
-        return Ok(Some(label));
+        return Ok((Some(label), resolved.element.frame));
     }
     let resolved = target::resolve(&c.page, &c.tab_state, &spec, ResolveOptions { timeout, act: true }).await?;
     let label = target_label(&spec, &resolved.label);
@@ -569,7 +580,7 @@ async fn focus_target(c: &Ctx, input: &mut Input<'_>, args: &Value) -> Result<Op
     if c.page.call_element(&resolved.element, "isFocused", vec![], false).await?.as_bool() != Some(true) {
         bail!("{} did not take focus (it may be disabled, hidden or not focusable), so no keys were sent", label);
     }
-    Ok(Some(label))
+    Ok((Some(label), resolved.element.frame))
 }
 
 async fn type_tool(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
@@ -592,25 +603,29 @@ async fn type_tool(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
                 c.page.call_element(field, "focusForTyping", vec![], true).await?;
                 match c.page.call_element(field, "pasteText", vec![v(&text)], true).await?.as_str() {
                     Some("handled") => {}
-                    Some("insert") => input.insert_text(&text).await?,
+                    Some("insert") if !focus_left_frame(c, &field.frame).await? => input.insert_text(&text).await?,
                     _ => bail!("Paste needs the same focused text field"),
                 }
                 out.insert("target".into(), target_label(&spec, &resolved.label));
                 out.insert("pasteEvent".into(), json!(true));
                 return Ok(out);
             }
-            if let Some(target) = focus_target(c, input, &args).await? {
+            let (target, frame) = focus_target(c, input, &args).await?;
+            if let Some(target) = target {
                 out.insert("target".into(), target);
             }
-            let mut parts = text.split_inclusive('\t').peekable();
-            while let Some(part) = parts.next() {
-                input.type_text(part, delay).await?;
-                if part.ends_with('\t') && (parts.peek().is_some() || submit) && focus_in_frame(c).await? {
+            for ch in text.chars() {
+                if focus_left_frame(c, &frame).await? {
                     out.insert("interrupted".into(), json!(FRAME_INTERRUPTION));
                     return Ok(out);
                 }
+                input.type_text(ch.encode_utf8(&mut [0; 4]), delay).await?;
             }
             if submit {
+                if focus_left_frame(c, &frame).await? {
+                    out.insert("interrupted".into(), json!(FRAME_INTERRUPTION));
+                    return Ok(out);
+                }
                 input.press("Enter").await?;
             }
             out.insert("typed".into(), json!(text.chars().count()));
@@ -631,17 +646,17 @@ async fn press(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     run_action(&c, AfterOptions::default(), move |c, input| {
         Box::pin(async move {
             let mut out = Map::new();
-            if let Some(target) = focus_target(c, input, &args).await? {
+            let (target, frame) = focus_target(c, input, &args).await?;
+            if let Some(target) = target {
                 out.insert("target".into(), target);
             }
-            for iteration in 0..count {
-                for (index, key) in keys.iter().enumerate() {
-                    input.press(key).await?;
-                    if key.trim_end_matches('+').rsplit('+').next() == Some("Tab") && (index + 1 < keys.len() || iteration + 1 < count)
-                        && focus_in_frame(c).await? {
+            for _ in 0..count {
+                for key in &keys {
+                    if focus_left_frame(c, &frame).await? {
                         out.insert("interrupted".into(), json!(FRAME_INTERRUPTION));
                         return Ok(out);
                     }
+                    input.press(key).await?;
                 }
             }
             out.insert("pressed".into(), json!(keys));
@@ -659,7 +674,7 @@ async fn select_options(c: &Ctx, element: &crate::page::Element, options: &[Valu
     loop {
         let result = c.page.call_element(element, "selectOptions", vec![v(options), v(approved_labels)], true).await?;
         match result.as_str() {
-            Some("error:optionsnotfound") if std::time::Instant::now() < deadline => {}
+            Some("error:optionsnotfound") if approved_labels.is_null() && std::time::Instant::now() < deadline => {}
             Some("error:optionsnotfound") => {
                 let available = c.page.call_element(element, "optionLabels", vec![], true).await.unwrap_or(Value::Null);
                 let listed: Vec<String> = available
@@ -699,7 +714,7 @@ async fn choose(c: &Ctx, input: &mut Input<'_>, control: &Resolved, options: &[V
                 "selected" => return Ok(json!([choice])),
                 "open" if !opened => {
                     let at = actions::exact_point(&c.page, input, control, pointer).await?;
-                    input.click(at, "left", 1).await?;
+                    input.click(at, "left", 1, Some(element)).await?;
                     opened = true;
                 }
                 "missing" | "open" if choice.is_some() && std::time::Instant::now() < deadline =>
@@ -715,14 +730,15 @@ async fn choose(c: &Ctx, input: &mut Input<'_>, control: &Resolved, options: &[V
                 }
                 let mut check = args();
                 check.push(Arg::Element(target.element.clone()));
-                if c.page.call_value(&element.frame, "customOption", check, true).await? != "same" {
+                let before = c.page.call_value(&element.frame, "customOption", check, true).await?;
+                if !before.is_object() {
                     bail!("The option changed before the click");
                 }
                 input.down("left", 1).await?;
                 input.up("left", 1).await?;
                 loop {
-                    let args = vec![Arg::Element(element.clone())];
-                    if c.page.call_element(&target.element, "optionSelected", args, false).await? == true {
+                    let after = c.page.call_element(&target.element, "optionEvidence", args(), false).await?;
+                    if ["checked", "selected", "value", "display"].iter().any(|&key| before[key] == false && after[key] == true) {
                         return Ok(json!([choice]));
                     }
                     if std::time::Instant::now() >= deadline {
@@ -797,15 +813,18 @@ async fn drag(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     run_action(&c, AfterOptions::default(), move |c, input| {
         Box::pin(async move {
             let mut out = Map::new();
-            let from = match &from_spec {
+            let (from, source) = match &from_spec {
                 Some(spec) => {
                     let (resolved, at) = actions::locate(&c.page, &c.tab_state, input, spec, options).await?;
                     out.insert("from".into(), target_label(spec, &resolved.label));
-                    at
+                    (at, Some(resolved.element))
                 }
-                None => from_point.unwrap(),
+                None => (from_point.unwrap(), None),
             };
-            input.move_to(from, 1).await?;
+            let from = input.move_to(from, 1).await?;
+            if let Some(source) = source {
+                actions::verify_pointer(&c.page, &source, from).await?;
+            }
             c.page.clear_drag();
             input.set_intercept_drags(true).await;
             input.down("left", 1).await?;

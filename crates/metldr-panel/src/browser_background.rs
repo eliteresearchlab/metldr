@@ -393,7 +393,7 @@ async fn debugger_command(
         None => json!({"tabId":tab}),
     };
     let debugger = chrome_api("debugger").map_err(message)?;
-    let result = await_call(
+    let command = call(
         &debugger,
         "sendCommand",
         &[
@@ -401,8 +401,23 @@ async fn debugger_command(
             JsValue::from_str(method),
             parse(&params).map_err(message)?,
         ],
-    )
-    .await;
+    ).map_err(message)?;
+    // A stalled child setup must release its command slot before the attachment deadline.
+    // Never time out an input this way, since Chrome could still apply it later.
+    let result = if session.is_some() && matches!(method,
+        "Page.enable" | "Page.getFrameTree" | "Runtime.enable" | "Page.setLifecycleEventsEnabled"
+        | "Network.enable" | "Network.setCacheDisabled" | "Target.setAutoAttach"
+        | "Performance.enable" | "Log.enable" | "Runtime.runIfWaitingForDebugger"
+        | "Page.createIsolatedWorld")
+    {
+        let timeout = js_sys::Promise::new(&mut |_, reject| {
+            let _ = call(&js_sys::global(), "setTimeout", &[reject.into(), 5000.into(), "Child frame setup timed out.".into()]);
+        });
+        let pending = js_sys::Array::of2(&command, &timeout);
+        wasm_bindgen_futures::JsFuture::from(js_sys::Promise::race(&pending)).await
+    } else {
+        crate::promise(command).map_err(message)?.await
+    };
     ensure_epoch(connection, epoch)?;
     result.map_err(message)
 }
@@ -434,9 +449,13 @@ async fn command(
         if pending && !navigation::allowed_while_pending(method) {
             return Err("Debugger command is blocked until navigation is confirmed.".into());
         }
-        let paste = method == "Runtime.callFunctionOn"
-            && params["functionDeclaration"].as_str().is_some_and(|s| s.ends_with("return this.pasteText(...args) }"));
-        if (act::INPUT.contains(&method) || paste) && !act::open(active) {
+        let script_input = method == "Runtime.callFunctionOn"
+            && params["functionDeclaration"].as_str().is_some_and(|s| {
+                s.ends_with("return this.pasteText(...args) }")
+                    || s.ends_with("return this.selectOptions(...args) }")
+                    || s.ends_with("return this.fill(...args) }")
+            });
+        if (act::INPUT.contains(&method) || script_input) && !act::open(active) {
             return Err("Input is allowed only during an approved step.".into());
         }
         active.command_count = active

@@ -536,16 +536,20 @@
         return "selected"
       if (option && !hiddenFromAria(option)) {
         if (option.closest('[aria-disabled="true"],:disabled')) return "disabled"
-        return expected ? "same" : option
+        return expected ? this.optionEvidence(option, control, choice) : option
       }
       return !control.matches('[role="listbox"],[aria-expanded="true"]') ? "open" : "missing"
     },
-    optionSelected(option, control) {
-      if (option.isConnected && option.matches('[aria-selected="true"],[aria-checked="true"]')) return true
-      if (control.getAttribute("aria-expanded") === "false") return true
-      const id = control.getAttribute("aria-controls") || control.getAttribute("aria-owns")
-      const list = id ? control.getRootNode().getElementById?.(id) : option.closest('[role="listbox"]')
-      return list ? !list.isConnected || hiddenFromAria(list) : !!id
+    // Capture these after hovering and again after clicking. Closing a list can mean cancellation.
+    optionEvidence(option, control, choice) {
+      const checked = option.isConnected && option.getAttribute("aria-checked") === "true"
+      const selected = option.isConnected && option.getAttribute("aria-selected") === "true" &&
+        !!option.closest('[role="listbox"][aria-multiselectable="true"]')
+      const value = control.isConnected && (control.value === choice || control.getAttribute("aria-valuetext") === choice)
+      // A list's own text can change just because its options disappeared.
+      const display = !control.isConnected || control.contains(option) || control.matches('[role="listbox"]')
+        ? null : control.innerText?.trim() === choice
+      return { checked, selected, value, display }
     },
     nativeOptions(element, options) {
       const select = this.inj.retarget(element, "follow-label")
@@ -571,7 +575,9 @@
     choiceLabels(element, values) {
       if (!(this.inj.retarget(element, "follow-label") instanceof HTMLSelectElement)) return []
       const options = this.nativeOptions(element, [].concat(values).map(value => ({ valueOrLabel: String(value) })))
-      return Array.isArray(options) ? options.map(option => option.label) : []
+      if (!Array.isArray(options)) return options
+      if (options.some(option => option.matches(":disabled"))) return "error:optionnotenabled"
+      return options.map(option => option.label)
     },
     selectOptions(element, options, approved) {
       const matched = this.nativeOptions(element, options)

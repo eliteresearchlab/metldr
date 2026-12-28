@@ -157,6 +157,20 @@ async fn to_page(page: &Arc<TabPage>, element: &Element, local: Point) -> Result
     Ok((point, chain))
 }
 
+/// Check the actual pointer position without scrolling or resolving a replacement element.
+pub(crate) async fn verify_pointer(page: &Arc<TabPage>, element: &Element, at: Point) -> Result<()> {
+    let (origin, mut chain) = to_page(page, element, Point { x: 0.0, y: 0.0 }).await?;
+    let local = Point { x: at.x - origin.x, y: at.y - origin.y };
+    for (_, point) in &mut chain {
+        point.x += local.x;
+        point.y += local.y;
+    }
+    if let Some(cover) = hit_test(page, element, local, &chain).await? {
+        bail!("The pointer is now over {cover}; take a new snapshot");
+    }
+    Ok(())
+}
+
 async fn hit_test(page: &Arc<TabPage>, element: &Element, local: Point, chain: &[(Element, Point)]) -> Result<Option<String>> {
     let result = page.call_element(element, "hitTest", vec![v(local.x), v(local.y)], true).await?;
     match result.as_str() {

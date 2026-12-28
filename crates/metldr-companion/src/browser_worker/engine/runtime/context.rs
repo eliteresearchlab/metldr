@@ -457,6 +457,15 @@ impl ContextMap {
         Ok(Change::None)
     }
 
+    /// Use the tracked parent when retiring an unresponsive child locally.
+    pub fn child_detach(&self, child: &str) -> Result<RawEvent> {
+        Ok(RawEvent {
+            session: self.session(Some(child))?.parent.clone(),
+            method: "Target.detachedFromTarget".into(),
+            params: serde_json::json!({"sessionId": child}),
+        })
+    }
+
     fn detach(&mut self, parent: Option<&str>, child: &str) -> Result<()> {
         let key = Some(child.to_owned());
         let session = self.sessions.get(&key).ok_or("unknown detached session")?;
@@ -635,12 +644,9 @@ mod checks {
         ))
         .unwrap();
         assert!(map.validate(&context).is_err());
-        map.event(&event(
-            None,
-            "Target.detachedFromTarget",
-            json!({"sessionId":"actual-child-session"}),
-        ))
-        .unwrap();
+        let detach = map.child_detach("actual-child-session").unwrap();
+        assert_eq!(detach, event(None, "Target.detachedFromTarget", json!({"sessionId":"actual-child-session"})));
+        map.event(&detach).unwrap();
         assert_eq!(map.children().count(), 0);
         assert!(map.context("child-frame").is_none());
         assert!(

@@ -8,6 +8,11 @@ impl Actor {
         {
             return Ok(());
         }
+        if let Some(child) = pending.work.child_setup()
+            && result.as_ref().is_err_and(|reason| reason == "Child frame setup timed out.")
+        {
+            return self.transport_event(self.contexts.child_detach(child)?);
+        }
         if let Work::Page(job) = pending.work {
             let _ = job.reply.send(pending.prevented.map_or(result, Err));
             return Ok(());

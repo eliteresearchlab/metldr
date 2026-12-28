@@ -402,6 +402,17 @@ impl Owner {
         else {
             return;
         };
+        if method == "metldr.detached" {
+            // Convey the grant change before dropping pending replies. Never forward a destination URL.
+            if slot.tab == tab && session.is_none() && matches!(params["reason"].as_str(),
+                Some("Browser tab URL changed." | "Browser document changed."))
+                && let Some(events) = &slot.events
+            {
+                let _ = events.try_send(Notice { session, method, params: json!({}) });
+            }
+            slot.end();
+            return;
+        }
         if slot.tab != tab
             || method.is_empty()
             || method.len() > 128
@@ -409,7 +420,6 @@ impl Owner {
             || session
                 .as_ref()
                 .is_some_and(|s| s.is_empty() || s.len() > 128)
-            || method == "metldr.detached"
             || slot.events.as_ref().is_none_or(|events| {
                 events
                     .try_send(Notice {

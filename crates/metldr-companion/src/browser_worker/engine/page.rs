@@ -95,17 +95,19 @@ pub(super) enum Route {
     Refused,
 }
 
-/// The paste listener can consume the event before Chrome gets any Input.insertText.
-pub(super) fn paste_event(method: &str, params: &Value) -> bool {
-    static PASTE: OnceLock<String> = OnceLock::new();
+/// These helpers can change a field and dispatch events without an Input command.
+pub(super) fn script_input(method: &str, params: &Value) -> bool {
+    static WRITES: OnceLock<[String; 3]> = OnceLock::new();
     method == "Runtime.callFunctionOn"
-        && params["functionDeclaration"] == *PASTE.get_or_init(|| browse_page::page::encode_call("pasteText", &[]).1)
+        && WRITES.get_or_init(|| ["pasteText", "selectOptions", "fill"].map(|name| {
+            browse_page::page::encode_call(name, &[]).1
+        })).iter().any(|declaration| params["functionDeclaration"] == *declaration)
 }
 
 pub(super) fn route(method: &str, params: &Value) -> Route {
     if DONE.contains(&method) {
         Route::Done
-    } else if INPUT.contains(&method) || paste_event(method, params) {
+    } else if INPUT.contains(&method) || script_input(method, params) {
         Route::Input
     } else if READ.contains(&method) {
         Route::Send
@@ -288,8 +290,18 @@ impl Page {
         let (page, element, _) = browse_page::resolve_element(
             &self.context, self.tab, Some(reference), None, std::time::Duration::from_secs(5),
         ).await.map_err(|e| e.to_string())?;
+        // Do not send the contents of ordinary text fields to the page during preparation.
+        let kind = page.call_element(&element, "kind", vec![], false).await.map_err(|e| e.to_string())?;
+        if !matches!(kind.as_str(), Some("select" | "select-multiple")) {
+            return Ok(Vec::new());
+        }
         let labels = page.call_element(&element, "choiceLabels", vec![browse_page::page::v(values)], true)
             .await.map_err(|e| e.to_string())?;
+        if !labels.is_array() {
+            return Err(super::super::Refusal(format!(
+                "Cannot resolve an enabled, unique choice for {reference}. Fill dependent lists in separate steps."
+            )).into());
+        }
         Ok(serde_json::from_value(labels)?)
     }
 
@@ -340,9 +352,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_paste_consumed_by_the_page_counts_as_input() {
-        let params = json!({"functionDeclaration":browse_page::page::encode_call("pasteText", &[]).1});
-        assert!(matches!(route("Runtime.callFunctionOn", &params), Route::Input));
+    fn page_writes_count_as_input_but_reading_choices_does_not() {
+        for name in ["pasteText", "selectOptions", "fill", "choiceLabels"] {
+            let params = json!({"functionDeclaration":browse_page::page::encode_call(name, &[]).1});
+            assert_eq!(matches!(route("Runtime.callFunctionOn", &params), Route::Input), name != "choiceLabels");
+        }
     }
 
     #[test]

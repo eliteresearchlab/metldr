@@ -1,5 +1,5 @@
 use super::{
-    Job, Kind, Operation, Request, Result, TIMEOUT, Target, TargetElement,
+    ActProgress, Job, Kind, Operation, Request, Result, TIMEOUT, Target, TargetElement,
     events::{PageLogs, Subscriptions},
     runtime::{self, ContextMap, FrameContext, Transport},
 };
@@ -79,7 +79,7 @@ struct ActWindow {
     action: String,
     frames: Vec<FrameContext>,
     until: Instant,
-    sent: Arc<AtomicBool>,
+    progress: Arc<ActProgress>,
 }
 
 pub(super) struct Actor {
@@ -181,6 +181,14 @@ impl Actor {
                 }
             }
             let now = Instant::now();
+            // Reserve the last second for the root instead of failing the attachment with a child.
+            if let Some(child) = self.pending.values()
+                .filter(|p| p.deadline <= now + std::time::Duration::from_secs(1))
+                .find_map(|p| p.work.child_setup())
+            {
+                self.transport_event(self.contexts.child_detach(child)?)?;
+                continue;
+            }
             if self.ready.is_some() && now >= self.init_deadline
                 || self.pending.values().any(|p| now >= p.deadline)
                 || self
@@ -239,6 +247,13 @@ impl Actor {
         }
     }
     fn transport_event(&mut self, event: runtime::RawEvent) -> Result<()> {
+        // Chrome may still send events or a later detach for a child we retired locally.
+        if !self.contexts.owns(event.session.as_deref())
+            || event.method == "Target.detachedFromTarget" && event.params["sessionId"]
+                .as_str().is_some_and(|child| !self.contexts.owns(Some(child)))
+        {
+            return Ok(());
+        }
         // A subscribed event from an unowned session is dropped before any handler or context state sees it.
         if !self
             .subscriptions
@@ -295,6 +310,15 @@ impl Actor {
         Ok(())
     }
     fn notice(&mut self, notice: Notice) -> Result<()> {
+        if let Some(window) = &self.acting
+            && notice.session.is_none()
+            && (notice.method == "Page.frameNavigated"
+                && notice.params["frame"]["id"] == window.frames[0].frame_id()
+                && notice.params["frame"]["parentId"].is_null()
+                || notice.method == "metldr.detached")
+        {
+            window.progress.navigated.store(true, Ordering::Release);
+        }
         if notice.method == "metldr.detached" {
             return Err("browser attachment ended".into());
         }
@@ -346,7 +370,7 @@ impl Actor {
             .get(&command.id)
             .ok_or("unknown actor dispatch")?;
         let input = command.method.starts_with("Input.")
-            || super::page::paste_event(&command.method, &command.params);
+            || super::page::script_input(&command.method, &command.params);
         let guard = (|| -> Result<()> {
             if matches!(pending.work, Work::CreateWorld(_)) && !self.world_allowed() {
                 return Err("browser setup grant is stale".into());
@@ -426,7 +450,7 @@ impl Actor {
             && input
             && let Some(window) = &self.acting
         {
-            window.sent.store(true, Ordering::Release);
+            window.progress.sent.store(true, Ordering::Release);
         }
         if navigating {
             self.navigation_granted = true;
@@ -476,6 +500,14 @@ impl Actor {
     }
 }
 impl Work {
+    fn child_setup(&self) -> Option<&str> {
+        match self {
+            Self::Init(init) => init.session.as_deref(),
+            Self::CreateWorld(session) => session.as_deref(),
+            _ => None,
+        }
+    }
+
     fn job(&self) -> Option<&Job> {
         match self {
             Self::EnterSecret { job, .. } | Self::Navigate { job, .. } | Self::Page(job) => {

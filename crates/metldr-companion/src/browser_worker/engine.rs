@@ -38,6 +38,11 @@ struct Request {
     kind: Kind,
     job: Job,
 }
+#[derive(Default)]
+struct ActProgress {
+    sent: AtomicBool,
+    navigated: AtomicBool,
+}
 enum Kind {
     /// A command from Browse's page layer; see `page::route`.
     Page {
@@ -52,7 +57,7 @@ enum Kind {
         elements: Vec<TargetElement>,
     },
     /// Opens the act window of an approved step, so the extension passes its trusted input.
-    ActBegin(Action, Arc<AtomicBool>),
+    ActBegin(Action, Arc<ActProgress>),
     /// Closes the act window of the action with this id.
     ActEnd(String),
     PrepareSecret {
@@ -271,11 +276,13 @@ impl Engine {
         for (i, (element, _)) in elements.iter_mut().enumerate() {
             let values = match act {
                 "select" => &args["values"],
-                "fill" if matches!(element.role.as_str(), "combobox" | "listbox") =>
-                    if args["fields"].is_array() { &args["fields"][i]["value"] } else { &args["value"] },
+                "fill" if args["fields"].is_array() => &args["fields"][i]["value"],
+                "fill" if matches!(element.role.as_str(), "combobox" | "listbox") => &args["value"],
                 _ => continue,
             };
-            element.option_labels = self.page.option_labels(&element.reference, values).await?;
+            if !values.is_null() {
+                element.option_labels = self.page.option_labels(&element.reference, values).await?;
+            }
         }
         self.request(Kind::PrepareAct {
             tool: tool.into(),
@@ -298,16 +305,16 @@ impl Engine {
         }
     }
     /// Opens the step's act window, or the outcome that ends the step before any input.
-    async fn open_window(&self, action: &Action) -> std::result::Result<Arc<AtomicBool>, Outcome> {
-        let sent = Arc::new(AtomicBool::new(false));
+    async fn open_window(&self, action: &Action) -> std::result::Result<Arc<ActProgress>, Outcome> {
+        let progress = Arc::new(ActProgress::default());
         match self
             .effect(
-                Kind::ActBegin(action.clone(), sent.clone()),
+                Kind::ActBegin(action.clone(), progress.clone()),
                 "the act window was not confirmed",
             )
             .await
         {
-            Outcome::Acted { .. } => Ok(sent),
+            Outcome::Acted { .. } => Ok(progress),
             outcome => Err(outcome),
         }
     }
@@ -321,8 +328,8 @@ impl Engine {
                 reason: "not a page action".into(),
             };
         };
-        let sent = match self.open_window(action).await {
-            Ok(sent) => sent,
+        let progress = match self.open_window(action).await {
+            Ok(progress) => progress,
             Err(outcome) => return outcome,
         };
         let mut args = args.clone();
@@ -334,18 +341,25 @@ impl Engine {
         }
         let result = self.page.tool(tool, args).await;
         self.close_window(action).await;
+        let sent = progress.sent.load(Ordering::Acquire);
+        if sent && progress.navigated.load(Ordering::Acquire) {
+            return Outcome::Uncertain {
+                reason: "The page navigated. Inspecting the result needs a fresh browser grant.".into(),
+            };
+        }
         match result {
             Ok(result) => {
                 // Partial input must stop the task even when the page reported why it stopped.
                 if let Ok(report) = serde_json::from_str::<Value>(&result)
                     && let Some(reason) = report["interrupted"].as_str()
                 {
-                    return Outcome::Uncertain { reason: bound(reason, 200) };
+                    let reason = bound(reason, 200);
+                    return if sent { Outcome::Uncertain { reason } } else { Outcome::Prevented { reason } };
                 }
                 Outcome::Acted { result: bound_lines(&result, 4096) }
             }
             // Even a later read can fail after the page has already handled the input.
-            Err(_) if sent.load(Ordering::Acquire) => Outcome::Uncertain {
+            Err(_) if sent => Outcome::Uncertain {
                 reason: "the result of the dispatched page input could not be verified".into(),
             },
             Err(error) => Outcome::Prevented {

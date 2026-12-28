@@ -60,7 +60,7 @@ impl Actor {
                 });
                 self.reply(job, proposal)
             }
-            Kind::ActBegin(action, sent) => self.act_begin(action, sent, job),
+            Kind::ActBegin(action, progress) => self.act_begin(action, progress, job),
             Kind::ActEnd(action) => self.act_end(action, job),
             Kind::EnterSecret(action) => self.enter_secret(action, job),
             Kind::PrepareNavigation { tool, destination } => {
@@ -177,7 +177,7 @@ impl Actor {
     }
 
     /// Opens the act window of an approved step in the extension; its reply finishes the job.
-    fn act_begin(&mut self, action: Action, sent: Arc<AtomicBool>, job: Job) -> Result<()> {
+    fn act_begin(&mut self, action: Action, progress: Arc<ActProgress>, job: Job) -> Result<()> {
         let setup = (|| -> Result<_> {
             let context = self.context()?;
             self.validate_action(&action, &context)?;
@@ -218,7 +218,7 @@ impl Actor {
                     action: action.id,
                     frames,
                     until: Instant::now() + ACT_WINDOW,
-                    sent,
+                    progress,
                 });
                 let deadline = job.deadline;
                 self.inflight.push(
