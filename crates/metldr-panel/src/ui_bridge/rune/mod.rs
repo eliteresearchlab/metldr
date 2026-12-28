@@ -310,7 +310,7 @@ impl State {
             .checked_add(1)
             .expect("draft version exhausted");
         if self.next.as_ref().is_some_and(|queued| !queued.matches(&self.draft.text)) {
-            self.next = None;
+            self.cancel_next();
         }
         match &self.session {
             Session::Ready(core) => draft::changed((&core.scope.store, &core.scope.conversation), &self.draft.text),
@@ -375,13 +375,17 @@ impl State {
     }
 
     /// Removes the submitted prefix and its boundary newline, keeping any unsent suffix exactly.
-    pub(super) fn settle_sent(&mut self, submitted: &str, queued: Option<&gateway::Queued>) {
-        if let Some(queued) = queued {
-            if let Some(suffix) = queued.unsent(&self.draft.text).map(str::to_owned) {
-                if suffix.is_empty() {
+    pub(super) fn settle_sent(&mut self, submitted: &str, queued: bool) {
+        if queued {
+            if let Some(rest) = self.draft.text.strip_prefix(submitted) {
+                if rest.is_empty() {
                     self.clear_draft();
-                } else {
-                    self.replace_draft(suffix);
+                } else if let Some(suffix) = rest.strip_prefix('\n') {
+                    if suffix.is_empty() {
+                        self.clear_draft();
+                    } else {
+                        self.replace_draft(suffix.to_owned());
+                    }
                 }
             }
         } else if self.draft.text.trim() == submitted {
@@ -389,9 +393,19 @@ impl State {
         }
     }
 
-    /// Drops the confirmed boundary, leaving the whole visible draft in the prompt box.
+    /// Removes a synthetic trailing boundary newline, keeping a nonempty unsent suffix separate.
+    pub(super) fn cancel_queued_sent(&mut self, confirmed: &str) {
+        if self.draft.text.strip_prefix(confirmed) == Some("\n") {
+            self.replace_draft(confirmed.to_owned());
+        }
+    }
+
+    /// Drops the confirmed boundary, restoring the exact draft when no unsent suffix follows.
     pub(super) fn cancel_next(&mut self) {
-        self.next = None;
+        if let Some(queued) = self.next.take() {
+            let confirmed = queued.confirmed().to_owned();
+            self.cancel_queued_sent(&confirmed);
+        }
     }
 
     fn open_settings(&mut self, tx: &mut Tx) {
@@ -923,36 +937,42 @@ impl State {
             }
             return;
         }
-        let queued = self.next.take();
-        if let Some(queued) = &queued
+        if self.next.as_ref().is_some_and(|queued| !queued.matches(&self.draft.text)) {
+            self.cancel_next();
+            return;
+        }
+        if let Some(queued) = &self.next
             && !self.gateway().is_some_and(|g| queued.completed(g))
         {
+            self.cancel_next();
             return;
         }
-        let submitted = match &queued {
-            Some(queued) => match queued.submitted(&self.draft.text) {
-                Some(submitted) => submitted,
-                None => return,
-            },
+        let submitted = match &self.next {
+            Some(queued) => queued.submitted(&self.draft.text).unwrap_or_default(),
             None => self.draft.text.trim().to_owned(),
         };
-        if submitted == "/usage" {
-            self.settle_sent(&submitted, queued.as_ref());
-            return self.open_stats(tx);
-        }
         if submitted.is_empty() {
+            self.cancel_next();
             return;
         }
-        let with_pictures = self.gateway().is_some_and(|g| !g.pictures.draft.borrow().is_empty());
-        let can_send = self.can_send();
-        let collect = can_send && !with_pictures && self.collect_rows(&submitted, queued.as_ref());
-        let ask = can_send && !collect;
-        if ask {
-            self.send_question(queued, submitted);
+        if submitted == "/usage" {
+            let queued = self.next.take().is_some();
+            self.settle_sent(&submitted, queued);
+            return self.open_stats(tx);
         }
+        let with_pictures = self.gateway().is_some_and(|g| !g.pictures.draft.borrow().is_empty());
+        if !self.can_send() {
+            self.cancel_next();
+            return;
+        }
+        let fence = self.next.take().map(|queued| queued.fence());
+        if !with_pictures && self.collect_rows(&submitted, fence.clone()) {
+            return;
+        }
+        self.send_question(fence, submitted);
     }
 
-    fn send_question(&mut self, queued: Option<gateway::Queued>, text: String) {
+    fn send_question(&mut self, fence: Option<gateway::FollowUp>, text: String) {
         let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else {
             return self.start_run(self.draft.text.clone(), false);
         };
@@ -962,7 +982,7 @@ impl State {
         self.sound(crate::interaction_audio::Cue::Pulse);
         let sent = gateway.pictures.ids();
         spawn_local(async move {
-            let asked = gateway.ask(gateway::Question::Draft(text, sent, queued), Rc::clone(&updates)).await;
+            let asked = gateway.ask(gateway::Question::Draft(text, sent, fence), Rc::clone(&updates)).await;
             updates.finish(asked);
         });
     }
@@ -1865,9 +1885,16 @@ mod followup_tests {
         state.draft_changed();
         assert!(state.next.is_none());
         state.replace_draft("one\n  unsent  \n");
-        let queued = gateway::test_queue("one");
-        state.settle_sent("one", Some(&queued));
+        state.settle_sent("one", true);
         assert_eq!(state.draft.text, "  unsent  \n");
+        state.replace_draft("one\n");
+        state.next = Some(gateway::test_queue("one"));
+        state.cancel_next();
+        assert_eq!(state.draft.text, "one");
+        state.replace_draft("one\n  unsent  \n");
+        state.next = Some(gateway::test_queue("one"));
+        state.cancel_next();
+        assert_eq!(state.draft.text, "one\n  unsent  \n");
     }
 }
 

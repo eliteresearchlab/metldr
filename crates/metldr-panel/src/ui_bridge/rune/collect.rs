@@ -345,10 +345,9 @@ impl State {
         }
     }
 
-    pub(super) fn collect_rows(&self, text: &str, queued: Option<&gateway::Queued>) -> bool {
+    pub(super) fn collect_rows(&self, text: &str, fence: Option<gateway::FollowUp>) -> bool {
         let Some(names) = fields(text) else { return false };
         let Some(chat) = self.collection_chat() else { return false };
-        let queued = queued.cloned();
         let question = text.to_owned();
         spawn_local(async move {
             let first = async {
@@ -369,29 +368,41 @@ impl State {
             HOST.with_borrow(|host| {
                 let Some(host) = host else { return };
                 host.update(move |state, tx| {
-                    let current = match &queued {
-                        Some(queued) => {
-                            queued.matches(&state.draft.text)
-                                && state.gateway().is_some_and(|gateway| queued.completed(gateway))
+                    let current = match &fence {
+                        Some(fence) => {
+                            let rest = state.draft.text.strip_prefix(&question);
+                            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'))
+                                && state.gateway().is_some_and(|gateway| fence.completed(gateway))
                         }
                         None => state.draft.text.trim() == question,
                     };
                     if !current || !state.can_send() || state.collection_chat().as_ref() != Some(&chat) {
+                        if fence.is_some() {
+                            state.cancel_queued_sent(&question);
+                        }
                         return;
                     }
                     let (source, page) = match first {
                         Ok(Some(first)) => first,
                         // The reader sent no picture. One added since waits for its own Send.
                         Ok(None) if state.gateway().is_some_and(|g| !g.pictures.ids().is_empty()) => {
+                            if fence.is_some() {
+                                state.cancel_queued_sent(&question);
+                            }
                             return state.fail(FlowError::Host(pictures::CHANGED.into()));
                         }
-                        Ok(None) => return state.send_question(queued.clone(), question.clone()),
-                        Err(error) => return state.fail(error),
+                        Ok(None) => return state.send_question(fence.clone(), question.clone()),
+                        Err(error) => {
+                            if fence.is_some() {
+                                state.cancel_queued_sent(&question);
+                            }
+                            return state.fail(error);
+                        }
                     };
                     let Some(updates) = state.updates.clone() else { return };
                     let after = updates.presentation.borrow().messages.messages.len();
-                    match &queued {
-                        Some(queued) => state.settle_sent(&question, Some(queued)),
+                    match &fence {
+                        Some(_) => state.settle_sent(&question, true),
                         None => state.clear_draft(),
                     }
                     updates.start_rows(Collection {

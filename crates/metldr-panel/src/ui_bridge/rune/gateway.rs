@@ -3,7 +3,6 @@
 //! server or the reader's own key. Each page keeps its chat locally.
 
 use super::*;
-use std::sync::Arc;
 use crate::ag_ui::AgUiMessage;
 use crate::reading::PageText;
 use js_sys::Promise;
@@ -102,7 +101,7 @@ pub(super) struct RouteChoice {
 
 pub(super) enum Question {
     /// The text and the ids of the pictures attached when the reader pressed Send.
-    Draft(String, Vec<String>, Option<Queued>),
+    Draft(String, Vec<String>, Option<FollowUp>),
     Retry(u64),
     Document,
 }
@@ -116,18 +115,22 @@ pub(super) struct FollowUp {
     pictures: Vec<String>,
 }
 
-/// The confirmed text of the visible draft, its answer and a visual boundary newline.
+impl FollowUp {
+    pub(super) fn completed(&self, gateway: &Gateway) -> bool {
+        gateway.completed(self)
+    }
+}
+
+/// The confirmed text of the visible draft and its answer fence.
 #[derive(Clone)]
 pub(super) struct Queued {
-    confirmed: Arc<str>,
+    confirmed: Rc<str>,
     follow: FollowUp,
 }
 
 pub(super) fn first_question(text: &str) -> Result<String, ()> {
     let text = text.trim();
-    (!text.is_empty() && text.len() <= metldr_conversation::MAX_QUESTION_BYTES)
-        .then(|| text.to_owned())
-        .ok_or(())
+    metldr_conversation::valid_question(text).then(|| text.to_owned()).ok_or(())
 }
 
 pub(super) fn extend_question(confirmed: &str, suffix: &str) -> Result<Option<String>, ()> {
@@ -143,36 +146,40 @@ pub(super) fn extend_question(confirmed: &str, suffix: &str) -> Result<Option<St
 
 impl Queued {
     pub(super) fn new(follow: FollowUp, confirmed: String) -> Self {
-        Self { confirmed: Arc::from(confirmed), follow }
+        Self { confirmed: Rc::from(confirmed), follow }
+    }
+
+    fn rest<'a>(&self, draft: &'a str) -> Option<&'a str> {
+        let rest = draft.strip_prefix(&*self.confirmed)?;
+        (rest.is_empty() || rest.starts_with('\n')).then_some(rest)
     }
 
     pub(super) fn matches(&self, draft: &str) -> bool {
-        draft.strip_prefix(&*self.confirmed).is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'))
+        self.rest(draft).is_some()
     }
 
     pub(super) fn confirmed(&self) -> &str {
         &self.confirmed
     }
 
+    pub(super) fn fence(&self) -> FollowUp {
+        self.follow.clone()
+    }
+
     pub(super) fn submitted(&self, draft: &str) -> Option<String> {
-        self.matches(draft).then(|| self.confirmed.to_string())
+        self.rest(draft).map(|_| self.confirmed.to_string())
     }
 
     pub(super) fn unsent<'a>(&self, draft: &'a str) -> Option<&'a str> {
-        let rest = draft.strip_prefix(&*self.confirmed)?;
-        if rest.is_empty() {
-            Some("")
-        } else {
-            rest.strip_prefix('\n')
-        }
+        self.rest(draft).map(|rest| rest.strip_prefix('\n').unwrap_or(rest))
     }
 
     pub(super) fn confirm(&mut self, confirmed: String) {
-        self.confirmed = Arc::from(confirmed);
+        self.confirmed = Rc::from(confirmed);
     }
 
     pub(super) fn completed(&self, gateway: &Gateway) -> bool {
-        gateway.completed(&self.follow)
+        self.follow.completed(gateway)
     }
 }
 
@@ -579,7 +586,10 @@ impl Gateway {
             in_line(&SAVES, async {}).await;
             if self.generation() != Some(*generation) || !self.unanswered() { return Ok(()); }
         }
-        if self.streaming() { return Ok(()); }
+        if self.streaming() {
+            if let Question::Draft(text, _, Some(_)) = &question { cancel_queued_boundary(text); }
+            return Ok(());
+        }
         let retry_picture = retry && self.pictures.history.borrow().last()
             .is_some_and(|batch| batch.shown + 1 == self.shown.borrow().len());
         let everywhere = self.everywhere.get() && !retry_picture;
@@ -598,24 +608,34 @@ impl Gateway {
             let text = self.retry_text().inspect_err(|_| self.waiting.set(false))?;
             (text, retry_picture)
         } else {
-            if let Question::Draft(_, _, Some(next)) = &question {
-                if !next.completed(&self) || (needs_tab && tab.as_ref().is_none_or(|(_, url)| !self.shows(url))) {
+            if let Question::Draft(text, _, Some(fence)) = &question {
+                if !fence.completed(&self) || (needs_tab && tab.as_ref().is_none_or(|(_, url)| !self.shows(url))) {
+                    cancel_queued_boundary(text);
                     self.waiting.set(false);
                     return Ok(());
                 }
             } else if let Some((_, url)) = &tab {
                 in_line(&SAVES, self.switch(&page_key(url), &updates)).await;
             }
-            let (text, files) = if let Question::Draft(text, sent, queued) = question {
+            let (text, files) = if let Question::Draft(text, sent, fence) = question {
                 if self.pictures.ids() != sent {
+                    if fence.is_some() { cancel_queued_boundary(&text); }
                     self.waiting.set(false);
                     return Err(FlowError::Host(pictures::CHANGED.into()));
                 }
-                let files = self.pictures.take().inspect_err(|_| self.waiting.set(false))?;
+                let files = match self.pictures.take() {
+                    Ok(files) => files,
+                    Err(error) => {
+                        if fence.is_some() { cancel_queued_boundary(&text); }
+                        self.waiting.set(false);
+                        return Err(error);
+                    }
+                };
+                let queued = fence.is_some();
                 let submitted = text.clone();
                 HOST.with_borrow(|host| {
                     if let Some(host) = host {
-                        host.update(move |state, _| state.settle_sent(&submitted, queued.as_ref()));
+                        host.update(move |state, _| state.settle_sent(&submitted, queued));
                     }
                 });
                 (text, files)
@@ -1563,6 +1583,15 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Resu
         crate::flow::read_page(&observed, &url, crate::reading::FULL_PAGE).await?
     };
     Ok(Captured { tab: id, document, url, title, text, pdf, about: described })
+}
+
+fn cancel_queued_boundary(submitted: &str) {
+    let submitted = submitted.to_owned();
+    HOST.with_borrow(|host| {
+        if let Some(host) = host {
+            host.update(move |state, _| state.cancel_queued_sent(&submitted));
+        }
+    });
 }
 
 #[cfg(test)]
