@@ -959,11 +959,11 @@ pub(super) fn view(state: &State) -> El {
     }
     if matches!(t.screen, Plan | Consent | Scheduled) {
         let action = row().w_full().justify_end().children(v.schedule_action(t));
-        if t.screen == Consent {
-            // The approval follows the last switch, even when the steps need to scroll.
-            body = body.child(action);
-        } else {
+        if t.screen == Scheduled {
             foot = foot.child(action);
+        } else {
+            // Keep Review and Allow below the last field, even when an error appears.
+            body = body.child(action);
         }
     }
     if !t.error.is_empty() {
