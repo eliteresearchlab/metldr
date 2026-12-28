@@ -43,7 +43,7 @@ Object.assign(picker, { type: 'file', accept: 'application/pdf,.pdf', hidden: tr
 picker.addEventListener('change', () => {
   const file = picker.files[0]
   picker.value = ''
-  if (file) run(async () => readPdf(new Uint8Array(await file.arrayBuffer())))
+  if (file) run(() => readPdf(file))
 })
 document.body.append(picker)
 

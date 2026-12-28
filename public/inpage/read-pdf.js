@@ -1,9 +1,9 @@
 // The compiled PDFium, kept so only the first PDF waits for it. It holds no file data.
 let reader
 
-// The chat and PDF tools transfer each file to its own worker. Ending the worker frees
-// PDFium's memory. The file never crosses to the extension's service worker.
-export async function readPdf(bytes) {
+// Share a selected File or transfer a tab's response stream. Only the dedicated
+// worker needs the complete input in memory, and it ends after one document.
+export async function readPdf(source) {
   const worker = new Worker(new URL('./read-pdf-worker.js', import.meta.url), { type: 'module' })
   try {
     return await new Promise((resolve, reject) => {
@@ -14,7 +14,7 @@ export async function readPdf(bytes) {
         else if (typeof data === 'string') resolve(data)
         else reject(new Error(data.error))
       }
-      worker.postMessage({ bytes, reader }, [bytes.buffer])
+      worker.postMessage({ source, reader }, source instanceof Blob ? [] : [source])
     })
   } finally {
     worker.terminate()
@@ -23,7 +23,12 @@ export async function readPdf(bytes) {
 
 // The PDF at `url`, fetched with the reader's cookies for the site so a signed-in PDF reads too.
 export async function readPdfAt(url) {
-  const response = await fetch(url, { credentials: 'include' })
-  if (!response.ok) throw new Error(`The PDF could not be downloaded (${response.status}).`)
-  return readPdf(new Uint8Array(await response.arrayBuffer()))
+  const controller = new AbortController()
+  try {
+    const response = await fetch(url, { credentials: 'include', signal: controller.signal })
+    if (!response.ok || !response.body) throw new Error(`The PDF could not be downloaded (${response.status}).`)
+    return await readPdf(response.body)
+  } finally {
+    controller.abort()
+  }
 }
