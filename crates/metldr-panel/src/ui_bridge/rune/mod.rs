@@ -2682,6 +2682,7 @@ pub fn start_rune_chat(
     listen_for_drafts: Function,
     dictate: Function,
     task_bridge: Function,
+    listen_for_schedule: Function,
 ) -> Result<(), JsValue> {
     HOST.with(|host| {
         let mut host = host.borrow_mut();
@@ -2706,16 +2707,20 @@ pub fn start_rune_chat(
             ..AppSpec::new("metldr", (640.0, 720.0), State::default, view)
         };
         let mut listen = Some(listen_for_drafts);
+        let mut schedules = Some(listen_for_schedule);
         let app = App::new(spec)
             .canvas_id("metldr-rune-chat")
             .full_viewport()
             .tab_visits_controls(true)
             .on_frame_drawn(move |runtime| {
                 ask_for_fonts();
-                // Wait for consent, the chat and any restored draft before taking the question.
-                if matches!(runtime.state.session, Session::Ready(_) | Session::Gateway(_))
-                    && let Some(start) = listen.take()
-                {
+                let ready = matches!(runtime.state.session, Session::Ready(_) | Session::Gateway(_));
+                // After consent, task history works even without a model.
+                if (ready || matches!(runtime.state.session, Session::Failed)) && let Some(start) = schedules.take() {
+                    let _ = start.call0(&JsValue::UNDEFINED);
+                }
+                // Wait for the chat and any restored draft before taking the question.
+                if ready && let Some(start) = listen.take() {
                     let _ = start.call0(&JsValue::UNDEFINED);
                 }
                 if let Some(updates) = &runtime.state.updates {

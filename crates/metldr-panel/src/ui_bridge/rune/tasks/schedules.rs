@@ -54,11 +54,46 @@ pub(super) struct Notifications {
     error: String,
     ready: bool,
     result: Option<ResultNotice>,
+    shown_at: Cell<Option<DisplayOrder>>,
 }
 
+// Two panels can draw in the same millisecond. Break ties without identifying the window.
+type DisplayOrder = (u64, u32);
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
 struct ResultNotice {
     name: String,
+    due: i64,
     outcome: Outcome,
+}
+
+// The first panel to show a result keeps it. Dismissal clears it in every panel.
+thread_local! {
+    static READ: Option<web_sys::BroadcastChannel> = result_channel();
+}
+
+fn result_channel() -> Option<web_sys::BroadcastChannel> {
+    let channel = web_sys::BroadcastChannel::new("metldr.scheduleRead").ok()?;
+    let receive = Closure::<dyn Fn(web_sys::MessageEvent)>::new(|event: web_sys::MessageEvent| {
+        let Some(text) = event.data().as_string() else { return };
+        let Ok((read, shown)) = serde_json::from_str::<(ResultNotice, Option<DisplayOrder>)>(&text) else { return };
+        update(move |t, _| {
+            let notices = &mut t.notifications;
+            if notices.shown_at.get().is_none_or(|ours| shown.is_none_or(|other| other < ours)) {
+                notices.result.take_if(|result| *result == read);
+            }
+        });
+    });
+    channel.set_onmessage(Some(receive.into_js_value().unchecked_ref()));
+    Some(channel)
+}
+
+fn share_result(result: &ResultNotice, shown: Option<DisplayOrder>) {
+    READ.with(|channel| {
+        if let Some(channel) = channel && let Ok(text) = serde_json::to_string(&(result, shown)) {
+            let _ = channel.post_message(&text.into());
+        }
+    });
 }
 
 async fn notifications_allowed() -> bool {
@@ -104,6 +139,7 @@ fn read_list(text: Option<&str>) -> serde_json::Result<Vec<Schedule>> {
 }
 
 pub(in super::super) fn load() {
+    READ.with(|_| {});
     spawn_local(async {
         let text = store::text(KEY).await;
         let loaded = read_list(text.as_deref());
@@ -134,7 +170,7 @@ pub(in super::super) fn notifications_changed(opted_in: bool) {
 
 pub(in super::super) fn changed(text: Option<String>) {
     let visible = document_visible();
-    update_visible(move |t, chat_visible, _| {
+    update(move |t, _| {
         let next = match read_list(text.as_deref()) {
             Ok(list) => list,
             Err(_) => {
@@ -142,35 +178,35 @@ pub(in super::super) fn changed(text: Option<String>) {
                 return;
             }
         };
-        let fresh = if t.notifications.ready && visible && chat_visible {
-            fresh_result(&t.schedules, &next)
-        } else {
-            None
-        };
-        t.schedules = next;
-        if let Some((name, outcome)) = fresh {
-            t.notifications.result = Some(ResultNotice { name, outcome });
+        if t.notifications.ready && visible && let Some(result) = fresh_result(t, &next) {
+            t.notifications.shown_at.set(None);
+            t.notifications.result = Some(result);
         } else if let Some(result) = &t.notifications.result
-            && !t.schedules.iter().any(|schedule| schedule.task.name == result.name)
+            && !next.iter().any(|schedule| schedule.task.name == result.name)
         {
             t.notifications.result = None;
         }
+        t.schedules = next;
     });
 }
 
-fn fresh_result(previous: &[Schedule], next: &[Schedule]) -> Option<(String, Outcome)> {
-    let mut latest: Option<(i64, String, Outcome)> = None;
+fn fresh_result(t: &Tasks, next: &[Schedule]) -> Option<ResultNotice> {
+    let shown = if t.screen == Screen::Scheduled { t.scheduled() } else { None };
+    let mut latest: Option<(i64, &str, Outcome)> = None;
     for schedule in next {
-        let Some(old) = previous.iter().find(|old| old.task.name == schedule.task.name) else { continue };
         let Some(run) = schedule.runs.first() else { continue };
+        if shown.is_some_and(|s| s.task.name == schedule.task.name) {
+            continue;
+        }
+        let Some(old) = t.schedules.iter().find(|old| old.task.name == schedule.task.name) else { continue };
         if old.runs.iter().any(|old| old.due == run.due && old.outcome == run.outcome) {
             continue;
         }
         if latest.as_ref().is_none_or(|latest| run.due > latest.0) {
-            latest = Some((run.due, schedule.task.name.clone(), run.outcome));
+            latest = Some((run.due, &schedule.task.name, run.outcome));
         }
     }
-    latest.map(|(_, name, outcome)| (name, outcome))
+    latest.map(|(due, name, outcome)| ResultNotice { name: name.to_owned(), due, outcome })
 }
 
 pub(super) async fn stored() -> Vec<Schedule> {
@@ -209,6 +245,12 @@ pub(in super::super) fn open_schedule_named(name: String) {
 }
 
 impl Tasks {
+    fn dismiss_result(&mut self) {
+        if let Some(result) = self.notifications.result.take() {
+            share_result(&result, None);
+        }
+    }
+
     pub(super) fn schedule_of(&self, at: usize) -> Option<&Schedule> {
         let name = &self.list.get(at)?.current.name;
         self.schedules.iter().find(|s| s.task.name == *name)
@@ -222,7 +264,7 @@ impl Tasks {
         let name = self.list[at].current.name.clone();
         self.reset(Screen::Scheduled);
         if self.notifications.result.as_ref().is_some_and(|result| result.name == name) {
-            self.notifications.result = None;
+            self.dismiss_result();
         }
         self.at = Some(at);
         self.run.task = self.list[at].current.clone();
@@ -525,14 +567,18 @@ pub(in super::super) fn notice(state: &State) -> Option<El> {
     let result = t.notifications.result.as_ref()?;
     let at = t.list.iter().position(|saved| saved.current.name == result.name)?;
     t.schedule_of(at)?;
+    if t.notifications.shown_at.get().is_none() && !state.conversations.is_open() && document_visible() {
+        let now = (js_sys::Date::now() as u64, (js_sys::Math::random() * u32::MAX as f64) as u32);
+        t.notifications.shown_at.set(Some(now));
+        share_result(result, Some(now));
+    }
     let words = result_words(&result.name, result.outcome);
     let name = result.name.clone();
     let dismiss = v.button("schedule-notice-dismiss", "Dismiss", |s: &mut State, tx| {
-        s.tasks.notifications.result = None;
+        s.tasks.dismiss_result();
         tx.focus("rune-composer-field");
     });
     let action = move |s: &mut State, tx: &mut Tx| {
-        s.tasks.notifications.result = None;
         s.tasks.open_schedule_for(&name, tx);
     };
     Some(v.notice_button(words, Some(dismiss), action))

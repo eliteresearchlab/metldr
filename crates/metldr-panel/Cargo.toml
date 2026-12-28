@@ -33,6 +33,7 @@ sha2 = "=0.10.9"
 wasm-bindgen = "=0.2.128"
 wasm-bindgen-futures = "=0.4.78"
 web-sys = { version = "=0.3.105", features = [
+  "BroadcastChannel",
   "console",
   "Crypto",
   "CssStyleDeclaration",
@@ -45,6 +46,7 @@ web-sys = { version = "=0.3.105", features = [
   "ReadableStreamDefaultReader",
   "Headers",
   "Location",
+  "MessageEvent",
   "Performance",
   "ReadableStream",
   "Request",
