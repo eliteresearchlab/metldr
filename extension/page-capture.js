@@ -237,6 +237,7 @@ export function capturePage(find, about) {
       // Invisible cells that still occupy space leave a blank column.
       if (!visible && (detached ? cell.hidden : !cell.checkVisibility())) continue;
       covered();
+      if (find?.collect && line.length + cell.colSpan > 100) return null;
       const end = index + (cell.rowSpan || Infinity);
       for (let wide = 0; wide < cell.colSpan && line.length < 100; wide++) {
         spans[line.length] = end;
@@ -316,84 +317,120 @@ export function capturePage(find, about) {
     const collectionRoot = root => root.querySelector("main,[role=main]") ?? root;
     const extract = (root, code) => {
       const text = cell => cell ? clean(inline(cell)) : "";
-      // Include the unrequested columns too. Keep only the checksum of their text.
+      // Include unrequested list text in the page checksum.
       let digest = 2166136261;
       const include = value => {
         digest = Math.imul(digest ^ value.length, 16777619);
         for (let i = 0; i < value.length; i++) digest = Math.imul(digest ^ value.charCodeAt(i), 16777619);
       };
+      const encoder = new TextEncoder();
+      const byteLength = s => s.length > bytes ? s.length : encoder.encode(s).length;
+      const clip = (s, n) => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, "").toWellFormed();
       let columns = fields, rows = [], length = 0, full = false;
       const add = row => {
         if (!row.some(Boolean)) return;
-        for (const value of row) length += value.length;
+        for (const value of row) length += byteLength(value);
         if (rows.length >= limit || length > bytes) full = true;
         else rows.push(row);
       };
       const main = collectionRoot(root);
       const requested = fields.map(name => name.toLowerCase());
-      let best = 0, chosen;
+      const grids = [];
+      let slots = 0, remaining = bytes;
+      const shaded = css => css.backgroundColor !== "rgba(0, 0, 0, 0)";
       for (const table of main.querySelectorAll("table")) {
-        if (skipped(table) || !table.rows.length || table.querySelector("table")) continue;
-        const head = table.rows[0];
-        const labels = placed(head, [], 1).map(text);
-        const header = head.closest("thead") || head.querySelector("th,[role=columnheader]")
-          || detached && labels.some(label => requested.includes(label.toLowerCase()));
-        const names = labels.map((label, i) => header && label || `Column ${i + 1}`);
-        const keys = (detached ? names : labels).map(name => name.toLowerCase());
-        const indices = fields.length ? requested.map(key => {
-          const i = keys.indexOf(key);
-          if (i >= 0) keys[i] = null;
-          return i;
-        }) : names.map((_, i) => i);
-        const score = indices.filter(i => i >= 0).length;
-        if (!detached && fields.length && (!header || score < fields.length)) continue;
-        if (score > best) { best = score; chosen = { table, names, indices, header, labels }; }
-      }
-      if (chosen) {
-        const { table, names, indices, header } = chosen;
-        if (header) chosen.labels.forEach(include);
-        columns = indices.map((i, n) => names[i] || fields[n]);
-        if (columns.length > 12 || columns.some(name => name.length > 200)) return { ...empty, full: true };
-        let group, spans;
+        if (!table.rows.length || table.querySelector("table") || skipped(table)) continue;
+        const cells = [];
+        let nCols = 0, nRows = 0, group, spans, end, index = -1;
+        const ends = []; // Visible row counts at each raw span boundary.
         for (const row of table.rows) {
-          if (full) break;
-          if ((header && row === table.rows[0]) || row.closest("thead,tfoot") || skipped(row)) continue;
-          if (group !== row.parentNode) { group = row.parentNode; spans = []; }
-          const cells = placed(row, spans, row.rowIndex).map(text);
-          digest = Math.imul(digest ^ cells.length, 16777619);
-          cells.forEach(include);
-          add(indices.map(i => cells[i] ?? ""));
-        }
-      } else {
-        const instead = replacement(root, code, 0);
-        if (instead || find.collect.table) return { ...empty, instead };
-        if (!fields.length) columns = ["Item"];
-        const matched = new Set();
-        for (const item of main.querySelectorAll("li,article,[role=listitem]")) {
-          if (full) break;
-          if (item.closest("nav,[role=navigation],.pager,.pagination,li li") || skipped(item)) continue;
-          const value = text(item);
-          include(value);
-          if (!fields.length || fields.length === 1 && requested[0] === "item") {
-            matched.add("item");
-            add([value]);
-          } else {
-            const parts = item.querySelectorAll("[itemprop],[data-label]");
-            add(requested.map(key => {
-              for (const part of parts) {
-                if ([part.getAttribute("itemprop"), part.getAttribute("data-label")].some(n => n?.toLowerCase() === key) && !skipped(part)) {
-                  matched.add(key);
-                  return text(part);
-                }
-              }
-              return "";
-            }));
+          index++;
+          if (ends[index]) for (const cell of ends[index]) cell.rowSpan = nRows - cell.row;
+          if (group !== row.parentNode) {
+            group = row.parentNode;
+            spans = [];
+            end = index + group.rows.length;
           }
+          if (skipped(row)) continue;
+          if (nRows > limit || slots >= (limit + 1) * 12) { full = true; break; }
+          const line = placed(row, spans, index);
+          if (!line) { full = true; break; }
+          nCols = Math.max(nCols, line.length);
+          slots += line.length || 1;
+          const inThead = group.tagName === "THEAD", inTfoot = group.tagName === "TFOOT";
+          const background = !detached && shaded(getComputedStyle(row));
+          const start = cells.length;
+          for (const [col, cell] of line.entries()) {
+            if (cell === null) continue;
+            const value = text(cell).toWellFormed();
+            const size = byteLength(value);
+            if (size > remaining) { full = true; break; }
+            remaining -= size;
+            const style = { inThead, inTfoot };
+            if (cell) {
+              style.th = cell.matches("th,[role=columnheader]");
+              style.link = !!cell.querySelector("a[href]");
+              if (!detached) {
+                const css = getComputedStyle(cell);
+                style.bold = Number(css.fontWeight) >= 600 || !!cell.querySelector("b:only-child,strong:only-child");
+                style.italic = css.fontStyle === "italic";
+                const indent = (parseFloat(css.paddingLeft) + parseFloat(css.textIndent)) / parseFloat(css.fontSize);
+                if (Number.isFinite(indent)) style.indent = indent;
+                style.align = { right: "r", center: "c", left: "l" }[css.textAlign];
+                style.shaded = background || shaded(css);
+              }
+            }
+            const rowSpan = cell ? Math.min(cell.rowSpan || Infinity, end - index) : 1;
+            const entry = { row: nRows, col, text: value, style, rowSpan, colSpan: Math.min(cell.colSpan || 1, line.length - col) };
+            if (rowSpan > 1) (ends[index + rowSpan] ??= []).push(entry);
+            cells.push(entry);
+          }
+          if (full) { cells.length = start; break; }
+          nRows++;
         }
-        if (!matched.size || (!detached && requested.some(key => !matched.has(key)))) return empty;
+        if (cells.length) {
+          const attrs = {};
+          for (const key of ["id", "class", "role", "border"]) {
+            const attr = table.getAttribute(key);
+            if (attr) attrs[key] = clip(attr, 256);
+          }
+          const caption = table.caption && !skipped(table.caption) ? clip(text(table.caption), 200) : null;
+          for (const value of Object.values(attrs)) remaining -= byteLength(value);
+          if (caption) remaining -= byteLength(caption);
+          if (remaining < 0) { full = true; break; }
+          grids.push({ cells, nRows, nCols, attrs, caption, full });
+        }
+        if (full) break;
       }
-      const instead = rows.length ? (code >= 400 ? String(code) : "") : replacement(root, code, 0);
-      return { columns, rows, table: !!chosen, digest: digest >>> 0, full, ...next(root), instead };
+      const instead = replacement(root, code, 0);
+      if (instead || find.collect.table || full) return { ...empty, grids, full, instead, ...next(root) };
+      if (!fields.length) columns = ["Item"];
+      const matched = new Set();
+      for (const item of main.querySelectorAll("li,article,[role=listitem]")) {
+        if (full) break;
+        if (item.querySelector("table") || item.closest("nav,[role=navigation],.pager,.pagination,li li") || skipped(item)) continue;
+        const value = text(item);
+        include(value);
+        if (!fields.length || fields.length === 1 && requested[0] === "item") {
+          matched.add("item");
+          add([value]);
+        } else {
+          const parts = item.querySelectorAll("[itemprop],[data-label]");
+          add(requested.map(key => {
+            for (const part of parts) {
+              if ([part.getAttribute("itemprop"), part.getAttribute("data-label")].some(n => n?.toLowerCase() === key) && !skipped(part)) {
+                matched.add(key);
+                return text(part);
+              }
+            }
+            return "";
+          }));
+        }
+      }
+      if (!matched.size || (!detached && requested.some(key => !matched.has(key)))) {
+        return grids.length ? { ...empty, grids, ...next(root) } : empty;
+      }
+      return { columns, rows, grids, table: false, digest: digest >>> 0, full, ...next(root), instead };
     };
     if (url === source) return extract(document, status);
     return (async () => {
@@ -410,7 +447,11 @@ export function capturePage(find, about) {
       const template = document.createElement("template");
       template.innerHTML = html + decoder.decode();
       // Fetched pages have no computed styles. Learn each class combination once per position.
-      const position = node => [node.closest("th,td")?.cellIndex ?? "list", node.parentElement?.tagName ?? "BODY", node.tagName].join("/");
+      const position = node => {
+        const parent = node.parentElement;
+        const place = node.closest("th,td")?.cellIndex ?? parent?.closest("[class]:not(body,html,main)")?.className ?? "list";
+        return [place, parent?.tagName ?? "BODY", node.tagName].join("/");
+      };
       const hidden = new Map();
       const visible = new Set();
       const combination = (key, names) => key + ":" + names.sort().join(" ");
@@ -443,7 +484,10 @@ export function capturePage(find, about) {
       const learned = node => {
         const key = position(node), names = [...node.classList];
         const signature = combination(key, names);
-        if (visible.has(signature)) return;
+        if (visible.has(signature)) {
+          if (hidden.has(signature) && node.matches("table,:has(table)")) return "uncertain";
+          return;
+        }
         if (hidden.has(signature)) return hidden.get(signature);
         for (const name of names) {
           const rule = rules.get(key + "/" + name)?.find(r => r.names.every(n => node.classList.contains(n)));
@@ -453,6 +497,7 @@ export function capturePage(find, about) {
       // Mark the inert copy so a lookup that jumps straight to a row or field also checks its parents.
       for (const node of template.content.querySelectorAll(hidden.size ? "[class],[style]" : "[style]")) {
         const rule = node.classList.length ? learned(node) : undefined;
+        if (rule === "uncertain") return { ...empty, instead: "visibility" };
         if (rule?.collapsed || node.style?.display === "none") node.setAttribute("hidden", "");
         else if (rule || node.style?.visibility === "hidden" || node.style?.opacity === "0") node.setAttribute("aria-hidden", "true");
       }

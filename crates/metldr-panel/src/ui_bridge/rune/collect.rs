@@ -1,6 +1,7 @@
 //! A local answer. Each completed page and its next address are saved together.
 use super::*;
 use metldr_conversation::MAX_TABLE_ROWS;
+use metldr_core::tables;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -31,6 +32,8 @@ fn fields(question: &str) -> Option<Vec<String>> {
 
 #[derive(Deserialize)]
 struct Page {
+    #[serde(default)]
+    grids: Vec<tables::Grid>,
     columns: Vec<String>,
     rows: Vec<Vec<String>>,
     digest: Option<u32>,
@@ -47,8 +50,11 @@ struct Page {
 impl Page {
     fn collect_locally(&self, names: &[String]) -> bool {
         // Only a confirmed mismatch of named fields goes back to ordinary chat.
-        self.full || names.is_empty()
-            || self.columns.iter().map(|s| s.to_lowercase()).eq(names.iter().map(String::as_str))
+        self.full || names.is_empty() || self.columns.len() == names.len()
+            && self.columns.iter().zip(names).all(|(path, name)| {
+                let key = path.to_lowercase();
+                key == *name || self.table && key.rsplit_once(" > ").is_some_and(|(_, leaf)| leaf == name)
+            })
     }
 }
 
@@ -56,12 +62,41 @@ fn pdf(url: &str) -> bool {
     url.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase().ends_with(".pdf")
 }
 
-async fn read_page(tab: f64, mut collect: serde_json::Value) -> Option<Page> {
+async fn read_page(tab: f64, mut collect: serde_json::Value) -> Result<Page, &'static str> {
+    use tables::CollectError::*;
+    const FAILED: &str = "Could not read the table. Check site access and try again.";
     collect["limit"] = MAX_ROWS.into();
     collect["bytes"] = MAX_BYTES.into();
-    let args = json!([{"collect":collect}]);
-    let (_, result) = gateway::inject(tab, args).await.ok()?;
-    serde_json::from_str(&js_sys::JSON::stringify(&result).ok()?.as_string()?).ok()
+    let args = json!([{"collect":&collect}]);
+    let (_, result) = gateway::inject(tab, args).await.map_err(|_| FAILED)?;
+    let json = js_sys::JSON::stringify(&result).ok().and_then(|s| s.as_string()).ok_or(FAILED)?;
+    let mut page: Page = serde_json::from_str(&json).map_err(|_| FAILED)?;
+    if page.instead == "visibility" {
+        return Err("Could not tell which table is visible.");
+    }
+    let fields: Vec<_> = collect["fields"].as_array().ok_or(FAILED)?.iter().filter_map(|s| s.as_str()).collect();
+    let grids = std::mem::take(&mut page.grids);
+    match tables::collect(&grids, &fields, collect["source"] != collect["url"]) {
+        Ok(table) => {
+            page.table = true;
+            page.columns = table.columns;
+            page.rows = table.rows;
+            page.digest = Some(table.digest);
+            page.full = table.full;
+            if page.instead == "sign-in" { page.instead.clear(); }
+        }
+        Err(_) if !page.instead.is_empty() => {}
+        Err(Mismatch) => {}
+        Err(Ambiguous) => return Err("More than one column matches. Use full headings or collect all rows."),
+        Err(Limit) => {
+            page.columns.clear();
+            page.rows.clear();
+            page.full = true;
+        }
+        Err(Rejected) if !page.full && page.columns.is_empty() => return Err("Could not identify a data table on this page."),
+        Err(Rejected) => {}
+    }
+    Ok(page)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -256,7 +291,7 @@ impl Updates {
                     let failed = "The page could not load. Check site access and try again.";
                     if let Ok((tab, active)) = gateway::active_tab().await && active == source {
                         if crate::flow::check_access(&url, false).await.is_ok() && current() {
-                            read_page(tab, request).await.ok_or(failed)
+                            read_page(tab, request).await
                         } else { Err(failed) }
                     } else {
                         Err("Return to the original page to continue.")
@@ -324,7 +359,7 @@ impl State {
                 if pdf(&url) { return Ok(None) }
                 crate::flow::check_access(&url, true).await?;
                 let page = read_page(tab, json!({"source":url,"url":url,"fields":names})).await
-                    .ok_or_else(|| FlowError::Host("Could not read the table. Check site access and try again.".into()))?;
+                    .map_err(|reason| FlowError::Host(reason.into()))?;
                 if page.instead == "pdf" { return Ok(None) }
                 if let Some(reason) = crate::reading::Capture::missing_reason(&page.instead) {
                     return Err(FlowError::Host(reason));
@@ -414,7 +449,7 @@ mod tests {
     }
 
     fn page(id: &str, next: &str) -> Page {
-        Page { table: true, columns: vec!["ID".into(), "Price".into()], rows: vec![vec![id.into(), String::new()]],
+        Page { grids: vec![], table: true, columns: vec!["ID".into(), "Price".into()], rows: vec![vec![id.into(), String::new()]],
             digest: id.parse().ok(), pager: false, off_path: false, instead: String::new(), full: false, next: Some(next.into()) }
     }
 
