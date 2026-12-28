@@ -240,10 +240,25 @@ async fn calls_that_arrive_together_run_one_by_one_and_a_failure_closes_the_conv
     missing.next(&stop, 2, |_| Ok(())).await.unwrap();
     let mut short = queued();
     let mut stopped = queued();
+    let mut mixed = queued();
+    mixed.queue([
+        Invocation {
+            id: "batch".into(),
+            call: Call::Steps(vec![
+                Call::Snapshot { args: json!({}) },
+                Call::Snapshot { args: json!({}) },
+            ]),
+        },
+        Invocation { id: "single".into(), call: Call::Status },
+    ]);
     assert!(missing.next(&stop, 1, |_| Ok(())).await.is_err());
     assert!(short.next(&stop, 1, |_| Ok(())).await.is_err());
     assert!(stopped.next(&AtomicBool::new(true), 2, |_| Ok(())).await.is_err());
-    for mut ended in [missing, short, stopped] {
+    assert_eq!(
+        mixed.next(&stop, 2, |_| Ok(())).await.unwrap_err().to_string(),
+        "browser task step limit reached"
+    );
+    for mut ended in [missing, short, stopped, mixed] {
         assert!(ended.next(&stop, 2, |_| Ok(())).await.is_err());
         assert!(ended.submit_tool_result(&json!(0)).is_err());
     }

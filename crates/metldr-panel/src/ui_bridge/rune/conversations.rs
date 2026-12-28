@@ -781,7 +781,7 @@ pub(super) fn entry(
     action: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     if !rows {
-        return button(p, typography, label, key, enabled, action);
+        return button(p, typography, label, key, enabled, action).min_h(theme::TARGET);
     }
     // An entry stays on the arrows' path while unavailable.
     page_button(entry_row(p, typography, label, key, icon), enabled, true, action)
@@ -793,6 +793,7 @@ fn entry_row(p: &super::preferences::Palette, typography: super::preferences::Ty
         .key(key)
         .w_full()
         .mx(-8.0)
+        .min_h(theme::TARGET)
         .px(8.0)
         .py(10.0)
         .gap(12.0)
@@ -822,7 +823,7 @@ pub(super) fn entry_toggle(
         entry_row(p, typography, label, key.into(), icon)
     } else {
         let legend = typography.legend(label).font(typography.font(12.0, 400.0)).color(if on { p.ink } else { p.ink_2 });
-        let chip = row().key(key.to_owned()).min_h(32.0).px(8.0).items_center().child(legend);
+        let chip = row().key(key.to_owned()).min_h(theme::TARGET).px(8.0).items_center().child(legend);
         let chip = super::theme::keycap(chip, p).label(label).hover(p.hover).press(p.hover_2);
         if on { chip.border(1.0, p.ink_2) } else { chip }
     };
@@ -862,7 +863,9 @@ pub(super) fn tool_toggle(
 fn tool_icon(state: &State, label: &'static str, key: &'static str, icon: &'static Icon, on: bool) -> El {
     let p = state.preferences.palette();
     let el = row()
-        .size(32.0, 32.0)
+        .size(theme::TARGET, theme::TARGET)
+        .px(6.0).py(6.0)
+        .paint_inside_padding()
         .radius(8.0)
         .center()
         .child(::rune::el::icon(icon, 16.0).color(if on { p.ink } else { p.ink_2 }))

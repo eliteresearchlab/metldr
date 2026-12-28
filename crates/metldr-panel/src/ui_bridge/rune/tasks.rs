@@ -3,10 +3,12 @@
 use super::preferences::{Palette, Typography};
 use super::theme::ThemeCaret;
 use super::*;
+use crate::schedule::Schedule;
 use crate::taught::*;
 use serde_json::{Value, json};
 
-const KEY: &str = "metldr.tasks";
+pub(super) mod schedules;
+
 pub(super) const LIST: &str = "Taught tasks";
 
 thread_local! {
@@ -28,6 +30,9 @@ enum Screen {
     Missing,
     Showing,
     Finished,
+    Plan,
+    Consent,
+    Scheduled,
 }
 
 enum Change {
@@ -40,6 +45,11 @@ enum Change {
 #[derive(Default)]
 pub(super) struct Tasks {
     pub list: Vec<Saved>,
+    schedules: Vec<Schedule>,
+    notifications: schedules::Notifications,
+    form: schedules::Form,
+    draft: Schedule,
+    unscheduled: Option<Schedule>,
     screen: Screen,
     id: u32,
     at: Option<usize>,
@@ -62,6 +72,10 @@ fn update(f: impl FnOnce(&mut Tasks, &mut Tx) + Send + 'static) {
     });
 }
 
+fn document_visible() -> bool {
+    web_sys::window().and_then(|window| window.document()).is_none_or(|document| !document.hidden())
+}
+
 #[wasm_bindgen]
 pub fn rune_task(id: u32, event: String) {
     update(move |t, tx| {
@@ -78,14 +92,12 @@ async fn stored() -> Result<Vec<Saved>, &'static str> {
     }
     let mut tasks: Vec<Saved> =
         serde_json::from_str(&value.as_string().unwrap_or_default()).map_err(|_| "Could not read your tasks.")?;
-    // A field saved by an earlier version may now be recognised as private.
-    for step in tasks.iter_mut().flat_map(|s| &mut s.current.steps) {
-        step.clean();
-    }
+    recheck(&mut tasks);
     Ok(tasks)
 }
 
 pub(super) fn load() {
+    schedules::load();
     spawn_local(async {
         let list = stored().await;
         update(move |t, _| match list {
@@ -110,8 +122,11 @@ impl Tasks {
 
     fn reset(&mut self, screen: Screen) {
         self.command(json!({"stop":true}));
+        let notifications = std::mem::take(&mut self.notifications);
         *self = Self {
             list: std::mem::take(&mut self.list),
+            schedules: std::mem::take(&mut self.schedules),
+            notifications,
             id: self.id + 1,
             screen,
             ..Default::default()
@@ -223,6 +238,8 @@ impl Tasks {
                     Ok(saved) => saved,
                     Err(why) => {
                         t.error = why.into();
+                        // The task is still here, and so is its schedule.
+                        t.unscheduled.take_if(|s| !s.ended(&t.list));
                         return;
                     }
                 };
@@ -231,8 +248,18 @@ impl Tasks {
                     t.at = Some(i);
                     t.start(Some(new), tx);
                 } else {
+                    let schedule = t.unscheduled.take();
                     t.reset(Screen::List);
                     t.undone = undo;
+                    // A deleted task takes its schedule with it; undoing that brings both back.
+                    if let Some(s) = schedule {
+                        if s.ended(&t.list) {
+                            t.order(json!({"op":"delete","name":s.task.name}), |_, _| {});
+                            t.unscheduled = Some(s);
+                        } else {
+                            t.restore_schedule(s);
+                        }
+                    }
                     tx.focus(if t.undone.is_some() { "task-undo" } else { "task-close" });
                 }
             });
@@ -291,6 +318,10 @@ impl Tasks {
     }
 
     fn launch(&mut self, new: bool, tx: &mut Tx) {
+        if self.at.and_then(|i| self.schedule_of(i)).is_some_and(|s| s.running.is_some()) {
+            self.error = "This task is already running. Wait until it ends.".into();
+            return;
+        }
         if let Some(i) = self
             .run
             .task
@@ -333,10 +364,12 @@ impl Tasks {
                 };
                 if let Some(new) = new {
                     t.screen = Screen::Running;
-                    t.command(json!({"start":true,"tab":tab,"url":address,"newTab":new,"sites":t.run.task.sites}));
+                    t.command(json!({"start":true,"tab":tab,"task":t.run.task.name,"url":address,"newTab":new,"sites":t.run.task.sites}));
                 } else {
                     // An address can contain form answers or credentials in its query or fragment.
-                    t.run.task.url = url.split(['?', '#']).next().unwrap().to_owned();
+                    let kept = url.split(['?', '#']).next().unwrap();
+                    t.run.task.shortened = kept != url;
+                    t.run.task.url = kept.to_owned();
                     t.command(json!({"start":true,"tab":tab,"watch":true,"urlAtStart":url}));
                 }
             });
@@ -384,6 +417,7 @@ impl Tasks {
             | Screen::Showing => {
                 self.end("You stopped the task.");
             }
+            Screen::Plan | Screen::Consent | Screen::Scheduled => self.close_schedule(tx),
             Screen::Review | Screen::Ready | Screen::Finished => {
                 self.reset(Screen::List);
                 tx.focus("task-close");
@@ -583,20 +617,25 @@ impl View<'_> {
 
     fn list(self, tasks: &Tasks) -> El {
         let mut out = col().w_full().gap(8.0);
-        if let Some(item) = &tasks.undone {
+        let undone = match (&tasks.undone, &tasks.unscheduled) {
+            (Some(item), _) => Some(format!("Deleted /{}.", item.current.name)),
+            (None, Some(s)) => Some(format!("Deleted the schedule for /{}.", s.task.name)),
+            _ => None,
+        };
+        if let Some(what) = undone {
             let undo = self.button("task-undo", "Undo", |s, tx| {
                 let t = &mut s.tasks;
-                t.write(None, Change::Undo(t.undone.clone().unwrap()), tx);
+                if let Some(item) = t.undone.clone() {
+                    t.write(None, Change::Undo(item), tx);
+                } else if let Some(s) = t.unscheduled.clone() {
+                    t.restore_schedule(s);
+                }
             });
             out = out.child(
                 row()
                     .w_full()
                     .items_center()
-                    .child(
-                        self.text(format!("Deleted /{}.", item.current.name))
-                            .role("status")
-                            .grow(1.0),
-                    )
+                    .child(self.text(what).role("status").grow(1.0))
                     .child(undo),
             );
         }
@@ -629,22 +668,39 @@ impl View<'_> {
                 .label(format!("Edit {name}"));
             let delete = self
                 .button(format!("task-delete-{i}"), "Delete", move |s, tx| {
-                    s.tasks.write(Some(i), Change::Delete, tx);
+                    let t = &mut s.tasks;
+                    t.unscheduled = t.schedule_of(i).cloned();
+                    t.write(Some(i), Change::Delete, tx);
                 })
                 .label(format!("Delete {name}"));
-            out = out.child(
-                row()
-                    .w_full()
-                    .gap(4.0)
-                    .min_h(60.0)
-                    .items_center()
-                    .child(title)
-                    .child(run)
-                    .child(edit)
-                    .child(delete),
-            );
+            let line = row()
+                .w_full()
+                .gap(4.0)
+                .min_h(60.0)
+                .items_center()
+                .child(title)
+                .child(run)
+                .child(edit)
+                .child(delete);
+            out = out.child(col().w_full().child(line).child(self.schedule_row(tasks, i)));
         }
         out.child(row().child(self.button("task-new", "Teach a task", teach)))
+            .child(self.notification_control(tasks))
+    }
+
+    fn switch(self, i: usize, title: &str, label: String, on: bool, set: impl Fn(&mut Tasks, bool) + 'static) -> El {
+        let row = row()
+            .w_full()
+            .min_h(44.0)
+            .items_center()
+            .gap(8.0)
+            .key(format!("toggle-{i}"))
+            .label(label)
+            .hover(self.p.hover)
+            .press(self.p.press)
+            .child(self.text(title).color(self.p.ink_2).grow(1.0))
+            .child(self.font.legend(if on { "On" } else { "Off" }).color(self.p.ink_2));
+        metldr_ui::choice::switch(row, false, on, move |s: &mut State, on, _| set(&mut s.tasks, on))
     }
 
     fn steps(self, t: &Tasks) -> El {
@@ -696,19 +752,9 @@ impl View<'_> {
                             },
                         )
                     };
-                    let switch = row()
-                        .w_full()
-                        .min_h(44.0)
-                        .items_center()
-                        .gap(8.0)
-                        .key(format!("toggle-{i}"))
-                        .label(format!("{title} for step {}", i + 1))
-                        .hover(self.p.hover)
-                        .press(self.p.press)
-                        .child(self.text(title).color(self.p.ink_2).grow(1.0))
-                        .child(self.font.legend(if on { "On" } else { "Off" }).color(self.p.ink_2));
-                    let switch = metldr_ui::choice::switch(switch, false, on, move |s: &mut State, on, _| {
-                        let step = &mut s.tasks.run.task.steps[index];
+                    let label = format!("{title} for step {}", i + 1);
+                    let switch = self.switch(i, title, label, on, move |t, on| {
+                        let step = &mut t.run.task.steps[index];
                         if is_type { step.ask = on } else { step.skip = on }
                     });
                     let mut options = col().w_full().pl(30.0).child(switch);
@@ -722,6 +768,13 @@ impl View<'_> {
                     }
                     line = col().w_full().child(line).child(options);
                 }
+            }
+            if let Some(on) = i.checked_sub(1).and_then(|step| t.allowed(step)) {
+                let step = &task.steps[i - 1];
+                let title = format!("Allow “{}” each time", step.effect(&step.target));
+                let label = format!("{title} for step {}", i + 1);
+                let switch = self.switch(i, &title, label, on, move |t, on| t.set_allowed(i - 1, on));
+                line = col().w_full().child(line).child(col().w_full().pl(30.0).child(switch));
             }
             item = item.child(line);
             list = list.child(item);
@@ -743,6 +796,9 @@ pub(super) fn view(state: &State) -> El {
         Starting | Teaching => ("Teaching a task", "Stop"),
         Review => (if t.at.is_some() { "Edit task" } else { "Review task" }, "Discard"),
         Ready => ("Run task", "Cancel"),
+        Plan => ("Schedule", "Cancel"),
+        Consent => ("Allow this schedule", "Back"),
+        Scheduled => ("Schedule", "Done"),
         Finished => (
             if t.error.is_empty() {
                 "Task complete"
@@ -769,6 +825,9 @@ pub(super) fn view(state: &State) -> El {
         );
     }
     match &t.screen {
+        Plan => body = body.child(v.plan(t)),
+        Consent => body = body.child(v.terms(t)),
+        Scheduled => body = body.child(v.scheduled(t)),
         List => body = body.child(v.list(t)),
         Starting => body = body.child(v.text("Checking site access…").role("status")),
         Teaching if t.watching.is_empty() => body = body.child(v.text("Waiting for the page…").role("status")),
@@ -809,19 +868,7 @@ pub(super) fn view(state: &State) -> El {
         }
         Approval(control) => {
             let step = t.run.next().unwrap();
-            let choice;
-            let name = if step.action == Action::Choose {
-                choice = if control.option.is_empty() {
-                    step.words()
-                } else {
-                    format!("{} ({})", step.words(), control.option)
-                };
-                &choice
-            } else if control.control.is_empty() {
-                &control.label
-            } else {
-                &control.control
-            };
+            let name = step.effect(control);
             foot = foot
                 .child(
                     v.text(format!("Step {}. Allow “{name}” on {}?", t.run.done + 1, step.origin))
@@ -890,8 +937,17 @@ pub(super) fn view(state: &State) -> El {
         }
         _ => {}
     }
-    if !task.url.is_empty() {
+    if !task.url.is_empty() && !matches!(t.screen, Plan | Scheduled) {
         body = body.child(v.steps(t));
+    }
+    if matches!(t.screen, Plan | Consent | Scheduled) {
+        let action = row().w_full().justify_end().children(v.schedule_action(t));
+        if t.screen == Scheduled {
+            foot = foot.child(action);
+        } else {
+            // Keep Review and Allow below the last field, even when an error appears.
+            body = body.child(action);
+        }
     }
     if !t.error.is_empty() {
         foot = foot.child(v.text(&t.error).color(p.red).role("alert"));

@@ -1,7 +1,7 @@
 mod engine;
 mod fields;
 
-pub(super) use fields::Refusal;
+pub(super) use fields::{Refusal, belongs_to};
 pub(crate) use fields::Tools;
 pub(crate) use metldr_browser_tools::{BROWSER_POLICY, Call, decode_call, definitions};
 
@@ -298,10 +298,11 @@ async fn execute<W: metldr_sse::Wire>(
 ) -> Result<()> {
     let mut conversation = profile.client::<W>()?.start(prompt);
     let mut output = crate::direct_output::DirectOutput::new(&client.run, &client.tx);
-    for used in 0..=MAX_TOOL_CALLS {
+    let mut remaining = MAX_TOOL_CALLS;
+    loop {
         recorder.begin_step();
         let invocation = conversation
-            .next(stop, MAX_TOOL_CALLS - used, |event| {
+            .next(stop, remaining, |event| {
                 recorder.text();
                 output.accept(event)
             })
@@ -310,6 +311,7 @@ async fn execute<W: metldr_sse::Wire>(
         let Some(invocation) = invocation else {
             return Ok(());
         };
+        remaining -= invocation.call.step_count();
         let result = match tools
             .dispatch(&invocation.id, invocation.call, stop, None)
             .await
@@ -322,5 +324,4 @@ async fn execute<W: metldr_sse::Wire>(
         };
         conversation.submit_tool_result(&result)?;
     }
-    Err("browser task step limit reached".into())
 }

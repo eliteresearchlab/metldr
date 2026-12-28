@@ -571,6 +571,9 @@ impl Typography {
     }
 }
 
+/// Minimum press area for panel controls.
+pub const TARGET: f32 = 44.0;
+
 /// Geometry and type shared by the reading panel's settings.
 pub mod settings {
     use super::{Typography, TextStyle};
@@ -583,7 +586,7 @@ pub mod settings {
     pub const SIDE: f32 = 24.0;
     pub const LEAD: f32 = 48.0;
     pub const HEADER: f32 = 68.0;
-    pub const TARGET: f32 = 44.0;
+    pub use super::TARGET;
     pub const ROW: f32 = 48.0;
     pub const LIST_ROW: f32 = 64.0;
     pub const GROUP: f32 = 28.0;

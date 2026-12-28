@@ -1,4 +1,5 @@
 use super::*;
+use crate::store;
 use metldr_ui::collapsible;
 use ::rune::{
     App, AppHandle, AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, row,
@@ -46,7 +47,6 @@ mod sources;
 mod stats;
 mod task_queue;
 mod tasks;
-mod store;
 mod summary_settings;
 mod theme;
 mod word;
@@ -1312,7 +1312,7 @@ fn setup(state: &mut State, wake: ::rune::Waker) {
     let updates = Updates::new(wake, state.conversations.archive_epoch());
     state.updates = Some(Rc::clone(&updates));
     spawn_local(async move {
-        if data_use::accepted().await {
+        if store::accepted().await {
             connect(&updates).await;
         } else {
             updates.presentation.borrow_mut().notice = Some(true);
@@ -2364,10 +2364,17 @@ fn welcome(state: &State, reduced_motion: bool, hold: bool) -> El {
 
 /// One fixed status line with its lamp: a longer status never rewraps the controls or moves the
 /// thread below it. A molded theme prints it on its gray LCD.
-fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
+fn readout(state: &State, status: &str, lamp: ::rune::Color, compact: bool) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
+    let visible = match status {
+        "Answering" | "Summarizing" if compact => "Busy",
+        "Not answered" if compact => "Error",
+        "Searching all" if compact => "Search",
+        _ => status,
+    };
     let line = typography
-        .text(status)
+        .text(visible)
+        .label(status)
         .font(typography.font(12.0, 400.0).features("'tnum' 1").lh(16.0 * typography.scale))
         .color(if p.molded() { p.print } else if p.neon() || p.retro() { p.accent } else { p.ink_2 })
         .single_line()
@@ -2377,14 +2384,15 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
         .key("conversation-status")
         .role("status");
     let readout = row().w_full().gap(6.0).items_center().child(theme::led(lamp, p)).child(line);
+    let readout = if p.crafted() { readout.px(if compact { 4.0 } else { 10.0 }).py(5.0) } else { readout };
     if p.molded() {
-        theme::lcd(readout.px(10.0).py(5.0), p)
+        theme::lcd(readout, p)
     } else if p.neon() {
         // A neon status reads as a HUD strip: the line in the accent over a dark glass edged in it.
-        readout.px(10.0).py(5.0).radius(2.0).fill(p.page).border(1.0, p.accent.alpha(0.35))
+        readout.radius(2.0).fill(p.page).border(1.0, p.accent.alpha(0.35))
     } else if p.retro() {
         // A retro status is a terminal line: the accent on the darkest ground, stamped in.
-        readout.px(10.0).py(5.0).radius(4.0).fill(p.lip).border(1.5, p.line_strong)
+        readout.radius(4.0).fill(p.lip).border(1.5, p.line_strong)
     } else {
         readout
     }
@@ -2392,21 +2400,22 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
 
 /// The chat's bar, one line in every state: its status and lamp, then `tools`. A `problem` is
 /// written in full under them, never cut short.
-fn bar(state: &State, status: &str, lamp: ::rune::Color, problem: Option<&str>, tools: Vec<El>) -> El {
+fn bar(state: &State, cx: &Cx<State>, status: &str, lamp: ::rune::Color, problem: Option<&str>, tools: Vec<El>) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
-    // On a flat theme the last icon, not its 32 px target, lines up with the text below.
-    let (gap, edge) = if p.crafted() { (6.0, 0.0) } else { (2.0, -8.0) };
-    let room = tools.len() as f32 * (32.0 + gap) + edge + 8.0;
+    // Align the last icon with the text below. Padding around its face is pressable.
+    let edge = if p.crafted() { -6.0 } else { -14.0 };
+    let room = tools.len() as f32 * theme::TARGET + edge + 8.0;
+    let compact = cx.layout_size("chat-panel").is_some_and(|[width, _]| width - 32.0 - room < 104.0 * typography.scale);
     // The tools end a layer as wide as the bar, over the room the status leaves them: the layer
     // never moves, so a tool that appears does not slide in across the ones already there.
-    let tools = row().absolute(-edge, 0.0).w_full().h(32.0).gap(gap).justify_end().children(tools);
+    let tools = row().absolute(-edge, 0.0).w_full().h(theme::TARGET).justify_end().children(tools);
     let tools = metldr_ui::toolbar::toolbar(tools, "Chat actions", Default::default());
     let line = row()
         .w_full()
-        .h(32.0)
+        .h(theme::TARGET)
         .pr(room)
         .items_center()
-        .child(col().grow(1.0).min_w(0.0).child(readout(state, status, lamp)))
+        .child(col().grow(1.0).min_w(0.0).ml(if compact { -8.0 } else { 0.0 }).child(readout(state, status, lamp, compact)))
         .child(tools);
     let problem = problem.map(|text| typography.text(text).font(typography.font(12.5, 400.0)).wrap().color(p.ink).role("alert"));
     col().w_full().gap(6.0).child(line).children(problem)
@@ -2435,12 +2444,14 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         .grow(1.0)
         .min_h(0.0);
     let scroll = metldr_ui::scroll_area::viewport(scroll, "Messages", true);
+    let paused = (!matches!(state.session, Session::Notice)).then(|| tasks::schedules::notice(state)).flatten();
     col()
         .key("chat-panel")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .children(bar.map(|bar| col().w_full().px(16.0).py(6.0).items_center().child(bar.max_w(COLUMN))))
+        .children(bar.map(|bar| col().w_full().px(16.0).items_center().child(bar.max_w(COLUMN))))
+        .children(paused.map(|line| col().w_full().px(16.0).items_center().child(line.max_w(COLUMN))))
         .child(scroll)
         .children(composer.map(|composer| col().key(dock).w_full().px(16.0).pb(24.0).center_y().child(composer)))
 }
@@ -2516,7 +2527,7 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     }
     tools.extend(screens(state));
     let advice = state.updates.as_ref().and_then(|u| u.presentation.borrow().update_advice.clone());
-    let bar = bar(state, status, lamp, error.as_deref().or(advice.as_deref()), tools);
+    let bar = bar(state, cx, status, lamp, error.as_deref().or(advice.as_deref()), tools);
     card(state, Vec::new(), page_body(state, Some(bar), Some(composer), head, thread)).children(theme::tooltip(state))
 }
 
@@ -2855,7 +2866,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         // The lamp beside the status: lost or failing is red, working amber, ready green.
         let fault = connection.stale() || !connection.connected() || connection.uncertain() || error.is_some();
         let lamp = if fault { p.red } else if status == "Ready" { p.green } else { p.orange };
-        bar(state, status, lamp, problem, tools)
+        bar(state, cx, status, lamp, problem, tools)
     };
     // The composer is docked from the start, so neither late history nor the first message moves
     // it under the pointer.
@@ -2930,6 +2941,7 @@ pub fn start_rune_chat(
     listen_for_drafts: Function,
     dictate: Function,
     task_bridge: Function,
+    listen_for_schedule: Function,
 ) -> Result<(), JsValue> {
     HOST.with(|host| {
         let mut host = host.borrow_mut();
@@ -2954,16 +2966,20 @@ pub fn start_rune_chat(
             ..AppSpec::new("metldr", (640.0, 720.0), State::default, view)
         };
         let mut listen = Some(listen_for_drafts);
+        let mut schedules = Some(listen_for_schedule);
         let app = App::new(spec)
             .canvas_id("metldr-rune-chat")
             .full_viewport()
             .tab_visits_controls(true)
             .on_frame_drawn(move |runtime| {
                 ask_for_fonts();
-                // Wait for consent, the chat and any restored draft before taking the question.
-                if matches!(runtime.state.session, Session::Ready(_) | Session::Gateway(_))
-                    && let Some(start) = listen.take()
-                {
+                let ready = matches!(runtime.state.session, Session::Ready(_) | Session::Gateway(_));
+                // After consent, task history works even without a model.
+                if (ready || matches!(runtime.state.session, Session::Failed)) && let Some(start) = schedules.take() {
+                    let _ = start.call0(&JsValue::UNDEFINED);
+                }
+                // Wait for the chat and any restored draft before taking the question.
+                if ready && let Some(start) = listen.take() {
                     let _ = start.call0(&JsValue::UNDEFINED);
                 }
                 if let Some(updates) = &runtime.state.updates {
@@ -3013,6 +3029,12 @@ pub fn add_rune_chat_fonts(group: String, fonts: js_sys::Array) -> Result<(), Js
         });
     }
     Ok(())
+}
+
+/// Opens the schedule screen for `name`, after a desktop notification was clicked.
+#[wasm_bindgen]
+pub fn rune_chat_open_schedule(name: String) {
+    tasks::schedules::open_schedule_named(name);
 }
 
 /// A document the page read for the chat: its file name and markdown, or the reader's error.
