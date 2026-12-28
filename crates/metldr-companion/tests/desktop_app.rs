@@ -300,6 +300,10 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     let connected = fs::read(&settings).unwrap();
     fs::remove_file(&settings).unwrap();
     app.refused("could not be read");
+    fs::write(&settings, " \n").unwrap();
+    app.refused("could not be read");
+    fs::write(&settings, "{ incomplete").unwrap();
+    app.refused("could not be read");
     fs::write(&settings, connected).unwrap();
     assert!(!app.call("network_requests", json!({})).0, "a file missing while it is saved ends nothing");
     fs::write(&settings, first).unwrap();

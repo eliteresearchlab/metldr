@@ -21,7 +21,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    cell::RefCell,
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
@@ -34,10 +33,6 @@ use tokio::sync::{mpsc, oneshot};
 const APPS: [&str; 4] = ["claude_desktop", "codex_app", "opencode_desktop", "cursor"];
 /// How long `Not now` keeps an app from asking again.
 const QUIET: Duration = Duration::from_secs(60);
-
-/// An editor may empty a settings file, or take it away, for a moment while it saves. One found
-/// like that has lost its entry only when a look this much later still finds it so.
-const SAVING: Duration = Duration::from_secs(3);
 
 /// One tool call from an app's bridge.
 pub(crate) struct Call {
@@ -81,9 +76,7 @@ enum Entry {
     Present,
     /// The file has content, and the entry is not in it.
     Removed,
-    /// The file is missing or empty.
-    Blank,
-    /// The file cannot be read now.
+    /// The file is missing, empty or unreadable.
     Unknown,
 }
 
@@ -97,8 +90,6 @@ pub(crate) struct Runtime {
     /// Apps that ask the reader; a time means `Not now` holds until then.
     asks: BTreeMap<String, Option<Instant>>,
     loan: Option<Loan>,
-    /// Since when the settings of an app are found missing or empty.
-    blank: RefCell<BTreeMap<String, Instant>>,
     /// Why the last change to an app's settings was refused.
     notice: Option<(String, String)>,
 }
@@ -130,13 +121,13 @@ impl Receipt {
 
     fn entry(&self, app: &str) -> Entry {
         if !self.config.parent().is_some_and(Path::is_dir) {
-            return Entry::Blank;
+            return Entry::Unknown;
         }
         let Ok(settings) = Settings::open(&self.config) else {
             return Entry::Unknown;
         };
         match settings.text() {
-            Ok(text) if text.is_none_or(|text| text.trim().is_empty()) => Entry::Blank,
+            Ok(text) if text.is_none_or(|text| text.trim().is_empty()) => Entry::Unknown,
             Ok(Some(text)) => match Format::of(app).and_then(|format| format.holds(text, app)) {
                 Some(true) => Entry::Present,
                 Some(false) => Entry::Removed,
@@ -244,36 +235,29 @@ impl Runtime {
         Self { root, profile, ..Self::default() }
     }
 
-    /// Whether the entry of `app` is out of its settings for good.
-    fn gone(&self, receipt: &Receipt, app: &str) -> bool {
-        let entry = receipt.entry(app);
-        let mut blank = self.blank.borrow_mut();
-        if entry != Entry::Blank {
-            blank.remove(app);
-            return entry == Entry::Removed;
-        }
-        blank.entry(app.to_owned()).or_insert_with(Instant::now).elapsed() >= SAVING
-    }
-
     /// What is remembered of the connection of `app`. An entry taken out by hand takes access away.
-    fn receipt(&self, app: &str) -> Option<Receipt> {
+    fn receipt(&self, app: &str) -> Option<(Receipt, Entry)> {
         let root = self.root.as_ref()?;
         let mut receipt = Receipt::load(root, app).ok()??;
+        // An editor can leave the file blank while saving. Only a readable file proves removal.
+        let entry = receipt.entry(app);
+        if entry != Entry::Removed {
+            return Some((receipt, entry));
+        }
         // Only the profile that made it: another one may see a connection while it is being made.
-        if receipt.profile == self.profile && !receipt.key.is_empty() && self.gone(&receipt, app) {
+        if receipt.profile == self.profile && !receipt.key.is_empty() {
             receipt.key.clear();
             receipt.allowed = false;
             let _ = receipt.save(root, app);
         }
-        Some(receipt)
+        None
     }
 
     /// Where the row for `app` stands; `None` when it cannot be connected here.
     pub(super) fn state(&self, app: &metldr_harness::detect::AppInfo) -> Option<&'static str> {
         self.root.as_ref()?;
         Format::of(app.key)?;
-        let receipt = self.receipt(app.key).filter(|receipt| !self.gone(receipt, app.key));
-        let Some(receipt) = receipt else {
+        let Some((receipt, _)) = self.receipt(app.key) else {
             return app.path.is_some().then_some("off");
         };
         Some(match &receipt {
@@ -310,7 +294,7 @@ impl Runtime {
                 return Ok(());
             };
             let mine = APPS.into_iter().any(|app| {
-                self.receipt(app).is_some_and(|receipt| receipt.profile == self.profile && !receipt.key.is_empty())
+                self.receipt(app).is_some_and(|(receipt, _)| receipt.profile == self.profile && !receipt.key.is_empty())
             });
             if !mine {
                 self.listener = None;
@@ -328,18 +312,18 @@ impl Runtime {
     fn stray_loan(&self) -> bool {
         self.loan.as_ref().is_some_and(|loan| {
             self.receipt(&loan.app)
-                .is_none_or(|receipt| receipt.key.is_empty() || receipt.profile != self.profile)
+                .is_none_or(|(receipt, _)| receipt.key.is_empty() || receipt.profile != self.profile)
         })
     }
 
     /// The connection a caller proved with its key.
-    fn admitted(&self, app: &str, key: &str) -> Option<Receipt> {
+    fn admitted(&self, app: &str, key: &str) -> Option<(Receipt, Entry)> {
         Format::of(app)?;
-        let receipt = self.receipt(app)?;
+        let (receipt, entry) = self.receipt(app)?;
         (receipt.profile == self.profile
             && receipt.key.len() == 64
             && browser_mcp::constant_time_eq(key.as_bytes(), receipt.key.as_bytes()))
-        .then_some(receipt)
+        .then_some((receipt, entry))
     }
 
     /// Whether this asks the reader anew.
@@ -364,13 +348,13 @@ impl crate::flow::Owner {
         let refuse = |call: Call, reason: String| {
             let _ = call.reply.send(browser_mcp::tool_error(id, reason));
         };
-        let Some(receipt) = apps.admitted(&call.app, &call.key) else {
+        let Some((receipt, entry)) = apps.admitted(&call.app, &call.key) else {
             refuse(call, "This app is not connected to metldr. Connect it under Desktop apps in metldr's settings.".into());
             return self.end_stray_loan("app");
         };
         let app = call.app.clone();
         let name = label(&app);
-        if receipt.entry(&app) == Entry::Blank {
+        if entry != Entry::Present {
             refuse(call, format!("{name}'s settings could not be read just now. Call this tool again."));
             return Ok(());
         }
@@ -472,7 +456,10 @@ impl crate::flow::Owner {
 
     pub(super) fn app_allow(&mut self, id: &str, app: &str) -> Result<()> {
         self.change_app(id, app, |apps, root| {
-            let mut receipt = apps.receipt(app).ok_or("This app is not connected.")?;
+            let (mut receipt, entry) = apps.receipt(app).ok_or("This app is not connected.")?;
+            if entry != Entry::Present {
+                return Err("Its settings could not be read. Try again.".into());
+            }
             if receipt.profile != apps.profile || receipt.key.is_empty() {
                 return Err("This app is not connected.".into());
             }
@@ -548,21 +535,15 @@ mod checks {
         fs::write(&config, changed).unwrap();
         disconnect(&root, "cursor").unwrap();
         assert_eq!(fs::read_to_string(&config).unwrap(), "{\n  // changed\n  \"mcpServers\": {\n  },\n}");
-        // Settings that are missing or empty while an editor saves them keep the access; those that
-        // stay so lose it.
+        // Saving the file can leave it missing or empty without removing the entry.
         connect(&root, "one", "cursor", &config, "/bin/metldr").unwrap();
         let (mine, key, written) = (apps("one"), load().unwrap().key, fs::read(&config).unwrap());
         for empty in [true, false] {
             if empty { fs::write(&config, " \n").unwrap() } else { fs::remove_file(&config).unwrap() }
-            assert!(mine.admitted("cursor", &key).is_some_and(|receipt| receipt.entry("cursor") == Entry::Blank));
+            assert!(mine.admitted("cursor", &key).is_some_and(|(_, entry)| entry == Entry::Unknown));
             fs::write(&config, &written).unwrap();
-            assert!(mine.admitted("cursor", &key).is_some_and(|receipt| receipt.entry("cursor") == Entry::Present));
+            assert!(mine.admitted("cursor", &key).is_some_and(|(_, entry)| entry == Entry::Present));
         }
-        fs::remove_file(&config).unwrap();
-        assert!(mine.admitted("cursor", &key).is_some());
-        *mine.blank.borrow_mut().get_mut("cursor").unwrap() -= SAVING;
-        assert!(mine.admitted("cursor", &key).is_none() && load().unwrap().key.is_empty());
-        fs::write(&config, first).unwrap();
         disconnect(&root, "cursor").unwrap();
         // An entry taken out by hand takes access away at once, and a new connection starts afresh.
         connect(&root, "one", "cursor", &config, "/bin/metldr").unwrap();
