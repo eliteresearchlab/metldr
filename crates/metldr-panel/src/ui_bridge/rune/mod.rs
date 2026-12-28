@@ -2767,6 +2767,12 @@ pub fn add_rune_chat_fonts(group: String, fonts: js_sys::Array) -> Result<(), Js
     Ok(())
 }
 
+/// Opens the schedule screen for `name`, after a desktop notification was clicked.
+#[wasm_bindgen]
+pub fn rune_chat_open_schedule(name: String) {
+    tasks::schedules::open_schedule_named(name);
+}
+
 /// A document the page read for the chat: its file name and markdown, or the reader's error.
 #[wasm_bindgen]
 pub fn rune_chat_attach(name: String, markdown: String, error: Option<String>) {

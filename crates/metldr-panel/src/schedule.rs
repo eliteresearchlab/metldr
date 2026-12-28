@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::taught::{Action, Saved, Step, Task};
 
 pub const KEY: &str = "metldr.schedules";
+/// Whether the reader opted in to desktop notifications for pending approvals and run results.
+pub const NOTIFY_KEY: &str = "metldr.scheduleNotifications";
 pub const EDITED: &str = "You edited the task. Review the schedule to allow it again.";
 const MAX_RUNS: usize = 20;
 const MAX_FAILURES: u8 = 3;

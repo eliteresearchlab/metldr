@@ -46,6 +46,7 @@ enum Change {
 pub(super) struct Tasks {
     pub list: Vec<Saved>,
     schedules: Vec<Schedule>,
+    pub(super) notifications: schedules::Notifications,
     form: schedules::Form,
     draft: Schedule,
     unscheduled: Option<Schedule>,
@@ -117,9 +118,11 @@ impl Tasks {
 
     fn reset(&mut self, screen: Screen) {
         self.command(json!({"stop":true}));
+        let notifications = std::mem::take(&mut self.notifications);
         *self = Self {
             list: std::mem::take(&mut self.list),
             schedules: std::mem::take(&mut self.schedules),
+            notifications,
             id: self.id + 1,
             screen,
             ..Default::default()
@@ -678,6 +681,7 @@ impl View<'_> {
             out = out.child(col().w_full().child(line).child(self.schedule_row(tasks, i)));
         }
         out.child(row().child(self.button("task-new", "Teach a task", teach)))
+            .child(self.notification_control(tasks))
     }
 
     fn switch(self, i: usize, title: &str, label: String, on: bool, set: impl Fn(&mut Tasks, bool) + 'static) -> El {

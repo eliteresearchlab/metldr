@@ -58,6 +58,9 @@ chrome.runtime.onConnect.addListener((port) => {
 // command one answer. Calling without a command stops the tab and releases a pending wait.
 const SCHEDULES = 'metldr.schedules';
 const SCHEDULE_TABS = 'metldr.scheduleTabs';
+const SCHEDULE_NOTIFICATIONS = 'metldr.scheduleNotifications';
+const SCHEDULE_OPEN = 'metldr.scheduleOpen';
+const SCHEDULE_NOTICE_PREFIX = 'metldr.schedule:';
 const scheduleTabs = new Set<number>();
 const scheduleTabsReady = chrome.storage.session.get(SCHEDULE_TABS).then(saved => {
   const ids = saved[SCHEDULE_TABS];
@@ -103,8 +106,171 @@ chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === SCHEDULES) catch
 const titles = new Map<number, { url: string; title: string }>();
 let reporting = false;
 let titleUrls: Set<string> | undefined;
+
+type StoredRun = { due?: unknown; outcome?: unknown; why?: unknown };
+type StoredTitle = { pending?: { at?: unknown; version?: unknown } | null };
+type StoredSchedule = { task?: { name?: unknown }; title?: StoredTitle | null; runs?: StoredRun[] | null };
+type ScheduleNotice =
+  | { kind: 'pending'; name: string; at: unknown; version: unknown }
+  | { kind: 'result'; name: string; run: StoredRun };
+let noticeSerial = 0;
+let noticeQueue = Promise.resolve();
+
+function scheduleList(value: unknown): StoredSchedule[] | null {
+  try {
+    const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+    return Array.isArray(parsed) ? parsed as StoredSchedule[] : null;
+  } catch {
+    return null;
+  }
+}
+
+function scheduleRunKey(run: StoredRun): string {
+  return JSON.stringify([run?.due ?? null, run?.outcome ?? '', run?.why ?? '']);
+}
+
+function addedRunRecords(previous: StoredRun[], next: StoredRun[]): StoredRun[] {
+  const old = new Map<string, number>();
+  for (const run of previous) {
+    const key = scheduleRunKey(run);
+    old.set(key, (old.get(key) ?? 0) + 1);
+  }
+  const added: StoredRun[] = [];
+  for (const run of next) {
+    const key = scheduleRunKey(run);
+    const count = old.get(key) ?? 0;
+    if (count > 0) old.set(key, count - 1);
+    else added.push(run);
+  }
+  return added;
+}
+
+function pendingNoticeId(name: string, at: unknown, version: unknown): string {
+  return `${SCHEDULE_NOTICE_PREFIX}pending:${name}:${String(at)}:${String(version)}`;
+}
+
+function resultNoticeId(name: string, run: StoredRun): string {
+  return `${SCHEDULE_NOTICE_PREFIX}result:${name}:${String(run.due)}:${String(run.outcome)}:${Date.now()}:${++noticeSerial}`;
+}
+
+function noticeMessage(notice: ScheduleNotice): string {
+  if (notice.kind === 'pending') return 'A schedule is waiting for your approval.';
+  switch (notice.run.outcome) {
+    case 'Done': return 'A scheduled task finished.';
+    case 'Failed': return 'A scheduled task failed.';
+    case 'Stopped': return 'A scheduled task stopped.';
+    case 'Missed': return 'A scheduled task was missed.';
+    case 'Skipped': return 'A scheduled task was skipped.';
+    default: return 'A scheduled task updated.';
+  }
+}
+
+async function notificationsAllowed(): Promise<boolean> {
+  try {
+    return await chrome.permissions.contains({ permissions: ['notifications'] });
+  } catch {
+    return false;
+  }
+}
+
+async function notificationsEnabled(): Promise<boolean> {
+  try {
+    if ((await chrome.storage.local.get(SCHEDULE_NOTIFICATIONS))[SCHEDULE_NOTIFICATIONS] !== true) return false;
+  } catch {
+    return false;
+  }
+  return notificationsAllowed();
+}
+
+async function schedulePanelVisible(): Promise<boolean> {
+  try {
+    const reply = await chrome.runtime.sendMessage({ type: 'SCHEDULE_VISIBILITY_QUERY' }) as { visible?: unknown } | undefined;
+    return reply?.visible === true;
+  } catch {
+    return false;
+  }
+}
+
+function clearNotice(id: string): Promise<boolean> {
+  if (!chrome.notifications) return Promise.resolve(false);
+  return chrome.notifications.clear(id).catch(() => false);
+}
+
+async function clearScheduleNotifications(): Promise<void> {
+  if (!await notificationsAllowed() || !chrome.notifications) return;
+  try {
+    const all = await chrome.notifications.getAll();
+    await Promise.all(Object.keys(all).filter(id => id.startsWith(SCHEDULE_NOTICE_PREFIX)).map(clearNotice));
+  } catch {}
+}
+
+async function showScheduleNotices(notices: ScheduleNotice[]): Promise<void> {
+  if (!notices.length || !await notificationsEnabled() || !chrome.notifications) return;
+  if (await schedulePanelVisible()) return;
+  registerNotificationClick();
+  for (const notice of notices) {
+    const id = notice.kind === 'pending'
+      ? pendingNoticeId(notice.name, notice.at, notice.version)
+      : resultNoticeId(notice.name, notice.run);
+    await chrome.notifications.create(id, {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icon-128.png'),
+      title: 'metldr',
+      message: noticeMessage(notice),
+    }).catch(() => '');
+  }
+}
+
+async function scheduleChanged(oldValue: unknown, newValue: unknown): Promise<void> {
+  const previous = scheduleList(oldValue);
+  const next = scheduleList(newValue);
+  if (!previous || !next) return;
+  const before = new Map<string, StoredSchedule>();
+  for (const schedule of previous) {
+    const name = schedule?.task?.name;
+    if (typeof name === 'string' && name) before.set(name, schedule);
+  }
+  const after = new Map<string, StoredSchedule>();
+  for (const schedule of next) {
+    const name = schedule?.task?.name;
+    if (typeof name === 'string' && name) after.set(name, schedule);
+  }
+  const notices: ScheduleNotice[] = [];
+  const cleared: Promise<boolean>[] = [];
+  for (const [name, schedule] of before) {
+    const oldPending = schedule.title?.pending;
+    const scheduleNext = after.get(name);
+    const newPending = scheduleNext?.title?.pending;
+    if (oldPending && (!newPending || oldPending.at !== newPending.at || oldPending.version !== newPending.version)) {
+      cleared.push(clearNotice(pendingNoticeId(name, oldPending.at, oldPending.version)));
+    }
+    if (!scheduleNext) continue;
+    const pending = scheduleNext.title?.pending;
+    if (pending && (!oldPending || pending.at !== oldPending.at || pending.version !== oldPending.version)) {
+      notices.push({ kind: 'pending', name, at: pending.at, version: pending.version });
+    }
+    const added = addedRunRecords(
+      Array.isArray(schedule.runs) ? schedule.runs : [],
+      Array.isArray(scheduleNext.runs) ? scheduleNext.runs : [],
+    );
+    for (const run of added) notices.push({ kind: 'result', name, run });
+  }
+  if (!notices.length && !cleared.length) return;
+  if (cleared.length) await Promise.all(cleared);
+  if (notices.length) await showScheduleNotices(notices);
+}
+
+function queueScheduleNotices(oldValue: unknown, newValue: unknown): void {
+  noticeQueue = noticeQueue.then(() => scheduleChanged(oldValue, newValue)).catch(() =>
+    console.error('metldr could not show a schedule notification.'));
+}
+
 chrome.storage.local.onChanged.addListener(changes => {
-  if (changes[SCHEDULES]) titleUrls = undefined;
+  if (changes[SCHEDULES]) {
+    titleUrls = undefined;
+    queueScheduleNotices(changes[SCHEDULES].oldValue, changes[SCHEDULES].newValue);
+  }
+  if (changes[SCHEDULE_NOTIFICATIONS]?.newValue === true) registerNotificationClick();
 });
 async function reportTitles() {
   reporting = true;
@@ -147,6 +313,68 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!reporting) void reportTitles().catch(() =>
     console.error('metldr could not check a page title trigger.'));
 });
+
+async function openScheduleTab(name: string, windowId?: number): Promise<void> {
+  const url = chrome.runtime.getURL('chat.html');
+  let opened = windowId !== undefined
+    ? await chrome.tabs.create({ url, active: true, windowId }).catch(() => undefined)
+    : await chrome.tabs.create({ url, active: true }).catch(() => undefined);
+  if (!opened && windowId !== undefined) {
+    opened = await chrome.tabs.create({ url, active: true }).catch(() => undefined);
+  }
+  if (opened && opened.windowId !== windowId) {
+    await chrome.storage.session.set({
+      [SCHEDULE_OPEN]: { name, windowId: opened.windowId, at: Date.now() },
+    }).catch(() => {});
+  }
+}
+
+// A notification click is a fresh gesture: open the schedule view, never run the task.
+let notificationClickRegistered = false;
+function registerNotificationClick(): void {
+  if (notificationClickRegistered || !chrome.notifications || !chrome.notifications.onClicked) return;
+  notificationClickRegistered = true;
+  chrome.notifications.onClicked.addListener(id => {
+    const match = /^metldr\.schedule:(?:pending|result):([^:]+):/.exec(id);
+    if (!match) return;
+    void chrome.notifications.clear(id).catch(() => false);
+    chrome.tabs.query({ active: true, lastFocusedWindow: true }, ([tab]) => {
+      const windowId = tab?.windowId;
+      const route = windowId === undefined
+        ? { name: match[1], at: Date.now() }
+        : { name: match[1], windowId, at: Date.now() };
+      void chrome.storage.session.set({ [SCHEDULE_OPEN]: route }).catch(() => {});
+      if (tab?.id !== undefined && tab.id >= 0) {
+        openPanel(tab.id, answer => {
+          if (!(answer as { success?: boolean })?.success) void openScheduleTab(match[1], windowId);
+        });
+      } else {
+        void openScheduleTab(match[1], windowId);
+      }
+    });
+  });
+}
+registerNotificationClick();
+chrome.permissions.onAdded.addListener(added => {
+  if (added.permissions?.includes('notifications')) registerNotificationClick();
+});
+void chrome.permissions.contains({ permissions: ['notifications'] }).then(async granted => {
+  if (granted) {
+    registerNotificationClick();
+    return;
+  }
+  const saved = await chrome.storage.local.get(SCHEDULE_NOTIFICATIONS);
+  if (saved[SCHEDULE_NOTIFICATIONS] === true) {
+    await chrome.storage.local.set({ [SCHEDULE_NOTIFICATIONS]: false });
+  }
+}).catch(() => {});
+chrome.permissions.onRemoved.addListener(removed => {
+  if (!removed.permissions?.includes('notifications')) return;
+  void chrome.storage.local.get(SCHEDULE_NOTIFICATIONS).then(saved => {
+    if (saved[SCHEDULE_NOTIFICATIONS] === true) return chrome.storage.local.set({ [SCHEDULE_NOTIFICATIONS]: false });
+  }).catch(() => {});
+});
+
 // A run that was due may have waited for a window.
 chrome.windows.onCreated.addListener(catchUp);
 // Chrome can lose an alarm in a restart or an update.
@@ -210,6 +438,16 @@ function openPanel(tab: number, respond: (answer: unknown) => void): void {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (message?.type === 'SCHEDULE_VISIBILITY_QUERY') return false;
+  if (message?.type === 'SCHEDULE_NOTIFY_OFF') {
+    if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('chat.html')) return false;
+    void (async () => {
+      await clearScheduleNotifications();
+      await chrome.permissions.remove({ permissions: ['notifications'] }).catch(() => false);
+      respond({ ok: true });
+    })();
+    return true;
+  }
   if (message?.type === 'OPEN_SIDE_PANEL') {
     if (sender.tab?.id === undefined) {
       respond({ success: false, error: 'no tab' });

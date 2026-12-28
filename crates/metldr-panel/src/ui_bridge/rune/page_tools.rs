@@ -119,7 +119,7 @@ impl PageTools {
                 if has(metldr_core::page::NOTES) {
                     notes.load(wake.clone());
                 }
-                if has(crate::schedule::KEY) {
+                if has(crate::schedule::KEY) || has(crate::schedule::NOTIFY_KEY) {
                     tasks::schedules::load();
                 }
                 if has(SUMMARY_PREFS) {

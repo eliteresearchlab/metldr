@@ -1,7 +1,7 @@
 //! When a taught task runs alone: the plan, the one consent, and what its runs did. The worker
 //! owns the schedules; this screen reads them and sends it the reader's choices.
 use super::*;
-use crate::schedule::{self, KEY, Outcome, Plan, Repeat, Schedule, TitleMode, TitleTrigger};
+use crate::schedule::{self, KEY, NOTIFY_KEY, Outcome, Plan, Repeat, Schedule, TitleMode, TitleTrigger};
 
 const REPEATS: [(Repeat, &str); 5] = [
     (Repeat::Once, "Once"),
@@ -47,12 +47,99 @@ pub(super) struct Form {
     auto_minutes: TextEdit,
 }
 
+#[derive(Default)]
+pub(super) struct Notifications {
+    pub on: bool,
+    pub busy: bool,
+    pub error: String,
+}
+
+async fn notifications_allowed() -> bool {
+    let Ok(permissions) = crate::chrome_api("permissions") else { return false };
+    let Ok(query) = js_sys::JSON::parse(r#"{"permissions":["notifications"]}"#) else { return false };
+    crate::await_call(&permissions, "contains", &[query])
+        .await
+        .ok()
+        .and_then(|value| value.as_bool())
+        == Some(true)
+}
+
+async fn notifications_enabled() -> bool {
+    let opted_in = store::value(NOTIFY_KEY).await.ok().and_then(|value| value.as_bool()) == Some(true);
+    opted_in && notifications_allowed().await
+}
+
+async fn request_notifications() -> Result<bool, wasm_bindgen::JsValue> {
+    let query = js_sys::JSON::parse(r#"{"permissions":["notifications"]}"#)?;
+    let permissions = crate::chrome_api("permissions")?;
+    let pending = crate::promise(crate::call(&permissions, "request", &[query])?)?;
+    let granted = pending.await?;
+    Ok(granted.as_bool() == Some(true))
+}
+
+async fn change_notifications(on: bool) -> Result<bool, ()> {
+    if on {
+        let granted = request_notifications().await.map_err(|_| ())?;
+        if !granted {
+            return Ok(false);
+        }
+        store::keep(&[(NOTIFY_KEY, wasm_bindgen::JsValue::from_bool(true))]).await.map_err(|_| ())?;
+        Ok(true)
+    } else {
+        store::keep(&[(NOTIFY_KEY, wasm_bindgen::JsValue::from_bool(false))]).await.map_err(|_| ())?;
+        let _ = gateway::ask_extension(&json!({"type":"SCHEDULE_NOTIFY_OFF"})).await;
+        Ok(false)
+    }
+}
+
 pub(in super::super) fn load() {
     spawn_local(async {
         let text = store::text(KEY).await;
-        update(move |t, _| match text.map_or(Ok(Vec::new()), |text| serde_json::from_str(&text)) {
-            Ok(list) => t.schedules = list,
-            Err(_) => t.error = "Could not read your schedules.".into(),
+        let notifications = notifications_enabled().await;
+        update(move |t, _| {
+            t.notifications.on = notifications;
+            match text.map_or(Ok(Vec::new()), |text| serde_json::from_str(&text)) {
+                Ok(list) => t.schedules = list,
+                Err(_) => t.error = "Could not read your schedules.".into(),
+            }
+        });
+    });
+}
+
+pub(super) async fn stored() -> Vec<Schedule> {
+    store::text(KEY)
+        .await
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Opens the schedule screen for a task name from a notification click. Never runs anything.
+pub(in super::super) fn open_schedule_named(name: String) {
+    if name.is_empty() || name.len() > 40 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
+        return;
+    }
+    spawn_local(async move {
+        let list = super::stored().await.unwrap_or_default();
+        let schedules = stored().await;
+        update(move |t, tx| {
+            if t.writing {
+                return;
+            }
+            let safe = match t.screen {
+                Screen::Chat | Screen::List => true,
+                Screen::Scheduled => t.scheduled().is_some_and(|s| s.running.is_none()),
+                _ => false,
+            };
+            if !safe {
+                return;
+            }
+            let Some(at) = list.iter().position(|saved| saved.current.name == name) else { return };
+            if !schedules.iter().any(|s| s.task.name == name) {
+                return;
+            }
+            t.list = list;
+            t.schedules = schedules;
+            t.open_schedule(at, tx);
         });
     });
 }
@@ -72,6 +159,33 @@ impl Tasks {
         self.at = Some(at);
         self.run.task = self.list[at].current.clone();
         if self.scheduled().is_none() { self.plan(tx) } else { tx.focus("task-close") }
+    }
+
+    pub(super) fn set_notifications(&mut self, on: bool) {
+        if self.notifications.busy {
+            return;
+        }
+        self.notifications.busy = true;
+        self.notifications.error.clear();
+        spawn_local(async move {
+            let result = change_notifications(on).await;
+            update(move |t, _| {
+                t.notifications.busy = false;
+                match result {
+                    Ok(enabled) => {
+                        t.notifications.on = enabled;
+                        if on && !enabled {
+                            t.notifications.error = "Chrome did not allow notifications.".into();
+                        } else {
+                            t.notifications.error.clear();
+                        }
+                    }
+                    Err(()) => {
+                        t.notifications.error = "Notifications could not be changed.".into();
+                    }
+                }
+            });
+        });
     }
 
     fn plan(&mut self, tx: &mut Tx) {
@@ -380,6 +494,33 @@ impl View<'_> {
                 s.tasks.open_schedule(at, tx);
             }
         })
+    }
+
+    pub(super) fn notification_control(self, t: &Tasks) -> El {
+        let p = self.p;
+        let on = t.notifications.on;
+        let switch = row()
+            .w_full()
+            .min_h(44.0)
+            .items_center()
+            .gap(8.0)
+            .key("schedule-notifications")
+            .label("Schedule notifications")
+            .hover(p.hover)
+            .press(p.press)
+            .child(self.text("Schedule notifications").grow(1.0))
+            .child(self.font.legend(if on { "On" } else { "Off" }).color(p.ink_2));
+        let switch = metldr_ui::choice::switch(switch, t.notifications.busy, on, move |s: &mut State, on, _| {
+            s.tasks.set_notifications(on);
+        });
+        let note = if !t.notifications.error.is_empty() {
+            self.text(t.notifications.error.clone()).color(p.red).role("alert")
+        } else if t.notifications.busy {
+            self.note("Waiting for Chrome.")
+        } else {
+            self.note("Turning this on asks Chrome for permission. Only while the panel is hidden, and notification text stays generic.")
+        };
+        col().w_full().gap(4.0).child(switch).child(note)
     }
 
     fn option(self, label: &'static str, on: bool, select: impl Fn(&mut Form) + 'static) -> El {

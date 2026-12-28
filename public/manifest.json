@@ -55,6 +55,9 @@
       "world": "ISOLATED"
     }
   ],
+  "optional_permissions": [
+    "notifications"
+  ],
   "permissions": [
     "sidePanel",
     "storage",
