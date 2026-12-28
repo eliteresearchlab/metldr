@@ -21,14 +21,13 @@
  */
 
 use super::theme::ThemeCaret;
-use super::theme::Palette;
+use super::theme::{Palette, TARGET};
 use super::prompts::USAGE;
 use super::tasks;
 use super::{Menu, Mode, State};
 use ::rune::{Cx, El, Icon, Key, KeyEvent, Side, TextStyle, Tx, col, row};
 
 const CONTROL: f32 = 28.0;
-const TARGET: f32 = 44.0;
 const MODEL_WIDTH: f32 = 160.0;
 const SIDE: f32 = (TARGET - CONTROL) / 2.0;
 // The target starts at the bottom of the field. Take the remaining space from the frame.
