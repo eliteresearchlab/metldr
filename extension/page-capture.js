@@ -434,12 +434,11 @@ export function capturePage(find, about) {
       }
       for (const { key, names, collapsed } of hidden.values()) {
         const unique = names.filter(name => !visible.has(key + "/" + name));
-        // A single class that also shows elsewhere says nothing about other combinations.
-        if (!unique.length && names.length < 2) continue;
-        const rule = unique.length ? unique : names;
-        const rarest = key + "/" + rule.reduce((a, b) => uses.get(key + "/" + b) < uses.get(key + "/" + a) ? b : a);
+        // Classes that all show elsewhere say nothing about other combinations.
+        if (!unique.length) continue;
+        const rarest = key + "/" + unique.reduce((a, b) => uses.get(key + "/" + b) < uses.get(key + "/" + a) ? b : a);
         if (!rules.has(rarest)) rules.set(rarest, []);
-        rules.get(rarest).push({ names: rule, collapsed });
+        rules.get(rarest).push({ names: unique, collapsed });
       }
       const learned = node => {
         const key = position(node), names = [...node.classList];
