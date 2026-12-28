@@ -53,6 +53,22 @@ pub(crate) fn write_raw(writer: &mut impl Write, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn json_len(value: &Value) -> serde_json::Result<usize> {
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value)?;
+    Ok(count.0)
+}
+
 /// Serializes `value` behind room for its length, so header and body leave in one `write`.
 pub(crate) fn frame(value: &Value) -> Result<Vec<u8>> {
     let mut frame = Vec::with_capacity(4096);
