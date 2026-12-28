@@ -166,13 +166,15 @@ pub(super) fn open(state: &mut State, tx: &mut Tx) {
 
 pub(super) fn close(state: &mut State, tx: &mut Tx) {
     if !state.projects.busy {
-        if state.projects.files.is_some() { return files::back(state, tx); }
+        if files::confirm_discard(state, tx, close) { return; }
+        state.projects.files = None;
         state.projects.open = false;
         tx.focus("projects-open");
     }
 }
 
 fn finish(state: &mut State, tx: &mut Tx) {
+    state.projects.files = None;
     state.projects.open = false;
     tx.focus("rune-composer-field");
 }
@@ -375,28 +377,36 @@ fn select(state: &mut State, link: Option<&ChatLink>, tx: &mut Tx) {
     });
 }
 
-fn insert_brief(state: &mut State, tx: &mut Tx) {
+fn insert_brief(state: &mut State, _: &mut Tx) {
     let Some(project) = state.projects.selected() else { return };
-    insert(state, tx, project.brief.clone());
+    insert(state, project.brief.clone());
 }
 
-fn insert(state: &mut State, tx: &mut Tx, content: String) {
-    if !idle(state) || state.projects.busy || state.draft.preedit.is_some() { return; }
-    if state.gateway().and_then(|g| g.generation()) != state.projects.generation {
-        state.projects.error = "The page changed. Open Projects again.".into();
-        return;
-    }
-    let member = current(state).and_then(|link| state.projects.catalog.chat(&link)?.project.as_ref());
-    if member.is_none() || member != state.projects.selected.as_ref() { return; }
+fn insert(state: &mut State, content: String) {
+    if !idle(state) || state.projects.busy || state.draft.preedit.is_some() || !files::member(state) { return; }
     let (suffix, clipped) = crate::prompt_suffix(&state.draft.text, content);
     if clipped {
         state.projects.error = "This text won’t fit. Shorten it or make room in the prompt.".into();
         return;
     }
-    let mut text = state.draft.text.clone();
-    text.push_str(&suffix);
-    state.replace_draft(text);
-    finish(state, tx);
+    let target = current(state);
+    let previous = state.projects.raw.clone();
+    let version = state.draft_version;
+    state.projects.busy = true;
+    spawn_local(async move {
+        let valid = stored().await.is_ok_and(|raw| raw == previous);
+        update(move |s, tx| {
+            if !valid || current(s) != target || !idle(s) || s.draft_version != version
+                || s.gateway().and_then(|g| g.generation()) != s.projects.generation {
+                s.projects.error = "The chat or project changed. Open Projects again.".into();
+                return;
+            }
+            let mut text = s.draft.text.clone();
+            text.push_str(&suffix);
+            s.replace_draft(text);
+            finish(s, tx);
+        });
+    });
 }
 
 fn field(state: &State, name: bool) -> El {

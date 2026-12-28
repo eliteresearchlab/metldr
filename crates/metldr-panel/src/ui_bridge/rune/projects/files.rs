@@ -67,6 +67,24 @@ struct Editor {
     source: Option<Blob>,
     image: Option<(String, ::rune::Pixels)>,
     removing: bool,
+    dirty: bool,
+    discard: Option<fn(&mut State, &mut Tx)>,
+}
+
+pub(super) fn confirm_discard(s: &mut State, tx: &mut Tx, action: fn(&mut State, &mut Tx)) -> bool {
+    let Some(e) = s.projects.files.as_mut().and_then(|v| v.editor.as_mut()) else { return false };
+    if !e.dirty { return false; }
+    e.discard = Some(action);
+    tx.focus("file-stay");
+    true
+}
+
+fn discard(s: &mut State, tx: &mut Tx) {
+    let e = editor(s);
+    if let Some(action) = e.discard.take() {
+        e.dirty = false;
+        action(s, tx);
+    }
 }
 
 pub(super) fn open(state: &mut State, tx: &mut Tx) {
@@ -77,6 +95,7 @@ pub(super) fn open(state: &mut State, tx: &mut Tx) {
 }
 
 pub(super) fn back(state: &mut State, tx: &mut Tx) {
+    if confirm_discard(state, tx, back) { return; }
     let Some(view) = &state.projects.files else { return };
     if view.editor.is_some() || view.selection.is_some() { return open(state, tx); }
     state.projects.files = None;
@@ -105,15 +124,17 @@ async fn bytes(blob: &Blob, start: u32, len: u32) -> Result<Uint8Array, JsValue>
 async fn snapshot(blob: &Blob) -> Result<(Blob, u32), JsValue> {
     let parts = Array::new();
     let mut crc = crc32fast::Hasher::new();
-    let mut buffer = vec![0; (blob.size() as usize).min(1 << 20)];
-    for start in (0..blob.size() as u32).step_by(1 << 20) {
-        let chunk = bytes(blob, start, 1 << 20).await?;
+    const CHUNK: u32 = 1 << 20;
+    let mut buffer = vec![0; (blob.size() as u32).min(CHUNK) as usize];
+    for start in (0..blob.size() as u32).step_by(CHUNK as usize) {
+        let chunk = bytes(blob, start, CHUNK).await?;
         let slice = &mut buffer[..chunk.length() as usize];
         chunk.copy_to(slice);
         crc.update(slice);
-        parts.push(&chunk);
+        let saved = Blob::new_with_u8_array_sequence(&Array::of1(&chunk))?;
+        parts.push(&saved);
     }
-    Ok((Blob::new_with_u8_array_sequence(&parts)?, crc.finalize()))
+    Ok((Blob::new_with_blob_sequence(&parts)?, crc.finalize()))
 }
 
 fn save_file(state: &mut State, _: &mut Tx) {
@@ -226,7 +247,8 @@ fn choose() -> Result<(JsValue, JsFuture), JsValue> {
     Ok((input.into(), JsFuture::from(chosen)))
 }
 
-fn upload(state: &mut State, _: &mut Tx) {
+fn upload(state: &mut State, tx: &mut Tx) {
+    if confirm_discard(state, tx, upload) { return; }
     let Ok((input, chosen)) = choose() else { state.projects.error = READ_ERROR.into(); return };
     let original = state.projects.files.as_ref().and_then(|v| v.editor.as_ref()?.original.clone());
     state.projects.busy = true;
@@ -241,9 +263,10 @@ fn upload(state: &mut State, _: &mut Tx) {
             Some(preview(name, body, original).await.map_err(|_| READ_ERROR))
         }.await.unwrap_or(Err(READ_ERROR));
         update(move |s, tx| match result {
-            Ok(e) => {
+            Ok(mut e) => {
+                e.dirty = true;
+                tx.focus(if e.original.is_some() { "file-save" } else { "file-path" });
                 s.projects.files = Some(View { editor: Some(e), selection: None });
-                tx.focus("file-path");
             }
             Err(error) => s.projects.error = error.into(),
         });
@@ -288,8 +311,11 @@ fn export(s: &mut State, single: Option<&str>) {
             } else {
                 read(&id, &files[0].1).await.map_err(|_| READ_ERROR)?
             };
-            if stored().await.map_err(|_| READ_ERROR)? != previous { return Err(CHANGED); }
-            activities::download_blob(&filename, &blob).map_err(|_| "Chrome could not start the download.")
+            gateway::locked(async move {
+                if stored().await? != previous { return Ok(Err(CHANGED)); }
+                activities::download_blob(&filename, &blob)?;
+                Ok(Ok(()))
+            }).await.map_err(|_| "Chrome could not start the download.")?
         }.await;
         update(move |s, tx| {
             if let Err(e) = result { s.projects.error = e.into(); }
@@ -298,26 +324,30 @@ fn export(s: &mut State, single: Option<&str>) {
     });
 }
 
-fn member(state: &State) -> bool {
+pub(super) fn member(state: &State) -> bool {
     let p = &state.projects;
     p.selected.is_some() && current(state).and_then(|link| p.catalog.chat(&link)?.project.as_ref()) == p.selected.as_ref()
 }
 
-fn share(state: &mut State, tx: &mut Tx) {
+fn share(state: &mut State, _: &mut Tx) {
     if !member(state) || !idle(state) || state.projects.busy { return; }
     let Some(e) = state.projects.files.as_ref().and_then(|v| v.editor.as_ref()) else { return };
     if e.text.preedit.is_some() { return; }
-    let Some(blob) = e.source.clone() else { return insert(state, tx, e.text.text.clone()) };
+    let Some(blob) = e.source.clone() else { return insert(state, e.text.text.clone()) };
     let Some((kind, _)) = &e.image else { return };
     let kind = kind.clone();
     let path = e.path.text.clone();
     let target = current(state);
+    let previous = state.projects.raw.clone();
+    let version = state.draft_version;
     state.projects.busy = true;
     spawn_local(async move {
         let result = crate::flow::project_picture(&blob, &kind, true).await;
+        let valid = stored().await.is_ok_and(|raw| raw == previous);
         update(move |s, tx| {
-            if !member(s) || current(s) != target || !idle(s) || s.gateway().and_then(|g| g.generation()) != s.projects.generation {
-                s.projects.error = "The chat changed. Open Projects again.".into();
+            if !valid || !member(s) || current(s) != target || !idle(s) || s.draft_version != version
+                || s.gateway().and_then(|g| g.generation()) != s.projects.generation {
+                s.projects.error = "The chat or project changed. Open Projects again.".into();
                 return;
             }
             let converted = result.and_then(|v| Ok((crate::string_property(&v, "data")?, crate::string_property(&v, "preview")?)));
@@ -357,10 +387,19 @@ impl View {
         let back_label = if detail { "Back to files" } else { "Back to project" };
         body = body.child(button(back_label, "file-back", back));
         if let Some(e) = &self.editor {
+            if e.discard.is_some() {
+                return body.child(t.text("Discard unsaved file changes?").role("alert"))
+                    .child(button("Keep editing", "file-stay", |s, tx| {
+                        editor(s).discard = None;
+                        tx.focus("file-save");
+                    }))
+                    .child(button("Discard changes", "file-discard", discard));
+            }
             if let Some(path) = &e.original {
                 body = body.child(t.text(path).wrap_anywhere().role("heading"));
             } else {
-                let path = rows::input(s, "file-path", &e.path, d::TARGET, |s| &mut editor(s).path);
+                let path = rows::input(s, "file-path", &e.path, d::TARGET, |s| &mut editor(s).path)
+                    .on_input_change(|s: &mut State, _| editor(s).dirty = true);
                 body = body.child(rows::field(s, "File path", path, d::TARGET, None, None));
             }
             if let Some(blob) = &e.source {
@@ -372,7 +411,8 @@ impl View {
                 }
                 body = body.child(t.text(format!("{} bytes", blob.size() as u32)));
             } else {
-                let input = rows::input(s, "file-text", &e.text, d::PROMPT, |s| &mut editor(s).text);
+                let input = rows::input(s, "file-text", &e.text, d::PROMPT, |s| &mut editor(s).text)
+                    .on_input_change(|s: &mut State, _| editor(s).dirty = true);
                 body = body.child(rows::field(s, "Contents", input, d::PROMPT, None, None));
             }
             if e.removing {

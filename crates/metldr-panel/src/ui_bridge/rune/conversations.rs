@@ -949,7 +949,7 @@ pub(super) fn chat_row(
         .shrink()
         .min_w(0.0)
         .gap(2.0)
-        .child(typography.text(title).color(p.ink).wrap())
+        .child(typography.text(title).color(p.ink).wrap_anywhere())
         .children(ended.map(|(words, lamp)| super::cards::state(p, typography, lamp, words)));
     let el = row()
         .key(key)

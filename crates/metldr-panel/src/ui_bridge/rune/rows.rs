@@ -72,7 +72,7 @@ fn line(s: &State, key: impl Into<String>, label: &str, enabled: bool) -> El {
     let t = s.preferences.typography();
     let ink = if enabled { t.ink } else { s.preferences.palette().ink_2 };
     highlight(row()).key(key).label(label).self_stretch().min_h(d::ROW).py(d::PAD).gap(d::GAP).items_center()
-        .child(t.legend(label).font(d::label(t)).color(ink).grow(1.0).min_w(0.0).wrap())
+        .child(t.legend(label).font(d::label(t)).color(ink).grow(1.0).min_w(0.0).wrap_anywhere())
 }
 
 pub(super) fn value(s: &State, key: impl Into<String>, label: &str, value: &str, current: bool,
