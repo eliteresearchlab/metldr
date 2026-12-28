@@ -305,7 +305,7 @@ impl Conversations {
         });
     }
 
-    fn navigate(&mut self, core: &Rc<Core>, updates: &Rc<Updates>, change: Option<Change>) {
+    pub(super) fn navigate(&mut self, core: &Rc<Core>, updates: &Rc<Updates>, change: Option<Change>) {
         if !self.begin() {
             return;
         }
@@ -932,7 +932,7 @@ pub(super) fn sheet_button(
 }
 
 /// One saved chat in the Saved chats list: a full-width row of wrapped title text. List rows never scale.
-fn chat_row(
+pub(super) fn chat_row(
     p: &super::preferences::Palette,
     typography: super::preferences::Typography,
     title: &str,

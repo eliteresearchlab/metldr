@@ -22,6 +22,8 @@ pub(super) const DOCUMENT: &str = "file:";
 /// Each page's chat, kept in `chrome.storage.local` under this prefix and the page's key, so it
 /// survives the panel closing and comes back with the page.
 const SAVED: &str = "metldr.gateway.chat:";
+/// Project chats keep their stable UUID key and never enter the page index.
+const PROJECT: &str = "project:";
 /// The saved pages' keys, least recent first; past [`KEPT_CHATS`] the oldest chat goes.
 const INDEX: &str = "metldr.gateway.chats";
 /// Pages explicitly removed in the same write as the index, until both stores agree.
@@ -49,6 +51,11 @@ struct Saved<Text = String, Sections = metldr_core::page::Sections, Citations = 
 
 /// One citation under an answer: the section number, its opening words and the page it is on.
 pub(super) type Citation = (usize, String, String);
+
+struct PendingFollow {
+    key: String,
+    url: String,
+}
 
 /// A preview belongs to one Chrome document, even when two tabs have the same URL.
 struct Selection {
@@ -123,6 +130,8 @@ pub(super) struct Gateway {
     turns: RefCell<Vec<(&'static str, String)>>,
     /// The page the conversation is about, by URL.
     page: RefCell<Option<String>>,
+    /// The page of the last sent question, to keep a project retry on its page.
+    asked_page: RefCell<Option<String>>,
     /// Each question with its answer, as the reader saw them, and its answer's message id.
     shown: RefCell<Vec<(String, String)>>,
     shown_ids: RefCell<Vec<String>>,
@@ -149,7 +158,7 @@ pub(super) struct Gateway {
     pub(super) key: RefCell<String>,
     snapshot: RefCell<Option<Snapshot>>,
     /// A page the reader moved to while an answer was on its way; its chat follows once idle.
-    pending: RefCell<Option<String>>,
+    pending: RefCell<Option<PendingFollow>>,
 }
 
 /// Opens the port to the service worker, which starts it when it sleeps.
@@ -223,6 +232,7 @@ impl Gateway {
             streaming: Cell::new(None),
             turns: RefCell::default(),
             page: RefCell::default(),
+            asked_page: RefCell::default(),
             shown: RefCell::default(),
             shown_ids: RefCell::default(),
             waiting: Cell::new(false),
@@ -338,7 +348,7 @@ impl Gateway {
         }
         let key = self.key.borrow().clone();
         let (_, url, tab) = active_tab_info().await.ok()?;
-        if page_key(&url) != key {
+        if !is_project_key(&key) && page_key(&url) != key {
             return None;
         }
         crate::string_property(&tab, "title").ok()
@@ -496,19 +506,34 @@ impl Gateway {
         self.waiting.set(true);
         let needs_tab = !everywhere && self.document.borrow().is_none();
         let tab = if needs_tab { active_tab().await.ok() } else { None };
+        let project = is_project_key(&self.key.borrow());
         let (text, with_pictures) = if let Question::Retry(generation) = question {
-            // Neither the displayed chat nor the tab may have changed since the
+            // Neither the displayed chat nor the page may have changed since the
             // reader pressed Try again. Leave the original question in place.
-            if self.generation() != Some(generation)
-                || (needs_tab && tab.as_ref().is_none_or(|(_, url)| page_key(url) != *self.key.borrow()))
-            {
+            let same_page = match &tab {
+                Some((_, url)) => {
+                    let active = page_key(url);
+                    if project {
+                        self.asked_page.borrow().as_deref().is_some_and(|asked| page_key(asked) == active)
+                    } else {
+                        active == *self.key.borrow()
+                    }
+                }
+                None => false,
+            };
+            if self.generation() != Some(generation) || (needs_tab && !same_page) {
                 self.waiting.set(false);
                 return Err(FlowError::Host("Return to the original page to retry this question.".into()));
             }
             let text = self.retry_text().inspect_err(|_| self.waiting.set(false))?;
             (text, retry_picture)
         } else {
-            if let Some((_, url)) = &tab {
+            if project
+                && let Some((_, url)) = &tab
+            {
+                *self.asked_page.borrow_mut() = Some(url.clone());
+            }
+            if !project && let Some((_, url)) = &tab {
                 in_line(&SAVES, self.switch(&page_key(url), &updates)).await;
             }
             let (text, files) = if let Question::Draft(text, sent) = question {
@@ -580,6 +605,7 @@ impl Gateway {
     /// shows another page.
     async fn question(&self, text: &str, tab: Option<(f64, String)>) -> Result<(), FlowError> {
         let generation = self.generation();
+        let key = self.key.borrow().clone();
         // An attached document's text moves into the sections on its first turn; later turns
         // find it there, so it is never copied or read again.
         let attached = self.document.borrow_mut().as_mut().map(|(name, markdown)| {
@@ -595,8 +621,15 @@ impl Gateway {
                     return self.send_question(text.to_owned(), 0, None);
                 }
                 let page = capture_tab(tab, false, true).await?;
-                if self.generation() != generation || page_key(&page.url) != *self.key.borrow() {
+                let project = is_project_key(&key);
+                if self.generation() != generation || (!project && page_key(&page.url) != key) {
                     return Err(FlowError::Host("The page changed before it was read.".into()));
+                }
+                if project {
+                    match active_tab().await {
+                        Ok((id, url)) if id == page.tab && page_key(&url) == page_key(&page.url) => {}
+                        _ => return Err(FlowError::Host("The page changed before it was read.".into())),
+                    }
                 }
                 // Re-read after capture, which may have waited for the site's markdown.
                 let selected = if page.pdf {
@@ -612,6 +645,7 @@ impl Gateway {
                 (page.url, page.title, page.text, source)
             }
         };
+        *self.asked_page.borrow_mut() = Some(url.clone());
         let same_page = self.page.borrow().as_deref() == Some(url.as_str());
         // The page goes into one buffer as numbered sections: the whole page when it fits, else
         // its outline and the sections ranked for the request; later turns add unsent sections.
@@ -861,7 +895,7 @@ impl Gateway {
         on_updated.forget();
     }
 
-    /// Saves the shown chat under its page.
+    /// Saves the shown chat under its key.
     fn persist(&self) {
         let key = self.key.borrow().clone();
         if !key.is_empty() && let Some(snapshot) = self.snapshot.borrow().clone() && let Ok(chat) = self.saved() {
@@ -869,19 +903,43 @@ impl Gateway {
         }
     }
 
+    /// Saves the current chat when it has unsaved changes and can be stored.
+    async fn flush_current(&self) {
+        let key = self.key.borrow().clone();
+        if key.is_empty() { return; }
+        let Some(snapshot) = self.snapshot.borrow().clone() else { return };
+        let Ok((raw, pictures)) = self.saved() else { return };
+        if snapshot.holds(&raw) { return; }
+        let saved_before = snapshot.loaded.is_some()
+            || snapshot.written.borrow().is_some()
+            || is_project_key(&key)
+            || !self.turns.borrow().is_empty()
+            || !self.shown.borrow().is_empty();
+        if saved_before {
+            save(key, snapshot, Some((raw, pictures))).await;
+        }
+    }
+
     /// Shows the chat for the page at `url`, when the reader moved to another page and no
-    /// answer is on its way.
+    /// answer is on its way. Project chats stay open and drop the old page context instead.
     pub(super) async fn follow(&self, url: &str, updates: &Updates) {
+        let key = self.key.borrow().clone();
         if self.busy() || updates.collecting() {
-            *self.pending.borrow_mut() = Some(url.to_owned());
+            *self.pending.borrow_mut() = Some(PendingFollow { key, url: url.to_owned() });
             return;
         }
+        let url = url.to_owned();
         in_line(&SAVES, async {
             // A request may have started while this switch waited behind a save.
             if self.busy() || updates.collecting() {
-                *self.pending.borrow_mut() = Some(url.to_owned());
+                *self.pending.borrow_mut() = Some(PendingFollow { key: key.clone(), url: url.clone() });
+                return;
+            }
+            if *self.key.borrow() != key { return; }
+            if is_project_key(&key) {
+                self.invalidate_page_context(updates);
             } else {
-                self.switch(&page_key(url), updates).await;
+                self.switch(&page_key(&url), updates).await;
             }
         }).await;
     }
@@ -892,15 +950,27 @@ impl Gateway {
 
     /// The page the reader moved to while busy, once the answer is in.
     pub(super) fn idle_pending(&self) -> Option<String> {
-        if self.busy() { None } else { self.pending.take() }
+        if self.busy() {
+            None
+        } else {
+            let pending = self.pending.borrow_mut().take()?;
+            (*self.key.borrow() == pending.key).then_some(pending.url)
+        }
     }
 
-    /// Puts the chat saved for page `key` in place of the shown one, which is already saved.
-    async fn switch(&self, key: &str, updates: &Updates) {
-        if *self.key.borrow() == key {
-            return;
+    fn invalidate_page_context(&self, updates: &Updates) {
+        let changed = self.page.borrow().is_some()
+            || !self.sections.borrow().is_empty()
+            || self.selection.borrow().is_some();
+        self.page.take();
+        self.sections.take();
+        self.update_selection(None);
+        if changed {
+            updates.changed();
         }
-        key.clone_into(&mut self.key.borrow_mut());
+    }
+
+    fn clear_chat(&self, updates: &Updates) {
         self.turns.borrow_mut().clear();
         self.shown.borrow_mut().clear();
         self.shown_ids.borrow_mut().clear();
@@ -909,9 +979,162 @@ impl Gateway {
         self.sections.take();
         self.page.take();
         self.document.take();
+        self.asked_page.take();
+        self.pending.take();
         updates.presentation.borrow_mut().messages.messages.clear();
+    }
+
+    /// Puts the chat saved for page `key` in place of the shown one, which is already saved.
+    async fn switch(&self, key: &str, updates: &Updates) {
+        if *self.key.borrow() == key {
+            return;
+        }
+        self.clear_chat(updates);
+        key.clone_into(&mut self.key.borrow_mut());
         self.restore(updates).await;
         updates.changed();
+    }
+
+    /// Opens an existing saved project chat. A missing record is an error, not a new chat.
+    pub(super) async fn open_chat(&self, key: &str, updates: &Updates) -> Result<(), FlowError> {
+        if !is_project_key(key) {
+            return Err(FlowError::Host("That is not a project chat.".into()));
+        }
+        if self.busy() || updates.collecting() {
+            return Err(FlowError::Host("Wait for the current answer to finish before switching chats.".into()));
+        }
+        let key = key.to_owned();
+        in_line(&SAVES, async {
+            if self.busy() || updates.collecting() {
+                return Err(FlowError::Host("Wait for the current answer to finish before switching chats.".into()));
+            }
+            let loaded = locked(load(key.clone()))
+                .await
+                .map_err(|_| FlowError::Host("Chrome could not load this chat.".into()))?;
+            if loaded.is_none() {
+                return Err(FlowError::Host("This project chat is no longer here.".into()));
+            }
+            if *self.key.borrow() == key {
+                return Ok(());
+            }
+            self.flush_current().await;
+            self.clear_chat(updates);
+            key.clone_into(&mut self.key.borrow_mut());
+            updates.restore_rows(&key);
+            self.snapshot.take();
+            updates.changed();
+            self.apply_restore(Ok::<_, JsValue>(loaded), updates);
+            updates.changed();
+            Ok(())
+        }).await
+    }
+
+    /// Returns to the ordinary chat of the active tab.
+    pub(super) async fn leave_chat(&self, updates: &Updates) -> Result<(), FlowError> {
+        if self.busy() || updates.collecting() {
+            return Err(FlowError::Host("Wait for the current answer to finish before switching chats.".into()));
+        }
+        let (_, url) = active_tab().await?;
+        let key = page_key(&url);
+        in_line(&SAVES, async {
+            if self.busy() || updates.collecting() {
+                return Err(FlowError::Host("Wait for the current answer to finish before switching chats.".into()));
+            }
+            if *self.key.borrow() == key {
+                return Ok(());
+            }
+            self.flush_current().await;
+            self.clear_chat(updates);
+            key.clone_into(&mut self.key.borrow_mut());
+            self.restore(updates).await;
+            updates.changed();
+            Ok(())
+        }).await
+    }
+
+    /// Creates a fresh project chat, or moves the current ordinary chat to `key`, updating the
+    /// supplied project catalog raw value in the same locked write as the saved record.
+    pub(super) async fn start_chat(
+        &self,
+        key: &str,
+        take_current: bool,
+        updates: &Updates,
+        catalog: (&str, &str, &str),
+    ) -> Result<(), FlowError> {
+        if !is_project_key(key) {
+            return Err(FlowError::Host("That is not a project chat.".into()));
+        }
+        if take_current && is_project_key(&self.key.borrow()) {
+            return Err(FlowError::Host("Only an ordinary chat can be moved into a project.".into()));
+        }
+        if self.busy() || updates.collecting() {
+            return Err(FlowError::Host("Wait for the current answer to finish before starting a project chat.".into()));
+        }
+        let target = key.to_owned();
+        let catalog = (catalog.0.to_owned(), catalog.1.to_owned(), catalog.2.to_owned());
+        let current_key = self.key.borrow().clone();
+        let Some(snapshot) = self.snapshot.borrow().clone() else {
+            return Err(FlowError::Host("Chrome could not prepare this chat.".into()));
+        };
+        in_line(&SAVES, async {
+            if self.busy() || updates.collecting() {
+                return Err(FlowError::Host("Wait for the current answer to finish before starting a project chat.".into()));
+            }
+            if *self.key.borrow() != current_key
+                || self.snapshot.borrow().as_ref().map(|s| s.generation) != Some(snapshot.generation)
+            {
+                return Err(FlowError::Host("The open chat changed before the project chat started.".into()));
+            }
+            let (raw, pictures) = if take_current {
+                self.saved().map_err(|_| FlowError::Host("Chrome could not prepare this chat.".into()))?
+            } else {
+                (empty_saved().ok_or_else(|| FlowError::Host("Chrome could not prepare this chat.".into()))?, Vec::new())
+            };
+            let old_key = take_current.then_some(current_key.clone()).filter(|key| !key.is_empty());
+            let raw_keep = raw.clone();
+            let outcome = locked(commit_start(
+                target.clone(),
+                old_key.clone(),
+                current_key.clone(),
+                snapshot,
+                raw,
+                pictures,
+                catalog,
+            ))
+            .await
+            .map_err(|_| FlowError::Host("Chrome could not save the project chat. Check your storage space.".into()))?;
+            let warning = outcome?;
+            if take_current {
+                let old = old_key.unwrap_or_default();
+                target.clone_into(&mut self.key.borrow_mut());
+                self.snapshot.replace(Some(Snapshot {
+                    generation: self.next_id(),
+                    loaded: Some(raw_keep.into()),
+                    ..Default::default()
+                }));
+                self.pending.take();
+                if !old.is_empty() {
+                    super::collect::move_rows(updates, &old, &target);
+                }
+            } else {
+                self.flush_current().await;
+                self.clear_chat(updates);
+                self.pictures.draft.borrow_mut().clear();
+                self.searches.borrow_mut().clear();
+                target.clone_into(&mut self.key.borrow_mut());
+                self.snapshot.replace(Some(Snapshot {
+                    generation: self.next_id(),
+                    loaded: Some(raw_keep.into()),
+                    ..Default::default()
+                }));
+                updates.restore_rows(&target);
+            }
+            if let Some(message) = warning {
+                storage_error(target.clone(), message);
+            }
+            updates.changed();
+            Ok(())
+        }).await
     }
 
     /// The chat encoded for storage, and its pictures for the archive.
@@ -946,7 +1169,12 @@ impl Gateway {
         updates.restore_rows(&key);
         self.snapshot.take();
         updates.changed();
-        let loaded = locked(load(key.clone())).await;
+        let loaded = locked(load(key)).await;
+        self.apply_restore(loaded, updates);
+    }
+
+    fn apply_restore(&self, loaded: Result<Option<(Rc<str>, Saved)>, JsValue>, updates: &Updates) {
+        *self.asked_page.borrow_mut() = None;
         let mut snapshot = Snapshot { generation: self.next_id(), ..Default::default() };
         if let Ok(Some((raw, _))) = &loaded { snapshot.loaded = Some(Rc::clone(raw)); }
         self.snapshot.replace(Some(snapshot));
@@ -960,8 +1188,10 @@ impl Gateway {
         };
         let turns = saved.turns.into_iter().map(|(name, text)| Some((role(&name)?, text)));
         let Some(turns) = turns.collect::<Option<Vec<_>>>() else { return };
+        let asked = saved.page.clone();
         *self.turns.borrow_mut() = turns;
         *self.page.borrow_mut() = saved.page;
+        *self.asked_page.borrow_mut() = asked;
         let mut citations = self.citations.borrow_mut();
         let mut cited = saved.cited.into_iter();
         for (n, (question, answer)) in saved.shown.iter().enumerate() {
@@ -977,7 +1207,8 @@ impl Gateway {
 
     /// Starts over: the model forgets the page and the chat, and the saved copy goes.
     pub(super) fn clear(&self, updates: &Updates) {
-        if self.streaming() {
+        let key = self.key.borrow().clone();
+        if self.streaming() || is_project_key(&key) {
             return;
         }
         self.turns.borrow_mut().clear();
@@ -989,18 +1220,19 @@ impl Gateway {
         self.citations.borrow_mut().clear();
         self.sections.take();
         *self.page.borrow_mut() = None;
+        self.asked_page.take();
         self.document.take();
+        self.pending.take();
         updates.presentation.borrow_mut().messages.messages.clear();
         updates.collection.take();
-        super::collect::forget(&self.key.borrow());
+        super::collect::forget(&key);
         let next = Snapshot { generation: self.next_id(), ..Default::default() };
         if let Some(old) = self.snapshot.replace(Some(next)) {
-            spawn_local(in_line(&SAVES, save(self.key.borrow().clone(), old, None)));
+            spawn_local(in_line(&SAVES, save(key, old, None)));
         }
         updates.changed();
     }
 }
-
 /// Only this request gets the selection. Saved turns and retries keep the page alone.
 fn question_messages(turns: &[(&str, String)], page_end: usize, selection: Option<String>) -> Vec<Value> {
     let mut messages: Vec<Value> = kept(turns)
@@ -1052,6 +1284,19 @@ fn show(updates: &Updates, key: &str, question: String, answer: String) {
     shown.push(AgUiMessage::Assistant { id: key.to_owned(), content: answer });
 }
 
+/// Whether `key` is a canonical browser project chat key: `project:<uuid v4>`.
+pub(super) fn is_project_key(key: &str) -> bool {
+    let Some(uuid) = key.strip_prefix(PROJECT) else { return false };
+    let bytes = uuid.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, &b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => matches!(b, b'0'..=b'9' | b'a'..=b'f'),
+        })
+        && bytes[14] == b'4'
+        && matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
+}
+
 /// A page as its chat is keyed: its URL without the fragment, except on Gmail, where the
 /// fragment names the open thread.
 pub(super) fn page_key(url: &str) -> String {
@@ -1078,6 +1323,9 @@ impl Snapshot {
     fn matches(&self, stored: Option<&str>) -> bool {
         self.written.borrow().as_deref().or(self.loaded.as_deref()) == stored
     }
+    fn holds(&self, raw: &str) -> bool {
+        self.written.borrow().as_deref().or(self.loaded.as_deref()) == Some(raw)
+    }
 }
 
 #[test]
@@ -1096,7 +1344,7 @@ fn a_restore_cannot_authorize_an_earlier_save_or_retry_even_back_on_the_same_pag
 /// Serialize the local chat write and its IndexedDB transaction across panels.
 /// The browser releases this lock when the returned promise settles or the panel closes.
 /// Another panel that holds it for ten seconds counts as a storage failure.
-async fn locked<T: 'static>(work: impl std::future::Future<Output = Result<T, JsValue>> + 'static) -> Result<T, JsValue> {
+pub(super) async fn locked<T: 'static>(work: impl std::future::Future<Output = Result<T, JsValue>> + 'static) -> Result<T, JsValue> {
     let navigator = crate::get(&js_sys::global(), "navigator")?;
     let locks = crate::get(&navigator, "locks")?;
     let result = Rc::new(RefCell::new(None));
@@ -1195,27 +1443,67 @@ async fn remove(gone: &[String]) -> Result<(), JsValue> {
     crate::await_call(&store::local()?, "remove", &[names.into()]).await.map(|_| ())
 }
 
+async fn raw_value(key: &str) -> Result<Option<String>, JsValue> {
+    let value = store::value(key).await?;
+    if value.is_undefined() || value.is_null() {
+        return Ok(None);
+    }
+    value.as_string().map(Some).ok_or(JsValue::NULL)
+}
+
+fn empty_saved() -> Option<String> {
+    serde_json::to_string(&Saved::<String> {
+        page: None,
+        turns: Vec::new(),
+        shown: Vec::new(),
+        pictures: Vec::new(),
+        sections: Default::default(),
+        cited: Vec::new(),
+    }).ok()
+}
+
 /// Read, check and commit the chat and its index under the same cross-window lock.
 async fn write(key: String, snapshot: Snapshot, chat: Option<(String, Vec<pictures::Batch>)>) -> Result<(), JsValue> {
     let pending = finish_removals().await?;
     let name = format!("{SAVED}{key}");
-    if !snapshot.matches(store::value(&name).await?.as_string().as_deref()) {
+    if !snapshot.matches(raw_value(&name).await?.as_deref()) {
         storage_error(key, "This chat changed in another panel, so reopen it before saving.");
         return Ok(());
     }
-    let current = list(INDEX).await?;
-    let Some((pages, gone)) = reindex(&current, pending, &key, chat.is_some()) else {
-        storage_error(key, "Chrome has not finished deleting this chat.");
-        return Ok(());
-    };
-    let index = serde_json::to_string(&pages).map_err(|_| JsValue::NULL)?;
     let (raw, pictures) = chat.unzip();
-    let mut pairs = vec![(INDEX, JsValue::from_str(&index))];
-    if !gone.is_empty() {
-        pairs.push((REMOVALS, serde_json::to_string(&gone).map_err(|_| JsValue::NULL)?.into()));
+    let mut pairs: Vec<(String, JsValue)> = Vec::new();
+    let mut gone = Vec::new();
+    if is_project_key(&key) {
+        if pending.iter().any(|page| page == &key) {
+            storage_error(key, "Chrome has not finished deleting this chat.");
+            return Ok(());
+        }
+        if let Some(text) = &raw {
+            pairs.push((name.clone(), JsValue::from_str(text)));
+        } else {
+            let mut pending = pending;
+            pending.push(key.clone());
+            gone = pending;
+            let removals = serde_json::to_string(&gone).map_err(|_| JsValue::NULL)?;
+            pairs.push((REMOVALS.to_owned(), JsValue::from_str(&removals)));
+        }
+    } else {
+        let current = list(INDEX).await?;
+        let Some((pages, removals)) = reindex(&current, pending, &key, raw.is_some()) else {
+            storage_error(key, "Chrome has not finished deleting this chat.");
+            return Ok(());
+        };
+        gone = removals;
+        let index = serde_json::to_string(&pages).map_err(|_| JsValue::NULL)?;
+        pairs.push((INDEX.to_owned(), JsValue::from_str(&index)));
+        if !gone.is_empty() {
+            let removals = serde_json::to_string(&gone).map_err(|_| JsValue::NULL)?;
+            pairs.push((REMOVALS.to_owned(), JsValue::from_str(&removals)));
+        }
+        if let Some(text) = &raw { pairs.push((name.clone(), JsValue::from_str(text))); }
     }
-    if let Some(text) = &raw { pairs.push((&name, JsValue::from_str(text))); }
-    store::keep(&pairs).await?;
+    let borrowed: Vec<(&str, JsValue)> = pairs.iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
+    store::keep(&borrowed).await?;
     snapshot.written.replace(raw);
 
     // Cleanup is independent of the new payload. A failed remove leaves the
@@ -1243,6 +1531,86 @@ async fn write(key: String, snapshot: Snapshot, chat: Option<(String, Vec<pictur
     Ok(())
 }
 
+/// Commits a project catalog update and a new saved project chat together under the lock.
+async fn commit_start(
+    target: String,
+    old_key: Option<String>,
+    current_key: String,
+    snapshot: Snapshot,
+    raw: String,
+    pictures_data: Vec<pictures::Batch>,
+    catalog: (String, String, String),
+) -> Result<Result<Option<&'static str>, FlowError>, JsValue> {
+    let (catalog_name, expected, next) = catalog;
+    let current_catalog = raw_value(&catalog_name).await?.unwrap_or_default();
+    if current_catalog != expected {
+        return Ok(Err(FlowError::Host(
+            "Projects changed in another panel. Reopen Projects to load the changes.".into(),
+        )));
+    }
+    let name = format!("{SAVED}{target}");
+    if raw_value(&name).await?.is_some() {
+        return Ok(Err(FlowError::Host("This project chat already exists.".into())));
+    }
+    if !current_key.is_empty() {
+        let current_name = format!("{SAVED}{current_key}");
+        if !snapshot.matches(raw_value(&current_name).await?.as_deref()) {
+            return Ok(Err(FlowError::Host(
+                "This chat changed in another panel, so reopen it before starting a project chat.".into(),
+            )));
+        }
+    }
+    let pending = finish_removals().await?;
+    let mut pairs = vec![
+        (catalog_name, JsValue::from_str(&next)),
+        (name.clone(), JsValue::from_str(&raw)),
+    ];
+    let mut gone = Vec::new();
+    if let Some(old) = old_key {
+        if pending.iter().any(|page| page == &old) {
+            return Ok(Err(FlowError::Host("Chrome has not finished deleting this chat.".into())));
+        }
+        let current = list(INDEX).await?;
+        let Some((pages, removals)) = reindex(&current, pending, &old, false) else {
+            return Ok(Err(FlowError::Host("Chrome has not finished deleting this chat.".into())));
+        };
+        let index = serde_json::to_string(&pages).map_err(|_| JsValue::NULL)?;
+        pairs.push((INDEX.to_owned(), JsValue::from_str(&index)));
+        if !removals.is_empty() {
+            let text = serde_json::to_string(&removals).map_err(|_| JsValue::NULL)?;
+            pairs.push((REMOVALS.to_owned(), JsValue::from_str(&text)));
+        }
+        gone = removals;
+    }
+    if !pictures_data.is_empty()
+        && pictures::archive::update(pictures::archive::Change::Save(&target, &pictures_data), &[])
+            .await
+            .is_err()
+    {
+        return Ok(Err(FlowError::Host("Chrome could not save this project chat's pictures.".into())));
+    }
+    let borrowed: Vec<(&str, JsValue)> = pairs.iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
+    store::keep(&borrowed).await?;
+    let removed = remove(&gone).await;
+    let archived = if gone.is_empty() {
+        Ok(())
+    } else {
+        let confirmed = if removed.is_ok() { gone.as_slice() } else { &[] };
+        let result = pictures::archive::update(pictures::archive::Change::Remove, confirmed).await;
+        if !confirmed.is_empty() && result.is_ok() {
+            let _ = clear_removals().await;
+        }
+        result
+    };
+    let warning = if archived.is_err() && !pictures_data.is_empty() {
+        Some("Chrome saved the project chat text but could not finish its pictures.")
+    } else if removed.is_err() {
+        Some("Chrome saved the project chat but could not remove the old copy.")
+    } else {
+        None
+    };
+    Ok(Ok(warning))
+}
 async fn save(key: String, snapshot: Snapshot, chat: Option<(String, Vec<pictures::Batch>)>) {
     let message = if chat.is_some() {
         "Chrome could not save this chat, so check your storage space."

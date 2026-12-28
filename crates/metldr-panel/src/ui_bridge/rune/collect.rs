@@ -237,6 +237,22 @@ pub(super) fn forget(chat: &str) {
     }
 }
 
+/// Moves the saved collection and displayed rows with its chat when an ordinary chat enters a project.
+pub(super) fn move_rows(updates: &Updates, from: &str, to: &str) {
+    if from == to { return; }
+    if let Some(storage) = draft::storage()
+        && let Some(mut collection) = storage.get_item(KEY).ok().flatten().and_then(|raw| for_chat(&raw, from))
+    {
+        collection.chat = to.to_owned();
+        if let Ok(raw) = serde_json::to_string(&collection) {
+            let _ = storage.set_item(KEY, &raw);
+        }
+    }
+    if let Some(collection) = updates.collection.borrow_mut().as_mut().filter(|c| c.chat == from) {
+        collection.chat = to.to_owned();
+    }
+}
+
 impl Updates {
     /// Shows the rows of `chat`. Rows of another chat stay saved for the reader's return.
     pub(super) fn restore_rows(&self, chat: &str) {
@@ -353,7 +369,7 @@ impl State {
         spawn_local(async move {
             let first = async {
                 let (tab, url) = gateway::active_tab().await?;
-                if chat.starts_with("http") && chat != gateway::page_key(&url) {
+                if !gateway::is_project_key(&chat) && chat.starts_with("http") && chat != gateway::page_key(&url) {
                     return Err(FlowError::Host("Return to the original page to collect rows.".into()));
                 }
                 if pdf(&url) { return Ok(None) }

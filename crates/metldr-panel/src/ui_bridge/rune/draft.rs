@@ -1,4 +1,4 @@
-//! A single unsent prompt, shared across reloads and browser restarts.
+//! Restore an unsent prompt only to the chat it came from.
 use metldr_conversation::valid_question;
 use std::cell::Cell;
 use wasm_bindgen::{JsCast, closure::Closure};
@@ -31,15 +31,23 @@ pub(super) fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
-fn read(storage: &web_sys::Storage) -> Option<Draft> {
-    serde_json::from_str(&storage.get_item(KEY).ok()??).ok()
+fn key(store: &str, conversation: &str) -> std::borrow::Cow<'static, str> {
+    if store == BROWSER.0 && crate::projects::is_project_key(conversation) {
+        format!("{KEY}:{conversation}").into()
+    } else {
+        KEY.into()
+    }
+}
+
+fn read(storage: &web_sys::Storage, key: &str) -> Option<Draft> {
+    serde_json::from_str(&storage.get_item(key).ok()??).ok()
 }
 
 /// Where browser only chat keeps its question: one, whichever page is open.
 pub(super) const BROWSER: (&str, &str) = ("browser", "");
 
 pub(super) fn restore((store, conversation): (&str, &str)) -> Option<String> {
-    read(&storage()?)?.for_chat(store, conversation)
+    read(&storage()?, &key(store, conversation))?.for_chat(store, conversation)
 }
 
 pub(super) fn close_chat(store: &str, conversation: &str) {
@@ -48,10 +56,11 @@ pub(super) fn close_chat(store: &str, conversation: &str) {
 }
 
 fn remove(store: &str, conversation: &str) {
+    let key = key(store, conversation);
     if let Some(storage) = storage()
-        && read(&storage).is_some_and(|d| d.belongs_to(store, conversation))
+        && read(&storage, &key).is_some_and(|d| d.belongs_to(store, conversation))
     {
-        let _ = storage.remove_item(KEY);
+        let _ = storage.remove_item(&key);
     }
 }
 
@@ -65,7 +74,7 @@ pub(super) fn flush() {
     if let Some(draft) = take()
         && let Some(storage) = storage()
         && let Ok(value) = serde_json::to_string(&draft)
-        && storage.set_item(KEY, &value).is_err()
+        && storage.set_item(&key(&draft.store, &draft.conversation), &value).is_err()
     {
         // A full store must not bring back an earlier version of this question.
         remove(&draft.store, &draft.conversation);
