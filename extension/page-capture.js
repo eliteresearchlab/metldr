@@ -313,6 +313,7 @@ export function capturePage(find, about) {
       if (!pager && path(target.pathname) !== path(current.pathname)) return { next: "", off_path: true };
       return { next: target.href, pager };
     };
+    const collectionRoot = root => root.querySelector("main,[role=main]") ?? root;
     const extract = (root, code) => {
       const text = cell => cell ? clean(inline(cell)) : "";
       // Include the unrequested columns too. Keep only the checksum of their text.
@@ -328,7 +329,7 @@ export function capturePage(find, about) {
         if (rows.length >= limit || length > bytes) full = true;
         else rows.push(row);
       };
-      const main = root.querySelector("main,[role=main]") ?? root;
+      const main = collectionRoot(root);
       const requested = fields.map(name => name.toLowerCase());
       let best = 0, chosen;
       for (const table of main.querySelectorAll("table")) {
@@ -414,8 +415,9 @@ export function capturePage(find, about) {
       const visible = new Set();
       const combination = (key, names) => key + ":" + names.sort().join(" ");
       const check = { checkOpacity: true, checkVisibilityCSS: true };
-      const items = ":is(li,article,[role=listitem])";
-      for (const node of document.querySelectorAll(items + "[class]," + items + " [class],table [class]")) {
+      const items = ":is(table,li,article,[role=listitem])";
+      const classes = `${items}[class],${items} [class],[class]:has(${items})`;
+      for (const node of collectionRoot(document).querySelectorAll(classes)) {
         const key = position(node);
         if (node.checkVisibility(check) || getComputedStyle(node).display === "contents") {
           visible.add(combination(key, [...node.classList]));
