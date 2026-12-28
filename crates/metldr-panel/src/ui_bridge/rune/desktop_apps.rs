@@ -161,6 +161,7 @@ pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
         state.sound(Cue::Press);
         state.change_app(AppChange::Dismiss, &app_key)
     });
+    let card = card.children(app.notice.as_ref().map(|notice| rows::status(state, notice, true)));
     Some(card.child(cards::choices([later, main])))
 }
 

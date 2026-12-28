@@ -256,7 +256,15 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
 
     app.refused("has not allowed");
     assert_eq!(panel.row()["asking"], true, "the first use asks the reader");
+    let connected = fs::read(&settings).unwrap();
+    fs::write(&settings, "").unwrap();
     panel.app("app_allow");
+    let row = panel.row();
+    assert_eq!(row["asking"], true);
+    assert_eq!(row["notice"], "Its settings could not be read. Try again.");
+    fs::write(&settings, connected).unwrap();
+    panel.app("app_allow");
+    assert!(panel.row()["notice"].is_null());
     assert_eq!(panel.row()["state"], "allowed");
     app.refused("No tab is lent");
     let captured = panel.chat(json!({"op":"capture","expected_source":null,
