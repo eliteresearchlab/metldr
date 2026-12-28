@@ -66,6 +66,11 @@ pub(super) enum Launch {
         protocol: crate::provider_settings::Protocol,
         binding: crate::https_profile::Binding,
     },
+    /// A tab lent to a desktop app, which works on it through metldr's tools (B1.11).
+    App {
+        input_digest: String,
+        app: String,
+    },
     /// A run on the generic harness path, named by its registry key (B1.12).
     Harness {
         input_digest: String,
@@ -91,6 +96,7 @@ impl Launch {
         use metldr_harness::HarnessId;
         match self {
             Self::Harness { harness, .. } => HarnessId::from_key(harness).map_or("Agent", |id| id.label()),
+            Self::App { app, .. } => metldr_harness::detect::app_label(app).unwrap_or("Desktop app"),
             Self::Messages { .. } | Self::ConfiguredMessages { .. } => "Messages",
             Self::ConfiguredResponses { .. } => "Responses",
             Self::ConfiguredGoogle { .. } => "Google",
@@ -123,6 +129,7 @@ impl Launch {
             | Self::ConfiguredChat { input_digest, .. }
             | Self::ConfiguredMessages { input_digest, .. }
             | Self::Fixture { input_digest }
+            | Self::App { input_digest, .. }
             | Self::Harness { input_digest, .. } => Some(input_digest),
             Self::Text { input_digest, .. } => Some(input_digest),
         }
@@ -151,10 +158,11 @@ pub(super) fn validate(state: &Store) -> Result<()> {
                     | Launch::ConfiguredResponses { .. }
                     | Launch::ConfiguredGoogle { .. }
                     | Launch::ConfiguredChat { .. }
+                    | Launch::App { .. }
             )
             || matches!(launch, Launch::Messages { model, .. } if model != crate::https_profile::FIXTURE_MODEL)
         {
-            return Err("invalid Messages route".into());
+            return Err("invalid browser route".into());
         }
         if let Launch::Text { binding, .. } = launch {
             binding.validate()?;

@@ -40,7 +40,16 @@ pub(super) enum Event {
         outcome: Outcome,
         ack: Reply,
     },
+    /// An app gave up on a step; answers whether the step still waited for the reader.
+    Withdraw {
+        run: String,
+        tool: String,
+        ack: OwnerReply<bool>,
+    },
 }
+
+/// Why a step ended when the desktop app that asked for it gave up waiting.
+pub(crate) const WITHDRAWN: &str = "the app cancelled this step";
 
 /// The first action after a proposed plan, held until the user decides on the plan.
 pub(super) struct PlanHold {
@@ -288,7 +297,32 @@ impl Owner {
                 }
                 acknowledge(ack, result)
             }
+            Event::Withdraw { run, tool, ack } => {
+                let result = self.withdraw_browser(&run, &tool);
+                acknowledge(ack, result)
+            }
         }
+    }
+
+    /// Drops the step of `tool` while it waits for the reader's answer; the run goes on.
+    fn withdraw_browser(&mut self, run: &str, tool: &str) -> Result<bool> {
+        let held = |held: &mut PlanHold| held.proposal.run == run && held.proposal.tool_use_id == tool;
+        if let Some(held) = self.plan_hold.take_if(held) {
+            let _ = held.ack.send(Err(WITHDRAWN.into()));
+            return Ok(true);
+        }
+        let waiting = self.browser_approval.as_ref().filter(|pending| pending.run == run);
+        let Some(action) = waiting.map(|pending| pending.action.clone()) else {
+            return Ok(false);
+        };
+        if self.saved_browser_action(&action)?.proposal.tool_use_id != tool {
+            return Ok(false);
+        }
+        self.record_execution(run, |edit, execution| edit.prevent_browser(execution, run, WITHDRAWN))?;
+        if let Some(pending) = self.browser_approval.take() {
+            pending.reply(Err(WITHDRAWN.into()));
+        }
+        Ok(true)
     }
 
     pub(super) fn browser_decide(

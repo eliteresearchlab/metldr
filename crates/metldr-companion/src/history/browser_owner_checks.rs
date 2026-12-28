@@ -683,6 +683,11 @@ fn effect_is_held_until_plan_approval() -> crate::Result<()> {
         ack,
     })?;
     let revision = plan_reply.blocking_recv()?.map_err(std::io::Error::other)?;
+    // A step its app gave up on is dropped while it waits for the plan, and only that step.
+    let gone = propose_only(&mut owner, field_proposal(&run, "tool-gone"))?;
+    assert!(!withdraw(&mut owner, &run, "tool-other")?);
+    assert!(withdraw(&mut owner, &run, "tool-gone")?);
+    assert_eq!(gone.blocking_recv()?.unwrap_err(), crate::browser_owner::WITHDRAWN);
     let mut reply = propose_only(&mut owner, field_proposal(&run, "tool-plan"))?;
     assert!(owner.browser_approval.is_none());
     assert!(matches!(
@@ -690,7 +695,14 @@ fn effect_is_held_until_plan_approval() -> crate::Result<()> {
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
     ));
     panel_plan_reply(&mut owner, &run, revision, "panel-1")?;
+    // So is one that waits for its own approval; one the reader approved is past that.
+    assert!(owner.browser_approval.is_some() && !withdraw(&mut owner, &run, "tool-other")?);
+    assert!(withdraw(&mut owner, &run, "tool-plan")?);
+    assert_eq!(reply.blocking_recv()?.unwrap_err(), crate::browser_owner::WITHDRAWN);
+    assert!(owner.browser_approval.is_none());
+    let reply = propose_only(&mut owner, field_proposal(&run, "tool-again"))?;
     approve_dispatch(&mut owner, reply)?;
+    assert!(!withdraw(&mut owner, &run, "tool-again")?);
     Ok(())
 }
 
@@ -762,6 +774,12 @@ fn propose_only(owner: &mut Owner, proposal: Proposal) -> crate::Result<Proposal
         budget: None,
     })?;
     Ok(reply)
+}
+
+fn withdraw(owner: &mut Owner, run: &str, tool: &str) -> crate::Result<bool> {
+    let (ack, reply) = tokio::sync::oneshot::channel();
+    owner.browser_event(Event::Withdraw { run: run.into(), tool: tool.into(), ack })?;
+    Ok(reply.blocking_recv()?.map_err(std::io::Error::other)?)
 }
 
 #[test]

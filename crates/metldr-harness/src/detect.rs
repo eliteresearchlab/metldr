@@ -19,6 +19,8 @@ pub struct AppInfo {
     pub label: &'static str,
     /// The app's own MCP configuration file when it exists.
     pub config: Option<PathBuf>,
+    /// Where that file is or would be, once the app has made its folder.
+    pub path: Option<PathBuf>,
     /// Whether MetLDR can add itself to a local configuration file for this app.
     pub local_config: bool,
 }
@@ -71,6 +73,11 @@ pub fn executables(path: Option<&std::ffi::OsStr>, home: &Path) -> Vec<(HarnessI
     HARNESSES.iter().map(|h| (h.id, executable(h.id, path, home))).collect()
 }
 
+/// The name of the desktop app with this key.
+pub fn app_label(key: &str) -> Option<&'static str> {
+    desktop_apps(Path::new(""), Os::Linux, None).into_iter().find(|app| app.key == key).map(|app| app.label)
+}
+
 /// Desktop apps and where each keeps its MCP configuration on `os`.
 pub fn desktop_apps(home: &Path, os: Os, app_data: Option<&Path>) -> Vec<AppInfo> {
     let claude = match os {
@@ -79,10 +86,13 @@ pub fn desktop_apps(home: &Path, os: Os, app_data: Option<&Path>) -> Vec<AppInfo
         // Claude Desktop has no official Linux build.
         Os::Linux => None,
     };
+    let opencode = home.join(".config/opencode");
+    let opencode = ["opencode.json", "opencode.jsonc"].map(|name| opencode.join(name));
+    let opencode = opencode.iter().find(|path| path.is_file()).unwrap_or(&opencode[0]);
     let entries = [
         (App::ClaudeDesktop, "claude_desktop", "Claude Desktop", claude),
         (App::CodexApp, "codex_app", "Codex app", Some(home.join(".codex/config.toml"))),
-        (App::OpenCode, "opencode_desktop", "OpenCode", Some(home.join(".config/opencode/opencode.json"))),
+        (App::OpenCode, "opencode_desktop", "OpenCode", Some(opencode.clone())),
         (App::Cursor, "cursor", "Cursor", Some(home.join(".cursor/mcp.json"))),
         // ChatGPT adds MCP servers as remote connectors in its own settings, not a local file.
         (App::ChatGpt, "chatgpt", "ChatGPT", None),
@@ -94,7 +104,8 @@ pub fn desktop_apps(home: &Path, os: Os, app_data: Option<&Path>) -> Vec<AppInfo
             key,
             label,
             local_config: path.is_some(),
-            config: path.filter(|path| path.is_file()),
+            config: path.clone().filter(|path| path.is_file()),
+            path: path.filter(|path| path.parent().is_some_and(Path::is_dir)),
         })
         .collect()
 }

@@ -30,6 +30,7 @@ pub(crate) fn route(route: &RunRoute) -> String {
             mode.as_ref().map(|value| format!(" in {value} mode")).unwrap_or_default(),
         ),
         RunRoute::Harness { .. } => "Native agent session.".to_string(),
+        RunRoute::App { label, .. } => format!("{label}, on a tab you lent it. It manages its model, account and history."),
     }
 }
 
