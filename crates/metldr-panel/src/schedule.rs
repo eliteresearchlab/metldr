@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use metldr_core::stats::day_number;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::taught::{Action, Saved, Step, Task};
 
@@ -25,6 +26,112 @@ pub enum Repeat {
     Weekdays,
     Weekly,
     Monthly,
+}
+
+/// How a page-title change may start an already approved task.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum TitleMode {
+    #[default]
+    Ask,
+    Automatic,
+}
+
+/// One matching title change waiting for fresh consent.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct TitlePending {
+    pub at: i64,
+    pub version: u32,
+}
+
+/// An exact-title trigger. Only the digest of the approved title is stored; observed titles
+/// are hashed transiently and never written or logged.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct TitleTrigger {
+    pub digest: String,
+    pub mode: TitleMode,
+    /// Explicit minimum elapsed minutes between automatic runs; required for Automatic, with no default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<u64>,
+    /// The last matching title was already seen; cleared only by a non-matching title.
+    #[serde(default)]
+    pub matched: bool,
+    /// When an automatic title run was last claimed; bounds automatic repeats across restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<i64>,
+    /// An Ask-each-time match waiting for a fresh explicit approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<TitlePending>,
+}
+
+pub fn title_digest(title: &str) -> String {
+    format!("{:x}", Sha256::digest(title.as_bytes()))
+}
+
+fn valid_title_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn interval_ms(minutes: u64) -> Option<i64> {
+    if minutes == 0 {
+        return None;
+    }
+    minutes.checked_mul(MINUTE as u64).and_then(|ms| i64::try_from(ms).ok())
+}
+
+/// Parse an arbitrary positive whole number of minutes, rejecting overflow.
+pub fn read_interval(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let minutes = text.parse::<u64>().ok()?;
+    interval_ms(minutes).map(|_| minutes)
+}
+
+impl TitleTrigger {
+    pub fn configured(digest: String, mode: TitleMode, interval: Option<u64>) -> Self {
+        Self { digest, mode, interval, matched: false, last: None, pending: None }
+    }
+
+    pub fn blocked(&self) -> Option<String> {
+        if !valid_title_digest(&self.digest) {
+            return Some("The saved page title is invalid.".into());
+        }
+        if self.interval.is_some_and(|minutes| interval_ms(minutes).is_none())
+            || self.mode == TitleMode::Automatic && self.interval.is_none()
+        {
+            return Some("Enter a positive whole number of minutes for automatic title runs.".into());
+        }
+        None
+    }
+
+    pub fn same_config(&self, other: &Self) -> bool {
+        self.digest == other.digest && self.mode == other.mode && self.interval == other.interval
+    }
+
+    /// See one observed title at this schedule's exact start address. Returns true only on a
+    /// new match rising from a non-matching title. Only the boolean transition is stored.
+    pub fn see(&mut self, digest: &str) -> bool {
+        if digest != self.digest {
+            self.matched = false;
+            return false;
+        }
+        if self.matched {
+            return false;
+        }
+        self.matched = true;
+        true
+    }
+
+    /// Whether an automatic title occurrence may start now under its minimum elapsed interval.
+    /// Clock rollback and arithmetic overflow reject the attempt.
+    pub fn can_auto(&self, now: i64) -> bool {
+        let Some(minutes) = self.interval else { return false; };
+        let Some(ms) = interval_ms(minutes) else { return false; };
+        let Some(last) = self.last else { return true; };
+        let Some(next) = last.checked_add(ms) else { return false; };
+        now >= next
+    }
 }
 
 /// Days are counted from 1970-01-01 in the reader's own time zone.
@@ -177,6 +284,9 @@ pub struct Schedule {
     /// The steps that would ask, and that the reader allowed one by one.
     pub allowed: BTreeSet<usize>,
     pub plan: Plan,
+    /// Page-title trigger; absent on timed schedules, which stay unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<TitleTrigger>,
     pub next: Option<i64>,
     /// Why it is paused; empty when the reader paused it.
     pub paused: Option<String>,
@@ -242,13 +352,24 @@ impl Schedule {
                 None
             }
         });
-        barred(&self.task).or(open)
+        barred(&self.task)
+            .or_else(|| self.title.as_ref().and_then(TitleTrigger::blocked))
+            .or(open)
+    }
+
+    pub fn clear_title_pending(&mut self) {
+        if let Some(title) = &mut self.title {
+            title.pending = None;
+        }
     }
 
     /// Takes the occurrence due now, or records why it does not run. Of the times that passed only
     /// the last can run, and only on its own day. While Chrome is not `ready`, it stays due.
     pub fn claim(&mut self, now: i64, offset: &impl Fn(i64) -> i64, ready: bool) -> bool {
         const MISSED: &str = "Chrome was closed or offline.";
+        if self.title.is_some() {
+            return false;
+        }
         let Some(mut due) = self.next.filter(|&at| at <= now && self.paused.is_none()) else { return false };
         let mut next = self.next_unclaimed(due, offset);
         while let Some(later) = next.filter(|&at| at <= now) {
@@ -292,6 +413,9 @@ impl Schedule {
         }
         if self.running.is_some() {
             return Err("This task is running. Wait until it ends.".into());
+        }
+        if self.title.is_some() {
+            return Err("This schedule is triggered by a page title.".into());
         }
         if self.next != Some(due) {
             return Err("The next run changed. Check the schedule again.".into());
@@ -342,6 +466,10 @@ impl Schedule {
     /// counts towards the pause. Says whether it stays due.
     pub fn unloaded(&mut self, why: &str) -> bool {
         let Some(run) = self.running.take() else { return false };
+        if self.title.is_some() {
+            self.record(run.due, Outcome::Failed, &format!("Could not start. {why}"));
+            return false;
+        }
         let again = !run.by_hand && self.tries + 1 < MAX_TRIES;
         if again {
             self.tries += 1;
@@ -664,4 +792,72 @@ mod tests {
         once.skip_next(once_due, 1, &tasks, &london).unwrap();
         assert_eq!(once.next, None, "final occurrence");
     }
+    #[test]
+    fn title_trigger_matches_exactly_dedupes_and_survives_restart() {
+        let approved = title_digest("Inbox (3)");
+        let other = title_digest("Inbox (2)");
+        let mut title = TitleTrigger::configured(approved.clone(), TitleMode::Ask, None);
+        assert_eq!(title.blocked(), None);
+        assert!(!title.see(&other));
+        assert!(title.see(&approved));
+        assert!(!title.see(&approved), "duplicate matching event");
+        title.pending = Some(TitlePending { at: 1_700_000_000_000, version: 1 });
+        let stored = serde_json::to_string(&title).unwrap();
+        assert!(!stored.contains("Inbox"));
+        let mut restarted: TitleTrigger = serde_json::from_str(&stored).unwrap();
+        assert!(!restarted.see(&approved), "duplicate after restart");
+        assert!(!restarted.see(&other));
+        assert!(restarted.see(&approved), "a fresh match after a different title");
+    }
+
+    #[test]
+    fn automatic_title_trigger_requires_minutes_and_enforces_elapsed_interval() {
+        assert_eq!(read_interval("0"), None);
+        assert_eq!(read_interval("-5"), None);
+        assert_eq!(read_interval("999999999999999999999"), None);
+        assert_eq!(read_interval("10"), Some(10));
+        let digest = title_digest("Done");
+        let mut title = TitleTrigger::configured(digest, TitleMode::Automatic, None);
+        assert!(title.blocked().is_some());
+        title.interval = Some(0);
+        assert!(title.blocked().is_some());
+        title.interval = Some(u64::MAX);
+        assert!(title.blocked().is_some());
+        assert!(!title.can_auto(0));
+        title.interval = Some(10);
+        assert_eq!(title.blocked(), None);
+        assert!(title.can_auto(utc("2026-01-01", "23:55")));
+        title.last = Some(utc("2026-01-01", "23:55"));
+        assert!(!title.can_auto(utc("2026-01-01", "23:59")));
+        assert!(!title.can_auto(utc("2026-01-02", "00:00")), "midnight is not ten minutes later");
+        assert!(title.can_auto(utc("2026-01-02", "00:05")));
+        assert!(!title.can_auto(utc("2026-01-01", "23:54")), "clock rollback");
+        title.interval = Some(u64::MAX);
+        assert!(!title.can_auto(utc("2026-01-02", "00:05")), "overflow");
+    }
+
+    #[test]
+    fn timed_schedules_stay_unchanged_and_title_storage_keeps_only_digest() {
+        let timed = Schedule {
+            plan: plan(Repeat::Daily, "2026-01-01", "09:00"),
+            next: Some(utc("2026-01-02", "09:00")),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&timed).unwrap();
+        assert!(!json.contains("\"title\""));
+        assert!(serde_json::from_str::<Schedule>(&json).unwrap().title.is_none());
+        let mut s = Schedule {
+            task: Task { url: "https://mail.example/inbox".into(), version: 1, ..Default::default() },
+            title: Some(TitleTrigger::configured(title_digest("Inbox (3)"), TitleMode::Automatic, Some(15))),
+            ..Default::default()
+        };
+        assert_eq!(s.refused(), None);
+        s.title.as_mut().unwrap().pending = Some(TitlePending { at: 1, version: 1 });
+        let stored = serde_json::to_string(&s).unwrap();
+        assert!(!stored.contains("Inbox"));
+        let value: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(value["title"]["interval"], serde_json::json!(15));
+        assert!(value["title"].get("repeat").is_none());
+    }
+
 }

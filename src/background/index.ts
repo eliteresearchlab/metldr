@@ -57,8 +57,33 @@ chrome.runtime.onConnect.addListener((port) => {
 // Scheduled tasks. The worker module decides; the bridge acts on the run's own tab and gives each
 // command one answer. Calling without a command stops the tab and releases a pending wait.
 const SCHEDULES = 'metldr.schedules';
+const SCHEDULE_TABS = 'metldr.scheduleTabs';
+const scheduleTabs = new Set<number>();
+const scheduleTabsReady = chrome.storage.session.get(SCHEDULE_TABS).then(saved => {
+  const ids = saved[SCHEDULE_TABS];
+  if (Array.isArray(ids)) for (const id of ids) if (Number.isInteger(id)) scheduleTabs.add(id);
+}).catch(() => {});
+const saveScheduleTabs = () => {
+  void scheduleTabsReady.then(() =>
+    chrome.storage.session.set({ [SCHEDULE_TABS]: [...scheduleTabs] })).catch(() => {});
+};
+const rememberScheduleTab = (event: string) => {
+  try {
+    const opened = JSON.parse(event);
+    const id = opened?.opened && opened.tab?.id;
+    if (Number.isInteger(id) && id >= 0) {
+      scheduleTabs.add(id);
+      saveScheduleTabs();
+    }
+  } catch {}
+};
 let answered: (event: string) => void = () => {};
-const inTab = taskBridge({ rune_task: (_, event) => answered(event) }, true);
+const inTab = taskBridge({
+  rune_task: (_, event) => {
+    rememberScheduleTab(event);
+    answered(event);
+  },
+}, true);
 function runStep(command?: string) {
   if (command === undefined) {
     inTab('{"stop":true}');
@@ -86,6 +111,23 @@ const catchUp = () => {
     error => console.error('metldr could not run its schedules.', error));
 };
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === SCHEDULES) catchUp(); });
+// Title triggers read only the active page address and a transient digest; no title is kept.
+async function reportTitle(tabId: number, url: string, title: string): Promise<void> {
+  await scheduleTabsReady;
+  if (scheduleTabs.has(tabId)) return;
+  const stored = await chrome.storage.local.get(SCHEDULES).catch(() => undefined);
+  if (!stored?.[SCHEDULES]) return;
+  await loadWorker();
+  await schedule(runStep, JSON.stringify({ op: 'title', tab: tabId, url, title }));
+}
+let titleQueue = Promise.resolve();
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (typeof changeInfo.title !== 'string' || typeof tab.url !== 'string' || !tab.url) return;
+  const url = tab.url;
+  const title = changeInfo.title;
+  titleQueue = titleQueue.then(() => reportTitle(tabId, url, title)).catch(() =>
+    console.error('metldr could not check a page title trigger.'));
+});
 // A run that was due may have waited for a window.
 chrome.windows.onCreated.addListener(catchUp);
 // Chrome can lose an alarm in a restart or an update.
@@ -106,7 +148,12 @@ async function tabClosed(tabId: number) {
   await loadWorker();
   await openrouter_return(tabId);
 }
-chrome.tabs.onRemoved.addListener(tabId => void tabClosed(tabId).catch(() => {}));
+chrome.tabs.onRemoved.addListener(tabId => {
+  void scheduleTabsReady.then(() => {
+    if (scheduleTabs.delete(tabId)) saveScheduleTabs();
+  });
+  void tabClosed(tabId).catch(() => {});
+});
 
 chrome.omnibox.onInputEntered.addListener(text => {
   chrome.tabs.query({ active: true, lastFocusedWindow: true }, ([tab]) => {

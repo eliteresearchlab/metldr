@@ -1,7 +1,7 @@
 //! When a taught task runs alone: the plan, the one consent, and what its runs did. The worker
 //! owns the schedules; this screen reads them and sends it the reader's choices.
 use super::*;
-use crate::schedule::{self, KEY, Outcome, Plan, Repeat, Schedule};
+use crate::schedule::{self, KEY, Outcome, Plan, Repeat, Schedule, TitleMode, TitleTrigger};
 
 const REPEATS: [(Repeat, &str); 5] = [
     (Repeat::Once, "Once"),
@@ -13,12 +13,38 @@ const REPEATS: [(Repeat, &str); 5] = [
 const RULES: &str = "Chrome shows a debugging banner while metldr controls a background tab, even with this panel closed. It checks target fingerprints saved on this device. The run stops if a target changes or you open the tab. Failed runs after startup leave the tab open. Three consecutive failures after startup pause the schedule.";
 const LATE: &str = "If Chrome is closed or offline at that time, it runs when it can that day. After that day the run is missed. If a run is still going when the next one is due, the next one is skipped.";
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum TriggerKind {
+    #[default]
+    Time,
+    Title,
+}
+
+fn minutes_words(minutes: u64) -> String {
+    if minutes == 1 { "1 minute".into() } else { format!("{minutes} minutes") }
+}
+
+fn title_words(title: &TitleTrigger) -> String {
+    match title.mode {
+        TitleMode::Ask => "Asks before each run".into(),
+        TitleMode::Automatic => match title.interval {
+            Some(minutes) => format!("Runs automatically, at least {} apart", minutes_words(minutes)),
+            None => "Automatic".into(),
+        },
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Form {
+    trigger: TriggerKind,
     repeat: Repeat,
     from: TextEdit,
     time: TextEdit,
     until: TextEdit,
+    title: TextEdit,
+    title_saved: Option<String>,
+    mode: TitleMode,
+    auto_minutes: TextEdit,
 }
 
 pub(in super::super) fn load() {
@@ -63,10 +89,21 @@ impl Tasks {
             },
             |old| old.plan.clone(),
         );
+        self.form.trigger = if old.as_ref().is_some_and(|old| old.title.is_some()) { TriggerKind::Title } else { TriggerKind::Time };
         self.form.repeat = plan.repeat;
         self.form.from.replace_text(&schedule::iso(plan.from));
         self.form.time.replace_text(&schedule::clock(plan.minute));
         self.form.until.replace_text(&plan.until.map(schedule::iso).unwrap_or_default());
+        self.form.title.replace_text("");
+        self.form.title_saved = old.as_ref().and_then(|old| old.title.as_ref().map(|title| title.digest.clone()));
+        self.form.mode = old.as_ref().and_then(|old| old.title.as_ref().map(|title| title.mode)).unwrap_or_default();
+        self.form.auto_minutes.replace_text(
+            &old.as_ref()
+                .and_then(|old| old.title.as_ref())
+                .and_then(|title| title.interval)
+                .map(|minutes| minutes.to_string())
+                .unwrap_or_default(),
+        );
         if let Some(old) = old.filter(|old| old.task == self.run.task) {
             for (&i, value) in &old.values {
                 let asked = self
@@ -91,22 +128,60 @@ impl Tasks {
             *t = why.into();
             tx.focus(key.to_owned());
         };
-        let Some(from) = schedule::read_day(&form.from.text) else {
-            return bad(&mut self.error, tx, "plan-from", "Write the date like 2027-01-31.");
-        };
-        let Some(minute) = schedule::read_minute(&form.time.text) else {
-            return bad(&mut self.error, tx, "plan-time", "Write the time like 09:00 or 17:30.");
-        };
-        let once = form.repeat == Repeat::Once;
-        let until = Some(form.until.text.trim()).filter(|text| !text.is_empty() && !once);
-        let last = until.and_then(schedule::read_day);
-        if until.is_some() && last.is_none_or(|last| last < from) {
-            return bad(&mut self.error, tx, "plan-until", "Write an end date after the first day, like 2027-01-31.");
-        }
-        draft.plan = Plan { repeat: form.repeat, from, until: last, minute, zone: std::mem::take(&mut draft.plan.zone) };
-        draft.next = draft.plan.next(schedule::now(), &schedule::offset(&draft.plan.zone));
-        if draft.next.is_none() {
-            return bad(&mut self.error, tx, "plan-from", "That time has passed.");
+        match form.trigger {
+            TriggerKind::Time => {
+                let Some(from) = schedule::read_day(&form.from.text) else {
+                    return bad(&mut self.error, tx, "plan-from", "Write the date like 2027-01-31.");
+                };
+                let Some(minute) = schedule::read_minute(&form.time.text) else {
+                    return bad(&mut self.error, tx, "plan-time", "Write the time like 09:00 or 17:30.");
+                };
+                let once = form.repeat == Repeat::Once;
+                let until = Some(form.until.text.trim()).filter(|text| !text.is_empty() && !once);
+                let last = until.and_then(schedule::read_day);
+                if until.is_some() && last.is_none_or(|last| last < from) {
+                    return bad(&mut self.error, tx, "plan-until", "Write an end date after the first day, like 2027-01-31.");
+                }
+                draft.plan = Plan { repeat: form.repeat, from, until: last, minute, zone: std::mem::take(&mut draft.plan.zone) };
+                draft.next = draft.plan.next(schedule::now(), &schedule::offset(&draft.plan.zone));
+                if draft.next.is_none() {
+                    return bad(&mut self.error, tx, "plan-from", "That time has passed.");
+                }
+                draft.title = None;
+            }
+            TriggerKind::Title => {
+                let digest = if !form.title.text.trim().is_empty() {
+                    schedule::title_digest(&form.title.text)
+                } else if let Some(saved) = &form.title_saved {
+                    saved.clone()
+                } else {
+                    return bad(&mut self.error, tx, "plan-title", "Enter the exact page title.");
+                };
+                let interval = match form.mode {
+                    TitleMode::Ask => None,
+                    TitleMode::Automatic => {
+                        let Some(minutes) = schedule::read_interval(&form.auto_minutes.text) else {
+                            return bad(
+                                &mut self.error,
+                                tx,
+                                "plan-title-interval",
+                                "Enter a positive whole number of minutes without overflow.",
+                            );
+                        };
+                        Some(minutes)
+                    }
+                };
+                let zone = std::mem::take(&mut draft.plan.zone);
+                draft.plan = Plan {
+                    repeat: Repeat::Daily,
+                    from: schedule::today(&zone),
+                    until: None,
+                    minute: 0,
+                    zone,
+                };
+                draft.next = None;
+                draft.title = Some(TitleTrigger::configured(digest, form.mode, interval));
+            }
         }
         let asked = draft.task.steps.iter().enumerate().filter(|(_, step)| step.ask);
         draft.values = asked.map(|(i, _)| (i, self.answers[i].text.clone())).collect();
@@ -174,6 +249,14 @@ impl Tasks {
 
     fn skip_next(&mut self, due: i64, version: u32) {
         self.order(json!({"op":"skip","name":self.run.task.name,"due":due,"version":version}), |_, _| {});
+    }
+
+    fn allow_title(&mut self, at: i64, version: u32) {
+        self.order(json!({"op":"title_approve","name":self.run.task.name,"at":at,"version":version}), |_, _| {});
+    }
+
+    fn dismiss_title(&mut self, at: i64, version: u32) {
+        self.order(json!({"op":"title_dismiss","name":self.run.task.name,"at":at,"version":version}), |_, _| {});
     }
 
     fn unschedule(&mut self) {
@@ -267,6 +350,11 @@ impl View<'_> {
             Some(s) if s.running.is_some() => "Running".into(),
             Some(s) if s.ended(&t.list) => "Needs review".into(),
             Some(s) if s.paused.is_some() => "Paused".into(),
+            Some(s) if s.title.is_some() => match s.title.as_ref() {
+                Some(title) if title.pending.is_some() => "Title matched".into(),
+                Some(title) if title.mode == TitleMode::Ask => "Title match, asks".into(),
+                _ => "Title match, automatic".into(),
+            },
             Some(s) if s.next.is_none() => "Finished".into(),
             Some(s) => s.plan.words(),
         };
@@ -293,54 +381,154 @@ impl View<'_> {
 
     pub(super) fn plan(self, t: &Tasks) -> El {
         let p = self.p;
-        let out = col().w_full().gap(16.0);
+        let mut out = col().w_full().gap(16.0);
         if let Some(why) = schedule::barred(&t.run.task) {
             return out.child(self.text(why));
         }
-        let radios = REPEATS.into_iter().map(|(repeat, label)| {
-            let on = t.form.repeat == repeat;
+        let trigger_group = metldr_ui::choice::radio_group(col().w_full().key("plan-trigger"), "Trigger", Default::default());
+        let triggers = [
+            (TriggerKind::Time, "At a time"),
+            (TriggerKind::Title, "When the page title changes"),
+        ]
+        .into_iter()
+        .map(|(kind, label)| {
+            let on = t.form.trigger == kind;
             let dot = ::rune::el()
                 .size(16.0, 16.0)
                 .radius(8.0)
                 .border(if on { 5.0 } else { 1.0 }, if on { p.accent } else { p.ink_2 });
+            let key = if kind == TriggerKind::Time { "plan-trigger-time" } else { "plan-trigger-title" };
             let row = row()
                 .w_full()
                 .min_h(44.0)
                 .items_center()
                 .gap(12.0)
                 .radius(6.0)
-                .key(format!("plan-{label}"))
+                .key(key)
                 .label(label)
                 .hover(p.hover)
                 .press(p.press)
                 .child(dot)
                 .child(self.text(label));
             metldr_ui::choice::radio(row, false, on, move |s: &mut State, _| {
-                s.tasks.form.repeat = repeat;
+                s.tasks.form.trigger = kind;
                 s.tasks.error.clear();
             })
         });
-        let once = t.form.repeat == Repeat::Once;
-        let time = format!("Time in {}", t.draft.plan.zone.replace('_', " "));
-        let group = metldr_ui::choice::radio_group(col().w_full().key("plan-repeat"), "Repeat", Default::default());
+        out = out.child(trigger_group.children(triggers));
+        if t.form.trigger == TriggerKind::Time {
+            let radios = REPEATS.into_iter().map(|(repeat, label)| {
+                let on = t.form.repeat == repeat;
+                let dot = ::rune::el()
+                    .size(16.0, 16.0)
+                    .radius(8.0)
+                    .border(if on { 5.0 } else { 1.0 }, if on { p.accent } else { p.ink_2 });
+                let row = row()
+                    .w_full()
+                    .min_h(44.0)
+                    .items_center()
+                    .gap(12.0)
+                    .radius(6.0)
+                    .key(format!("plan-{label}"))
+                    .label(label)
+                    .hover(p.hover)
+                    .press(p.press)
+                    .child(dot)
+                    .child(self.text(label));
+                metldr_ui::choice::radio(row, false, on, move |s: &mut State, _| {
+                    s.tasks.form.repeat = repeat;
+                    s.tasks.error.clear();
+                })
+            });
+            let once = t.form.repeat == Repeat::Once;
+            let time = format!("Time in {}", t.draft.plan.zone.replace('_', " "));
+            let group = metldr_ui::choice::radio_group(col().w_full().key("plan-repeat"), "Repeat", Default::default());
+            out = out
+                .child(group.children(radios))
+                .child(self.field("plan-from", if once { "Day" } else { "First day" }, &t.form.from, |s| &mut s.tasks.form.from))
+                .child(self.field("plan-time", &time, &t.form.time, |s| &mut s.tasks.form.time))
+                .children((!once).then(|| {
+                    self.field("plan-until", "Last day, if it should end", &t.form.until, |s| &mut s.tasks.form.until)
+                }));
+        } else {
+            out = out
+                .child(self.field("plan-title", "Page title", &t.form.title, |s| &mut s.tasks.form.title))
+                .child(self.note("The exact title is stored only as a fingerprint."));
+            if t.form.title_saved.is_some() {
+                out = out.child(self.note("Leave empty to keep the saved title."));
+            }
+            let mode_group = metldr_ui::choice::radio_group(col().w_full().key("plan-title-mode"), "When the title matches", Default::default());
+            let modes = [
+                (TitleMode::Ask, "Ask each time"),
+                (TitleMode::Automatic, "Automatic"),
+            ]
+            .into_iter()
+            .map(|(mode, label)| {
+                let on = t.form.mode == mode;
+                let dot = ::rune::el()
+                    .size(16.0, 16.0)
+                    .radius(8.0)
+                    .border(if on { 5.0 } else { 1.0 }, if on { p.accent } else { p.ink_2 });
+                let key = if mode == TitleMode::Ask { "plan-title-ask" } else { "plan-title-automatic" };
+                let row = row()
+                    .w_full()
+                    .min_h(44.0)
+                    .items_center()
+                    .gap(12.0)
+                    .radius(6.0)
+                    .key(key)
+                    .label(label)
+                    .hover(p.hover)
+                    .press(p.press)
+                    .child(dot)
+                    .child(self.text(label));
+                metldr_ui::choice::radio(row, false, on, move |s: &mut State, _| {
+                    s.tasks.form.mode = mode;
+                    s.tasks.error.clear();
+                })
+            });
+            out = out.child(mode_group.children(modes));
+            if t.form.mode == TitleMode::Automatic {
+                out = out
+                    .child(self.field("plan-title-interval", "Minutes between automatic runs", &t.form.auto_minutes, |s| &mut s.tasks.form.auto_minutes))
+                    .child(self.note("Enter a positive whole number of minutes. The page can trigger this task repeatedly, no sooner than this interval."));
+            } else {
+                out = out.child(self.note("Asks you before each run when the title matches."));
+            }
+        }
         let asked = || t.run.task.steps.iter().enumerate().filter(|(_, step)| step.ask);
         let kept = "Answers for “Ask each time” stay on this device until you delete the schedule.";
-        out.child(group.children(radios))
-            .child(self.field("plan-from", if once { "Day" } else { "First day" }, &t.form.from, |s| &mut s.tasks.form.from))
-            .child(self.field("plan-time", &time, &t.form.time, |s| &mut s.tasks.form.time))
-            .children((!once).then(|| {
-                self.field("plan-until", "Last day, if it should end", &t.form.until, |s| &mut s.tasks.form.until)
-            }))
-            .children(asked().map(|(i, step)| {
-                self.field(format!("answer-{i}"), &step.target.label, &t.answers[i], move |s| &mut s.tasks.answers[i])
-            }))
-            .children(asked().next().map(|_| self.note(kept)))
+        out.children(asked().map(|(i, step)| {
+            self.field(format!("answer-{i}"), &step.target.label, &t.answers[i], move |s| &mut s.tasks.answers[i])
+        }))
+        .children(asked().next().map(|_| self.note(kept)))
     }
 
     /// Everything the reader agrees to, but for the steps, which follow.
     pub(super) fn terms(self, t: &Tasks) -> El {
         let (plan, task) = (&t.draft.plan, &t.draft.task);
         let sites = task.sites.iter().map(|site| site.split("//").last().unwrap_or(site)).collect::<Vec<_>>();
+        if let Some(title) = &t.draft.title {
+            let mut out = col().w_full().gap(8.0)
+                .child(self.text("When the page title changes").font(self.font.font(17.0, 600.0)))
+                .child(self.text(format!("Only on {}", sites.join(", "))))
+                .child(self.note(format!("Runs only when {} has the exact title you entered.", task.url)));
+            match title.mode {
+                TitleMode::Ask => out = out.child(self.note("Asks you before running it each time the title matches.")),
+                TitleMode::Automatic => {
+                    if let Some(minutes) = title.interval {
+                        out = out.child(self.note(format!(
+                            "Runs automatically, at least {} apart.",
+                            minutes_words(minutes)
+                        )));
+                    }
+                    out = out.child(self.note("The page can trigger this task repeatedly whenever its title changes."));
+                }
+            }
+            return out
+                .child(self.note("A page title is untrusted and never grants access. A match only concerns the task you already allowed for this address."))
+                .child(self.note(RULES));
+        }
         self.when(plan, t.draft.next)
             .child(self.text(format!("Only on {}", sites.join(", "))))
             .child(self.note(RULES))
@@ -363,24 +551,32 @@ impl View<'_> {
         let Some(s) = t.scheduled() else { return self.text("This schedule was deleted.") };
         let ended = s.ended(&t.list);
         let live = s.paused.is_none() && !ended;
+        let pending = s.title.as_ref().and_then(|title| title.pending.as_ref());
         let state = match (&s.running, &s.paused) {
             (Some(run), _) => Some(format!("Running step {} of {}", run.step, s.task.steps.len() + 1)),
             _ if ended => Some(schedule::EDITED.into()),
             (_, Some(why)) if why.is_empty() => Some("Paused".into()),
             (_, Some(why)) => Some(format!("Paused. {why}")),
-            _ if s.next.is_none() => Some("Finished".into()),
+            _ if pending.is_some() => Some("The page title matched. Run this task?".into()),
             _ if s.tries > 0 => Some("The page did not load. It tries again soon.".into()),
+            _ if s.title.is_some() => None,
+            _ if s.next.is_none() => Some("Finished".into()),
             _ => None,
         };
+        let timed = s.title.is_none();
         let turn = match live {
             _ if ended => None,
-            true if s.next.is_none() => None,
+            true if timed && s.next.is_none() => None,
             true => Some(self.button("schedule-pause", "Pause", |s, _| s.tasks.tell("pause"))),
             false => Some(self.button("schedule-resume", "Resume", |s, _| s.tasks.tell("resume"))),
         };
-        let skip = s.next.filter(|_| live && s.running.is_none()).map(|due| {
+        let skip = s.next.filter(|_| live && s.running.is_none() && timed).map(|due| {
             let version = s.task.version;
             self.button("schedule-skip", "Skip next run", move |s, _| s.tasks.skip_next(due, version))
+        });
+        let dismiss = pending.filter(|_| live && s.running.is_none()).map(|pending| {
+            let (at, version) = (pending.at, s.task.version);
+            self.button("schedule-stop-pending", "Stop", move |s, _| s.tasks.dismiss_title(at, version))
         });
         let controls = row()
             .w_full()
@@ -388,6 +584,7 @@ impl View<'_> {
             .gap(12.0)
             .children(turn)
             .children(skip)
+            .children(dismiss)
             .children((!ended).then(|| self.button("schedule-change", "Change", |s, tx| s.tasks.plan(tx))))
             .child(self.button("schedule-delete", "Delete", |s, _| s.tasks.unschedule()));
         let offset = schedule::offset(&s.plan.zone);
@@ -408,8 +605,16 @@ impl View<'_> {
             col().w_full().py(8.0).gap(2.0).role("listitem").child(line).children(why)
         });
         let heading = self.text("Last runs").font(self.font.font(17.0, 600.0)).role("heading").level(2);
-        self.when(&s.plan, s.next.filter(|_| live))
-            .children(state.map(|state| self.text(state).role("status")))
+        let when = if let Some(title) = &s.title {
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(self.text("When the page title matches").font(self.font.font(17.0, 600.0)))
+                .child(self.note(title_words(title)))
+        } else {
+            self.when(&s.plan, s.next.filter(|_| live))
+        };
+        when.children(state.map(|state| self.text(state).role("status")))
             .child(controls)
             .children((!s.runs.is_empty()).then(|| heading))
             .child(col().w_full().role("list").children(runs))
@@ -423,7 +628,14 @@ impl View<'_> {
             Screen::Consent => self.primary("schedule-allow", "Allow schedule", |s, tx| s.tasks.allow(tx)),
             _ => {
                 let s = t.scheduled()?;
-                if s.running.is_some() {
+                let pending = if s.paused.is_none() && !s.ended(&t.list) && s.running.is_none() {
+                    s.title.as_ref().and_then(|title| title.pending.as_ref()).map(|p| (p.at, s.task.version))
+                } else {
+                    None
+                };
+                if let Some((at, version)) = pending {
+                    self.primary("schedule-title-run", "Run task", move |s, _| s.tasks.allow_title(at, version))
+                } else if s.running.is_some() {
                     self.primary("schedule-stop", "Stop run", |s, _| s.tasks.tell("stop"))
                 } else if s.ended(&t.list) {
                     self.primary("schedule-again", "Review schedule", |s, tx| s.tasks.plan(tx))
