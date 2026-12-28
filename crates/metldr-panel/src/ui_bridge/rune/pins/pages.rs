@@ -84,7 +84,9 @@ impl Request {
     pub async fn render(self) -> Result<Page, String> {
         let session = self.session.upgrade().ok_or(FAILED)?;
         let edge = if self.zoom || self.print { 2560 } else { 1280 };
-        let command = Array::of3(&self.number.into(), &edge.into(), &self.print.into());
+        let scale = web_sys::window().map_or(1.0, |window| window.device_pixel_ratio());
+        let width = (f64::from(view_width(self.zoom)) * scale).ceil();
+        let command = Array::of4(&self.number.into(), &edge.into(), &self.print.into(), &width.into());
         // Start after permission checks so even a failed import reaches the handlers below.
         if session.worker.get().is_none() {
             let options = WorkerOptions::new();
@@ -222,11 +224,15 @@ impl Page {
     fn image(&self) -> El {
         let image = row().pixels(&self.pixels).label(format!("Page {}", self.number));
         if !self.zoom || self.previewing() { return image.w_full(); }
-        let viewport = web_sys::window()
-            .and_then(|window| window.inner_width().ok())
-            .and_then(|width| width.as_f64())
-            .unwrap_or(COLUMN as f64);
-        let width = (viewport as f32 - 2.0 * d::INSET).clamp(d::TARGET, COLUMN);
-        row().w_full().scroll_x().child(image.w(width * 2.0))
+        row().w_full().scroll_x().child(image.w(view_width(true)))
     }
+}
+
+fn view_width(zoom: bool) -> f32 {
+    let viewport = web_sys::window()
+        .and_then(|window| window.inner_width().ok())
+        .and_then(|width| width.as_f64())
+        .unwrap_or(COLUMN as f64);
+    let width = (viewport as f32 - 2.0 * d::INSET).clamp(d::TARGET, COLUMN);
+    if zoom { width * 2.0 } else { width }
 }

@@ -87,6 +87,30 @@ fn preview_dpi(width: f32, height: f32, unit: f32, edge: f32) -> Result<f32, JsV
     if fits(width) && fits(height) { Ok(dpi) } else { Err(UNREADABLE.into()) }
 }
 
+/// Rune streams a single texture without mipmaps. Average whole blocks before
+/// transfer so small text keeps its thin strokes when the panel is narrow.
+fn screen(frame: &[u8], width: usize, height: usize, display: usize) -> (usize, usize, js_sys::Uint8Array) {
+    let step = width.checked_div(display).unwrap_or(1).min(8);
+    if step < 2 { return (width, height, js_sys::Uint8Array::from(frame)); }
+    let (w, h) = (width.div_ceil(step), height.div_ceil(step));
+    let mut out = Vec::with_capacity(w * h * 4);
+    let stride = width * 4;
+    for rows in frame.chunks(stride * step) {
+        for x in (0..width).step_by(step) {
+            let end = (x + step).min(width);
+            let count = ((end - x) * (rows.len() / stride)) as u16;
+            let mut sum = [count / 2; 4];
+            for row in rows.chunks_exact(stride) {
+                for pixel in row[x * 4..end * 4].as_chunks::<4>().0 {
+                    for i in 0..4 { sum[i] += u16::from(pixel[i]); }
+                }
+            }
+            out.extend_from_slice(&sum.map(|n| (n / count) as u8));
+        }
+    }
+    (w, h, js_sys::Uint8Array::from(out.as_slice()))
+}
+
 /// A dedicated worker owns one PDF. Ask for a page and a viewport edge, then wait
 /// for the next request before drawing again. No form or document actions run.
 #[wasm_bindgen]
@@ -121,10 +145,11 @@ pub async fn pdf_view(stream: ReadableStream, expected: f64, limit: u32, next: j
         if print && !printable { return Err(UNREADABLE.into()); }
         let dpi = preview_dpi(page.width(), page.height(), page.user_unit(), edge as f32)?;
         let frame = page.render(dpi).map_err(|_| UNREADABLE)?;
-        let info = Array::of3(&number.into(), &frame.width().into(), &frame.height().into());
-        // Transfer PDFium's packed BGRA bytes directly. Convert in place at the destination.
         if frame.stride() != frame.width() * 4 { return Err(UNREADABLE.into()); }
-        info.push(&Uint8Array::from(frame.buffer()));
+        let display = request.get(3).as_f64().unwrap_or_default() as usize;
+        let (w, h, pixels) = screen(frame.buffer(), frame.width() as usize, frame.height() as usize, display);
+        let info = Array::of3(&number.into(), &w.into(), &h.into());
+        info.push(&pixels);
         let text = page.text().map(|text| text.get_text(0, text.char_count())).unwrap_or_default();
         info.push(&text.into());
         info.push(&printable.into());
