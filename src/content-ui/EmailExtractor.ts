@@ -143,6 +143,7 @@ export class EmailExtractor {
   close(): void {
     this.latest = null
     this.last = null
+    replyFrame.hide()
     summaryFrame.remove()
   }
 
