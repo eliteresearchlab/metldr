@@ -218,6 +218,26 @@ pub struct Collected {
     pub full: bool,
 }
 
+/// How a heading path matches a requested column name: 0 for the whole path, 1 for its
+/// lowest heading, 2 for any heading above it, else None. Names and paths are lowercased.
+pub fn heading_match(path: &str, name: &str) -> Option<u8> {
+    let path = text::lower(path);
+    let name = text::lower(name);
+    heading_match_lower(path.as_ref(), name.as_ref())
+}
+
+fn heading_match_lower(path: &str, name: &str) -> Option<u8> {
+    if path == name {
+        Some(0)
+    } else if path.rsplit(" > ").next() == Some(name) {
+        Some(1)
+    } else if path.split(" > ").any(|part| part == name) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
 impl Matrix<'_> {
     fn width(&self, r: usize) -> usize {
         let w = self.grid.n_cols;
@@ -359,21 +379,24 @@ impl Matrix<'_> {
         } else {
             let requested: Vec<_> = fields.iter().map(|s| text::lower(s)).collect();
             for (n, key) in requested.iter().enumerate() {
-                // The whole path first, then the lowest heading, then any heading above it.
-                let found = [
-                    (|s, key| s == key) as fn(&str, &str) -> bool,
-                    |s, key| s.rsplit(" > ").next() == Some(key),
-                    |s, key| s.split(" > ").any(|part| part == key),
-                ]
-                .iter()
-                .map(|same| (0..keys.len()).filter(|&i| same(&keys[i], key)).collect::<Vec<_>>())
-                .find(|found| !found.is_empty())
-                .unwrap_or_default();
-                let count = found.len();
-                if count > 0 && count != requested.iter().filter(|k| *k == key).count() {
+                let key = key.as_ref();
+                let (mut best, mut count, mut index) = (u8::MAX, 0, None);
+                for (i, candidate) in keys.iter().enumerate() {
+                    let Some(rank) = heading_match_lower(candidate, key) else { continue };
+                    if rank < best {
+                        best = rank;
+                        count = 1;
+                        index = (!indices.contains(&Some(i))).then_some(i);
+                    } else if rank == best {
+                        count += 1;
+                        if index.is_none() && !indices.contains(&Some(i)) {
+                            index = Some(i);
+                        }
+                    }
+                }
+                if count > 0 && count != requested.iter().filter(|k| k.as_ref() == key).count() {
                     return Err(Ambiguous);
                 }
-                let index = found.into_iter().find(|&i| !indices.contains(&Some(i)));
                 if let Some(i) = index {
                     result.columns.push(names[i].clone());
                 } else if count != 0 {
@@ -522,6 +545,10 @@ mod tests {
         let page = collect(std::slice::from_ref(&g), &["product", "price"], false).unwrap();
         assert_eq!(page.rows, [["Soap", "5"], ["Rice", "7"]]);
         assert_eq!(collect(&[g], &["size"], false).err(), Some(Ambiguous));
+        assert_eq!(heading_match("Price > USD", "price"), Some(2));
+        assert_eq!(heading_match("Price > USD", "usd"), Some(1));
+        assert_eq!(heading_match("Price > USD", "Price > USD"), Some(0));
+        assert_eq!(heading_match("Price > USD", "other"), None);
     }
 
     #[test]

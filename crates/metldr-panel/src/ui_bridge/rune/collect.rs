@@ -52,8 +52,7 @@ impl Page {
         // Only a confirmed mismatch of named fields goes back to ordinary chat.
         self.full || names.is_empty() || self.columns.len() == names.len()
             && self.columns.iter().zip(names).all(|(path, name)| {
-                let key = path.to_lowercase();
-                key == *name || self.table && key.rsplit_once(" > ").is_some_and(|(_, leaf)| leaf == name)
+                tables::heading_match(path, name).is_some_and(|rank| self.table || rank == 0)
             })
     }
 }
@@ -511,6 +510,14 @@ mod tests {
     fn collect_only_matching_fields_on_web_pages() {
         let mut p = page("001", "two");
         assert!(p.collect_locally(&fields(&start().question).unwrap()));
+        let mut parent = page("001", "two");
+        parent.columns = vec!["Price > USD".into()];
+        assert!(parent.collect_locally(&["price".into()]));
+        assert!(parent.collect_locally(&["usd".into()]));
+        assert!(!parent.collect_locally(&["cost".into()]));
+        assert!(!parent.collect_locally(&["price".into(), "price".into()]));
+        parent.table = false;
+        assert!(!parent.collect_locally(&["price".into()]));
         p.rows.clear();
         assert!(p.collect_locally(&fields(&start().question).unwrap()));
         for q in ["extract the dates from every page", "Extract the main arguments from all pages", "collect ID and cost from every page"] {
