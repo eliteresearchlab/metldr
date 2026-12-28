@@ -2078,9 +2078,10 @@ fn bar(state: &State, status: &str, lamp: ::rune::Color, problem: Option<&str>, 
 /// The chat under its card's header: `bar`, then `head` and the thread scrolling in one centred
 /// 720 px column, then `composer`.
 fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<El>, thread: El) -> El {
-    let composer = match &state.updates {
-        Some(updates) if composer.is_some() && updates.collecting() => Some(collect::stop(state)),
-        _ => composer,
+    // Each has its own key, so the prompt box comes back in its place instead of sliding from Stop.
+    let (dock, composer) = match &state.updates {
+        Some(updates) if composer.is_some() && updates.collecting() => ("collect-dock", Some(collect::stop(state).max_w(COLUMN))),
+        _ => ("composer-dock", composer),
     };
     // A scroll area does not count its own bottom padding, so the space below the last message is here.
     let body = col().w_full().max_w(COLUMN).pb(16.0).gap(32.0).children(head).child(thread);
@@ -2103,7 +2104,7 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         .min_h(0.0)
         .children(bar.map(|bar| col().w_full().px(16.0).py(6.0).items_center().child(bar.max_w(COLUMN))))
         .child(scroll)
-        .children(composer.map(|composer| col().w_full().px(16.0).pb(24.0).center_y().child(composer)))
+        .children(composer.map(|composer| col().key(dock).w_full().px(16.0).pb(24.0).center_y().child(composer)))
 }
 
 /// The reader's own message: inset from the left, further on a `wide` panel, and wrapped inside it.
