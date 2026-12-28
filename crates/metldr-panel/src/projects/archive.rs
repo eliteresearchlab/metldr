@@ -55,31 +55,19 @@ pub(crate) fn headers<'a>(
         put32(&mut header, size);
         put16(&mut header, name_len);
         put16(&mut header, 0);
-        header.extend_from_slice(name);
-        local_headers.push(header);
-
         put32(&mut central, CENTRAL);
         put16(&mut central, UNIX_FILE);
-        put16(&mut central, 20);
-        put16(&mut central, UTF8);
-        put16(&mut central, 0);
-        put16(&mut central, 0);
-        put16(&mut central, DATE);
-        put32(&mut central, crc);
-        put32(&mut central, size);
-        put32(&mut central, size);
-        put16(&mut central, name_len);
-        put16(&mut central, 0);
+        // Both entries share all fields from the required version through the extra field length.
+        central.extend_from_slice(&header[4..]);
         put16(&mut central, 0);
         put16(&mut central, 0);
         put16(&mut central, 0);
         put32(&mut central, FILE_ATTR);
         put32(&mut central, local_offset);
         central.extend_from_slice(name);
-        offset = offset
-            .checked_add(30 + name.len() as u64)
-            .and_then(|n| n.checked_add(size as u64))
-            .ok_or("The ZIP is too large.")?;
+        header.extend_from_slice(name);
+        offset += header.len() as u64 + u64::from(size);
+        local_headers.push(header);
     }
     debug_assert_eq!(offset, local_size);
 

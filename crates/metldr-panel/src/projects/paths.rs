@@ -3,8 +3,8 @@
 use unicode_normalization::UnicodeNormalization;
 
 fn reserved(component: &str) -> bool {
-    let base = component.split('.').next().unwrap_or(component).trim_end_matches([' ', '.']);
-    let upper = base.to_ascii_uppercase();
+    let base = component.split_once('.').map_or(component, |(base, _)| base);
+    let upper = base.trim_end_matches(' ').to_ascii_uppercase();
     if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"].contains(&upper.as_str()) {
         return true;
     }
@@ -52,7 +52,8 @@ where
                 return Err("A file or folder name is reserved on another system.");
             }
         }
-        files.push(path.nfc().flat_map(char::to_lowercase).flat_map(char::to_uppercase).nfc().collect::<String>());
+        let folded = path.nfc().flat_map(char::to_lowercase).flat_map(char::to_uppercase);
+        files.push(folded.nfc().collect::<String>());
     }
     // Sort by component so a file precedes its descendants even when e.g. "a.txt" exists.
     files.sort_unstable_by(|a, b| a.split('/').cmp(b.split('/')));

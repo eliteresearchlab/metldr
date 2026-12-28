@@ -4,7 +4,7 @@
 use metldr_core::gateway::idb;
 use std::collections::HashSet;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{Blob, IdbObjectStore, IdbTransaction, IdbTransactionMode};
+use web_sys::{Blob, IdbDatabase, IdbObjectStore, IdbTransaction, IdbTransactionMode};
 
 const DATABASE: &str = "metldr-project-attachments";
 const STORE: &str = "blobs";
@@ -14,10 +14,7 @@ fn key(project: &str, revision: &str) -> String {
     format!("{}:{}:{}{}", project.len(), revision.len(), project, revision)
 }
 
-async fn open(mode: IdbTransactionMode) -> Result<(IdbTransaction, IdbObjectStore), JsValue> {
-    let db = idb::open(DATABASE, 1, |db, _| {
-        let _ = db.create_object_store(STORE);
-    }).await?;
+fn open(db: IdbDatabase, mode: IdbTransactionMode) -> Result<(IdbTransaction, IdbObjectStore), JsValue> {
     let transaction = db.transaction_with_str_and_mode(STORE, mode);
     db.close();
     let tx = transaction?;
@@ -25,64 +22,34 @@ async fn open(mode: IdbTransactionMode) -> Result<(IdbTransaction, IdbObjectStor
     Ok((tx, store))
 }
 
-async fn existing(mode: IdbTransactionMode) -> Result<Option<(IdbTransaction, IdbObjectStore)>, JsValue> {
-    let Some(db) = idb::existing(DATABASE).await else { return Ok(None) };
-    let transaction = db.transaction_with_str_and_mode(STORE, mode);
-    db.close();
-    let tx = transaction?;
-    let store = tx.object_store(STORE)?;
-    Ok(Some((tx, store)))
-}
-
 /// Stores `blob` under the project/revision pair. An existing record is rejected, never replaced.
 pub(crate) async fn add(project: &str, revision: &str, blob: &Blob) -> Result<(), JsValue> {
-    let (tx, store) = open(IdbTransactionMode::Readwrite).await?;
-    let key = key(project, revision);
-    if let Err(error) = store.add_with_key(blob.as_ref(), &JsValue::from_str(&key)) {
-        let _ = tx.abort();
-        return Err(error);
-    }
+    let db = idb::open(DATABASE, 1, |db, _| {
+        let _ = db.create_object_store(STORE);
+    }).await?;
+    let (tx, store) = open(db, IdbTransactionMode::Readwrite)?;
+    store.add_with_key(blob, &key(project, revision).into())?;
     idb::finished(&tx).await?;
     Ok(())
 }
 
 /// Reads the immutable Blob stored for the project/revision pair.
 pub(crate) async fn read(project: &str, revision: &str) -> Result<Blob, JsValue> {
-    let Some((_tx, store)) = existing(IdbTransactionMode::Readonly).await? else {
-        return Err(JsValue::from_str("This project file is no longer here."));
-    };
-    let key = key(project, revision);
-    let value = idb::done(&store.get(&JsValue::from_str(&key))?).await?;
-    value.dyn_into::<Blob>().map_err(|_| JsValue::from_str("This project file is no longer here."))
+    let db = idb::existing(DATABASE).await.ok_or(JsValue::NULL)?;
+    let (_tx, store) = open(db, IdbTransactionMode::Readonly)?;
+    let value = idb::done(&store.get(&key(project, revision).into())?).await?;
+    value.dyn_into::<Blob>()
 }
 
 /// Deletes only keys not in `live`, in one read/write transaction without reading any Blob body.
 pub(crate) async fn sweep(live: &[(String, String)]) -> Result<(), JsValue> {
-    let Some((tx, store)) = existing(IdbTransactionMode::Readwrite).await? else { return Ok(()) };
+    let Some(db) = idb::existing(DATABASE).await else { return Ok(()) };
+    let (tx, store) = open(db, IdbTransactionMode::Readwrite)?;
     let keep: HashSet<String> = live.iter().map(|(project, revision)| key(project, revision)).collect();
-    let request = match store.get_all_keys() {
-        Ok(request) => request,
-        Err(error) => {
-            let _ = tx.abort();
-            return Err(error);
-        }
-    };
-    let keys = match idb::done(&request).await {
-        Ok(keys) if js_sys::Array::is_array(&keys) => js_sys::Array::from(&keys),
-        Ok(_) => {
-            let _ = tx.abort();
-            return Err(JsValue::from_str("The saved project files could not be checked."));
-        }
-        Err(error) => {
-            let _ = tx.abort();
-            return Err(JsValue::from_str(&error));
-        }
-    };
+    let keys = idb::done(&store.get_all_keys()?).await?.dyn_into::<js_sys::Array>()?;
+    if keys.iter().any(|k| !k.is_string()) { return Err(JsValue::NULL); }
     for value in keys.iter() {
-        let Some(key) = value.as_string() else {
-            let _ = tx.abort();
-            return Err(JsValue::from_str("The saved project files could not be checked."));
-        };
+        let key = value.as_string().ok_or(JsValue::NULL)?;
         if !keep.contains(&key) && let Err(error) = store.delete(&value) {
             let _ = tx.abort();
             return Err(error);

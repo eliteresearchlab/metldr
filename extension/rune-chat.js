@@ -97,11 +97,9 @@ async function attach(file, chat) {
 // The PDF a tab shows, for the chat about it.
 const readTabPdf = async url => (await pdfReader()).readPdfAt(url);
 
-const PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
-
 // Decode one still frame from a byte-checked raster. Drawing into a new canvas discards
 // camera and location metadata. The small RGBA preview is ready for Rune even after a reload.
-async function raster(file, type) {
+async function raster(file, type, edge) {
   if (file.size > 16 * 1024 * 1024) throw "Choose a picture no larger than 16 MiB.";
   const url = URL.createObjectURL(file.slice(0, file.size, type));
   const image = new Image();
@@ -113,7 +111,7 @@ async function raster(file, type) {
     });
     const { naturalWidth: w, naturalHeight: h } = image;
     if (w * h > 32_000_000) throw "Choose a picture with at most 32 million pixels.";
-    const scale = Math.min(1, 1568 / Math.max(w, h));
+    const scale = Math.min(1, edge / Math.max(w, h));
     const width = Math.max(1, Math.round(w * scale));
     const height = Math.max(1, Math.round(h * scale));
     const frame = await createImageBitmap(image, { resizeWidth: width, resizeHeight: height, resizeQuality: "high" });
@@ -123,9 +121,18 @@ async function raster(file, type) {
   }
 }
 
+function thumbnail(image, edge) {
+  const ctx = new OffscreenCanvas(edge, edge).getContext("2d");
+  const ratio = edge / Math.max(image.width, image.height);
+  const w = image.width * ratio, h = image.height * ratio;
+  ctx.drawImage(image, (edge - w) / 2, (edge - h) / 2, w, h);
+  return new Uint8Array(ctx.getImageData(0, 0, edge, edge).data.buffer);
+}
+
 async function picture(file, type, chat, budget) {
-  const { frame, width, height } = await raster(file, type);
+  const { frame, width, height } = await raster(file, type, budget === undefined ? 160 : 1568);
   try {
+    if (budget === undefined) return thumbnail(frame, 160);
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
     // Try a smaller JPEG at the original resolution before losing fine detail.
@@ -138,43 +145,13 @@ async function picture(file, type, chat, budget) {
       for (const quality of [0.88, 0.71, 0.5]) {
         const jpeg = canvas.toDataURL("image/jpeg", quality).split(",")[1];
         if (jpeg.length > budget) continue;
-        const thumb = new OffscreenCanvas(32, 32).getContext("2d");
-        const ratio = 32 / Math.max(width, height);
-        const x = width * ratio, y = height * ratio;
-        thumb.drawImage(canvas, (32 - x) / 2, (32 - y) / 2, x, y);
-        const rgba = thumb.getImageData(0, 0, 32, 32).data;
-        return { data: jpeg, preview: new Uint8Array(rgba.buffer).toBase64() };
+        return { data: jpeg, preview: thumbnail(canvas, 32).toBase64() };
       }
     }
     throw "There is no room for this picture, so remove one or start a new chat.";
   } finally {
     frame.close();
   }
-}
-
-async function preview(file, type) {
-  const { frame, width, height } = await raster(file, type);
-  try {
-    const canvas = new OffscreenCanvas(160, 160);
-    const ctx = canvas.getContext("2d");
-    const scale = Math.min(160 / width, 160 / height);
-    const w = width * scale;
-    const h = height * scale;
-    ctx.clearRect(0, 0, 160, 160);
-    ctx.drawImage(frame, (160 - w) / 2, (160 - h) / 2, w, h);
-    const rgba = ctx.getImageData(0, 0, 160, 160).data;
-    return new Uint8Array(rgba.buffer);
-  } finally {
-    frame.close();
-  }
-}
-
-async function projectPicture(blob, kind, attach, chat) {
-  if (!(blob instanceof Blob) || !PICTURE_TYPES.includes(kind)) {
-    throw "Choose a PNG, JPEG, WebP or GIF picture.";
-  }
-  if (blob.size > 16 * 1024 * 1024) throw "Choose a picture no larger than 16 MiB.";
-  return attach ? picture(blob, kind, chat, chat.rune_picture_room(1)) : preview(blob, kind);
 }
 
 function documents(chat) {
@@ -229,11 +206,9 @@ function documents(chat) {
         !(event.target instanceof HTMLTextAreaElement) || !chat.rune_picture_paste(!!data.getData("text/plain"))) return;
     read([...data.files], true);
   }, true);
-  return (...args) => {
-    if (args.length === 0) return input.click();
-    const [blob, kind, attach] = args;
-    return projectPicture(blob, kind, attach, chat);
-  };
+  return (blob, kind, attach) => blob
+    ? picture(blob, kind, chat, attach ? chat.rune_picture_room(1) : undefined)
+    : input.click();
 }
 
 // The renderer's glue and the interface fonts load while the graphics check runs, instead of

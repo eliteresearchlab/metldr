@@ -104,9 +104,6 @@ pub(crate) async fn project_picture(
     if !matches!(kind, "image/png" | "image/jpeg" | "image/webp" | "image/gif") {
         return Err(JsValue::from_str("Choose a PNG, JPEG, WebP or GIF picture."));
     }
-    if blob.size() > 16.0 * 1024.0 * 1024.0 {
-        return Err(JsValue::from_str("Choose a picture no larger than 16 MiB."));
-    }
     let pick = PICK
         .with(|slot| slot.borrow().clone())
         .ok_or_else(|| JsValue::from_str("The chat bridge is unavailable."))?;
