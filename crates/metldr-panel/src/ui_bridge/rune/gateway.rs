@@ -448,6 +448,25 @@ impl Gateway {
         self.snapshot.borrow().as_ref().map(|s| s.generation)
     }
 
+    /// Under the chat lock, bind even a first pin to a saved chat so eviction and
+    /// clear can retire its handles before the page key is reused.
+    pub(super) async fn pin_owner(&self, generation: u64, create: bool) -> Result<String, JsValue> {
+        let key = self.key.borrow().clone();
+        let snapshot = self.snapshot.borrow().clone().ok_or(JsValue::NULL)?;
+        if key.is_empty() || snapshot.generation != generation || finish_removals().await?.contains(&key) {
+            return Err(JsValue::NULL);
+        }
+        let saved = raw_value(&format!("{SAVED}{key}")).await?;
+        if !snapshot.matches(saved.as_deref()) { return Err(JsValue::NULL); }
+        if create && saved.is_none() {
+            if is_project_key(&key) { return Err(JsValue::NULL); }
+            write(key.clone(), snapshot.clone(), Some((empty_saved().ok_or(JsValue::NULL)?, vec![]))).await?;
+            if snapshot.written.borrow().is_none() { return Err(JsValue::NULL); }
+        }
+        if self.generation() != Some(generation) { return Err(JsValue::NULL); }
+        Ok(crate::pins::page_owner(&key))
+    }
+
     pub(super) fn streaming(&self) -> bool {
         self.generation().is_none() || self.streaming.get().is_some() || self.waiting.get()
     }
@@ -1422,6 +1441,7 @@ async fn finish_removals() -> Result<Vec<String>, JsValue> {
         let [old] = pending.as_slice() else { return Err(JsValue::NULL) };
         if !is_project_key(&target) || is_project_key(old) { return Err(JsValue::NULL); }
         pictures::archive::move_chat(old, &target).await?;
+        crate::pins::move_page(old, &target).await?;
         super::collect::forget(old);
         remove(&pending).await?;
         clear_removals().await?;
@@ -1444,6 +1464,7 @@ async fn clear_removals() -> Result<(), JsValue> {
 
 async fn remove(gone: &[String]) -> Result<(), JsValue> {
     if gone.is_empty() { return Ok(()); }
+    crate::pins::forget_pages(gone).await?;
     let names: js_sys::Array = gone.iter().map(|page| JsValue::from_str(&format!("{SAVED}{page}"))).collect();
     crate::await_call(&store::local()?, "remove", &[names.into()]).await.map(|_| ())
 }
@@ -1625,10 +1646,6 @@ fn ready_routes(reply: &Value) -> Option<(Vec<RouteChoice>, usize)> {
     (!routes.is_empty()).then_some((routes, chosen))
 }
 
-/// What a PDF without a text layer says.
-pub(super) const SCANNED: &str =
-    "This PDF has no text to read. Scanned pages need text recognition, which is not available yet.";
-
 /// The extension's reply to `request` sent to its service worker, or None.
 pub(super) async fn ask_extension(request: &Value) -> Option<Value> {
     let runtime = crate::chrome_api("runtime").ok()?;
@@ -1795,7 +1812,7 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Resu
     let (text, described) = if pdf {
         let text = crate::flow::read_pdf(&url).await?;
         if text.is_empty() {
-            return Err(failure(SCANNED));
+            return Err(failure(crate::flow::SCANNED));
         }
         (PageText { body: text, ..Default::default() }, json!({}))
     } else {

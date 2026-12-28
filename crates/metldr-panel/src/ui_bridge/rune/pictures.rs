@@ -12,7 +12,7 @@ thread_local! {
 }
 
 pub(super) fn input(state: &State) {
-    let visible = !state.projects.open && !state.settings_open && !state.stats_open && !state.tasks.open();
+    let visible = state.pins.is_none() && !state.projects.open && !state.settings_open && !state.stats_open && !state.tasks.open();
     CHAT_VISIBLE.set(visible);
     FOCUSED.set(visible && state.gateway().is_some() && state.draft.focused);
     ROOM.set(state.gateway().map_or((PICTURE_BYTES, STORED), |g| g.pictures.room()));

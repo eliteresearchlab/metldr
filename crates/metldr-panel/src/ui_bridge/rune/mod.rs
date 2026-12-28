@@ -33,6 +33,7 @@ mod pi_replies;
 mod page_tools;
 mod pdf;
 mod pictures;
+mod pins;
 mod preferences;
 mod prompts;
 mod projects;
@@ -224,6 +225,7 @@ struct State {
     welcome_revealed: bool,
     conversations: conversations::Conversations,
     projects: projects::Projects,
+    pins: Option<pins::Panel>,
     tabs: conversations::Tabs,
     focus_tab_after_titles: Option<String>,
     activities: Activities,
@@ -280,6 +282,7 @@ impl Default for State {
             welcome_revealed: false,
             conversations: conversations::Conversations::default(),
             projects: projects::Projects::default(),
+            pins: None,
             tabs: conversations::Tabs::default(),
             focus_tab_after_titles: None,
             activities: Activities::default(),
@@ -339,6 +342,11 @@ impl State {
         self.draft_changed();
         self.task_tab = Default::default();
         self.task_tab.exclude(&self.draft.text);
+    }
+
+    fn append_suffix(&mut self, suffix: String) {
+        let text = crate::append_suffix(std::mem::take(&mut self.draft.text), suffix);
+        self.replace_draft(text);
     }
 
     fn address_bar_draft(&mut self, question: String, tx: &mut Tx) {
@@ -643,7 +651,7 @@ impl State {
             return self.fail(FlowError::Host("Wait for the answer, then attach the PDF.".into()));
         }
         if markdown.is_empty() {
-            return self.fail(FlowError::Host(gateway::SCANNED.into()));
+            return self.fail(FlowError::Host(crate::flow::SCANNED.into()));
         }
         spawn_local(async move {
             let done = gateway.attach(name, markdown, Rc::clone(&updates)).await;
@@ -1340,6 +1348,10 @@ async fn connect(updates: &Rc<Updates>) {
 }
 
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
+    if state.pins.as_ref().is_some_and(|panel| !panel.current(state)) {
+        pins::close(state, tx);
+        return true;
+    }
     let page = state.destination.filter(|_| state.settings_open);
     let mut appearance_changed = state.preferences.poll() | state.page_tools.poll(tx, page) | state.stats.poll();
     if let Some(preferred) = state.page_tools.take_preferred() {
@@ -2011,6 +2023,13 @@ fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if state.pins.is_some() {
+        if key.key == ::rune::Key::Escape {
+            pins::close(state, tx);
+            return true;
+        }
+        return false;
+    }
     if state.projects.open {
         if key.key == ::rune::Key::Escape {
             projects::close(state, tx);
@@ -2282,6 +2301,28 @@ fn settings_view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(metldr_ui::announcer::announcer(Some(title)).absolute(0.0, 0.0));
     }
     root.children(popup).children(rows::confirm(s))
+}
+
+/// Keep the caller’s storage lock until Rune has applied the edit.
+async fn apply_edit(edit: impl FnOnce(&mut State, &mut Tx) + Send + 'static) -> Result<(), JsValue> {
+    // A hidden panel may stop drawing. Expire the queued edit as well as the lock.
+    let signal = crate::call(&crate::get(&js_sys::global(), "AbortSignal")?, "timeout", &[10_000.into()])?;
+    let mut callbacks = None;
+    let applied = js_sys::Promise::new(&mut |done, reject| callbacks = Some((done, reject)));
+    let (done, reject) = callbacks.ok_or(JsValue::NULL)?;
+    if !js_sys::Reflect::set(&signal, &"onabort".into(), &reject)? { return Err(JsValue::NULL); }
+    HOST.with(|host| {
+        let host = host.borrow();
+        let host = host.as_ref().ok_or(JsValue::NULL)?;
+        host.update(move |s, tx| {
+            if crate::get(&signal, "aborted").ok() != Some(JsValue::FALSE) { return; }
+            edit(s, tx);
+            let _ = done.call0(&JsValue::NULL);
+        });
+        Ok::<_, JsValue>(())
+    })?;
+    wasm_bindgen_futures::JsFuture::from(applied).await?;
+    Ok(())
 }
 
 /// The stats screen.
@@ -2584,6 +2625,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     if state.projects.open {
         return projects::view(state);
+    }
+    if let Some(panel) = &state.pins {
+        return panel.view(state);
     }
     if matches!(state.session, Session::Notice) {
         return card(state, Vec::new(), page_body(state, None, None, None, data_use::view(state)));
@@ -2985,7 +3029,7 @@ pub fn start_rune_chat(
                 }
                 if let Some(updates) = &runtime.state.updates {
                     runtime.state.answers.drawn(
-                        if runtime.state.tasks.open() || runtime.state.projects.open || runtime.state.settings_open || runtime.state.conversations.is_open() {
+                        if runtime.state.tasks.open() || runtime.state.projects.open || runtime.state.pins.is_some() || runtime.state.settings_open || runtime.state.conversations.is_open() {
                             [0.0; 4]
                         } else {
                             runtime.state.thread_rect.get()

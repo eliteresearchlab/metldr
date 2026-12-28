@@ -88,7 +88,7 @@ fn current(state: &State) -> Option<ChatLink> {
     is_project_key(&key).then(|| ChatLink::gateway(key.as_str()))
 }
 
-fn idle(state: &State) -> bool {
+pub(super) fn idle(state: &State) -> bool {
     if state.gateway().is_some_and(|g| g.pictures.loading.get()) { return false; }
     state.next.is_none() && !state.running() && state.core().is_none_or(|core| {
         !matches!(*core.owner.borrow(), Owner::Capturing | Owner::Navigating(_))
@@ -393,9 +393,7 @@ fn insert(state: &mut State, content: String) {
     }
     edit_prompt(state, async move {
         move |s: &mut State, tx: &mut Tx| {
-            let mut text = s.draft.text.clone();
-            text.push_str(&suffix);
-            s.replace_draft(text);
+            s.append_suffix(suffix);
             finish(s, tx);
         }
     });
@@ -414,23 +412,15 @@ where F: FnOnce(&mut State, &mut Tx) + Send + 'static {
         let edit = prepare.await;
         let result = gateway::locked(async move {
             if stored().await? != previous { return Ok(false); }
-            // A hidden panel may stop drawing. Expire the queued edit as well as the lock.
-            let signal = crate::call(&crate::get(&js_sys::global(), "AbortSignal")?, "timeout", &[10_000.into()])?;
-            let mut callbacks = None;
-            let applied = js_sys::Promise::new(&mut |done, reject| callbacks = Some((done, reject)));
-            let (done, reject) = callbacks.ok_or(JsValue::NULL)?;
-            if !js_sys::Reflect::set(&signal, &"onabort".into(), &reject)? { return Err(JsValue::NULL); }
-            update(move |s, tx| {
-                if crate::get(&signal, "aborted").ok() != Some(JsValue::FALSE) { return; }
+            apply_edit(move |s, tx| {
+                s.projects.busy = false;
                 if current(s) != target || !files::member(s) || !idle(s) || s.draft_version != version
                     || s.draft.preedit.is_some() || s.gateway().and_then(|g| g.generation()) != s.projects.generation {
                     s.projects.error = "The chat or project changed. Open Projects again.".into();
                 } else {
                     edit(s, tx);
                 }
-                let _ = done.call0(&JsValue::NULL);
-            });
-            wasm_bindgen_futures::JsFuture::from(applied).await?;
+            }).await?;
             Ok(true)
         }).await;
         let message = match result {
