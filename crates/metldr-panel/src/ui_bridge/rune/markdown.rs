@@ -7,7 +7,7 @@ use super::preferences::{Palette, Typography};
 use ::rune::{El, Link, LinkPaint, Span, Tx, col, row};
 use rune_markdown::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-mod export;
+pub(super) mod export;
 
 /// Which table in this message has its save menu open.
 #[derive(Clone, Copy)]

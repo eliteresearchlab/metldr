@@ -39,7 +39,7 @@ The extension keeps these in your browser:
 | What | How long |
 | --- | --- |
 | Settings, saved prompts, your notes, saved chats and downloaded dictionaries | Until you remove them or the extension. Page chats keep the 50 most recent. |
-| Project names, briefs and chat links | In this browser profile until you remove the project or extension. Removing a project keeps its chats. Browser chats saved to projects stay outside the 50 page limit. A brief goes to a model only when you put it in a prompt and send it. |
+| Project names, briefs, files and chat links | In this browser profile until you remove them or the extension. Removing a project keeps its chats. Browser chats saved to projects stay outside the 50 page limit. Opening a project or previewing a file sends nothing. Only the content you add to a prompt and send goes to the selected model. Downloads stay on your device after project removal. |
 | Taught tasks | The current steps and the version number last run, until you delete the task or remove the extension. |
 | Collected rows, your request and the page addresses needed to continue | Until you clear the page chat, close the companion chat tab or collect new rows |
 | Pictures in page chats | The file name and a reference stay with the question in Chrome’s local extension storage. The resized picture and preview stay in the extension’s IndexedDB until you delete the chat, the question leaves the saved history or the extension is removed. Pictures are limited to 4 MiB per chat and 64 MiB in total. At the total limit, metldr removes pictures from the oldest chats first and keeps their text. |

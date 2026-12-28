@@ -110,6 +110,10 @@ fn save(state: &State, cells: Option<&[Vec<String>]>, format: Format) {
     });
 }
 
+pub(in super::super) fn ledger(columns: &[String], rows: &[Vec<String>]) -> Option<String> {
+    encode(columns, rows, Format::Json, crate::projects::MAX_FILE as usize)
+}
+
 fn encode(columns: &[String], rows: &[Vec<String>], format: Format, limit: usize) -> Option<String> {
     let mut out = Output(Vec::with_capacity(256), limit);
     match format {
