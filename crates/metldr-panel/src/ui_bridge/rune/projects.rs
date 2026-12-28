@@ -90,7 +90,7 @@ fn current(state: &State) -> Option<ChatLink> {
 
 fn idle(state: &State) -> bool {
     if state.gateway().is_some_and(|g| g.pictures.loading.get()) { return false; }
-    !state.running() && state.core().is_none_or(|core| {
+    state.next.is_none() && !state.running() && state.core().is_none_or(|core| {
         !matches!(*core.owner.borrow(), Owner::Capturing | Owner::Navigating(_))
             && !core.rune_has_native_requests() && core.rune_browser_action().is_none()
     })

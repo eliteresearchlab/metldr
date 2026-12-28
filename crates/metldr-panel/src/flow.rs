@@ -21,7 +21,9 @@ use crate::{
 
 mod capture;
 #[cfg(feature = "rune-ui")]
-pub(crate) use capture::{access, check_access};
+pub(crate) use capture::access;
+#[cfg(any(feature = "rune-ui", feature = "worker", test))]
+pub(crate) use capture::check_access;
 mod history;
 mod protocol;
 #[cfg(feature = "rune-ui")]

@@ -3,6 +3,14 @@ import { taskBridge } from "./tasks.js";
 import { capturePage } from "./page-capture.js";
 import { addressBarDraft } from "../src/omnibox";
 
+if (globalThis.chrome?.runtime?.onMessage) {
+  chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message?.type !== "SCHEDULE_VISIBILITY_QUERY" || document.hidden) return false;
+    respond({ visible: true });
+    return false;
+  });
+}
+
 function listenForDrafts(chat) {
   if (!globalThis.chrome?.storage?.session) return;
   async function take() {
@@ -17,6 +25,41 @@ function listenForDrafts(chat) {
   chrome.tabs.onActivated.addListener(take);
   document.addEventListener("visibilitychange", take);
   take();
+}
+
+function listenForSchedule(chat) {
+  if (!globalThis.chrome?.storage?.session) return;
+  const key = "metldr.scheduleOpen";
+  let taking = false;
+  async function take() {
+    if (taking || document.hidden) return;
+    taking = true;
+    try {
+      const saved = await chrome.storage.session.get(key);
+      const open = saved?.[key];
+      if (!open || typeof open.name !== "string" || !open.name) return;
+      if (typeof open.at === "number" && Date.now() - open.at > 120_000) {
+        await chrome.storage.session.remove(key);
+        return;
+      }
+      if (typeof open.windowId === "number") {
+        const current = await chrome.windows.getCurrent().catch(() => null);
+        if (typeof current?.id === "number" && current.id !== open.windowId) return;
+      }
+      if (typeof chat.rune_chat_open_schedule !== "function") return;
+      await chrome.storage.session.remove(key);
+      chat.rune_chat_open_schedule(open.name);
+    } catch {} finally {
+      taking = false;
+    }
+  }
+  chrome.storage.session.onChanged.addListener(changes => {
+    if (changes[key]?.newValue) void take();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void take();
+  });
+  void take();
 }
 
 // The fonts ship beside the wasm, not inside it. The interface fonts load while the graphics check
@@ -87,7 +130,7 @@ async function attach(file, chat) {
   if (!file) return;
   try {
     const { readPdf } = await pdfReader();
-    chat.rune_chat_attach(file.name, await readPdf(new Uint8Array(await file.arrayBuffer())));
+    chat.rune_chat_attach(file.name, await readPdf(file));
   } catch (error) {
     chat.rune_chat_attach(file.name, "", `${file.name} could not be read as a PDF.`);
     console.error("metldr could not read a PDF", error);
@@ -228,7 +271,8 @@ if (!(await canDraw())) {
   // The chat asks for the other scripts and symbols (about 2.6 MB), the CJK collection (about
   // 19.5 MB) and the colour emoji (about 10.5 MB) only once it lays out text that needs them.
   start_rune_chat(capturePage, documents(chat), readTabPdf, files,
-    group => addGroup(add_rune_chat_fonts, group), () => listenForDrafts(chat), dictation(chat.rune_chat_dictation), taskBridge(chat));
+    group => addGroup(add_rune_chat_fonts, group), () => listenForDrafts(chat),
+    dictation(chat.rune_chat_dictation), taskBridge(chat), () => listenForSchedule(chat));
   window.addEventListener("pagehide", stop_rune_chat, { once: true });
   // Two frames in, the chat has drawn; the italics and extended Latin follow.
   nextFrame().then(nextFrame).then(() => addGroup(add_rune_chat_fonts, "fallbacks"));

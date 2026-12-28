@@ -55,6 +55,9 @@
       "world": "ISOLATED"
     }
   ],
+  "optional_permissions": [
+    "notifications"
+  ],
   "permissions": [
     "sidePanel",
     "storage",
@@ -62,7 +65,8 @@
     "tabs",
     "nativeMessaging",
     "debugger",
-    "webNavigation"
+    "webNavigation",
+    "alarms"
   ],
   "host_permissions": [
     "<all_urls>"

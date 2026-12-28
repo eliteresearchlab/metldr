@@ -1,6 +1,7 @@
-//! A demonstration is data for one local, reader-started run. It grants no other authority.
+//! A demonstration is data for a local run the reader started or scheduled. It grants no other authority.
 use serde::{Deserialize, Serialize};
 
+pub const KEY: &str = "metldr.tasks";
 pub const MAX_TASKS: usize = 100;
 pub const MAX_STEPS: usize = 200;
 // A leading '=' matches one word. Other entries also match within a compact field name.
@@ -17,12 +18,28 @@ pub struct Control {
     pub get: bool,
     pub control: String,
     pub destination: String,
+    #[serde(default, deserialize_with = "fingerprint", skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
     pub navigates: bool,
     pub english: bool,
     #[serde(skip_serializing)]
     pub repeat: bool,
     #[serde(default, deserialize_with = "option_action")]
     pub option: String,
+}
+
+// The recorder and scanner send the same tuple synchronously, even as a click navigates.
+// Only its digest survives in a task, a correction or a schedule.
+fn fingerprint<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    use sha2::{Digest, Sha256};
+    let value = String::deserialize(d)?;
+    if value.starts_with('[') {
+        Ok(format!("{:x}", Sha256::digest(value.as_bytes())))
+    } else if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(value)
+    } else {
+        Ok(String::new())
+    }
 }
 
 fn consequence(name: &str) -> Option<&'static str> {
@@ -111,6 +128,15 @@ impl Step {
 
     /// Before a run, the recorded control answers. During replay, check the live control too.
     pub fn asks(&self, control: &Control) -> bool {
+        self.ask_for(control, self.skip)
+    }
+
+    /// A schedule always needs its own permission, even for steps skipped in a watched run.
+    pub fn needs_consent(&self, control: &Control) -> bool {
+        self.ask_for(control, false)
+    }
+
+    fn ask_for(&self, control: &Control, skip: bool) -> bool {
         if control.repeat || self.action == Action::Choose && consequence(&self.value).is_some() {
             return true;
         }
@@ -119,7 +145,7 @@ impl Step {
             || (self.action == Action::Choose && (!control.english || !recorded.english))
             || self.action == Action::Enter
             || [control, recorded].into_iter().any(|c| c.submit || c.consequential());
-        effect && !(self.skip && self.can_skip(recorded) && self.can_skip(control))
+        effect && !(skip && self.can_skip(recorded) && self.can_skip(control))
     }
 
     pub fn clean(&mut self) {
@@ -147,6 +173,16 @@ impl Step {
         matches!(self.action, Action::Click | Action::Enter) && self.target.search()
     }
 
+    /// What the reader is asked to allow when this step asks.
+    pub fn effect(&self, control: &Control) -> String {
+        match self.action {
+            Action::Choose if !control.option.is_empty() => format!("{} ({})", self.words(), control.option),
+            Action::Choose => self.words(),
+            _ if control.control.is_empty() => control.label.clone(),
+            _ => control.control.clone(),
+        }
+    }
+
     pub fn words(&self) -> String {
         let label = &self.target.label;
         match self.action {
@@ -162,13 +198,20 @@ impl Step {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Task {
     pub name: String,
     pub version: u32,
     pub url: String,
+    /// Earlier recordings did not say whether the query or fragment was removed.
+    #[serde(default = "unknown_address")]
+    pub shortened: bool,
     pub sites: Vec<String>,
     pub steps: Vec<Step>,
+}
+
+fn unknown_address() -> bool {
+    true
 }
 
 impl Task {
@@ -204,6 +247,11 @@ impl Saved {
         edit.version = self.current.version + 1;
         self.current = edit;
     }
+}
+
+/// A field saved by an earlier version may now be recognised as private.
+pub fn recheck(tasks: &mut [Saved]) {
+    tasks.iter_mut().flat_map(|s| &mut s.current.steps).for_each(Step::clean);
 }
 
 #[derive(Debug, PartialEq)]

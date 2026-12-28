@@ -16,7 +16,10 @@ fn port_agrees_with_the_trained_scorer() {
         // The trained steps hold the previous actions already joined, newest first.
         let previous = case["previous_text"].as_str().unwrap();
         let got = metldr_core::decide::elements::scores(goal, &[previous], &controls);
-        for (got, want) in got.iter().zip(case["scores"].as_array().unwrap()) {
+        let scores = case["scores"].as_array().unwrap();
+        assert_eq!(got.len(), controls.len());
+        assert_eq!(scores.len(), controls.len());
+        for (got, want) in got.iter().zip(scores) {
             let want = want.as_f64().unwrap() as f32;
             assert!((got - want).abs() < 1e-4, "{got} != {want}");
         }

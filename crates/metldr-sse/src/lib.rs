@@ -3,7 +3,7 @@
 
 mod client;
 
-pub use client::{Client, Conversation, Reply, Result, TIMEOUT_SECS, Wire};
+pub use client::{Client, Conversation, RESULT_MAX, Reply, Result, TIMEOUT_SECS, Wire};
 
 type Framed<T> = std::result::Result<T, String>;
 

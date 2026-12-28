@@ -137,18 +137,29 @@ struct Matrix<'a> {
     slots: Vec<usize>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 /// In rising order: a readable table without the asked columns says more than a layout table.
 pub enum CollectError {
     Rejected,
     Mismatch,
     Limit,
     Ambiguous,
+    Choose(Vec<usize>),
 }
 
 use CollectError::*;
 
 impl Grid {
+    /// A short local label. The position distinguishes identical captions.
+    pub fn label(&self, position: usize) -> String {
+        let caption = self.caption.as_deref().unwrap_or_default().trim();
+        if caption.is_empty() {
+            format!("Table {position}, {} rows, {} columns", self.n_rows, self.n_cols)
+        } else {
+            format!("Table {position}, {caption:.80}")
+        }
+    }
+
     fn expand(&self) -> Result<Matrix<'_>, CollectError> {
         let (n, w) = (self.n_rows, self.n_cols);
         if n > MAX_ROWS + 1 || w > MAX_COLS {
@@ -218,6 +229,23 @@ pub struct Collected {
     pub full: bool,
 }
 
+/// How a heading path matches a requested column name: 0 for the whole path, 1 for its
+/// lowest heading, 2 for any heading above it, else None. Names and paths are lowercased.
+pub fn heading_match(path: &str, name: &str) -> Option<u8> {
+    let path = text::lower(path);
+    let name = text::lower(name);
+    heading_match_lower(path.as_ref(), name.as_ref())
+}
+
+fn heading_match_lower(path: &str, name: &str) -> Option<u8> {
+    if path == name {
+        Some(0)
+    } else {
+        let (parents, leaf) = path.rsplit_once(" > ")?;
+        if leaf == name { Some(1) } else { parents.split(" > ").any(|part| part == name).then_some(2) }
+    }
+}
+
 impl Matrix<'_> {
     fn width(&self, r: usize) -> usize {
         let w = self.grid.n_cols;
@@ -242,7 +270,7 @@ impl Matrix<'_> {
         hash
     }
 
-    fn read(&self, fields: &[&str], continuing: bool) -> Result<(Collected, usize), CollectError> {
+    fn read(&self, fields: &[&str], continuing: bool, best: usize) -> Result<(Collected, usize), CollectError> {
         let g = self.grid;
         if matches!(g.attrs.role.as_str(), "presentation" | "none")
             || g.attrs.class.split_whitespace().any(|s| matches!(s, "layout" | "navbox" | "navigation" | "menu"))
@@ -283,7 +311,7 @@ impl Matrix<'_> {
                 return Err(Rejected);
             }
             let w = g.n_cols;
-            let mut records = Vec::with_capacity(g.n_rows - 1);
+            let mut records = Vec::with_capacity(g.n_rows - usize::from(header));
             for r in usize::from(header)..g.n_rows {
                 if repeated(r) {
                     continue;
@@ -342,12 +370,10 @@ impl Matrix<'_> {
         if names.is_empty() {
             return Err(Rejected);
         }
-        let mut keys: Vec<_> = names.iter().map(|s| s.to_lowercase()).collect();
-        for (i, name) in names.iter_mut().enumerate() {
-            if name.is_empty() {
-                *name = format!("Column {}", i + 1);
-                if continuing {
-                    keys[i] = name.to_lowercase();
+        if fields.is_empty() || continuing {
+            for (i, name) in names.iter_mut().enumerate() {
+                if name.is_empty() {
+                    *name = format!("Column {}", i + 1);
                 }
             }
         }
@@ -357,25 +383,25 @@ impl Matrix<'_> {
             indices.extend((0..names.len()).map(Some));
             result.columns = names;
         } else {
+            let keys: Vec<_> = names.iter().map(|s| text::lower(s)).collect();
             let requested: Vec<_> = fields.iter().map(|s| text::lower(s)).collect();
             for (n, key) in requested.iter().enumerate() {
-                let exact = keys.iter().any(|s| s.as_str() == key.as_ref());
-                let mut matches = keys
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| {
-                        if exact {
-                            s.as_str() == key.as_ref()
-                        } else {
-                            s.rsplit(" > ").next() == Some(key.as_ref())
-                        }
-                    })
-                    .map(|(i, _)| i);
-                let count = matches.clone().count();
-                if count > 0 && count != requested.iter().filter(|k| *k == key).count() {
+                let key = key.as_ref();
+                let (mut best, mut count, mut index) = (u8::MAX, 0, None);
+                for (i, candidate) in keys.iter().enumerate() {
+                    let Some(rank) = heading_match_lower(candidate, key) else { continue };
+                    if rank > best { continue }
+                    if rank < best {
+                        (best, count, index) = (rank, 0, None);
+                    }
+                    count += 1;
+                    if index.is_none() && !indices.contains(&Some(i)) {
+                        index = Some(i);
+                    }
+                }
+                if count > 0 && count != requested.iter().filter(|k| k.as_ref() == key).count() {
                     return Err(Ambiguous);
                 }
-                let index = matches.find(|&i| !indices.contains(&Some(i)));
                 if let Some(i) = index {
                     result.columns.push(names[i].clone());
                 } else if count != 0 {
@@ -392,11 +418,17 @@ impl Matrix<'_> {
         if matched == 0 {
             return Err(Mismatch);
         }
+        // Asking for all columns gives every readable table the same rank.
+        let matched = if fields.is_empty() { 1 } else { matched };
+        if matched <= best {
+            return Ok((result, matched));
+        }
         if result.columns.len() > 12 || result.columns.iter().any(|c| c.encode_utf16().count() > 200) {
             result.columns.clear();
             result.full = true;
         } else {
             result.digest = self.digest(header);
+            result.rows.reserve(table.records.len());
             let mut budget = MAX_BYTES;
             for record in table.records {
                 // Without its label a total would read as one more item. Any other row stays.
@@ -435,25 +467,32 @@ impl Matrix<'_> {
     }
 }
 
-/// Prefer the first data table matching the most requested fields.
+/// Only a unique best match can be collected without asking the reader.
 pub fn collect(grids: &[Grid], fields: &[&str], continuing: bool) -> Result<Collected, CollectError> {
     if fields.len() > 12 || fields.iter().any(|f| f.encode_utf16().count() > 200) {
         return Err(Limit);
     }
     let mut best = Err(if grids.is_empty() { Mismatch } else { Rejected });
     let mut score = 0;
-    for grid in grids {
-        match grid.expand().and_then(|m| m.read(fields, continuing)) {
-            Ok((page, matched)) if matched >= fields.len() => return Ok(page),
+    let mut first = 0;
+    let mut tied = Vec::new();
+    for (index, grid) in grids.iter().enumerate() {
+        match grid.expand().and_then(|m| m.read(fields, continuing, score)) {
             Ok((page, matched)) if matched > score => {
                 best = Ok(page);
                 score = matched;
+                first = index;
+                tied.clear();
+            }
+            Ok((_, matched)) if matched == score => {
+                if tied.is_empty() { tied.push(first); }
+                tied.push(index);
             }
             Ok(_) => {}
             Err(issue) => best = best.map_err(|previous| previous.max(issue)),
         }
     }
-    best
+    if tied.is_empty() { best } else { Err(Choose(tied)) }
 }
 
 #[cfg(test)]
@@ -493,6 +532,16 @@ mod tests {
     }
 
     #[test]
+    fn a_tie_needs_a_choice_unless_a_better_match_follows() {
+        let partial = || grid(&[&["Item", "Price"], &["Soap", "5"], &["Rice", "7"]]);
+        let mut tables = vec![partial(), partial()];
+        assert_eq!(collect(&tables, &["Price"], false).err(), Some(Choose(vec![0, 1])));
+        assert_eq!(collect(&tables, &[], false).err(), Some(Choose(vec![0, 1])));
+        tables.push(grid(&[&["Price", "Tax"], &["8", "2"], &["4", "1"]]));
+        assert_eq!(collect(&tables, &["Price", "Tax"], true).unwrap().rows, [["8", "2"], ["4", "1"]]);
+    }
+
+    #[test]
     fn duplicate_headings_keep_their_positions() {
         let g = grid(&[&["Team", "Pts", "Pts"], &["Y", "3", "4"]]);
         let page = collect(&[g], &["Team", "Pts", "Pts"], true).unwrap();
@@ -515,6 +564,19 @@ mod tests {
         let page = collect(&[g], &["away > team", "goals"], false).unwrap();
         assert_eq!(page.columns, ["Away > Team", "Away > Goals"]);
         assert_eq!(page.rows, [["B", "4"], ["D", "6"]]);
+    }
+
+    #[test]
+    fn an_upper_heading_names_its_only_column() {
+        let mut g = grid(&[&["Product", "Price", "#Size"], &["Item", "USD", "Width", "Height"], &["Soap", "5", "2", "3"], &["Rice", "7", "4", "6"]]);
+        g.cells.iter_mut().for_each(|c| c.style = Style { th: c.row < 2, ..Style::default() });
+        let page = collect(std::slice::from_ref(&g), &["product", "price"], false).unwrap();
+        assert_eq!(page.rows, [["Soap", "5"], ["Rice", "7"]]);
+        assert_eq!(collect(&[g], &["size"], false).err(), Some(Ambiguous));
+        assert_eq!(heading_match("Price > USD", "price"), Some(2));
+        assert_eq!(heading_match("Price > USD", "usd"), Some(1));
+        assert_eq!(heading_match("Price > USD", "Price > USD"), Some(0));
+        assert_eq!(heading_match("Price > USD", "other"), None);
     }
 
     #[test]

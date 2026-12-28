@@ -29,6 +29,7 @@ Some features are available today, and the full list is planned.
 * Review plans, set scoped approval rules and automatic approvals for each session, and see when browser control is active.
 * Stop, pause and resume tasks, and verify results, redirects and dead links.
 * Keep and restore chats, attachments, live activity and interrupted results, and continue work across conversations.
+* Queue follow up questions while a reply or task is in progress. Use Send after task to save a question for later when Enter sends a correction.
 * Send selected content and website prompts to the sidebar, and get contextual suggestions while browsing.
 * Organize projects, goals and working directories.
 
@@ -46,8 +47,10 @@ Some features are available today, and the full list is planned.
 ### Workflows, Skills and memory
 
 * Teach workflows through instructions or demonstrations, and save them as versioned templates with inputs, outputs and approval rules.
-* Run workflows and Skills manually, through slash commands, on schedules with timezones, exceptions and overlap rules, or when a page title changes.
+* Run workflows and Skills manually, through slash commands or on schedules with time zones, exceptions and overlap rules.
+* Trigger a taught task when the title at its starting address matches. Ask before each run or choose how many minutes must pass between automatic runs.
 * Pause, resume or remove scheduled work, recover missed and interrupted runs, and keep tasks running with the panel closed.
+* See schedule results in chat and in the task history. Turn on Chrome notifications for updates while the panel is hidden.
 * Start, track and manage tasks, exceptions and run histories from a dashboard.
 * Create, share and browse built in, site and plugin Skills, and import them from URLs or ZIP files.
 * Manage context files and editable memory: inspect, edit, disable or delete it, and scope corrections to projects or workflows.
@@ -93,7 +96,7 @@ The app is free. Your model provider may charge.
 
 The browser agent is in development. Its current build needs Linux and the companion.
 
-metldr thanks [Dassi](https://github.com/omnify-labs/dassi-docs) for the idea of grouping chats in projects, [iA Writer](https://ia.net/writer/support/basics/settings) for the Settings layout, [Chrome DevTools Recorder](https://developer.chrome.com/docs/devtools/recorder/reference) for ideas on identifying controls, [Open UI](https://github.com/21ar/open-ui), [beautiful-ui](https://github.com/slev12397/beautiful-ui), [Rune](https://github.com/anomalyco/rune), [browse](https://github.com/anomalyco/browse), [t3code](https://github.com/pingdotgg/t3code), [Chart.js](https://www.chartjs.org), [LiteLLM](https://github.com/BerriAI/litellm), [glimm](https://glimm.dev), [audio](https://github.com/raphaelsalaja/audio), [Sakuga VFX](https://github.com/finktheartist/sakuga-vfx), [Allo](https://github.com/joshpuckett/allo), [Lucide](https://lucide.dev), [How we built Intelligent UI](https://openai.com/index/how-we-built-intelligent-ui/) by OpenAI for charts in answers, [Code Mode](https://anoma.ly/notes/codemode/) by Anomaly for the example on the welcome page, [Defuddle](https://github.com/kepano/defuddle), [magic-scraper](https://github.com/Abomination81/magic-scraper) by [Abomination81](https://abomination81.com/), [LiteParse](https://github.com/run-llama/liteparse), [Tablextract](https://github.com/context-dot-dev/tablextract) by Context.dev for reading tables, [Model2Vec](https://github.com/MinishLab/model2vec), [py3langid](https://github.com/markusmobius/rust-py3langid) and langid.py, [Mind2Web](https://osu-nlp-group.github.io/Mind2Web/), [TypeSafe](https://typesafe.ai) for Jev, [PDFium](https://pdfium.googlesource.com/pdfium/), and the design skills of [Emil Kowalski](https://github.com/emilkowalski/skills), [Jakub Krehel](https://github.com/jakubkrehel/skills) and [Impeccable](https://github.com/pbakaus/impeccable).
+metldr thanks [Dassi](https://github.com/omnify-labs/dassi-docs) for the idea of grouping chats in projects, [Howard Hinnant](https://howardhinnant.github.io/date_algorithms.html) for the calendar calculations, [iA Writer](https://ia.net/writer/support/basics/settings) for the Settings layout, [Chrome DevTools Recorder](https://developer.chrome.com/docs/devtools/recorder/reference) for ideas on identifying controls, [Open UI](https://github.com/21ar/open-ui), [beautiful-ui](https://github.com/slev12397/beautiful-ui), [Rune](https://github.com/anomalyco/rune), [browse](https://github.com/anomalyco/browse), [t3code](https://github.com/pingdotgg/t3code), [Chart.js](https://www.chartjs.org), [LiteLLM](https://github.com/BerriAI/litellm), [glimm](https://glimm.dev), [audio](https://github.com/raphaelsalaja/audio), [Sakuga VFX](https://github.com/finktheartist/sakuga-vfx), [Allo](https://github.com/joshpuckett/allo), [Lucide](https://lucide.dev), [How we built Intelligent UI](https://openai.com/index/how-we-built-intelligent-ui/) by OpenAI for charts in answers, [Code Mode](https://anoma.ly/notes/codemode/) by Anomaly for the welcome page example and the idea of grouping browser steps, [Defuddle](https://github.com/kepano/defuddle), [magic-scraper](https://github.com/Abomination81/magic-scraper) by [Abomination81](https://abomination81.com/), [LiteParse](https://github.com/run-llama/liteparse), [Tablextract](https://github.com/context-dot-dev/tablextract) by Context.dev for reading tables, [Model2Vec](https://github.com/MinishLab/model2vec), [py3langid](https://github.com/markusmobius/rust-py3langid) and langid.py, [Mind2Web](https://osu-nlp-group.github.io/Mind2Web/), [TypeSafe](https://typesafe.ai) for Jev, [PDFium](https://pdfium.googlesource.com/pdfium/), and the design skills of [Emil Kowalski](https://github.com/emilkowalski/skills), [Jakub Krehel](https://github.com/jakubkrehel/skills) and [Impeccable](https://github.com/pbakaus/impeccable).
 
 Free for noncommercial use under the [PolyForm Noncommercial License](LICENSE). Commercial use needs written permission from [Elite Research Lab LLC](https://elitelab.ai).
 
@@ -111,7 +114,7 @@ npm run build
 
 In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select `dist`. Press Alt+Shift+M to open the chat.
 
-Provider and agent tasks need the native companion. Run `make dev-install` after each change: it builds the extension and the companion and registers the companion with Chrome, Chromium, Brave and Edge. If `chrome://extensions` shows a different extension ID, run `metldr-companion install <id>`. `metldr-companion uninstall` disconnects your desktop apps, removes the registration and keeps saved history.
+Provider and agent tasks need the native companion. Run `make dev-install` after each change to build the extension and register the companion with Chrome, Chromium, Brave and Edge. On Linux, this also registers Brave Origin. Open the browser once before installing so it can create its profile. If `chrome://extensions` shows a different extension ID, run `metldr-companion install <id>`. `metldr-companion uninstall` disconnects your desktop apps, removes the registration and keeps saved history.
 
 To let a desktop app work in your browser, open **Settings**, then **Desktop apps**, and choose **Connect** beside Claude Desktop, Codex app, OpenCode or Cursor. Restart the app and ask it to use metldr. The chat asks you to allow the app once, and to lend it a tab each time. Press Stop or close the side panel to end the loan.
 

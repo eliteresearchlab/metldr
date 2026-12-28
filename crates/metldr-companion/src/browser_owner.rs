@@ -306,7 +306,8 @@ impl Owner {
 
     /// Drops the step of `tool` while it waits for the reader's answer; the run goes on.
     fn withdraw_browser(&mut self, run: &str, tool: &str) -> Result<bool> {
-        let held = |held: &mut PlanHold| held.proposal.run == run && held.proposal.tool_use_id == tool;
+        let matches = |id: &str| crate::browser_worker::belongs_to(id, tool);
+        let held = |held: &mut PlanHold| held.proposal.run == run && matches(&held.proposal.tool_use_id);
         if let Some(held) = self.plan_hold.take_if(held) {
             let _ = held.ack.send(Err(WITHDRAWN.into()));
             return Ok(true);
@@ -315,7 +316,7 @@ impl Owner {
         let Some(action) = waiting.map(|pending| pending.action.clone()) else {
             return Ok(false);
         };
-        if self.saved_browser_action(&action)?.proposal.tool_use_id != tool {
+        if !matches(&self.saved_browser_action(&action)?.proposal.tool_use_id) {
             return Ok(false);
         }
         self.record_execution(run, |edit, execution| edit.prevent_browser(execution, run, WITHDRAWN))?;

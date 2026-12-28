@@ -21,7 +21,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 pub const TIMEOUT_SECS: RangeInclusive<u16> = 5..=600;
 /// Bytes of one request: a page, the steps so far and the model's saved reasoning.
 const REQUEST_MAX: usize = 524_288;
-const RESULT_MAX: usize = 131_072;
+pub const RESULT_MAX: usize = 131_072;
 
 /// A completed response.
 pub struct Reply {
@@ -207,7 +207,10 @@ enum Phase {
     Ready,
     Queued(VecDeque<Invocation>),
     /// The first call runs; the rest follow it.
-    Awaiting(VecDeque<Invocation>),
+    Awaiting {
+        id: String,
+        calls: VecDeque<Invocation>,
+    },
     /// After a failure or an interruption, so no request is ever sent twice.
     Closed,
 }
@@ -221,7 +224,7 @@ impl<W: Wire> Conversation<W> {
         remaining_calls: usize,
         emit: impl FnMut(TextEvent) -> Result<()>,
     ) -> Result<Option<Invocation>> {
-        let calls = match std::mem::replace(&mut self.phase, Phase::Closed) {
+        let mut calls = match std::mem::replace(&mut self.phase, Phase::Closed) {
             Phase::Ready => {
                 let reply = self.client.send(&self.request, 0, W::STEP, stop, emit).await?;
                 self.usage = reply.usage;
@@ -239,28 +242,29 @@ impl<W: Wire> Conversation<W> {
                 reply.calls.into()
             }
             Phase::Queued(calls) => calls,
-            Phase::Awaiting(_) => return Err(format!("{} tool result missing", W::NAME).into()),
+            Phase::Awaiting { .. } => return Err(format!("{} tool result missing", W::NAME).into()),
             Phase::Closed => return Err(format!("{} conversation is closed", W::NAME).into()),
         };
         crate::http::stopped(W::NAME, stop)?;
-        if calls.len() > remaining_calls {
+        if calls.iter().map(|item| item.call.step_count()).sum::<usize>() > remaining_calls {
             return Err("browser task step limit reached".into());
         }
-        let next = calls.front().cloned();
-        self.phase = Phase::Awaiting(calls);
-        Ok(next)
+        let Some(next) = calls.pop_front() else {
+            return Ok(None);
+        };
+        self.phase = Phase::Awaiting { id: next.id.clone(), calls };
+        Ok(Some(next))
     }
 
     pub fn submit_tool_result(&mut self, result: &Value) -> Result<()> {
-        let Phase::Awaiting(mut calls) = std::mem::replace(&mut self.phase, Phase::Closed) else {
+        let Phase::Awaiting { id, calls } = std::mem::replace(&mut self.phase, Phase::Closed) else {
             return Err(format!("{} conversation has no pending tool call", W::NAME).into());
         };
         let output = serde_json::to_string(result)?;
         if output.len() > RESULT_MAX {
             return Err(format!("{} tool result exceeds bound", W::NAME).into());
         }
-        let call = calls.pop_front().expect("a call was handed out");
-        W::answer(self.history(), &call.id, output);
+        W::answer(self.history(), &id, output);
         self.phase = if calls.is_empty() {
             Phase::Ready
         } else {

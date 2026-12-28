@@ -316,4 +316,15 @@ fn validate_child(message: &ChildMessage) -> Result<(), String> {
 }
 
 #[cfg(test)]
+pub(crate) fn binding() -> Binding {
+    Binding::new(
+        "0123456789abcdef0123456789abcdef".into(),
+        "thread".into(),
+        "run".into(),
+        "answer".into(),
+    )
+    .unwrap()
+}
+
+#[cfg(test)]
 mod checks;

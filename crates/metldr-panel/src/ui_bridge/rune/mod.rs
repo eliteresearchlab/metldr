@@ -1,4 +1,5 @@
 use super::*;
+use crate::store;
 use metldr_ui::collapsible;
 use ::rune::{
     App, AppHandle, AppSpec, Cx, El, ScrollSpec, TextEdit, Tx, col, row,
@@ -35,6 +36,7 @@ mod pictures;
 mod preferences;
 mod prompts;
 mod projects;
+mod queue;
 mod replies;
 mod secrets;
 mod rows;
@@ -43,8 +45,8 @@ use theme::settings as d;
 use crate::interaction_audio::Cue;
 mod sources;
 mod stats;
+mod task_queue;
 mod tasks;
-mod store;
 mod summary_settings;
 mod theme;
 mod word;
@@ -72,6 +74,12 @@ enum OpenRouter {
     Failed(String),
 }
 
+#[derive(Clone)]
+enum NextFence {
+    Gateway(gateway::FollowUp),
+    Task(Rc<task_queue::TaskFence>),
+}
+
 enum Session {
     /// The reader has not accepted how metldr uses their data; nothing is read or sent yet.
     Notice,
@@ -87,6 +95,7 @@ struct Presentation {
     older_cursor: Option<String>,
     connected: Option<Result<Rc<Core>, FlowError>>,
     accepted_draft: Option<String>,
+    accepted_queue: Option<String>,
     update_advice: Option<String>,
     error: Option<String>,
     followup: Option<answers::Followup>,
@@ -120,6 +129,7 @@ impl Updates {
                 older_cursor: None,
                 connected: None,
                 accepted_draft: None,
+                accepted_queue: None,
                 update_advice: None,
                 error: None,
                 followup: None,
@@ -181,6 +191,9 @@ struct State {
     reconnected: f64,
     observation: Option<Rc<active::Active>>,
     draft: TextEdit,
+    /// The draft goes out by itself when the running answer ends.
+    next: Option<queue::Queued<NextFence>>,
+    task_delivery: Option<task_queue::Delivery>,
     dictation: dictation::Dictation,
     task_tab: crate::flow::task_tab::TaskTab,
     draft_version: u64,
@@ -240,6 +253,8 @@ impl Default for State {
             reconnected: 0.0,
             observation: None,
             draft: TextEdit::default(),
+            next: None,
+            task_delivery: None,
             dictation: Default::default(),
             task_tab: Default::default(),
             draft_version: 0,
@@ -309,6 +324,9 @@ impl State {
             .draft_version
             .checked_add(1)
             .expect("draft version exhausted");
+        if self.next.as_ref().is_some_and(|queued| !queued.matches(&self.draft.text)) {
+            self.cancel_next();
+        }
         match &self.session {
             Session::Ready(core) => draft::changed((&core.scope.store, &core.scope.conversation), &self.draft.text),
             Session::Gateway(g) => draft::changed(projects::draft_key(&g.key.borrow()), &self.draft.text),
@@ -369,6 +387,45 @@ impl State {
         self.draft.clear();
         self.draft_changed();
         self.task_tab = Default::default();
+    }
+
+    /// Removes the submitted prefix and its boundary newline, keeping any unsent suffix exactly.
+    pub(super) fn settle_sent(&mut self, submitted: &str, queued: bool) {
+        if queued {
+            if let Some(rest) = self.draft.text.strip_prefix(submitted) {
+                if rest.is_empty() {
+                    self.clear_draft();
+                } else if let Some(suffix) = rest.strip_prefix('\n') {
+                    if suffix.is_empty() {
+                        self.clear_draft();
+                    } else {
+                        self.replace_draft(suffix.to_owned());
+                    }
+                }
+            }
+        } else if self.draft.text.trim() == submitted {
+            self.clear_draft();
+        }
+    }
+
+    /// Removes a synthetic trailing boundary newline, keeping a nonempty unsent suffix separate.
+    pub(super) fn cancel_queued_sent(&mut self, confirmed: &str) {
+        if self.draft.text.strip_prefix(confirmed) == Some("\n") {
+            self.replace_draft(confirmed.to_owned());
+        }
+    }
+
+    /// Drops the confirmed boundary, restoring the exact draft when no unsent suffix follows.
+    pub(super) fn cancel_next(&mut self) {
+        if let Some(delivery) = self.task_delivery.take() {
+            delivery.cancelled.set(true);
+        }
+        if let Some(queued) = self.next.take() {
+            self.cancel_queued_sent(queued.confirmed());
+        }
+        if let Some(updates) = &self.updates {
+            updates.presentation.borrow_mut().accepted_queue = None;
+        }
     }
 
     fn open_settings(&mut self, tx: &mut Tx) {
@@ -438,6 +495,7 @@ impl State {
 
     fn switch_core(&mut self, core: Rc<Core>, previous: &Rc<Updates>) {
         self.dictation.cancel();
+        self.cancel_next();
         if let Some(old) = self.core() {
             let id = old.scope.conversation.clone();
             self.tabs.save_draft(&id, &self.draft.text);
@@ -705,6 +763,13 @@ impl State {
         !self.draft.text.trim().is_empty() && self.can_start()
     }
 
+    /// An answer or task is on its way, and the draft can follow it.
+    fn can_wait(&self) -> bool {
+        !self.draft.text.trim().is_empty()
+            && (self.gateway().is_some_and(|gateway| gateway.answering())
+                || (self.gateway().is_none() && task_queue::can_wait(self)))
+    }
+
     /// A run can start now: the chat is connected, ready and idle, and the selected route can
     /// take one.
     fn can_start(&self) -> bool {
@@ -836,6 +901,7 @@ impl State {
         match result {
             Ok(()) => {
                 if self.selection != value {
+                    self.cancel_next();
                     self.celebration = self.celebration.wrapping_add(1);
                 }
                 self.selection = value;
@@ -858,29 +924,111 @@ impl State {
         if self.dictation.active() { return; }
         // Only an old message can be left here; it goes with the question.
         self.dictation.cancel();
-        // `/usage` opens the token totals instead of asking the model.
-        if self.draft.text.trim() == "/usage" {
-            self.clear_draft();
+        if self.can_wait() {
+            if let Some(queued) = &self.next {
+                if !queued.matches(&self.draft.text) {
+                    self.cancel_next();
+                    return;
+                }
+                let extended = match queue::extend_question(
+                    queued.confirmed(),
+                    queued.unsent(&self.draft.text).unwrap_or(""),
+                ) {
+                    Ok(Some(extended)) => extended,
+                    Ok(None) => return,
+                    Err(()) => return self.fail(FlowError::Host("This prompt does not fit after what you wrote.".into())),
+                };
+                self.sound(crate::interaction_audio::Cue::Press);
+                let draft = format!("{extended}\n");
+                if let Some(queued) = &mut self.next {
+                    queued.confirm(extended);
+                }
+                self.replace_draft(draft);
+                return;
+            }
+            let submitted = match queue::first_question(&self.draft.text) {
+                Ok(submitted) => submitted,
+                Err(()) => return self.fail(FlowError::Host("This prompt does not fit after what you wrote.".into())),
+            };
+            // `/usage` opens the token totals instead of asking the model.
+            if submitted == "/usage" {
+                self.clear_draft();
+                return self.open_stats(tx);
+            }
+            let fence = if let Some(follow) = self.gateway().and_then(|g| g.follow_up()) {
+                Some(NextFence::Gateway(follow))
+            } else if self.gateway().is_none() {
+                task_queue::fence(self).map(NextFence::Task)
+            } else {
+                None
+            };
+            if let Some(fence) = fence {
+                self.sound(crate::interaction_audio::Cue::Press);
+                let draft = format!("{submitted}\n");
+                self.next = Some(queue::Queued::new(fence, submitted));
+                self.replace_draft(draft);
+            }
+            return;
+        }
+        if self.next.as_ref().is_some_and(|queued| matches!(&queued.fence, NextFence::Task(_))) {
+            task_queue::upkeep(self);
+            return;
+        }
+        if self.next.as_ref().is_some_and(|queued| !queued.matches(&self.draft.text)) {
+            self.cancel_next();
+            return;
+        }
+        if let Some(queued) = &self.next
+            && match &queued.fence {
+                NextFence::Gateway(follow) => !self.gateway().is_some_and(|g| follow.completed(g)),
+                NextFence::Task(_) => true,
+            }
+        {
+            self.cancel_next();
+            return;
+        }
+        let submitted = match &self.next {
+            Some(queued) => queued.submitted(&self.draft.text).unwrap_or_default(),
+            None => self.draft.text.trim().to_owned(),
+        };
+        if submitted.is_empty() {
+            self.cancel_next();
+            return;
+        }
+        if submitted == "/usage" {
+            let queued = self.next.take().is_some();
+            self.settle_sent(&submitted, queued);
             return self.open_stats(tx);
         }
         let with_pictures = self.gateway().is_some_and(|g| !g.pictures.draft.borrow().is_empty());
-        if self.can_send() && (with_pictures || !self.collect_rows()) {
-            self.send_question();
+        if !self.can_send() {
+            self.cancel_next();
+            return;
         }
+        let fence = match self.next.take() {
+            Some(queued) => match queued.fence {
+                NextFence::Gateway(follow) => Some(follow),
+                NextFence::Task(_) => None,
+            },
+            None => None,
+        };
+        if !with_pictures && self.collect_rows(&submitted, fence.clone()) {
+            return;
+        }
+        self.send_question(fence, submitted);
     }
 
-    fn send_question(&mut self) {
+    fn send_question(&mut self, fence: Option<gateway::FollowUp>, text: String) {
         let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else {
             return self.start_run(self.draft.text.clone(), false);
         };
         if gateway.everywhere() && !gateway.pictures.draft.borrow().is_empty() {
             return self.fail(FlowError::Host("Turn off Search everything to ask about pictures.".into()));
         }
-        let text = self.draft.text.trim().to_owned();
         self.sound(crate::interaction_audio::Cue::Pulse);
         let sent = gateway.pictures.ids();
         spawn_local(async move {
-            let asked = gateway.ask(gateway::Question::Draft(text, sent), Rc::clone(&updates)).await;
+            let asked = gateway.ask(gateway::Question::Draft(text, sent, fence), Rc::clone(&updates)).await;
             updates.finish(asked);
         });
     }
@@ -913,16 +1061,49 @@ impl State {
 
     /// Starts a run at `destination`; `drafted` says its text came from the composer.
     fn start_run_at(&mut self, destination: String, text: String, summary: bool, drafted: bool) {
-        let Some(core) = self.core().cloned() else {
-            return;
-        };
-        let Some(updates) = self.updates.clone() else {
-            return;
-        };
+        let _ = self.start_run_requested(destination, text, summary, drafted, None);
+    }
+
+    fn start_task_delivery(
+        &mut self,
+        fence: Rc<task_queue::TaskFence>,
+        text: String,
+    ) -> Result<(String, Rc<Cell<bool>>), FlowError> {
+        // Automatic delivery never opens a new task tab and always checks the refreshed view.
+        let cancelled = Rc::new(Cell::new(false));
+        let request = self.start_run_requested(
+            fence.selection().to_owned(),
+            text,
+            false,
+            false,
+            Some((fence, Rc::clone(&cancelled))),
+        )?;
+        Ok((request, cancelled))
+    }
+
+    fn start_run_requested(
+        &mut self,
+        destination: String,
+        text: String,
+        summary: bool,
+        drafted: bool,
+        queued: Option<(Rc<task_queue::TaskFence>, Rc<Cell<bool>>)>,
+    ) -> Result<String, FlowError> {
+        let core = self.core().cloned().ok_or(FlowError::Disconnected)?;
+        let updates = self.updates.clone().ok_or(FlowError::Disconnected)?;
+        let queued_accept = queued.is_some();
         let admitted = (|| {
+            let request_id = identity()?;
+            let check = queued.map(|(fence, cancelled)| {
+                Box::new(move |view: &crate::model::PageView,
+                               flow: &crate::flow::FlowClient,
+                               destination: &crate::composer::Destination| {
+                    !cancelled.get() && fence.matches_refreshed(view, flow, destination)
+                }) as Box<dyn Fn(&crate::model::PageView, &crate::flow::FlowClient, &crate::composer::Destination) -> bool>
+            });
             let request = UiRunRequest {
                 thread: core.scope.conversation.clone(),
-                id: identity()?,
+                id: request_id.clone(),
                 message: identity()?,
                 destination,
                 text: UserText::try_from(text.as_str())?,
@@ -937,18 +1118,26 @@ impl State {
                 }
                 .into(),
                 summary,
+                queued: check,
             };
             let events = Rc::clone(&updates);
-            core.run(request, move |event| {
-                // A sent draft leaves the composer once its run starts; a summary never took it.
-                if drafted && matches!(event, Event::RunStarted { .. }) {
-                    events.presentation.borrow_mut().accepted_draft = Some(text.clone());
+            let accepted = request_id.clone();
+            let draft = (drafted && !queued_accept).then(|| text.clone());
+            let running = core.run(request, move |event| {
+                // RunStream's RunStarted carries the UI request id, not the native run id.
+                if matches!(&event, Event::RunStarted { run_id, .. } if run_id == &accepted) {
+                    if queued_accept {
+                        events.presentation.borrow_mut().accepted_queue = Some(accepted.clone());
+                    } else if let Some(text) = &draft {
+                        events.presentation.borrow_mut().accepted_draft = Some(text.clone());
+                    }
                 }
                 events.event(event)
-            })
+            })?;
+            Ok::<_, FlowError>((request_id, running))
         })();
         match admitted {
-            Ok(running) => {
+            Ok((request_id, running)) => {
                 self.sound(crate::interaction_audio::Cue::Pulse);
                 self.conversations.invalidate_archive();
                 updates.presentation.borrow_mut().error = None;
@@ -956,8 +1145,12 @@ impl State {
                 spawn_local(async move {
                     updates.finish(running.await);
                 });
+                Ok(request_id)
             }
-            Err(error) => self.fail(error),
+            Err(error) => {
+                self.fail(error.clone());
+                Err(error)
+            }
         }
     }
 
@@ -983,6 +1176,8 @@ impl State {
         let Some(updates) = self.updates.clone() else {
             return;
         };
+        // The waiting questions stay in the prompt box.
+        self.cancel_next();
         if updates.stop_rows() {
             tx.focus("collect-resume");
             return;
@@ -1117,7 +1312,7 @@ fn setup(state: &mut State, wake: ::rune::Waker) {
     let updates = Updates::new(wake, state.conversations.archive_epoch());
     state.updates = Some(Rc::clone(&updates));
     spawn_local(async move {
-        if data_use::accepted().await {
+        if store::accepted().await {
             connect(&updates).await;
         } else {
             updates.presentation.borrow_mut().notice = Some(true);
@@ -1161,6 +1356,12 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     let Some(updates) = state.updates.clone() else {
         return appearance_changed;
     };
+    corrections::sync(state);
+    if state.task_delivery.is_some()
+        || state.next.as_ref().is_some_and(|queued| matches!(&queued.fence, NextFence::Task(_)))
+    {
+        appearance_changed |= task_queue::upkeep(state);
+    }
     if !updates.dirty.replace(false) {
         return appearance_changed;
     }
@@ -1259,6 +1460,8 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         && !updates.collecting()
         && let Some(url) = gateway.idle_pending()
     {
+        // The waiting questions were for the chat of the page they were typed on.
+        if !gateway.shows(&url) { state.cancel_next(); }
         let updates = Rc::clone(&updates);
         spawn_local(async move { gateway.follow(&url, &updates).await });
     }
@@ -1321,6 +1524,14 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     if !state.running() {
         state.observation = None;
+        // After a failed answer the questions stay for the reader to decide.
+        if state.next.as_ref().is_some_and(|queued| matches!(&queued.fence, NextFence::Gateway(_))) {
+            if updates.presentation.borrow().error.is_none() && !state.dictation.active() {
+                state.send(tx);
+            } else {
+                state.cancel_next();
+            }
+        }
     }
     if state.selection.is_empty()
         && let Some(choice) = state.choices().into_iter().find(|choice| choice.enabled)
@@ -1329,7 +1540,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     replies::sync(state);
     pi_replies::sync(state);
-    corrections::sync(state);
     secrets::sync(state);
     if let Some(core) = state.core().cloned() {
         if let Some(removed) = state.settings.sync(&core)
@@ -1763,6 +1973,30 @@ mod followup_tests {
             assert_eq!(rt.state, expected);
         }
     }
+
+    #[test]
+    fn queued_prefix_edits_cancel_and_unsent_whitespace_survives_sending() {
+        let queued = |confirmed: &str| {
+            queue::Queued::new(NextFence::Gateway(gateway::test_follow()), confirmed.to_owned())
+        };
+        let mut state = State::default();
+        state.replace_draft("one\nnext");
+        state.next = Some(queued("one"));
+        state.draft.replace_text("🦀");
+        state.draft_changed();
+        assert!(state.next.is_none());
+        state.replace_draft("one\n  unsent  \n");
+        state.settle_sent("one", true);
+        assert_eq!(state.draft.text, "  unsent  \n");
+        state.replace_draft("one\n");
+        state.next = Some(queued("one"));
+        state.cancel_next();
+        assert_eq!(state.draft.text, "one");
+        state.replace_draft("one\n  unsent  \n");
+        state.next = Some(queued("one"));
+        state.cancel_next();
+        assert_eq!(state.draft.text, "one\n  unsent  \n");
+    }
 }
 
 fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
@@ -1804,6 +2038,9 @@ fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
     } else if key.key == ::rune::Key::Escape && state.menu.is_some() {
         state.menu = None;
         state.source_engaged = false;
+        true
+    } else if key.key == ::rune::Key::Escape && state.next.is_some() {
+        state.cancel_next();
         true
     } else {
         false
@@ -2127,10 +2364,17 @@ fn welcome(state: &State, reduced_motion: bool, hold: bool) -> El {
 
 /// One fixed status line with its lamp: a longer status never rewraps the controls or moves the
 /// thread below it. A molded theme prints it on its gray LCD.
-fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
+fn readout(state: &State, status: &str, lamp: ::rune::Color, compact: bool) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
+    let visible = match status {
+        "Answering" | "Summarizing" if compact => "Busy",
+        "Not answered" if compact => "Error",
+        "Searching all" if compact => "Search",
+        _ => status,
+    };
     let line = typography
-        .text(status)
+        .text(visible)
+        .label(status)
         .font(typography.font(12.0, 400.0).features("'tnum' 1").lh(16.0 * typography.scale))
         .color(if p.molded() { p.print } else if p.neon() || p.retro() { p.accent } else { p.ink_2 })
         .single_line()
@@ -2140,14 +2384,15 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
         .key("conversation-status")
         .role("status");
     let readout = row().w_full().gap(6.0).items_center().child(theme::led(lamp, p)).child(line);
+    let readout = if p.crafted() { readout.px(if compact { 4.0 } else { 10.0 }).py(5.0) } else { readout };
     if p.molded() {
-        theme::lcd(readout.px(10.0).py(5.0), p)
+        theme::lcd(readout, p)
     } else if p.neon() {
         // A neon status reads as a HUD strip: the line in the accent over a dark glass edged in it.
-        readout.px(10.0).py(5.0).radius(2.0).fill(p.page).border(1.0, p.accent.alpha(0.35))
+        readout.radius(2.0).fill(p.page).border(1.0, p.accent.alpha(0.35))
     } else if p.retro() {
         // A retro status is a terminal line: the accent on the darkest ground, stamped in.
-        readout.px(10.0).py(5.0).radius(4.0).fill(p.lip).border(1.5, p.line_strong)
+        readout.radius(4.0).fill(p.lip).border(1.5, p.line_strong)
     } else {
         readout
     }
@@ -2155,21 +2400,22 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
 
 /// The chat's bar, one line in every state: its status and lamp, then `tools`. A `problem` is
 /// written in full under them, never cut short.
-fn bar(state: &State, status: &str, lamp: ::rune::Color, problem: Option<&str>, tools: Vec<El>) -> El {
+fn bar(state: &State, cx: &Cx<State>, status: &str, lamp: ::rune::Color, problem: Option<&str>, tools: Vec<El>) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
-    // On a flat theme the last icon, not its 32 px target, lines up with the text below.
-    let (gap, edge) = if p.crafted() { (6.0, 0.0) } else { (2.0, -8.0) };
-    let room = tools.len() as f32 * (32.0 + gap) + edge + 8.0;
+    // Align the last icon with the text below. Padding around its face is pressable.
+    let edge = if p.crafted() { -6.0 } else { -14.0 };
+    let room = tools.len() as f32 * theme::TARGET + edge + 8.0;
+    let compact = cx.layout_size("chat-panel").is_some_and(|[width, _]| width - 32.0 - room < 104.0 * typography.scale);
     // The tools end a layer as wide as the bar, over the room the status leaves them: the layer
     // never moves, so a tool that appears does not slide in across the ones already there.
-    let tools = row().absolute(-edge, 0.0).w_full().h(32.0).gap(gap).justify_end().children(tools);
+    let tools = row().absolute(-edge, 0.0).w_full().h(theme::TARGET).justify_end().children(tools);
     let tools = metldr_ui::toolbar::toolbar(tools, "Chat actions", Default::default());
     let line = row()
         .w_full()
-        .h(32.0)
+        .h(theme::TARGET)
         .pr(room)
         .items_center()
-        .child(col().grow(1.0).min_w(0.0).child(readout(state, status, lamp)))
+        .child(col().grow(1.0).min_w(0.0).ml(if compact { -8.0 } else { 0.0 }).child(readout(state, status, lamp, compact)))
         .child(tools);
     let problem = problem.map(|text| typography.text(text).font(typography.font(12.5, 400.0)).wrap().color(p.ink).role("alert"));
     col().w_full().gap(6.0).child(line).children(problem)
@@ -2198,12 +2444,14 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         .grow(1.0)
         .min_h(0.0);
     let scroll = metldr_ui::scroll_area::viewport(scroll, "Messages", true);
+    let paused = (!matches!(state.session, Session::Notice)).then(|| tasks::schedules::notice(state)).flatten();
     col()
         .key("chat-panel")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .children(bar.map(|bar| col().w_full().px(16.0).py(6.0).items_center().child(bar.max_w(COLUMN))))
+        .children(bar.map(|bar| col().w_full().px(16.0).items_center().child(bar.max_w(COLUMN))))
+        .children(paused.map(|line| col().w_full().px(16.0).items_center().child(line.max_w(COLUMN))))
         .child(scroll)
         .children(composer.map(|composer| col().key(dock).w_full().px(16.0).pb(24.0).center_y().child(composer)))
 }
@@ -2257,6 +2505,7 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     let lamp = if error.is_some() { p.red } else if running || gateway.summarizing() { p.orange } else { p.green };
     let status = match (&error, running, gateway.everywhere()) {
         (Some(_), ..) => "Not answered",
+        (_, true, _) if state.updates.as_ref().is_some_and(|u| u.choosing_table()) => "Waiting",
         (_, true, _) => "Answering",
         _ if gateway.summarizing() => "Summarizing",
         (_, _, true) => "Searching all",
@@ -2279,7 +2528,7 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     }
     tools.extend(screens(state));
     let advice = state.updates.as_ref().and_then(|u| u.presentation.borrow().update_advice.clone());
-    let bar = bar(state, status, lamp, error.as_deref().or(advice.as_deref()), tools);
+    let bar = bar(state, cx, status, lamp, error.as_deref().or(advice.as_deref()), tools);
     card(state, Vec::new(), page_body(state, Some(bar), Some(composer), head, thread)).children(theme::tooltip(state))
 }
 
@@ -2618,7 +2867,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         // The lamp beside the status: lost or failing is red, working amber, ready green.
         let fault = connection.stale() || !connection.connected() || connection.uncertain() || error.is_some();
         let lamp = if fault { p.red } else if status == "Ready" { p.green } else { p.orange };
-        bar(state, status, lamp, problem, tools)
+        bar(state, cx, status, lamp, problem, tools)
     };
     // The composer is docked from the start, so neither late history nor the first message moves
     // it under the pointer.
@@ -2693,6 +2942,7 @@ pub fn start_rune_chat(
     listen_for_drafts: Function,
     dictate: Function,
     task_bridge: Function,
+    listen_for_schedule: Function,
 ) -> Result<(), JsValue> {
     HOST.with(|host| {
         let mut host = host.borrow_mut();
@@ -2717,16 +2967,20 @@ pub fn start_rune_chat(
             ..AppSpec::new("metldr", (640.0, 720.0), State::default, view)
         };
         let mut listen = Some(listen_for_drafts);
+        let mut schedules = Some(listen_for_schedule);
         let app = App::new(spec)
             .canvas_id("metldr-rune-chat")
             .full_viewport()
             .tab_visits_controls(true)
             .on_frame_drawn(move |runtime| {
                 ask_for_fonts();
-                // Wait for consent, the chat and any restored draft before taking the question.
-                if matches!(runtime.state.session, Session::Ready(_) | Session::Gateway(_))
-                    && let Some(start) = listen.take()
-                {
+                let ready = matches!(runtime.state.session, Session::Ready(_) | Session::Gateway(_));
+                // After consent, task history works even without a model.
+                if (ready || matches!(runtime.state.session, Session::Failed)) && let Some(start) = schedules.take() {
+                    let _ = start.call0(&JsValue::UNDEFINED);
+                }
+                // Wait for the chat and any restored draft before taking the question.
+                if ready && let Some(start) = listen.take() {
                     let _ = start.call0(&JsValue::UNDEFINED);
                 }
                 if let Some(updates) = &runtime.state.updates {
@@ -2776,6 +3030,12 @@ pub fn add_rune_chat_fonts(group: String, fonts: js_sys::Array) -> Result<(), Js
         });
     }
     Ok(())
+}
+
+/// Opens the schedule screen for `name`, after a desktop notification was clicked.
+#[wasm_bindgen]
+pub fn rune_chat_open_schedule(name: String) {
+    tasks::schedules::open_schedule_named(name);
 }
 
 /// A document the page read for the chat: its file name and markdown, or the reader's error.

@@ -15,6 +15,7 @@ pub mod secret;
 pub mod settings;
 pub mod snapshot;
 pub mod status;
+pub mod steps;
 
 use crate::{Call, Definition, Result};
 use serde_json::{Map, Value};
@@ -68,7 +69,7 @@ const READ: Annotations = Annotations {
 macro_rules! tools {
     ($($order:literal $name:expr, $hints:ident, $definition:path, $decode:path;)*) => {
         /// Every browser tool, in advertised order.
-        pub static TOOLS: [Tool; 16] = [$(Tool {
+        pub static TOOLS: [Tool; [$($order),*].len()] = [$(Tool {
             name: $name,
             order: $order,
             annotations: $hints,
@@ -103,9 +104,10 @@ tools! {
     14 plan::NAME, LOCAL_WRITE, plan::definition, plan::decode;
     15 network::NAME, READ, network::definition, network::decode;
     16 secret::NAME, WRITE, secret::definition, secret::decode;
+    17 steps::NAME, WRITE, steps::definition, steps::decode;
 }
 
 /// Every definition in advertised order.
-pub fn definitions() -> [Definition; 16] {
+pub fn definitions() -> [Definition; TOOLS.len()] {
     TOOLS.each_ref().map(|tool| (tool.definition)())
 }

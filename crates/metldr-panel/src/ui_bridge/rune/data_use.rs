@@ -1,26 +1,17 @@
 //! What metldr does with the reader's pages, said before any of it happens. The chat, the word
-//! popup, the PDF tools and the Gmail cards start only once the reader accepts. Raise `VERSION`
-//! when what is sent or kept changes, and everyone is asked again.
+//! popup, the PDF tools and the Gmail cards start only once the reader accepts. Raise the
+//! version in `store::ACCEPTED` when what is sent or kept changes, and everyone is asked again.
 use super::*;
 
-/// Where the accepted version is kept, in `chrome.storage.local`; the content scripts read it too
-/// (`src/content-ui/accepted.ts`).
-const KEY: &str = "dataUse";
-const VERSION: f64 = 1.0;
 const POLICY: &str = "https://github.com/eliteresearchlab/metldr/blob/main/PRIVACY.md";
 
 const POINTS: [(&str, &str); 5] = [
     ("Sent to the model you choose", "Your questions, and the page, PDF or Gmail thread they are about. An open thread is summarized as you read it. The model runs on this device, at the service your key belongs to, or in your installed agent."),
     ("Sent to look things up", "A word you double click, to dictionaryapi.dev and then your model, unless a dictionary you downloaded has it."),
     ("Dictation", "Chrome can turn speech into text on this device. If you agree, metldr can send a recording to OpenAI, Groq or your local server instead. metldr never saves audio."),
-    ("Kept on this device", "Your chats, projects, taught tasks, summaries, the text you can search, your keys and daily counts of what you used. Removing metldr from Chrome deletes what it kept there."),
+    ("Kept on this device", "Your chats, projects, taught tasks and their schedules, summaries, the text you can search, your keys and daily counts of what you used. Removing metldr from Chrome deletes what it kept there."),
     ("Never", "metldr has no server. Your data is not sold, used for ads or used to train models by metldr."),
 ];
-
-/// Whether the reader accepted this version. A store that cannot be read has no answer.
-pub(super) async fn accepted() -> bool {
-    store::value(KEY).await.is_ok_and(|kept| kept.as_f64() == Some(VERSION))
-}
 
 fn open_policy(state: &mut State, _: &mut Tx) {
     if web_sys::window().and_then(|window| window.open_with_url_and_target(POLICY, "_blank").ok()).is_none() {
@@ -31,7 +22,7 @@ fn open_policy(state: &mut State, _: &mut Tx) {
 fn accepted_now(state: &mut State, _: &mut Tx) {
     let Some(updates) = state.updates.clone() else { return };
     spawn_local(async move {
-        match store::keep(&[(KEY, VERSION.into())]).await {
+        match store::keep(&[(store::ACCEPTED.0, store::ACCEPTED.1.into())]).await {
             Ok(()) => connect(&updates).await,
             Err(_) => {
                 updates.presentation.borrow_mut().error = Some("Your choice could not be saved. Try again.".into());

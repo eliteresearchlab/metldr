@@ -1,4 +1,4 @@
-use super::{History, fixture::{self, Directory}, schema::*};
+use super::{History, fixture::{self, Directory, profile}};
 use crate::{
     Result,
     agent_settings::{Kind, Profile as AgentProfile},
@@ -7,22 +7,10 @@ use crate::{
     store::Disk,
     transport::Transport,
 };
-use redb::ReadableDatabase;
 use std::{
     fs,
     sync::mpsc,
 };
-
-fn profile(history: &History) -> Result<Profile> {
-    let read = history.db.begin_read()?;
-    let table = read.open_table(META)?;
-    decode(
-        table
-            .get("profile")?
-            .ok_or("missing history profile")?
-            .value(),
-    )
-}
 
 fn owner(disk: Disk, state: Store, history: History) -> Owner {
     let (transport, _) = Transport::captured();
