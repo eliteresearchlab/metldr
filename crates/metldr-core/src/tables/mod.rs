@@ -294,7 +294,7 @@ impl Matrix<'_> {
                 return Err(Rejected);
             }
             let w = g.n_cols;
-            let mut records = Vec::with_capacity(g.n_rows - 1);
+            let mut records = Vec::with_capacity(g.n_rows - usize::from(header));
             for r in usize::from(header)..g.n_rows {
                 if repeated(r) {
                     continue;
@@ -413,6 +413,7 @@ impl Matrix<'_> {
             result.full = true;
         } else {
             result.digest = self.digest(header);
+            result.rows.reserve(table.records.len());
             let mut budget = MAX_BYTES;
             for record in table.records {
                 // Without its label a total would read as one more item. Any other row stays.
