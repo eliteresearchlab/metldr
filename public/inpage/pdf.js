@@ -20,7 +20,11 @@ async function fonts() {
 async function summarize(text) {
   if (!text) return failed(SCANNED)
   phase({ phase: 'summarizing' })
-  const request = { type: 'SUMMARIZE_PAGE', trigger: 'manual', page: { content: text, contentType: 'application/pdf' } }
+  const request = {
+    type: 'SUMMARIZE_PAGE', trigger: 'manual',
+    source: { url: tab.url, documentId: tab.documentId },
+    page: { content: text, contentType: 'application/pdf' }
+  }
   const reply = await chrome.runtime.sendMessage(request).catch(error => ({ error: error.message }))
   const bullets = reply?.success ? reply.summary?.bullets ?? [] : []
   if (bullets.length) return phase({ phase: 'summary', bullets, quick: reply.summary?.quick === true })

@@ -165,6 +165,7 @@ pub(super) struct Gateway {
     citations: RefCell<std::collections::HashMap<String, Rc<Vec<Citation>>>>,
     /// Each preparation has its own id, even on an immediate retry in the same chat.
     waiting: RefCell<Option<(u64, Preparation)>>,
+    pdf: Rc<crate::flow::PdfRead>,
     /// The page's automatic summary is being written; a question does not wait for it.
     summarizing: Cell<bool>,
     /// Questions go to everything the reader has read and saved, not the page.
@@ -261,6 +262,7 @@ impl Gateway {
             shown: RefCell::default(),
             shown_ids: RefCell::default(),
             waiting: RefCell::default(),
+            pdf: Rc::default(),
             summarizing: Cell::new(false),
             everywhere: Cell::new(false),
             searches: RefCell::default(),
@@ -573,7 +575,7 @@ impl Gateway {
 
     async fn summary_reply(&self, generation: u64, manual: bool) -> Value {
         // The page is read as the chat reads it (a PDF tab's file included), then summarized.
-        match capture(true, manual).await {
+        match capture(true, manual, manual.then(|| Rc::downgrade(&self.pdf))).await {
             Ok(page) if self.generation() == Some(generation) => {
                 let trigger = if manual { "manual" } else { "auto" };
                 let mut about = page.about;
@@ -582,7 +584,10 @@ impl Gateway {
                 if page.pdf {
                     about["contentType"] = "application/pdf".into();
                 }
-                let request = json!({"type":"SUMMARIZE_PAGE","tabId":page.tab,"force":manual,"trigger":trigger,"page":about});
+                let request = json!({
+                    "type":"SUMMARIZE_PAGE", "tabId":page.tab, "force":manual, "trigger":trigger,
+                    "source":{"url":page.url, "documentId":page.document}, "page":about
+                });
                 ask_extension(&request).await.unwrap_or_default()
             }
             Ok(_) => Value::Null,
@@ -742,12 +747,12 @@ impl Gateway {
                     unanswered_page(&mut self.turns.borrow_mut());
                     return self.send_question(text.to_owned(), 0, None);
                 }
-                let page = capture_tab(tab, false, true).await?;
+                let page = capture_tab(tab, false, true, Some(Rc::downgrade(&self.pdf))).await?;
                 let project = is_project_key(&key);
                 if self.generation() != generation || (!project && page_key(&page.url) != key) {
                     return Err(FlowError::Host("The page changed before it was read.".into()));
                 }
-                if project {
+                if project && !page.pdf {
                     match active_tab().await {
                         Ok((id, url)) if id == page.tab && page_key(&url) == page_key(&page.url) => {}
                         _ => return Err(FlowError::Host("The page changed before it was read.".into())),
@@ -836,6 +841,7 @@ impl Gateway {
     }
 
     pub(super) fn stop(&self, updates: &Updates) -> Result<(), FlowError> {
+        self.pdf.cancel();
         self.answered.set(None);
         match self.waiting.take() {
             Some((_, Preparation::Queued(text))) => cancel_queued_boundary(text),
@@ -1815,7 +1821,7 @@ const KEY_SENTENCE_WORDS: usize = 90;
 /// The active tab's title and its key sentences, picked in the panel without a model; `None`
 /// when the page cannot be read or has too few sentences.
 pub(super) async fn key_sentences() -> Option<(String, Vec<String>)> {
-    let page = capture(false, false).await.ok()?;
+    let page = capture(false, false, None).await.ok()?;
     let picked = metldr_core::page::extract::first_summary(&page.text.body, KEY_SENTENCE_WORDS);
     (!picked.is_empty()).then(|| (page.title, picked.into_iter().map(str::to_owned).collect()))
 }
@@ -1863,33 +1869,52 @@ async fn read_selection(tab: f64, url: &str, expected: Option<&str>) -> Result<O
     let text = crate::string_property(&result, "text").unwrap_or_default();
     // A reload during the tab query can keep both the tab and the exact address.
     if expected.is_some() && !text.is_empty() {
-        let navigation = crate::chrome_api("webNavigation").map_err(|_| changed())?;
-        let target = crate::flow::json_value(&json!({"tabId":tab,"frameId":0}))?;
-        let frame = crate::await_call(&navigation, "getFrame", &[target]).await.map_err(|_| changed())?;
-        if crate::string_property(&frame, "documentId").as_deref() != Ok(&document)
-            || crate::string_property(&frame, "url").as_deref() != Ok(url)
-        {
-            return Err(changed());
-        }
+        check_document(tab, url, &document).await?;
     }
     Ok(Selection::new(tab, document, text))
 }
 
-/// The active tab's main content as markdown; with `about`, also its signals and byline;
-/// `asked` when the reader asked for it just now.
-async fn capture(about: bool, asked: bool) -> Result<Captured, FlowError> {
-    capture_tab(active_tab().await?, about, asked).await
+async fn check_document(tab: f64, url: &str, document: &str) -> Result<(), FlowError> {
+    let changed = || FlowError::Host("The page changed before it was read.".into());
+    let navigation = crate::chrome_api("webNavigation").map_err(|_| changed())?;
+    let target = crate::flow::json_value(&json!({"tabId":tab,"frameId":0}))?;
+    let frame = crate::await_call(&navigation, "getFrame", &[target]).await.map_err(|_| changed())?;
+    if crate::string_property(&frame, "documentId").as_deref() != Ok(document)
+        || crate::get(&frame, "errorOccurred").is_ok_and(|error| error.is_truthy())
+        || crate::string_property(&frame, "url").as_deref() != Ok(url)
+    {
+        return Err(changed());
+    }
+    Ok(())
 }
 
-async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Result<Captured, FlowError> {
+/// The active tab's main content as markdown; with `about`, also its signals and byline;
+/// `asked` when the reader asked for it just now.
+async fn capture(about: bool, asked: bool, owner: Option<std::rc::Weak<crate::flow::PdfRead>>) -> Result<Captured, FlowError> {
+    capture_tab(active_tab().await?, about, asked, owner).await
+}
+
+async fn capture_tab((id, url): (f64, String), about: bool, asked: bool, owner: Option<std::rc::Weak<crate::flow::PdfRead>>) -> Result<Captured, FlowError> {
     let failure = |message: &str| FlowError::Host(message.into());
     crate::flow::check_access(&url, asked).await?;
     let (document, observed) = inject(id, json!([null, about])).await?;
+    if document.is_empty() || crate::string_property(&observed, "url").as_deref() != Ok(url.as_str()) {
+        return Err(failure("The page changed before it was read."));
+    }
     let title = crate::string_property(&observed, "title").unwrap_or_default();
     // A PDF tab shows the browser's viewer, so the file is read instead of the page.
     let pdf = crate::get(&observed, "pdf").is_ok_and(|pdf| pdf.is_truthy());
     let (text, described) = if pdf {
-        let text = crate::flow::read_pdf(&JsValue::from_str(&url)).await?;
+        if about && !asked {
+            // PDFs have no article signals. Check whether a long enough PDF could
+            // qualify before fetching it. The worker checks the actual word count.
+            let prefs = summary_settings::stored().await.unwrap_or_default();
+            let page = json!({"url":url, "contentType":"application/pdf", "wordCount":prefs.min_prompt_words});
+            if metldr_core::decide::summary::classify(&page, &prefs, false).action != "auto" {
+                return Err(failure("Automatic summaries are off for this PDF."));
+            }
+        }
+        let text = crate::flow::read_pdf(&JsValue::from_str(&url), owner).await?;
         if text.is_empty() {
             return Err(failure(crate::flow::SCANNED));
         }
@@ -1897,6 +1922,14 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Resu
     } else {
         crate::flow::read_page(&observed, &url, crate::reading::FULL_PAGE).await?
     };
+    // PDF questions have no selection read to catch a tab switch or a same-address reload.
+    if pdf || about {
+        let (active, current, tab) = active_tab_info().await?;
+        if active != id || current != url || crate::string_property(&tab, "pendingUrl").is_ok_and(|u| !u.is_empty()) {
+            return Err(failure("The page changed before it was read."));
+        }
+        check_document(id, &url, &document).await?;
+    }
     Ok(Captured { tab: id, document, url, title, text, pdf, about: described })
 }
 

@@ -137,9 +137,9 @@ async function attach(file, chat) {
 }
 
 // Pinned files can stream directly in the worker without creating and fetching a blob URL.
-async function readChatPdf(source) {
+async function readChatPdf(source, signal) {
   const pdf = await pdfReader();
-  return source instanceof Blob ? pdf.readPdf(source) : pdf.readPdfAt(source);
+  return source instanceof Blob ? pdf.readPdf(source, signal) : pdf.readPdfAt(source, signal);
 }
 
 // Decode one still frame from a byte-checked raster. Drawing into a new canvas discards
