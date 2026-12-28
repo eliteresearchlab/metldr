@@ -29,6 +29,7 @@ Some features are available today, and the full list is planned.
 * Review plans, set scoped approval rules and automatic approvals for each session, and see when browser control is active.
 * Stop, pause and resume tasks, and verify results, redirects and dead links.
 * Keep and restore chats, attachments, live activity and interrupted results, and continue work across conversations.
+* Queue follow up questions while a reply or task is in progress. Use Send after task to save a question for later when Enter sends a correction.
 * Send selected content and website prompts to the sidebar, and get contextual suggestions while browsing.
 * Organize projects, goals and working directories.
 

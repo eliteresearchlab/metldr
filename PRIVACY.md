@@ -56,7 +56,7 @@ When you choose Teach a task, metldr watches the selected tab until you stop, le
 
 When you paste, drop or choose a picture, metldr resizes it on this device and removes camera and location metadata. When you send the question, the model you choose receives the picture without its file name. Earlier pictures can go to the selected model again with later questions while they fit in the conversation.
 
-An unsent question stays on this device until you send or clear it.
+An unsent question stays on this device until you send or clear it. When you queue questions, metldr sends them together after the current answer or task finishes successfully. Further text stays in the draft until you send or queue it. To keep the questions as a draft, press the queue notice or stop the task.
 
 The companion saves conversations, results and recovery records on your computer. Installed agents can keep their own sessions and files.
 
