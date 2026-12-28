@@ -35,8 +35,7 @@ export class WordFrame {
   private pending: ReturnType<typeof setTimeout> | null = null
   private idle: ReturnType<typeof setTimeout> | null = null
   private lastDoubleClick = 0
-  // Every listener this script adds, removed together when it retires.
-  private readonly listening = new AbortController()
+  private listening: AbortController | null = null
   private readonly answerPull = (message: { type?: string; frame?: string }, _sender: unknown, respond: (job: Job | null) => void): boolean => {
     if (message?.type !== 'INPAGE_PULL' || message.frame !== 'word') return false
     respond(this.job)
@@ -44,8 +43,14 @@ export class WordFrame {
   }
 
   constructor() {
-    const signal = this.listening.signal
-    document.addEventListener('dblclick', event => this.handleTextSelection(event), { signal })
+    document.addEventListener('dblclick', this.handleTextSelection)
+  }
+
+  // A third click can cancel the lookup while its frame starts.
+  private listen(): void {
+    if (this.listening) return
+    this.listening = new AbortController()
+    const { signal } = this.listening
     document.addEventListener('click', event => {
       if (Date.now() - this.lastDoubleClick < 300 && this.pending) this.cancelPending()
       else if (this.shown && event.target !== this.frame) this.hide()
@@ -53,29 +58,25 @@ export class WordFrame {
     document.addEventListener('keydown', event => { if (event.key === 'Escape' && this.shown) this.hide() }, { signal })
     window.addEventListener('scroll', () => this.place(), { passive: true, capture: true, signal })
     window.addEventListener('resize', () => this.place(), { signal })
-    // Only this frame is heard: it says the size it needs and when to close.
-    window.addEventListener('message', event => {
-      // The browser sets the origin, so a page script cannot pass for the frame.
-      if (!this.frame || event.origin !== `chrome-extension://${chrome.runtime.id}` || event.data?.metldr !== 'word') return
-      if (Array.isArray(event.data.size)) {
-        this.size = [Number(event.data.size[0]) || this.size[0], Number(event.data.size[1]) || this.size[1]]
-        this.place()
-      }
-      if (event.data.close) this.hide()
-    }, { signal })
     // The frame asks the extension for its job, and the extension asks this script.
     chrome.runtime.onMessage.addListener(this.answerPull)
+  }
+
+  private stopListening(): void {
+    if (!this.listening) return
+    this.listening.abort()
+    this.listening = null
+    chrome.runtime.onMessage.removeListener(this.answerPull)
   }
 
   // The extension was updated and its new script took over this tab: this one stops listening
   // and takes its frame away.
   retire(): void {
-    this.listening.abort()
-    chrome.runtime.onMessage.removeListener(this.answerPull)
+    document.removeEventListener('dblclick', this.handleTextSelection)
     this.cancelPending()
+    this.stopListening()
     if (this.idle) clearTimeout(this.idle)
-    this.frame?.remove()
-    this.frame = null
+    this.removeFrame()
   }
 
   private pageLanguage(): string | undefined {
@@ -88,12 +89,12 @@ export class WordFrame {
     if (!this.pending) return
     clearTimeout(this.pending)
     this.pending = null
+    this.stopListening()
     // Its frame has nothing to show; a hidden one would hold its memory until the page closes.
-    this.frame?.remove()
-    this.frame = null
+    this.removeFrame()
   }
 
-  private handleTextSelection(event: MouseEvent): void {
+  private readonly handleTextSelection = (event: MouseEvent): void => {
     this.lastDoubleClick = Date.now()
     this.cancelPending()
     const target = event.target as HTMLElement
@@ -124,14 +125,35 @@ export class WordFrame {
       pageLang: this.pageLanguage()
     }
     const anchor = range.cloneRange()
-    const enabled = chrome.storage.local.get('wordPopupEnabled').then(settings => settings.wordPopupEnabled !== false)
+    this.listen()
+    const enabled = chrome.storage.local.get('wordPopupEnabled').then(settings => settings.wordPopupEnabled !== false, () => false)
     const pending = this.pending = setTimeout(async () => {
+      const on = await enabled
+      if (this.pending !== pending) return
       this.pending = null
-      if (await enabled) this.show({ word, context }, anchor)
+      if (on) this.show({ word, context }, anchor)
+      else this.stopListening()
     }, SETTLE_MS)
     // With lookups on, the frame starts while the double-click settles; it gets the job only
     // once it has.
     void enabled.then(on => { if (on && this.pending === pending) this.ensureFrame() })
+  }
+
+  // A hidden frame can shrink back to its loading size and only reports changes.
+  private readonly onFrameMessage = (event: MessageEvent): void => {
+    // The browser sets the origin, so a page script cannot pass for the frame.
+    if (!this.frame || event.origin !== `chrome-extension://${chrome.runtime.id}` || event.data?.metldr !== 'word') return
+    if (Array.isArray(event.data.size)) {
+      this.size = [Number(event.data.size[0]) || this.size[0], Number(event.data.size[1]) || this.size[1]]
+      this.place()
+    }
+    if (event.data.close) this.hide()
+  }
+
+  private removeFrame(): void {
+    window.removeEventListener('message', this.onFrameMessage)
+    this.frame?.remove()
+    this.frame = null
   }
 
   private ensureFrame(): HTMLIFrameElement {
@@ -146,6 +168,7 @@ export class WordFrame {
     frame.src = chrome.runtime.getURL('inpage/word.html')
     document.documentElement.appendChild(frame)
     this.frame = frame
+    window.addEventListener('message', this.onFrameMessage)
     return frame
   }
 
@@ -161,6 +184,7 @@ export class WordFrame {
   }
 
   private hide(): void {
+    if (!this.pending) this.stopListening()
     this.shown = false
     this.job = null
     this.anchor = null
@@ -172,8 +196,7 @@ export class WordFrame {
     this.idle = setTimeout(() => {
       this.idle = null
       if (this.shown || this.pending) return
-      this.frame?.remove()
-      this.frame = null
+      this.removeFrame()
     }, IDLE_MS)
   }
 
