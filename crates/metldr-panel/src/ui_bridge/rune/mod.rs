@@ -871,11 +871,11 @@ impl State {
     }
 
     /// Without the companion: asks the unanswered question again.
-    fn ask_again(&mut self, key: String) {
+    fn ask_again(&mut self, generation: u64) {
         let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else { return };
         self.sound(crate::interaction_audio::Cue::Pulse);
         spawn_local(async move {
-            let asked = gateway.ask(gateway::Question::Retry(key), Rc::clone(&updates)).await;
+            let asked = gateway.ask(gateway::Question::Retry(generation), Rc::clone(&updates)).await;
             updates.finish(asked);
         });
     }
@@ -2347,9 +2347,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         if running && presentation.messages.waiting() {
             thread = thread.child(typography.text("Working").key("working").role("status"));
         }
-        if let Some(gateway) = state.gateway().filter(|gateway| gateway.unanswered()) {
-            let key = gateway.key.borrow().clone();
-            let again = move |state: &mut State, _: &mut Tx| state.ask_again(key.clone());
+        if let Some(generation) = state.gateway().filter(|g| g.unanswered()).and_then(|g| g.generation()) {
+            let again = move |state: &mut State, _: &mut Tx| state.ask_again(generation);
             thread = thread.child(row().child(conversations::button(palette, typography, "Try again", "gateway-retry".into(), true, again)));
         }
     }

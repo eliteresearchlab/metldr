@@ -100,7 +100,7 @@ pub(super) struct RouteChoice {
 
 pub(super) enum Question {
     Draft(String),
-    Retry(String),
+    Retry(u64),
     Document,
 }
 
@@ -145,7 +145,7 @@ pub(super) struct Gateway {
     preview_epoch: Cell<u64>,
     /// The page the shown chat belongs to, by [`page_key`].
     pub(super) key: RefCell<String>,
-    snapshot: RefCell<Snapshot>,
+    snapshot: RefCell<Option<Snapshot>>,
     /// A page the reader moved to while an answer was on its way; its chat follows once idle.
     pending: RefCell<Option<String>>,
 }
@@ -232,7 +232,7 @@ impl Gateway {
             selection: RefCell::default(),
             preview_epoch: Cell::default(),
             key: RefCell::default(),
-            snapshot: RefCell::default(),
+            snapshot: RefCell::new(Some(Snapshot::default())),
             pending: RefCell::default(),
             sections: RefCell::default(),
             citations: RefCell::default(),
@@ -402,8 +402,13 @@ impl Gateway {
         self.summarizing.get()
     }
 
+    /// A restore has no generation until both the chat and its pictures are ready.
+    pub(super) fn generation(&self) -> Option<u64> {
+        self.snapshot.borrow().as_ref().map(|s| s.generation)
+    }
+
     pub(super) fn streaming(&self) -> bool {
-        self.streaming.get().is_some() || self.waiting.get()
+        self.generation().is_none() || self.streaming.get().is_some() || self.waiting.get()
     }
 
     /// The active tab's summary from the extension's page tools: cached per page and, when not
@@ -413,6 +418,8 @@ impl Gateway {
         updates: Rc<Updates>,
         manual: bool,
     ) -> Result<(), FlowError> {
+        let Some(generation) = self.generation() else { return Ok(()) };
+        if self.streaming() { return Ok(()); }
         // A chat the reader comes back to stands as they left it.
         if !manual && (!self.shown.borrow().is_empty() || updates.collection.borrow().is_some()) {
             return Ok(());
@@ -423,7 +430,7 @@ impl Gateway {
         updates.changed();
         // The page is read as the chat reads it (a PDF tab's file included), then summarized.
         let reply = match capture(true, manual).await {
-            Ok(page) => {
+            Ok(page) if self.generation() == Some(generation) => {
                 let trigger = if manual { "manual" } else { "auto" };
                 let mut about = page.about;
                 about["title"] = Value::String(page.title);
@@ -434,10 +441,12 @@ impl Gateway {
                 let request = json!({"type":"SUMMARIZE_PAGE","tabId":page.tab,"force":manual,"trigger":trigger,"page":about});
                 ask_extension(&request).await.unwrap_or_default()
             }
+            Ok(_) => Value::Null,
             Err(error) => json!({"error": error.to_string()}),
         };
         busy.set(false);
         updates.changed();
+        if self.generation() != Some(generation) { return Ok(()); }
         // The reader asked something meanwhile: their question stands, and the summary stays kept.
         let changed = (self.key.borrow().as_str(), self.shown.borrow().len()) != (before.0.as_str(), before.1);
         if !manual && (changed || updates.collection.borrow().is_some()) {
@@ -471,17 +480,24 @@ impl Gateway {
     /// page and cannot transfer its pictures to another chat.
     pub(super) async fn ask(self: Rc<Self>, question: Question, updates: Rc<Updates>) -> Result<(), FlowError> {
         let retry = matches!(question, Question::Retry(_));
-        if retry && !self.unanswered() { return Ok(()); }
+        if let Question::Retry(generation) = &question {
+            // Finish the switches already queued before checking the displayed question.
+            in_line(&SAVES, async {}).await;
+            if self.generation() != Some(*generation) || !self.unanswered() { return Ok(()); }
+        }
+        if self.streaming() { return Ok(()); }
         let retry_picture = retry && self.pictures.history.borrow().last()
             .is_some_and(|batch| batch.shown + 1 == self.shown.borrow().len());
         let everywhere = self.everywhere.get() && !retry_picture;
         self.waiting.set(true);
         let needs_tab = !everywhere && self.document.borrow().is_none();
         let tab = if needs_tab { active_tab().await.ok() } else { None };
-        let (text, with_pictures) = if let Question::Retry(key) = question {
+        let (text, with_pictures) = if let Question::Retry(generation) = question {
             // Neither the displayed chat nor the tab may have changed since the
             // reader pressed Try again. Leave the original question in place.
-            if key != *self.key.borrow() || (needs_tab && tab.as_ref().is_none_or(|(_, url)| page_key(url) != key)) {
+            if self.generation() != Some(generation)
+                || (needs_tab && tab.as_ref().is_none_or(|(_, url)| page_key(url) != *self.key.borrow()))
+            {
                 self.waiting.set(false);
                 return Err(FlowError::Host("Return to the original page to retry this question.".into()));
             }
@@ -515,9 +531,10 @@ impl Gateway {
         };
         updates.presentation.borrow_mut().error = None;
         updates.changed();
+        let generation = self.generation();
         let asked = if everywhere { self.search(&text, &updates).await } else { self.question(&text, tab).await };
         self.waiting.set(false);
-        if asked.is_err() || with_pictures {
+        if generation == self.generation() && (asked.is_err() || with_pictures) {
             self.persist();
         }
         updates.changed();
@@ -554,6 +571,7 @@ impl Gateway {
     /// Sends `text` to the chosen route, with the page when the conversation starts or the tab
     /// shows another page.
     async fn question(&self, text: &str, tab: Option<(f64, String)>) -> Result<(), FlowError> {
+        let generation = self.generation();
         // An attached document's text moves into the sections on its first turn; later turns
         // find it there, so it is never copied or read again.
         let attached = self.document.borrow_mut().as_mut().map(|(name, markdown)| {
@@ -569,7 +587,7 @@ impl Gateway {
                     return self.send_question(text.to_owned(), 0, None);
                 }
                 let page = capture_tab(tab, false, true).await?;
-                if page_key(&page.url) != *self.key.borrow() {
+                if self.generation() != generation || page_key(&page.url) != *self.key.borrow() {
                     return Err(FlowError::Host("The page changed before it was read.".into()));
                 }
                 // Re-read after capture, which may have waited for the site's markdown.
@@ -578,6 +596,9 @@ impl Gateway {
                 } else {
                     read_selection(page.tab, &page.url, Some(&page.document)).await?
                 };
+                if self.generation() != generation {
+                    return Err(FlowError::Host("The chat changed before the question was sent.".into()));
+                }
                 self.update_selection(selected);
                 let source = self.selection.borrow().as_ref().and_then(Selection::source);
                 (page.url, page.title, page.text, source)
@@ -834,8 +855,7 @@ impl Gateway {
     /// Saves the shown chat under its page.
     fn persist(&self) {
         let key = self.key.borrow().clone();
-        if !key.is_empty() {
-            let snapshot = self.snapshot.borrow().clone();
+        if !key.is_empty() && let Some(snapshot) = self.snapshot.borrow().clone() {
             spawn_local(in_line(&SAVES, save(key, snapshot, Some(self.saved()))));
         }
     }
@@ -847,7 +867,14 @@ impl Gateway {
             *self.pending.borrow_mut() = Some(url.to_owned());
             return;
         }
-        in_line(&SAVES, self.switch(&page_key(url), updates)).await;
+        in_line(&SAVES, async {
+            // A request may have started while this switch waited behind a save.
+            if self.busy() || updates.collecting() {
+                *self.pending.borrow_mut() = Some(url.to_owned());
+            } else {
+                self.switch(&page_key(url), updates).await;
+            }
+        }).await;
     }
 
     fn busy(&self) -> bool {
@@ -905,12 +932,14 @@ impl Gateway {
     async fn restore(&self, updates: &Updates) {
         let key = self.key.borrow().clone();
         updates.restore_rows(&key);
-        let snapshot = Snapshot::default();
-        self.snapshot.replace(snapshot.clone());
-        let loaded = locked(load(key.clone(), snapshot.clone())).await;
-        if *self.key.borrow() != key || !Rc::ptr_eq(&snapshot, &self.snapshot.borrow()) { return; }
+        self.snapshot.take();
+        updates.changed();
+        let loaded = locked(load(key.clone())).await;
+        let mut snapshot = Snapshot { generation: self.next_id(), ..Default::default() };
+        if let Ok(Some((raw, _))) = &loaded { snapshot.loaded = Some(Rc::clone(raw)); }
+        self.snapshot.replace(Some(snapshot));
         let saved = match loaded {
-            Ok(Some(chat)) => chat,
+            Ok(Some((_, chat))) => chat,
             Ok(None) => return,
             Err(_) => {
                 updates.finish(Err(FlowError::Host("Chrome could not load this chat.".into())));
@@ -951,8 +980,10 @@ impl Gateway {
         self.document.take();
         updates.presentation.borrow_mut().messages.messages.clear();
         updates.forget_rows();
-        let old = self.snapshot.take();
-        spawn_local(in_line(&SAVES, save(self.key.borrow().clone(), old, None)));
+        let next = Snapshot { generation: self.next_id(), ..Default::default() };
+        if let Some(old) = self.snapshot.replace(Some(next)) {
+            spawn_local(in_line(&SAVES, save(self.key.borrow().clone(), old, None)));
+        }
         updates.changed();
     }
 }
@@ -1021,9 +1052,33 @@ thread_local! {
     static SAVES: RefCell<Option<Promise>> = const { RefCell::new(None) };
 }
 
-/// The exact text read from storage, shared by queued saves of this page only.
-/// A second panel must never overwrite a newer chat with an older snapshot.
-type Snapshot = Rc<RefCell<Option<String>>>;
+/// Each queued save captures an immutable load result. Only successful writes
+/// from this same generation can advance the value it expects in storage.
+#[derive(Clone, Default)]
+struct Snapshot {
+    generation: u64,
+    loaded: Option<Rc<str>>,
+    written: Rc<RefCell<Option<String>>>,
+}
+
+impl Snapshot {
+    fn matches(&self, stored: Option<&str>) -> bool {
+        self.written.borrow().as_deref().or(self.loaded.as_deref()) == stored
+    }
+}
+
+#[test]
+fn a_restore_cannot_authorize_an_earlier_save_or_retry_even_back_on_the_same_page() {
+    let queued = Snapshot { generation: 1, ..Default::default() };
+    let restored = Snapshot { generation: 3, loaded: Some("original".into()), ..Default::default() };
+    assert_ne!(queued.generation, restored.generation);
+    assert!(!queued.matches(Some("original")));
+    let answer = restored.clone();
+    restored.written.replace(Some("question".into()));
+    assert!(answer.matches(Some("question")));
+    assert!(!answer.matches(None));
+    assert!(!answer.matches(Some("other panel")));
+}
 
 /// Serialize the local chat write and its IndexedDB transaction across panels.
 /// The browser releases this lock when the returned promise settles or the panel closes.
@@ -1050,16 +1105,15 @@ async fn sweep() -> Result<(), JsValue> {
     pictures::archive::update(pictures::archive::Change::Sweep(&pages), &[]).await
 }
 
-async fn load(key: String, snapshot: Snapshot) -> Result<Option<Saved>, JsValue> {
+async fn load(key: String) -> Result<Option<(Rc<str>, Saved)>, JsValue> {
     if finish_removals().await?.contains(&key) { return Ok(None); }
     let raw = store::value(&format!("{SAVED}{key}")).await?.as_string();
     let Some(raw) = raw else { return Ok(None) };
     let mut chat: Saved = serde_json::from_str(&raw).map_err(|_| JsValue::NULL)?;
-    snapshot.replace(Some(raw));
     if !chat.pictures.is_empty() && pictures::archive::restore(&key, &mut chat.pictures).await.is_err() {
         pictures::unread(&mut chat.pictures);
     }
-    Ok(Some(chat))
+    Ok(Some((raw.into(), chat)))
 }
 
 /// Propose a new index without changing the committed one. Only the caller that
@@ -1128,7 +1182,7 @@ async fn remove(gone: &[String]) -> Result<(), JsValue> {
 async fn write(key: String, snapshot: Snapshot, chat: Option<Saved>) -> Result<(), JsValue> {
     let pending = finish_removals().await?;
     let name = format!("{SAVED}{key}");
-    if store::value(&name).await?.as_string() != *snapshot.borrow() {
+    if !snapshot.matches(store::value(&name).await?.as_string().as_deref()) {
         storage_error(key, "This chat changed in another panel, so reopen it before saving.");
         return Ok(());
     }
@@ -1145,7 +1199,7 @@ async fn write(key: String, snapshot: Snapshot, chat: Option<Saved>) -> Result<(
     }
     if let Some(text) = &raw { pairs.push((&name, JsValue::from_str(text))); }
     store::keep(&pairs).await?;
-    snapshot.replace(raw);
+    snapshot.written.replace(raw);
 
     // Cleanup is independent of the new payload. A failed remove leaves the
     // old pictures in place without suppressing the new ones.
