@@ -1,26 +1,10 @@
-import type { InboxSDK, MessageView, ThreadView } from '@inboxsdk/core'
+import type { Contact, InboxSDK, MessageView, ThreadView } from '@inboxsdk/core'
 import { summaryFrame } from './SummaryFrame'
 import { replyFrame } from './ReplyFrame'
 import { threadFromUrl } from './gmailDom'
 
 // The open Gmail thread, read through InboxSDK: its messages as text and the headers the
 // extension's email prompts use. The thread's summary frame is placed after its last message.
-
-interface EmailMetadata {
-  subject: string
-  from: string | null
-  fromEmail: string | null
-  to: string[]
-  date: string | null
-  participants: string[]
-  emailCount: number
-}
-
-interface Email {
-  thread: string
-  content: string
-  metadata: EmailMetadata
-}
 
 // The last message's header, else the thread's header: where the summary goes.
 function lastHeader(): Element | null {
@@ -109,65 +93,46 @@ async function openAll(messages: MessageView[], timeoutMs = 10000): Promise<void
   lastHeader()?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' })
 }
 
-const contact = (c: { name?: string; emailAddress: string }): string =>
-  c.name ? `${c.name} <${c.emailAddress}>` : c.emailAddress
-
-const recipients = (m: MessageView): Promise<string[]> =>
+const recipients = (m: MessageView) =>
   Promise.resolve()
     .then(() => m.getRecipientsFull())
-    .then(list => list.map(contact))
     .catch(() => m.getRecipientEmailAddresses())
     .catch(() => [])
 
-// The thread's loaded messages as text and its headers; null when it has under 50 characters.
-async function read(view: ThreadView, thread: string): Promise<Email | null> {
+// A message can disappear while Gmail draws it. Keep each field that was already read.
+function fields(message: MessageView) {
+  let from: Contact | undefined, date: string | undefined, body: string | undefined
+  try {
+    from = message.getSender()
+    date = message.getDateString()
+    body = message.getBodyElement()?.innerText
+  } catch { /* a message Gmail has not drawn */ }
+  return { from, date, body }
+}
+
+async function read(view: ThreadView, thread: string) {
   const messages = view.getMessageViewsAll()
   if (messages.length === 0) return null
   await openAll(messages)
   const loaded = messages.filter(m => m.isLoaded())
+  if (!loaded.length || view.destroyed) return null
   // Recipient lists may need a request each, so they are asked for together.
-  const to = new Set((await Promise.all(loaded.map(recipients))).flat())
-  const participants = new Set<string>()
-  let sender: { name?: string; emailAddress: string } | null = null
-  let date: string | null = null
-  const parts: string[] = []
-  for (const message of loaded) {
-    try {
-      const from = message.getSender()
-      sender ??= from
-      if (from?.emailAddress) participants.add(contact(from))
-      const when = message.getDateString() || null
-      date = when ?? date
-      const body = message.getBodyElement()?.innerText ?? ''
-      if (body.length > 20) {
-        parts.push(`--- Message from ${from?.name || from?.emailAddress || 'Unknown'}${when ? ` (${when})` : ''} ---\n${body}`)
-      }
-    } catch { /* a message Gmail has not drawn */ }
-  }
-  const content = parts.join('\n').split('\n').filter(line => line.trim()).join('\n')
-  if (content.length < 50) return null
+  const to = await Promise.all(loaded.map(recipients))
   return {
     thread,
-    content,
-    metadata: {
-      subject: view.getSubject(),
-      from: sender?.name || null,
-      fromEmail: sender?.emailAddress || null,
-      to: [...to],
-      date,
-      participants: [...participants],
-      emailCount: messages.length,
-    },
+    subject: view.getSubject(),
+    count: messages.length,
+    messages: loaded.map((m, i) => ({ ...fields(m), to: to[i] })),
   }
 }
 
 export class EmailExtractor {
-  private last: Email | null = null
+  private last: Awaited<ReturnType<typeof read>> = null
   private latest: ThreadView | null = null
 
-  // Thread `id` as it was last read; null while another thread is the last one read.
-  lastRead(id: string): Email | null {
-    return this.last?.thread === id ? this.last : null
+  // The URL can change before InboxSDK announces the new view.
+  lastRead(id: string | null) {
+    return id && this.last?.thread !== id ? null : this.last
   }
 
   init(sdk: InboxSDK): void {
@@ -175,17 +140,31 @@ export class EmailExtractor {
     replyFrame.init(sdk)
   }
 
+  close(): void {
+    this.latest = null
+    this.last = null
+    summaryFrame.remove()
+  }
+
   // A thread opened later takes over, so only the newest thread places its summary.
   private async open(view: ThreadView): Promise<void> {
     this.latest = view
-    const thread = threadFromUrl() ?? await view.getThreadIDAsync().catch(() => null)
-    if (!thread) return
-    const email = await read(view, thread)
+    // Gmail can reuse a header across threads. Retire the old card and its pending work
+    // before waiting for the next thread's messages, even when the header stays connected.
+    const current = threadFromUrl()
+    if (!current || current !== this.last?.thread) summaryFrame.remove()
+    this.last = null
+    view.once('destroy', () => {
+      if (this.latest === view) this.close()
+    })
+    const thread = current ?? await view.getThreadIDAsync().catch(() => null)
+    if (!thread || this.latest !== view) return
+    const email = await read(view, thread).catch(() => null)
     if (!email || this.latest !== view) return
     this.last = email
     const header = lastHeader() ?? (await pause(200), lastHeader())
     if (header && this.latest === view) {
-      summaryFrame.show(header, { thread, count: email.metadata.emailCount, content: email.content, metadata: email.metadata })
+      summaryFrame.show(header)
     }
   }
 }

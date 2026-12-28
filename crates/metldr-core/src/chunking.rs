@@ -88,7 +88,7 @@ fn normalize(text: &str) -> String {
     output.trim_matches(js_whitespace).to_owned()
 }
 
-fn js_whitespace(ch: char) -> bool {
+pub(crate) fn js_whitespace(ch: char) -> bool {
     matches!(ch,
         '\u{0009}'..='\u{000D}' | ' ' | '\u{00A0}' | '\u{1680}' |
         '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' |

@@ -8,18 +8,15 @@ export function threadFromUrl(): string | null {
   return location.hash.match(threadInHash)?.[1] ?? params.get('msgid') ?? params.get('tid')
 }
 
-export function emailFromDom(): { content: string; metadata: { subject: string; from: string } } | null {
+export function emailFromDom(thread: string) {
   const subject = document.querySelector('h2[data-thread-perm-id], .hP, [role="heading"][data-thread-perm-id]')
   const sender = document.querySelector('.gD, [email], .go')
   const bodies = Array.from(document.querySelectorAll('.a3s.aiL, .ii.gt, [data-message-id] .a3s'))
-  const content = bodies.map(el => el.textContent?.trim() ?? '').filter(text => text.length > 20)
-    .map((text, i) => `Message ${i + 1}:\n${text}`).join('\n\n')
-  if (content.length < 50) return null
   return {
-    content,
-    metadata: {
-      subject: subject?.textContent?.trim() ?? '',
-      from: sender?.getAttribute('email') || sender?.textContent?.trim() || '',
-    },
+    thread,
+    subject: subject?.textContent,
+    address: sender?.getAttribute('email'),
+    from: sender?.textContent,
+    bodies: bodies.map(el => el.textContent),
   }
 }

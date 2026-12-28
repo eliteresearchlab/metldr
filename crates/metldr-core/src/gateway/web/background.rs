@@ -3,6 +3,7 @@
 //! must run while the click that asked for it still counts as the reader's gesture.
 
 use super::*;
+use crate::email::thread;
 use std::cell::Cell;
 
 #[wasm_bindgen]
@@ -168,13 +169,13 @@ async fn replies_answer(msg: &Value, sender_tab: Option<i32>) -> Value {
         return json!({"success": false, "error": "no active tab"});
     };
     let asked = to_js(&json!({"type": "GET_EMAIL_CONTENT", "emailId": id}));
-    let read = promise(tabs_send(tab, &asked, &JsValue::UNDEFINED)).await.map(|r| from_js(&r)).unwrap_or_default();
-    let (content, metadata) = if read["success"] == true {
-        (read["content"].as_str().unwrap_or_default(), &read["metadata"])
-    } else {
-        ("", &Value::Null)
-    };
-    match email::email_replies(id, content, metadata, force).await {
+    let read = promise(tabs_send(tab, &asked, &to_js(&json!({"frameId": 0}))))
+        .await
+        .ok()
+        .and_then(|raw| thread::reply(&from_js(&raw), id))
+        .unwrap_or_default();
+    let content = read["content"].as_str().unwrap_or_default();
+    match email::email_replies(id, content, &read["metadata"], force).await {
         Some(suggestions) => json!({"success": true, "suggestions": suggestions}),
         None => json!({"success": false, "error": "no valid suggestions generated"}),
     }
@@ -195,7 +196,11 @@ async fn inpage_pull(sender: &Value, tab: Option<i32>) -> JsValue {
             // Each frame's script answers only for its own frame.
             let kind = frame.trim_start_matches("/inpage/").trim_end_matches(".html");
             let ask = to_js(&json!({"type": "INPAGE_PULL", "frame": kind}));
-            promise(tabs_send(tab, &ask, &to_js(&json!({"frameId": 0})))).await.unwrap_or(JsValue::NULL)
+            let job = promise(tabs_send(tab, &ask, &to_js(&json!({"frameId": 0})))).await.unwrap_or(JsValue::NULL);
+            if kind != "summary" {
+                return job;
+            }
+            thread::from_inbox(&from_js(&job)).as_ref().map_or(JsValue::NULL, to_js)
         }
         _ => JsValue::NULL,
     }
