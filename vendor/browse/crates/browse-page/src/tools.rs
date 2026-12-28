@@ -669,11 +669,17 @@ async fn press(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
 // select
 
 async fn select_options(c: &Ctx, element: &crate::page::Element, options: &[Value], approved_labels: &Value, timeout: Duration) -> Result<Value> {
+    // Refuse stale choices before dispatching input. The write repeats this check atomically.
+    let args = || vec![v(options), v(approved_labels)];
+    if !approved_labels.is_null() && c.page.call_element(element, "choicesMatch", args(), true).await? != true {
+        bail!("The option changed; take a new snapshot");
+    }
     // Options that load late get a short wait; a select whose options are all there fails fast with them listed.
     let deadline = std::time::Instant::now() + timeout.min(Duration::from_millis(500));
     loop {
-        let result = c.page.call_element(element, "selectOptions", vec![v(options), v(approved_labels)], true).await?;
+        let result = c.page.call_element(element, "selectOptions", args(), true).await?;
         match result.as_str() {
+            Some("error:optionsnotfound" | "error:choicechanged") if !approved_labels.is_null() => bail!("The option changed; take a new snapshot"),
             Some("error:optionsnotfound") if approved_labels.is_null() && std::time::Instant::now() < deadline => {}
             Some("error:optionsnotfound") => {
                 let available = c.page.call_element(element, "optionLabels", vec![], true).await.unwrap_or(Value::Null);
@@ -692,7 +698,6 @@ async fn select_options(c: &Ctx, element: &crate::page::Element, options: &[Valu
                 bail!("No option matches {}. Options: {}", wanted.join(", "), listed.join(", "));
             }
             Some("error:optionnotenabled") => bail!("The option is disabled"),
-            Some("error:choicechanged") => bail!("The option label changed; take a new snapshot"),
             Some("error:ambiguous") => bail!("The choice is ambiguous; use one unique value or label"),
             Some("error:notconnected") => bail!("The select was removed from the page"),
             _ => return Ok(result),

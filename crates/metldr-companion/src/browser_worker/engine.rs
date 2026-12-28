@@ -273,6 +273,7 @@ impl Engine {
         args: &Value,
     ) -> Result<Proposal> {
         let mut elements = self.elements(&named_refs(args)).await?;
+        let mut selects = std::collections::HashSet::new();
         for (i, (element, _)) in elements.iter_mut().enumerate() {
             let values = match act {
                 "select" => &args["values"],
@@ -282,6 +283,9 @@ impl Engine {
             };
             if !values.is_null() {
                 element.option_labels = self.page.option_labels(&element.reference, values).await?;
+                if !element.option_labels.is_empty() && !selects.insert(element.reference.as_str()) {
+                    return Err(super::Refusal("Choose from each list only once per step.".into()).into());
+                }
             }
         }
         self.request(Kind::PrepareAct {

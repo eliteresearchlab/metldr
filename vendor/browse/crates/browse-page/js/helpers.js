@@ -543,15 +543,18 @@
     // Capture these after hovering and again after clicking. Closing a list can mean cancellation.
     optionEvidence(option, control, choice) {
       const checked = option.isConnected && option.getAttribute("aria-checked") === "true"
+      const list = option.closest('[role="listbox"]')
       const selected = option.isConnected && option.getAttribute("aria-selected") === "true" &&
-        !!option.closest('[role="listbox"][aria-multiselectable="true"]')
+        (list?.getAttribute("aria-multiselectable") === "true" ||
+          (list === control && !hiddenFromAria(option) &&
+            list.querySelectorAll('[role="option"][aria-selected="true"]').length === 1))
       const value = control.isConnected && (control.value === choice || control.getAttribute("aria-valuetext") === choice)
       // A list's own text can change just because its options disappeared.
       const display = !control.isConnected || control.contains(option) || control.matches('[role="listbox"]')
         ? null : control.innerText?.trim() === choice
       return { checked, selected, value, display }
     },
-    nativeOptions(element, options) {
+    nativeOptions(element, options, approved) {
       const select = this.inj.retarget(element, "follow-label")
       if (select instanceof HTMLSelectElement) {
         if (!select.multiple && options.length > 1) return "error:ambiguous"
@@ -570,21 +573,34 @@
           options[index] = matches.find(option => !option.matches(":disabled")) || first
         }
       }
+      if (approved) {
+        const values = this.preparedChoices?.get(select)
+        if (!values || values.length !== options.length || approved.length !== options.length ||
+            options.some((o, i) => o.label !== approved[i] || o.value !== values[i] || o.matches(":disabled")))
+          return "error:choicechanged"
+      }
       return options
     },
     choiceLabels(element, values) {
-      if (!(this.inj.retarget(element, "follow-label") instanceof HTMLSelectElement)) return []
+      const select = this.inj.retarget(element, "follow-label")
+      if (!(select instanceof HTMLSelectElement)) return []
       const options = this.nativeOptions(element, [].concat(values).map(value => ({ valueOrLabel: String(value) })))
       if (!Array.isArray(options)) return options
       if (options.some(option => option.matches(":disabled"))) return "error:optionnotenabled"
+      // Keep hidden values in the isolated world. A replacement control or world loses approval.
+      this.preparedChoices ??= new WeakMap()
+      this.preparedChoices.set(select, options.map(option => option.value))
       return options.map(option => option.label)
     },
+    choicesMatch(element, options, approved) {
+      return Array.isArray(this.nativeOptions(element, options, approved))
+    },
     selectOptions(element, options, approved) {
-      const matched = this.nativeOptions(element, options)
+      const matched = this.nativeOptions(element, options, approved)
+      if (approved) this.preparedChoices?.delete(this.inj.retarget(element, "follow-label"))
       if (!Array.isArray(matched)) return matched
-      if (approved && (approved.length !== matched.length || matched.some((o, i) => o.label !== approved[i])))
-        return "error:choicechanged"
-      return this.inj.selectOptions(element, matched)
+      const result = this.inj.selectOptions(element, matched)
+      return approved && Array.isArray(result) ? approved : result
     },
     fileInput(element) {
       const target = this.inj.retarget(element, "follow-label")

@@ -353,9 +353,9 @@ mod tests {
 
     #[test]
     fn page_writes_count_as_input_but_reading_choices_does_not() {
-        for name in ["pasteText", "selectOptions", "fill", "choiceLabels"] {
+        for name in ["pasteText", "selectOptions", "fill", "choiceLabels", "choicesMatch"] {
             let params = json!({"functionDeclaration":browse_page::page::encode_call(name, &[]).1});
-            assert_eq!(matches!(route("Runtime.callFunctionOn", &params), Route::Input), name != "choiceLabels");
+            assert_eq!(matches!(route("Runtime.callFunctionOn", &params), Route::Input), matches!(name, "pasteText" | "selectOptions" | "fill"));
         }
     }
 
