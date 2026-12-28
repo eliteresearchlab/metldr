@@ -936,10 +936,11 @@ impl State {
                     Err(()) => return self.fail(FlowError::Host("This prompt does not fit after what you wrote.".into())),
                 };
                 self.sound(crate::interaction_audio::Cue::Press);
+                let draft = format!("{extended}\n");
                 if let Some(queued) = &mut self.next {
-                    queued.confirm(extended.clone());
+                    queued.confirm(extended);
                 }
-                self.replace_draft(format!("{extended}\n"));
+                self.replace_draft(draft);
                 return;
             }
             let submitted = match queue::first_question(&self.draft.text) {
@@ -960,8 +961,9 @@ impl State {
             };
             if let Some(fence) = fence {
                 self.sound(crate::interaction_audio::Cue::Press);
-                self.next = Some(queue::Queued::new(fence, submitted.clone()));
-                self.replace_draft(format!("{submitted}\n"));
+                let draft = format!("{submitted}\n");
+                self.next = Some(queue::Queued::new(fence, submitted));
+                self.replace_draft(draft);
             }
             return;
         }

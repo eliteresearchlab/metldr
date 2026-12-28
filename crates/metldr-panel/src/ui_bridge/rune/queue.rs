@@ -1,8 +1,7 @@
-use std::rc::Rc;
-
 /// The confirmed text of the visible draft and its memory-only fence.
+#[derive(Clone)]
 pub(super) struct Queued<F> {
-    confirmed: Rc<str>,
+    confirmed: String,
     pub(super) fence: F,
 }
 
@@ -16,19 +15,24 @@ pub(super) fn extend_question(confirmed: &str, suffix: &str) -> Result<Option<St
     if suffix.is_empty() {
         return Ok(None);
     }
-    if confirmed.len() + 1 + suffix.len() > metldr_conversation::MAX_QUESTION_BYTES {
+    let len = confirmed.len() + 1 + suffix.len();
+    if len > metldr_conversation::MAX_QUESTION_BYTES {
         return Err(());
     }
-    Ok(Some(format!("{confirmed}\n{suffix}")))
+    let mut text = String::with_capacity(len);
+    text.push_str(confirmed);
+    text.push('\n');
+    text.push_str(suffix);
+    Ok(Some(text))
 }
 
 impl<F> Queued<F> {
     pub(super) fn new(fence: F, confirmed: String) -> Self {
-        Self { confirmed: Rc::from(confirmed), fence }
+        Self { confirmed, fence }
     }
 
     fn rest<'a>(&self, draft: &'a str) -> Option<&'a str> {
-        let rest = draft.strip_prefix(&*self.confirmed)?;
+        let rest = draft.strip_prefix(self.confirmed.as_str())?;
         (rest.is_empty() || rest.starts_with('\n')).then_some(rest)
     }
 
@@ -41,7 +45,7 @@ impl<F> Queued<F> {
     }
 
     pub(super) fn submitted(&self, draft: &str) -> Option<String> {
-        self.rest(draft).map(|_| self.confirmed.to_string())
+        self.rest(draft).map(|_| self.confirmed.clone())
     }
 
     pub(super) fn unsent<'a>(&self, draft: &'a str) -> Option<&'a str> {
@@ -55,13 +59,7 @@ impl<F> Queued<F> {
     }
 
     pub(super) fn confirm(&mut self, confirmed: String) {
-        self.confirmed = Rc::from(confirmed);
-    }
-}
-
-impl<F: Clone> Clone for Queued<F> {
-    fn clone(&self) -> Self {
-        Self { confirmed: Rc::clone(&self.confirmed), fence: self.fence.clone() }
+        self.confirmed = confirmed;
     }
 }
 
