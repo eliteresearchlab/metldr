@@ -116,7 +116,8 @@ fn screen(frame: &[u8], width: usize, height: usize, display: usize) -> (usize, 
 #[wasm_bindgen]
 pub async fn pdf_view(stream: ReadableStream, expected: f64, limit: u32, next: js_sys::Function) -> Result<(), JsValue> {
     use liteparse::stages::Library;
-    use js_sys::{Array, Promise, Uint8Array};
+    use js_sys::{Array, Promise};
+    use super::page_export;
     let bytes = input(stream, expected).await?;
     let library = Library::try_init().map_err(|_| UNREADABLE)?;
     // PDFium references this buffer until the document closes.
@@ -140,26 +141,23 @@ pub async fn pdf_view(stream: ReadableStream, expected: f64, limit: u32, next: j
             return Err(UNREADABLE.into());
         }
         let page = book.page(number as i32 - 1).map_err(|_| UNREADABLE)?;
-        let points = [page.width() * page.user_unit(), page.height() * page.user_unit()];
-        let printable = unprotected && points.iter().all(|p| (1.0..=14_400.0).contains(p));
+        let unit = page.user_unit();
+        let points = [page.width() * unit, page.height() * unit];
+        let printable = unprotected && page_export::valid_size(points);
         if print && !printable { return Err(UNREADABLE.into()); }
-        let dpi = preview_dpi(page.width(), page.height(), page.user_unit(), edge as f32)?;
+        let dpi = preview_dpi(page.width(), page.height(), unit, edge as f32)?;
         let frame = page.render(dpi).map_err(|_| UNREADABLE)?;
         if frame.stride() != frame.width() * 4 { return Err(UNREADABLE.into()); }
         let display = request.get(3).as_f64().unwrap_or_default() as usize;
-        let (w, h, pixels) = screen(frame.buffer(), frame.width() as usize, frame.height() as usize, display);
+        let (width, height) = (frame.width() as u32, frame.height() as u32);
+        let (w, h, pixels) = screen(frame.buffer(), width as usize, height as usize, display);
         let info = Array::of3(&number.into(), &w.into(), &h.into());
         info.push(&pixels);
         let text = page.text().map(|text| text.get_text(0, text.char_count())).unwrap_or_default();
         info.push(&text.into());
         info.push(&printable.into());
         if print {
-            let pdf = super::page_export::encode(frame.buffer(), frame.width() as u32, frame.height() as u32, points)
-                .ok_or(UNREADABLE)?;
-            let options = web_sys::BlobPropertyBag::new();
-            options.set_type("application/pdf");
-            let parts = Array::of1(&Uint8Array::from(pdf.as_slice()));
-            let copy = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options)?;
+            let copy = page_export::blob(frame.buffer(), width, height, points).ok_or(UNREADABLE)?;
             info.push(&copy);
         }
         last = info.into();

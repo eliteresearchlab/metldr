@@ -23,14 +23,12 @@ struct CopyTo {
 }
 
 impl CopyTo {
-    async fn new(handle: JsValue, original: &JsValue, ext: &str) -> Result<Self, String> {
+    fn new(handle: JsValue, ext: &str) -> Result<Self, String> {
         let name = string_property(&handle, "name").map_err(|_| TARGET)?;
         if !name.rsplit_once('.').is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(ext)) {
             return Err(format!("Choose a new .{ext} file."));
         }
-        let destination = Self { handle, name };
-        destination.check(original).await?;
-        Ok(destination)
+        Ok(Self { handle, name })
     }
 
     async fn check(&self, original: &JsValue) -> Result<(), String> {
@@ -76,8 +74,7 @@ impl Original {
             Self::Pdf(_) if edited.size() == 0.0 => return Err(DENIED.into()),
             Self::Pdf(_) => "pdf",
         };
-        let target = CopyTo::new(handle, source, ext).await?;
-        if !current().await { return Err(CHANGED.into()); }
+        let target = CopyTo::new(handle, ext)?;
         target.check(source).await?;
         let exclusive = object(&[("mode", "exclusive".into())]).map_err(|_| DENIED)?;
         let stream = await_call(&target.handle, "createWritable", &[exclusive]).await.map_err(|_| DENIED)?;

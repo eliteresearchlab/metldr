@@ -40,18 +40,28 @@ fn image(out: &mut Pdf, bgra: &[u8], width: usize) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn encode(
+pub(super) fn valid_size(points: [f32; 2]) -> bool {
+    points.iter().all(|n| (1.0..=14_400.0).contains(n))
+}
+
+pub(super) fn blob(bgra: &[u8], width: u32, height: u32, points: [f32; 2]) -> Option<web_sys::Blob> {
+    let pdf = encode(bgra, width, height, points)?;
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type("application/pdf");
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(pdf.as_slice()));
+    web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).ok()
+}
+
+fn encode(
     bgra: &[u8],
     width: u32,
     height: u32,
     points: [f32; 2],
 ) -> Option<Vec<u8>> {
-    if ![width, height].iter().all(|n| (1..=2560).contains(n))
-        || !points.iter().all(|n| (1.0..=14_400.0).contains(n))
-        || bgra.len() != (width * height * 4) as usize
-    {
+    if width.min(height) == 0 || width.max(height) > 2560 || !valid_size(points) {
         return None;
     }
+    if bgra.len() != (width * height * 4) as usize { return None; }
 
     let [w, h] = points;
     let paint = format!("q {w} 0 0 {h} 0 0 cm /Im Do Q");
