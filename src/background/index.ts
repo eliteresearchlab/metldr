@@ -107,14 +107,12 @@ const titles = new Map<number, { url: string; title: string }>();
 let reporting = false;
 let titleUrls: Set<string> | undefined;
 
-type StoredRun = { due?: unknown; outcome?: unknown; why?: unknown };
+type StoredRun = { due?: unknown; outcome?: unknown };
 type StoredTitle = { pending?: { at?: unknown; version?: unknown } | null };
 type StoredSchedule = { task?: { name?: unknown }; title?: StoredTitle | null; runs?: StoredRun[] | null };
-type ScheduleNotice =
-  | { kind: 'pending'; name: string; at: unknown; version: unknown }
-  | { kind: 'result'; name: string; run: StoredRun };
-let noticeSerial = 0;
-let noticeQueue = Promise.resolve();
+const noticeWanted = new Map<string, string | null>();
+let notificationsOn = false;
+let flushingNotices = false;
 
 function scheduleList(value: unknown): StoredSchedule[] | null {
   try {
@@ -125,37 +123,22 @@ function scheduleList(value: unknown): StoredSchedule[] | null {
   }
 }
 
-function scheduleRunKey(run: StoredRun): string {
-  return JSON.stringify([run?.due ?? null, run?.outcome ?? '', run?.why ?? '']);
-}
-
-function addedRunRecords(previous: StoredRun[], next: StoredRun[]): StoredRun[] {
-  const old = new Map<string, number>();
-  for (const run of previous) {
-    const key = scheduleRunKey(run);
-    old.set(key, (old.get(key) ?? 0) + 1);
+function scheduleMap(list: StoredSchedule[]): Map<string, StoredSchedule> {
+  const map = new Map<string, StoredSchedule>();
+  for (const schedule of list) {
+    const name = schedule?.task?.name;
+    if (typeof name === 'string' && name) map.set(name, schedule);
   }
-  const added: StoredRun[] = [];
-  for (const run of next) {
-    const key = scheduleRunKey(run);
-    const count = old.get(key) ?? 0;
-    if (count > 0) old.set(key, count - 1);
-    else added.push(run);
-  }
-  return added;
+  return map;
 }
 
-function pendingNoticeId(name: string, at: unknown, version: unknown): string {
-  return `${SCHEDULE_NOTICE_PREFIX}pending:${name}:${String(at)}:${String(version)}`;
+function noticeId(name: string): string {
+  return `${SCHEDULE_NOTICE_PREFIX}task:${name}`;
 }
 
-function resultNoticeId(name: string, run: StoredRun): string {
-  return `${SCHEDULE_NOTICE_PREFIX}result:${name}:${String(run.due)}:${String(run.outcome)}:${Date.now()}:${++noticeSerial}`;
-}
-
-function noticeMessage(notice: ScheduleNotice): string {
-  if (notice.kind === 'pending') return 'A schedule is waiting for your approval.';
-  switch (notice.run.outcome) {
+function noticeText(notice: string): string {
+  if (notice === 'pending') return 'A schedule is waiting for your approval.';
+  switch (notice) {
     case 'Done': return 'A scheduled task finished.';
     case 'Failed': return 'A scheduled task failed.';
     case 'Stopped': return 'A scheduled task stopped.';
@@ -174,12 +157,18 @@ async function notificationsAllowed(): Promise<boolean> {
 }
 
 async function notificationsEnabled(): Promise<boolean> {
+  return notificationsOn && await notificationsAllowed();
+}
+
+async function refreshNotificationPermission(): Promise<void> {
+  let optedIn = false;
   try {
-    if ((await chrome.storage.local.get(SCHEDULE_NOTIFICATIONS))[SCHEDULE_NOTIFICATIONS] !== true) return false;
-  } catch {
-    return false;
+    optedIn = (await chrome.storage.local.get(SCHEDULE_NOTIFICATIONS))[SCHEDULE_NOTIFICATIONS] === true;
+  } catch {}
+  notificationsOn = optedIn && await notificationsAllowed();
+  if (optedIn && !notificationsOn) {
+    try { await chrome.storage.local.set({ [SCHEDULE_NOTIFICATIONS]: false }); } catch {}
   }
-  return notificationsAllowed();
 }
 
 async function schedulePanelVisible(): Promise<boolean> {
@@ -197,80 +186,92 @@ function clearNotice(id: string): Promise<boolean> {
 }
 
 async function clearScheduleNotifications(): Promise<void> {
-  if (!await notificationsAllowed() || !chrome.notifications) return;
+  if (!chrome.notifications) return;
   try {
     const all = await chrome.notifications.getAll();
     await Promise.all(Object.keys(all).filter(id => id.startsWith(SCHEDULE_NOTICE_PREFIX)).map(clearNotice));
   } catch {}
 }
 
-async function showScheduleNotices(notices: ScheduleNotice[]): Promise<void> {
-  if (!notices.length || !await notificationsEnabled() || !chrome.notifications) return;
-  if (await schedulePanelVisible()) return;
-  registerNotificationClick();
-  for (const notice of notices) {
-    const id = notice.kind === 'pending'
-      ? pendingNoticeId(notice.name, notice.at, notice.version)
-      : resultNoticeId(notice.name, notice.run);
-    await chrome.notifications.create(id, {
-      type: 'basic',
-      iconUrl: chrome.runtime.getURL('icon-128.png'),
-      title: 'metldr',
-      message: noticeMessage(notice),
-    }).catch(() => '');
+async function flushNotices(): Promise<void> {
+  if (flushingNotices) return;
+  flushingNotices = true;
+  try {
+    while (noticeWanted.size) {
+      const batch = [...noticeWanted];
+      noticeWanted.clear();
+      for (const [name, notice] of batch) {
+        const id = noticeId(name);
+        if (notice === null) {
+          await clearNotice(id);
+          continue;
+        }
+        if (!await notificationsEnabled() || !chrome.notifications) {
+          await clearNotice(id);
+          continue;
+        }
+        if (noticeWanted.has(name)) continue;
+        if (await schedulePanelVisible()) {
+          await clearNotice(id);
+          continue;
+        }
+        if (noticeWanted.has(name)) continue;
+        registerNotificationClick();
+        await chrome.notifications.create(id, {
+          type: 'basic',
+          iconUrl: chrome.runtime.getURL('icon-128.png'),
+          title: 'metldr',
+          message: noticeText(notice),
+        }).catch(() => '');
+      }
+    }
+  } finally {
+    flushingNotices = false;
   }
 }
 
-async function scheduleChanged(oldValue: unknown, newValue: unknown): Promise<void> {
+function scheduleNotices(oldValue: unknown, newValue: unknown): void {
+  if (!notificationsOn) return;
   const previous = scheduleList(oldValue);
   const next = scheduleList(newValue);
   if (!previous || !next) return;
-  const before = new Map<string, StoredSchedule>();
-  for (const schedule of previous) {
-    const name = schedule?.task?.name;
-    if (typeof name === 'string' && name) before.set(name, schedule);
-  }
-  const after = new Map<string, StoredSchedule>();
-  for (const schedule of next) {
-    const name = schedule?.task?.name;
-    if (typeof name === 'string' && name) after.set(name, schedule);
-  }
-  const notices: ScheduleNotice[] = [];
-  const cleared: Promise<boolean>[] = [];
-  for (const [name, schedule] of before) {
-    const oldPending = schedule.title?.pending;
-    const scheduleNext = after.get(name);
-    const newPending = scheduleNext?.title?.pending;
-    if (oldPending && (!newPending || oldPending.at !== newPending.at || oldPending.version !== newPending.version)) {
-      cleared.push(clearNotice(pendingNoticeId(name, oldPending.at, oldPending.version)));
+  const before = scheduleMap(previous);
+  const after = scheduleMap(next);
+  for (const [name, old] of before) {
+    const schedule = after.get(name);
+    if (!schedule) {
+      noticeWanted.set(name, null);
+      continue;
     }
-    if (!scheduleNext) continue;
-    const pending = scheduleNext.title?.pending;
-    if (pending && (!oldPending || pending.at !== oldPending.at || pending.version !== oldPending.version)) {
-      notices.push({ kind: 'pending', name, at: pending.at, version: pending.version });
-    }
-    const added = addedRunRecords(
-      Array.isArray(schedule.runs) ? schedule.runs : [],
-      Array.isArray(scheduleNext.runs) ? scheduleNext.runs : [],
-    );
-    for (const run of added) notices.push({ kind: 'result', name, run });
+    const oldPending = old.title?.pending;
+    const pending = schedule.title?.pending;
+    // schedule.rs keeps the newest result at the front; compare only that one.
+    const oldFirst = old.runs?.[0];
+    const first = schedule.runs?.[0];
+    const result = first && (!oldFirst || first.due !== oldFirst.due || first.outcome !== oldFirst.outcome);
+    const pendingNew = pending && (!oldPending || pending.at !== oldPending.at || pending.version !== oldPending.version);
+    if (!pendingNew && !result && !(oldPending && !pending)) continue;
+    noticeWanted.set(name, pending ? 'pending' : result ? String(first?.outcome ?? '') : null);
   }
-  if (!notices.length && !cleared.length) return;
-  if (cleared.length) await Promise.all(cleared);
-  if (notices.length) await showScheduleNotices(notices);
-}
-
-function queueScheduleNotices(oldValue: unknown, newValue: unknown): void {
-  noticeQueue = noticeQueue.then(() => scheduleChanged(oldValue, newValue)).catch(() =>
-    console.error('metldr could not show a schedule notification.'));
+  if (noticeWanted.size) void flushNotices();
 }
 
 chrome.storage.local.onChanged.addListener(changes => {
   if (changes[SCHEDULES]) {
     titleUrls = undefined;
-    queueScheduleNotices(changes[SCHEDULES].oldValue, changes[SCHEDULES].newValue);
+    scheduleNotices(changes[SCHEDULES].oldValue, changes[SCHEDULES].newValue);
   }
-  if (changes[SCHEDULE_NOTIFICATIONS]?.newValue === true) registerNotificationClick();
+  const setting = changes[SCHEDULE_NOTIFICATIONS];
+  if (setting) {
+    notificationsOn = setting.newValue === true;
+    if (notificationsOn) {
+      registerNotificationClick();
+      void refreshNotificationPermission();
+    } else {
+      noticeWanted.clear();
+      void clearScheduleNotifications();
+    }
+  }
 });
 async function reportTitles() {
   reporting = true;
@@ -335,7 +336,7 @@ function registerNotificationClick(): void {
   if (notificationClickRegistered || !chrome.notifications || !chrome.notifications.onClicked) return;
   notificationClickRegistered = true;
   chrome.notifications.onClicked.addListener(id => {
-    const match = /^metldr\.schedule:(?:pending|result):([^:]+):/.exec(id);
+    const match = /^metldr\.schedule:task:([^:]+)$/.exec(id);
     if (!match) return;
     void chrome.notifications.clear(id).catch(() => false);
     chrome.tabs.query({ active: true, lastFocusedWindow: true }, ([tab]) => {
@@ -355,21 +356,19 @@ function registerNotificationClick(): void {
   });
 }
 registerNotificationClick();
-chrome.permissions.onAdded.addListener(added => {
-  if (added.permissions?.includes('notifications')) registerNotificationClick();
+void refreshNotificationPermission().then(() => {
+  if (notificationsOn) registerNotificationClick();
 });
-void chrome.permissions.contains({ permissions: ['notifications'] }).then(async granted => {
-  if (granted) {
-    registerNotificationClick();
-    return;
-  }
-  const saved = await chrome.storage.local.get(SCHEDULE_NOTIFICATIONS);
-  if (saved[SCHEDULE_NOTIFICATIONS] === true) {
-    await chrome.storage.local.set({ [SCHEDULE_NOTIFICATIONS]: false });
-  }
-}).catch(() => {});
+chrome.permissions.onAdded.addListener(added => {
+  if (!added.permissions?.includes('notifications')) return;
+  registerNotificationClick();
+  void refreshNotificationPermission();
+});
 chrome.permissions.onRemoved.addListener(removed => {
   if (!removed.permissions?.includes('notifications')) return;
+  notificationsOn = false;
+  noticeWanted.clear();
+  void clearScheduleNotifications();
   void chrome.storage.local.get(SCHEDULE_NOTIFICATIONS).then(saved => {
     if (saved[SCHEDULE_NOTIFICATIONS] === true) return chrome.storage.local.set({ [SCHEDULE_NOTIFICATIONS]: false });
   }).catch(() => {});
