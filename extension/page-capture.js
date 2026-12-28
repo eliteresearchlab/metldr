@@ -2,8 +2,7 @@ export function capturePage(find, about) {
   // Chrome serializes this function without its module scope: everything it uses lives inside.
   // It returns the page's main content as blocks, [kind, depth, text]; Rust renders the markdown.
   // Given words to find instead, it selects their first match and scrolls it into view. With
-  // `about`, it also returns what the page tools' summary settings judge a page by (`signals`)
-  // and the article's byline (`meta`).
+  // `about`, it also returns DOM measurements (`signals`) and the article's byline (`meta`).
   // A numeric limit asks only for selected page text. Leave edits and private form values out.
   if (typeof find === "number") {
     const selection = getSelection();
@@ -650,31 +649,19 @@ export function capturePage(find, about) {
   const meta = (selector) => document.querySelector(selector)?.content?.trim().slice(0, 200) || null;
   const byline = document.querySelector("[rel='author'],[itemprop='author'],.byline,.author")?.innerText.trim().split("\n")[0].slice(0, 200) || null;
   const body = document.body;
-  const text = body.innerText.length || 1;
-  const paragraphs = count("p");
-  const controls = count("button") + count("input, select, textarea");
-  const forms = count("form");
-  const drawn = count("canvas") + count("svg");
   let linked = 0;
   for (const link of document.getElementsByTagName("a")) linked += link.innerText.length;
-  const path = location.pathname;
-  const ratio = paragraphs > 0 ? controls / paragraphs : controls;
-  const hashRouting = location.hash.includes("#/");
   page.signals = {
-    isNotThePage: instead !== "",
-    isSPA: hashRouting || ratio > 1.4 || forms > paragraphs * 0.6,
-    isDashboard: /(dashboard|admin|console|panel)/i.test(path),
-    isSearch: /search/i.test(path) || /[?&](q|query|search)=/i.test(location.search),
-    isCart: /(cart|checkout)/i.test(path),
-    isFeed: /(\/feed|\/rss)/i.test(path),
-    isSocialFeed: /(twitter\.com|facebook\.com|instagram\.com|tiktok\.com|linkedin\.com)/i.test(location.hostname),
-    canvasHeavy: drawn >= 3,
+    text: body.innerText.length,
+    html: body.innerHTML.length,
+    linked,
+    paragraphs: count("p"),
+    controls: count("button, input, select, textarea"),
+    forms: count("form"),
+    drawn: count("canvas, svg"),
     hasArticleTag: articles.length > 0,
     hasMain: document.querySelector("main") !== null,
     h1Count: count("h1"),
-    textDensity: Math.min(1, text / Math.max(body.innerHTML.length, text)),
-    linkDensity: linked / text,
-    buttonToParagraphRatio: ratio,
   };
   page.meta = {
     author: meta("meta[name='author']"), byline,

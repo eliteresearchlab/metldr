@@ -8,14 +8,14 @@ use std::ops::Range;
 thread_local! {
     static CHAT_VISIBLE: Cell<bool> = const { Cell::new(false) };
     static FOCUSED: Cell<bool> = const { Cell::new(false) };
-    static ROOM: Cell<(usize, usize)> = const { Cell::new((PICTURE_BYTES, STORED)) };
+    static ROOM: Cell<(usize, usize, usize)> = const { Cell::new((PICTURE_BYTES, STORED, PICTURES)) };
 }
 
 pub(super) fn input(state: &State) {
     let visible = state.pins.is_none() && !state.projects.open && !state.settings_open && !state.stats_open && !state.tasks.open();
     CHAT_VISIBLE.set(visible);
     FOCUSED.set(visible && state.gateway().is_some() && state.draft.focused);
-    ROOM.set(state.gateway().map_or((PICTURE_BYTES, STORED), |g| g.pictures.room()));
+    ROOM.set(state.gateway().map_or((PICTURE_BYTES, STORED, PICTURES), |g| g.pictures.room()));
 }
 
 #[wasm_bindgen]
@@ -25,7 +25,7 @@ pub fn rune_picture_paste(has_text: bool) -> bool {
 
 #[wasm_bindgen]
 pub fn rune_picture_room(files: usize) -> usize {
-    let (request, stored) = ROOM.get();
+    let (request, stored, _) = ROOM.get();
     let preview = (32_usize * 32 * 4).div_ceil(3) * 4;
     request.min(stored.saturating_sub(files.saturating_mul(preview)))
 }
@@ -34,8 +34,7 @@ const STORED: usize = 4 << 20;
 const FULL: &str = "A chat can keep up to 4 MiB of pictures.";
 pub(super) const CHANGED: &str = "Your pictures changed while this was being sent. Send it again.";
 
-#[wasm_bindgen]
-pub fn rune_picture_type(header: &[u8]) -> String {
+pub(super) fn rune_picture_type(header: &[u8]) -> String {
     match header {
         [0x89, b'P', b'N', b'G', 13, 10, 26, 10, ..] => "image/png",
         [0xff, 0xd8, 0xff, ..] => "image/jpeg",
@@ -45,6 +44,43 @@ pub fn rune_picture_type(header: &[u8]) -> String {
         _ => "",
     }
     .into()
+}
+
+// Check the whole selection before the browser decodes a picture or opens a PDF.
+// A filename can suggest a PDF only when the bytes do not identify another format.
+#[wasm_bindgen]
+pub async fn rune_attachment_types(files: js_sys::Array, paste: bool) -> Result<Vec<String>, JsValue> {
+    let count = files.length() as usize;
+    if count > PICTURES {
+        return Err("Attach up to four pictures at a time.".into());
+    }
+    let mut types = Vec::with_capacity(count);
+    for item in files.iter() {
+        let file = item.dyn_into::<web_sys::File>()?;
+        let head = file.slice_with_i32_and_i32(0, 12)?;
+        let bytes = wasm_bindgen_futures::JsFuture::from(head.array_buffer()).await?;
+        let kind = rune_picture_type(&js_sys::Uint8Array::new(&bytes).to_vec());
+        let pdf = kind == "application/pdf" || (kind.is_empty()
+            && (file.type_() == "application/pdf" || file.name().to_ascii_lowercase().ends_with(".pdf")));
+        if pdf && !paste {
+            if count != 1 {
+                return Err("Choose one PDF by itself.".into());
+            }
+            return Ok(vec!["application/pdf".into()]);
+        }
+        if !kind.starts_with("image/") {
+            return Err("Choose a PNG, JPEG, WebP or GIF picture.".into());
+        }
+        if file.size() > 16.0 * 1024.0 * 1024.0 {
+            return Err("Choose a picture no larger than 16 MiB.".into());
+        }
+        types.push(kind);
+    }
+    let (_, _, slots) = ROOM.get();
+    if count > slots {
+        return Err(PICTURE_LIMIT.into());
+    }
+    Ok(types)
 }
 
 #[wasm_bindgen]
@@ -179,11 +215,11 @@ impl Pictures {
         self.history.borrow().iter().flat_map(|b| b.files.iter()).map(Picture::bytes).sum()
     }
 
-    fn room(&self) -> (usize, usize) {
+    fn room(&self) -> (usize, usize, usize) {
         let draft = self.draft.borrow();
         let request = PICTURE_BYTES.saturating_sub(draft.iter().map(|p| p.data.len()).sum());
         let stored = STORED.saturating_sub(self.used() + draft.iter().map(Picture::bytes).sum::<usize>());
-        (request, stored)
+        (request, stored, PICTURES.saturating_sub(draft.len()))
     }
 
     fn can_attach(&self) -> Result<(), &'static str> {
@@ -389,9 +425,11 @@ mod tests {
         };
         let chat = Pictures::default();
         for _ in 0..PICTURES { chat.add(picture()).unwrap(); }
+        assert_eq!(chat.room().2, 0);
         assert_eq!(chat.add(picture()), Err(PICTURE_LIMIT));
         chat.history.borrow_mut().push(Batch { shown: 0, turn: Some(0), files: Rc::new(chat.draft.take()) });
         for _ in 1..PICTURES { chat.add(picture()).unwrap(); }
+        assert_eq!(chat.room().2, 1);
         assert_eq!(chat.add(picture()), Err(FULL));
         let raw = serde_json::to_string(&*chat.history.borrow()).unwrap();
         assert!(raw.len() < 256 && !raw.contains("data") && !raw.contains("preview"));

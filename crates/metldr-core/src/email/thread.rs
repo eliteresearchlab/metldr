@@ -1,0 +1,166 @@
+//! Gmail's loaded messages and the page fallback used while InboxSDK starts.
+//! Formatting a thread is local. Only a later summary or reply request uses a model.
+
+use super::{Value, Write, json};
+use crate::chunking::js_whitespace;
+
+// Gmail's cutoffs count JavaScript string units, including two for supplementary characters.
+fn long_enough(text: &str, units: usize) -> bool {
+    text.len() >= units && text.encode_utf16().nth(units - 1).is_some()
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value[key].as_str().filter(|s| !s.is_empty())
+}
+
+// Keep the first occurrence in thread order, even when one recipient list has only addresses.
+fn contacts<'a>(people: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    people
+        .filter_map(|person| {
+            let address = person.as_str().or_else(|| field(person, "emailAddress"))?;
+            let name = field(person, "name");
+            seen.insert((name, address)).then(|| match name {
+                Some(name) => format!("{name} <{address}>"),
+                None => address.to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn finish(content: String, metadata: Value) -> Option<Value> {
+    if !long_enough(&content, 50) {
+        return None;
+    }
+    let mut email = json!({});
+    email["content"] = content.into();
+    email["metadata"] = metadata;
+    Some(email)
+}
+
+pub(crate) fn reply(read: &Value, id: &str) -> Option<Value> {
+    if read["thread"] != id {
+        None
+    } else if read["bodies"].is_array() {
+        from_page(read)
+    } else {
+        from_inbox(read)
+    }
+}
+
+fn from_page(page: &Value) -> Option<Value> {
+    let bodies = page["bodies"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|text| text.trim_matches(js_whitespace))
+        .filter(|text| long_enough(text, 21));
+    let mut content = String::new();
+    for (i, text) in bodies.enumerate() {
+        if i > 0 {
+            content.push_str("\n\n");
+        }
+        write!(content, "Message {}:\n{text}", i + 1).unwrap();
+    }
+    let trimmed = |key: &str| field(page, key).unwrap_or_default().trim_matches(js_whitespace);
+    let from = field(page, "address").unwrap_or_else(|| trimmed("from"));
+    finish(content, json!({"subject": trimmed("subject"), "from": from}))
+}
+
+// Remove empty lines without trimming indentation or building a second copy of the thread.
+fn append(content: &mut String, text: &str) {
+    for line in text.split('\n').filter(|line| !line.trim_matches(js_whitespace).is_empty()) {
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str(line);
+    }
+}
+
+pub(crate) fn from_inbox(thread: &Value) -> Option<Value> {
+    let id = field(thread, "thread")?;
+    let messages = thread["messages"].as_array()?;
+    let count = thread["count"].as_u64().filter(|&count| count >= messages.len() as u64)?;
+    let mut content = String::new();
+    for message in messages {
+        let body = message["body"].as_str().unwrap_or_default();
+        if !long_enough(body, 21) {
+            continue;
+        }
+        let from = &message["from"];
+        let name = field(from, "name").or_else(|| field(from, "emailAddress")).unwrap_or("Unknown");
+        let mut header = format!("--- Message from {name}");
+        if let Some(when) = field(message, "date") {
+            write!(header, " ({when})").unwrap();
+        }
+        header.push_str(" ---");
+        append(&mut content, &header);
+        append(&mut content, body);
+    }
+    // Headers include short and partially drawn messages. The count includes collapsed ones too.
+    let senders = messages.iter().map(|m| &m["from"]).filter(|from| from.is_object());
+    let sender = senders.clone().next().unwrap_or(&Value::Null);
+    let date = messages.iter().rev().find_map(|m| field(m, "date"));
+    let recipient_lists = messages.iter().filter_map(|m| m["to"].as_array());
+    let mut email = finish(
+        content,
+        json!({
+            "subject": thread["subject"].as_str()?, "from": field(sender, "name"), "fromEmail": field(sender, "emailAddress"),
+            "to": contacts(recipient_lists.flatten()), "date": date, "participants": contacts(senders), "emailCount": count,
+        }),
+    )?;
+    email["thread"] = id.into();
+    email["count"] = count.into();
+    Some(email)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headers_include_partial_and_short_messages_in_thread_order() {
+        let sam = json!({"name": "Sam", "emailAddress": "s@test"});
+        let thread = json!({"thread": "abc", "subject": "Plans", "count": 5, "messages": [
+            {"to": ["b@test", sam]},
+            {"from": sam, "date": "Mon", "body": "short", "to": [sam]},
+            {"from": {"emailAddress": "b@test"}, "date": "Tue", "body": "  Please confirm\n \n\u{feff}\nour plans. "},
+            {"from": sam, "body": "Thanks for confirming."}
+        ]});
+        let read = from_inbox(&thread).unwrap();
+        assert_eq!(read["thread"], "abc");
+        assert_eq!(read["count"], 5);
+        assert_eq!(reply(&thread, "abc").as_ref(), Some(&read));
+        assert!(reply(&thread, "other").is_none());
+        assert_eq!(
+            read["content"],
+            "--- Message from b@test (Tue) ---\n  Please confirm\nour plans. \n--- Message from Sam ---\nThanks for confirming."
+        );
+        assert_eq!(
+            read["metadata"],
+            json!({
+                "subject": "Plans", "emailCount": 5, "from": "Sam", "fromEmail": "s@test", "date": "Tue",
+                "to": ["b@test", "Sam <s@test>"], "participants": ["Sam <s@test>", "b@test"]
+            })
+        );
+    }
+
+    #[test]
+    fn page_fallback_numbers_only_long_bodies_and_counts_utf16() {
+        let mut page = json!({"thread": "abc", "subject": " A ", "from": " B ", "bodies": ["😀".repeat(10), "x".repeat(38)]});
+        assert!(reply(&page, "abc").is_none());
+        page["bodies"][1] = json!(format!(" {}x ", "😀".repeat(19)));
+        let email = reply(&page, "abc").unwrap();
+        assert!(reply(&page, "other").is_none());
+        assert_eq!(email["content"], format!("Message 1:\n{}x", "😀".repeat(19)));
+        assert_eq!(email["metadata"], json!({"subject": "A", "from": "B"}));
+    }
+
+    #[test]
+    fn incomplete_and_short_jobs_do_not_open_a_summary() {
+        let job = json!({"thread": "abc", "subject": "", "count": 1, "messages": [{"body": "😀".repeat(10)}]});
+        assert!(from_inbox(&job).is_none());
+        assert!(from_inbox(&json!({"thread": "", "messages": []})).is_none());
+        assert!(reply(&Value::Null, "abc").is_none());
+    }
+}

@@ -5,7 +5,7 @@
 use super::State;
 use super::conversations::SUMMARY;
 use super::inpage::{self, MARGIN};
-use metldr_ui::theme::{Palette, Typography, card_shadow, pop_in};
+use metldr_ui::theme::{Palette, Typography, card_shadow, pop_in, settings::TARGET};
 use ::rune::{Cx, El, KeyEvent, Tx, col, row};
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -70,7 +70,7 @@ fn init() -> State {
 fn action(t: Typography, p: &Palette, key: &'static str, text: &'static str, label: &'static str, name: &'static str) -> El {
     let el = row()
         .key(key)
-        .h(30.0)
+        .min_h(TARGET)
         .px(12.0)
         .gap(6.0)
         .center_y()

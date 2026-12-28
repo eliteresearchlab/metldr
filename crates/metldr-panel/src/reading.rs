@@ -16,9 +16,7 @@ const MORE: &str = "\n\n[The page continues past this point.]";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Capture {
-    // Checked as present; the flow reads them from the capture itself.
-    #[serde(rename = "url")]
-    _url: String,
+    url: String,
     #[serde(rename = "title")]
     _title: String,
     blocks: Vec<(String, u8, String)>,
@@ -35,7 +33,7 @@ pub(crate) struct Capture {
     #[serde(default)]
     graph: Value,
     #[serde(default)]
-    signals: Value,
+    signals: facts::Measurements,
     #[serde(default)]
     meta: Value,
 }
@@ -256,6 +254,23 @@ mod tests {
 
     fn capture(blocks: serde_json::Value, truncated: bool) -> Capture {
         serde_json::from_value(serde_json::json!({"url":"https://example.com/","title":"T","blocks":blocks,"truncated":truncated,"alternate":""})).unwrap()
+    }
+
+    #[test]
+    fn summary_signals_keep_the_path_query_and_fragment_separate() {
+        let mut page = capture(serde_json::json!([["p", 0, "Article"]]), false);
+        page.meta = serde_json::json!({"hostname": "admin.example"});
+        page.url = "https://admin.example/Feed?Query=checkout#panel".into();
+        page.signals = serde_json::from_value(serde_json::json!({
+            "paragraphs": 5, "controls": 7, "forms": 3, "drawn": 3, "text": 100, "html": 400,
+            "linked": 55, "hasArticleTag": true, "hasMain": false, "h1Count": 1
+        })).unwrap();
+        let (_, about) = page.describe();
+        let s = &about["pageSignals"];
+        assert!(s["isFeed"] == true && s["isSearch"] == true && s["canvasHeavy"] == true);
+        assert!(s["isCart"] == false && s["isDashboard"] == false && s["isSPA"] == false);
+        assert_eq!(s["textDensity"], 0.25);
+        assert_eq!(s["linkDensity"], 0.55);
     }
 
     #[test]

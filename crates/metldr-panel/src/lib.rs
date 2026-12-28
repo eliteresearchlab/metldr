@@ -23,6 +23,8 @@ mod history;
 use metldr_sound as interaction_audio;
 #[cfg_attr(not(feature = "rune-ui"), allow(dead_code))]
 mod model;
+#[cfg(any(feature = "worker", feature = "rune-ui"))]
+mod omnibox;
 #[cfg(feature = "rune-ui")]
 mod display;
 #[cfg(feature = "rune-ui")]
@@ -71,13 +73,6 @@ fn prompt_suffix(draft: &str, mut question: String) -> (String, bool) {
         question.insert_str(0, separator);
     }
     (question, clipped)
-}
-
-#[cfg(feature = "worker")]
-#[wasm_bindgen::prelude::wasm_bindgen]
-pub fn append_prompt(draft: String, question: String) -> String {
-    let (suffix, _) = prompt_suffix(&draft, question);
-    append_suffix(draft, suffix)
 }
 
 #[cfg(any(feature = "rune-ui", feature = "worker"))]

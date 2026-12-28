@@ -5,6 +5,9 @@
 use serde_json::{Value, json};
 use std::fmt::Write;
 
+#[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+pub(crate) mod thread;
+
 const CURRENCIES: [&str; 12] = [
     "USD", "EUR", "GBP", "INR", "BDT", "HUF", "AUD", "CAD", "CHF", "JPY", "CNY", "HKD",
 ];
