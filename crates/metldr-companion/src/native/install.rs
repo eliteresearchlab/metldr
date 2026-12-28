@@ -78,12 +78,19 @@ fn browser_hosts() -> Result<Vec<(&'static str, PathBuf)>> {
             ("Edge", "microsoft-edge"),
         ]
     };
-    Ok(browsers
-        .iter()
-        .map(|(name, dir)| (*name, config.join(dir)))
-        .filter(|(_, dir)| dir.is_dir())
-        .map(|(name, dir)| (name, dir.join("NativeMessagingHosts")))
-        .collect())
+    const HOSTS: &str = "NativeMessagingHosts";
+    let base = config.as_os_str().len() + HOSTS.len() + 2;
+    let mut found = Vec::with_capacity(browsers.len());
+    for &(name, dir) in browsers {
+        let mut hosts = PathBuf::with_capacity(base + dir.len());
+        hosts.push(&config);
+        hosts.push(dir);
+        if hosts.is_dir() {
+            hosts.push(HOSTS);
+            found.push((name, hosts));
+        }
+    }
+    Ok(found)
 }
 
 /// Writes through a temporary sibling and a rename, so a reader never sees a partial file.
