@@ -63,6 +63,7 @@ struct Frame {
 struct Execution {
     numeric: i64,
     unique: String,
+    origin: Option<String>,
 }
 
 pub enum Change {
@@ -307,13 +308,20 @@ impl ContextMap {
         if !self.sessions.get(&frame.session)?.ready || frame.loader.is_empty() {
             return None;
         }
+        let execution = frame.context.as_ref()?;
+        // The frame tree can name the URL's site even when the sandbox has an opaque origin.
+        let origin = match (execution.origin.as_deref(), frame.origin.as_deref()) {
+            (Some("://" | "null"), _) | (_, Some("://" | "null")) => Some("://".into()),
+            (Some(site), Some(tree)) if site == tree => Some(site.to_owned()),
+            _ => None,
+        };
         Some(FrameContext {
-            origin: frame.origin.clone(),
+            origin,
             generation: self.generation,
             target: self.target.clone(),
             frame: id.into(),
             session: frame.session.clone(),
-            unique: frame.context.as_ref()?.unique.clone(),
+            unique: execution.unique.clone(),
         })
     }
 
@@ -442,17 +450,15 @@ impl ContextMap {
         {
             return Err("duplicate live unique execution context".into());
         }
+        let origin = value["origin"].as_str().map(str::to_owned);
+        let execution = Execution { numeric, unique, origin };
         if let Some(current) = self.frames.get_mut(&frame).filter(|f| f.session == key) {
-            if current.context.as_ref().is_some_and(|c| c.unique != unique) {
-                current.context = None;
-            }
-            current.context = Some(Execution { numeric, unique });
+            current.context = Some(execution);
         } else {
             if self.provisional.len() + self.frames.len() >= MAX_FRAMES {
                 return Err("execution context capacity reached".into());
             }
-            self.provisional
-                .insert((key, frame), Execution { numeric, unique });
+            self.provisional.insert((key, frame), execution);
         }
         Ok(Change::None)
     }
@@ -611,7 +617,7 @@ mod checks {
         }))).unwrap();
         assert!(map.context("child-frame").is_none());
         map.event(&event(Some("actual-child-session"),"Runtime.executionContextCreated",json!({
-            "context":{"id":7,"name":AUTOMATION_WORLD,"uniqueId":"actual-unique-context","auxData":{"frameId":"child-frame","isDefault":false}}
+            "context":{"id":7,"name":AUTOMATION_WORLD,"origin":"https://child.test","uniqueId":"actual-unique-context","auxData":{"frameId":"child-frame","isDefault":false}}
         }))).unwrap();
         let context = map.context("child-frame").unwrap();
         assert_eq!(context.origin.as_deref(), Some("https://child.test"));
@@ -644,6 +650,10 @@ mod checks {
         ))
         .unwrap();
         assert!(map.validate(&context).is_err());
+        map.event(&event(Some("actual-child-session"),"Runtime.executionContextCreated",json!({
+            "context":{"id":9,"name":AUTOMATION_WORLD,"origin":"://","uniqueId":"sandbox","auxData":{"frameId":"child-frame","isDefault":false}}
+        }))).unwrap();
+        assert_eq!(map.context("child-frame").unwrap().origin.as_deref(), Some("://"));
         let detach = map.child_detach("actual-child-session").unwrap();
         assert_eq!(detach, event(None, "Target.detachedFromTarget", json!({"sessionId":"actual-child-session"})));
         map.event(&detach).unwrap();
