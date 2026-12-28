@@ -6,13 +6,15 @@ use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 thread_local! {
-    // JS receives only the current prompt's focus and remaining JPEG budget.
+    static CHAT_VISIBLE: Cell<bool> = const { Cell::new(false) };
     static FOCUSED: Cell<bool> = const { Cell::new(false) };
     static ROOM: Cell<(usize, usize)> = const { Cell::new((PICTURE_BYTES, STORED)) };
 }
 
 pub(super) fn input(state: &State) {
-    FOCUSED.set(state.gateway().is_some() && state.draft.focused && !state.settings_open && !state.stats_open && !state.tasks.open());
+    let visible = !state.projects.open && !state.settings_open && !state.stats_open && !state.tasks.open();
+    CHAT_VISIBLE.set(visible);
+    FOCUSED.set(visible && state.gateway().is_some() && state.draft.focused);
     ROOM.set(state.gateway().map_or((PICTURE_BYTES, STORED), |g| g.pictures.room()));
 }
 
@@ -316,7 +318,9 @@ impl Pictures {
 }
 
 #[wasm_bindgen]
-pub fn rune_picture_loading(loading: bool) {
+pub fn rune_picture_loading(loading: bool) -> bool {
+    // A dropped PDF starts a summary. Never treat a drop on another screen as a chat request.
+    if loading && !CHAT_VISIBLE.get() { return false; }
     HOST.with_borrow(|host| {
         if let Some(host) = host {
             host.update(move |state, _| {
@@ -326,6 +330,7 @@ pub fn rune_picture_loading(loading: bool) {
             });
         }
     });
+    true
 }
 
 #[wasm_bindgen]

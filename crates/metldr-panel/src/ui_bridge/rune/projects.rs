@@ -86,6 +86,7 @@ fn current(state: &State) -> Option<ChatLink> {
 }
 
 fn idle(state: &State) -> bool {
+    if state.gateway().is_some_and(|g| g.pictures.loading.get()) { return false; }
     !state.running() && state.core().is_none_or(|core| {
         !matches!(*core.owner.borrow(), Owner::Capturing | Owner::Navigating(_))
             && !core.rune_has_native_requests() && core.rune_browser_action().is_none()
@@ -447,7 +448,9 @@ pub(super) fn view(state: &State) -> El {
             }
         } else {
             body = body.child(button("New project", "project-new", |s, tx| s.projects.edit(tx)));
-            for (id, project) in &panel.catalog.projects {
+            let mut projects: Vec<_> = panel.catalog.projects.iter().collect();
+            projects.sort_by_key(|(_, project)| project.name.as_str());
+            for (id, project) in projects {
                 let id = id.clone();
                 body = body.child(conversations::chat_row(p, font, &project.name, None, format!("project-{id}"), true, move |s, tx| {
                     s.projects.show(Some(id.clone()));
@@ -455,16 +458,18 @@ pub(super) fn view(state: &State) -> El {
                 }));
             }
         }
-        let mut first = true;
-        for (i, chat) in panel.catalog.chats.iter().enumerate().filter(|(_, c)| c.project == panel.selected) {
-            if first {
-                body = body.child(font.text(if panel.selected.is_some() { "Chats" } else { "Chats outside projects" }).role("heading"));
-                first = false;
-            }
+        let mut chats: Vec<_> = panel.catalog.chats.iter().filter(|c| c.project == panel.selected).collect();
+        if !chats.is_empty() {
+            let heading = if panel.selected.is_some() { "Chats" } else { "Chats outside projects" };
+            body = body.child(font.text(heading).role("heading"));
+        }
+        chats.sort_unstable_by_key(|chat| chat.number);
+        for chat in chats {
             let link = chat.link.clone();
             let mut label = format!("Chat {}", chat.number);
             if Some(&link) == active.as_ref() { label.push_str(" (current)"); }
-            body = body.child(conversations::chat_row(p, font, &label, None, format!("project-chat-{i}"), true, move |s, tx| select(s, Some(&link), tx)));
+            let key = format!("project-chat-{}-{}", chat.project.as_deref().unwrap_or_default(), chat.number);
+            body = body.child(conversations::chat_row(p, font, &label, None, key, true, move |s, tx| select(s, Some(&link), tx)));
         }
         if in_browser_chat(state) {
             body = body.child(button("Return to page chat", "project-leave", |s, tx| select(s, None, tx)));
