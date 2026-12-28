@@ -30,6 +30,7 @@ pub fn rune_picture_room(files: usize) -> usize {
 
 const STORED: usize = 4 << 20;
 const FULL: &str = "A chat can keep up to 4 MiB of pictures.";
+pub(super) const CHANGED: &str = "Your pictures changed while this was being sent. Send it again.";
 
 #[wasm_bindgen]
 pub fn rune_picture_type(header: &[u8]) -> String {
@@ -195,6 +196,11 @@ impl Pictures {
             return Err(FlowError::Host(FULL.into()));
         }
         Ok(())
+    }
+
+    /// The attached pictures, to tell whether they changed since the reader pressed Send.
+    pub fn ids(&self) -> Vec<String> {
+        self.draft.borrow().iter().map(|p| p.id.clone()).collect()
     }
 
     pub fn take(&self) -> Result<Rc<Vec<Picture>>, FlowError> {

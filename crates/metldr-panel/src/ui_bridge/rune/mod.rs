@@ -875,8 +875,9 @@ impl State {
         }
         let text = self.draft.text.trim().to_owned();
         self.sound(crate::interaction_audio::Cue::Pulse);
+        let sent = gateway.pictures.ids();
         spawn_local(async move {
-            let asked = gateway.ask(gateway::Question::Draft(text), Rc::clone(&updates)).await;
+            let asked = gateway.ask(gateway::Question::Draft(text, sent), Rc::clone(&updates)).await;
             updates.finish(asked);
         });
     }

@@ -339,6 +339,10 @@ impl State {
                     }
                     let (source, page) = match first {
                         Ok(Some(first)) => first,
+                        // The reader sent no picture. One added since waits for its own Send.
+                        Ok(None) if state.gateway().is_some_and(|g| !g.pictures.ids().is_empty()) => {
+                            return state.fail(FlowError::Host(pictures::CHANGED.into()));
+                        }
                         Ok(None) => return state.send_question(),
                         Err(error) => return state.fail(error),
                     };

@@ -100,7 +100,8 @@ pub(super) struct RouteChoice {
 }
 
 pub(super) enum Question {
-    Draft(String),
+    /// The text and the ids of the pictures attached when the reader pressed Send.
+    Draft(String, Vec<String>),
     Retry(u64),
     Document,
 }
@@ -510,7 +511,11 @@ impl Gateway {
             if let Some((_, url)) = &tab {
                 in_line(&SAVES, self.switch(&page_key(url), &updates)).await;
             }
-            let (text, files) = if let Question::Draft(text) = question {
+            let (text, files) = if let Question::Draft(text, sent) = question {
+                if self.pictures.ids() != sent {
+                    self.waiting.set(false);
+                    return Err(FlowError::Host(pictures::CHANGED.into()));
+                }
                 let files = self.pictures.take().inspect_err(|_| self.waiting.set(false))?;
                 let submitted = text.clone();
                 HOST.with_borrow(|host| {
