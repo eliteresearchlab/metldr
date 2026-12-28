@@ -247,19 +247,7 @@ impl Transport {
 }
 
 fn json_len(value: &Value) -> Result<usize> {
-    struct Count(usize);
-    impl std::io::Write for Count {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut count = Count(0);
-    serde_json::to_writer(&mut count, value).map_err(|_| "invalid browser message")?;
-    Ok(count.0)
+    crate::wire::json_len(value).map_err(|_| "invalid browser message".into())
 }
 
 #[cfg(test)]

@@ -541,7 +541,7 @@ impl TabPage {
 
     async fn call_on(&self, world: &WorldRef, method: &str, args: &[Arg], by_value: bool) -> Result<Value> {
         let (arguments, declaration) = encode_call(method, args);
-        let result = self
+        let mut result = self
             .send(
                 "Runtime.callFunctionOn",
                 json!({
@@ -558,13 +558,13 @@ impl TabPage {
         if let Some(details) = result.get("exceptionDetails") {
             bail!("{}", exception_message(details));
         }
-        Ok(result["result"].clone())
+        Ok(result.get_mut("result").map(Value::take).unwrap_or(Value::Null))
     }
 
     /// `call` returning the JSON value.
     pub async fn call_value(&self, frame: &str, method: &str, args: Vec<Arg>, injected: bool) -> Result<Value> {
-        let result = self.call(frame, method, args, true, injected).await?;
-        Ok(result.get("value").cloned().unwrap_or(Value::Null))
+        let mut result = self.call(frame, method, args, true, injected).await?;
+        Ok(result.get_mut("value").map(Value::take).unwrap_or(Value::Null))
     }
 
     /// `call` on an element's frame, with the element first.

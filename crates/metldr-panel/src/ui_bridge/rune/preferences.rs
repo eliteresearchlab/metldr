@@ -227,6 +227,11 @@ impl Preferences {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn set_theme(&mut self, theme: &str) {
+        self.look.palette = Palette::for_theme(theme);
+    }
+
     pub(super) fn palette(&self) -> &Palette {
         &self.look.palette
     }

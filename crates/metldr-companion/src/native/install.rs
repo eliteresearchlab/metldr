@@ -168,7 +168,14 @@ fn rollback_at(root: &Path) -> Result<()> {
 
 /// Removes the registrations that point at this installation; saved history stays.
 fn uninstall() -> Result<()> {
-    uninstall_at(&data_root()?, &browser_hosts()?)
+    let root = data_root()?;
+    for (app, result) in crate::apps::disconnect_all(&root.join("state/apps")) {
+        match result {
+            Ok(()) => println!("disconnected {app}"),
+            Err(error) => println!("could not disconnect {app}: {error}"),
+        }
+    }
+    uninstall_at(&root, &browser_hosts()?)
 }
 
 fn uninstall_at(root: &Path, browsers: &[(&str, PathBuf)]) -> Result<()> {

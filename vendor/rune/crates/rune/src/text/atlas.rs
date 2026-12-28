@@ -219,8 +219,12 @@ impl Atlas {
     pub(crate) fn glyph_entries(&self) -> usize { self.map.len() }
 
     pub(super) fn new() -> Self {
+        Atlas { data: vec![0; (ATLAS_SIZE * ATLAS_SIZE) as usize], ..Self::empty() }
+    }
+
+    pub(super) fn empty() -> Self {
         Atlas {
-            data: vec![0; (ATLAS_SIZE * ATLAS_SIZE) as usize],
+            data: Vec::new(),
             dirty: None,
             resident_caches: HashMap::new(),
             pages: Vec::new(),

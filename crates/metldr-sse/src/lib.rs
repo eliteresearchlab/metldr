@@ -168,6 +168,7 @@ impl Sse {
                     if self.data.len().saturating_add(value.len() + 1) > self.bound {
                         return Err(format!("{} SSE event exceeds bound", self.provider));
                     }
+                    self.data.reserve(value.len() + 1);
                     self.data.push_str(value);
                     self.data.push('\n');
                 }

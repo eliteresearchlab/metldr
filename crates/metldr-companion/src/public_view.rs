@@ -88,8 +88,8 @@ pub(super) fn render(
         "sequence": state.view.sequence,
         "store": state.view.store,
         "source": state.view.source,
-        "runs": runs.collect::<Result<Vec<_>>>()?,
     });
+    view["runs"] = Value::Array(runs.collect::<Result<_>>()?);
     view["pi_ui"] = state
         .view
         .runs
@@ -169,7 +169,7 @@ pub(super) fn run_record(state: &Store, record: &crate::model::Run, live: bool) 
     let mut run = serde_json::to_value(record)?;
     run["corrections"] = crate::native_correction::public(record, live);
     let projection = record.output.projection();
-    run["output"] = json!(projection.output);
+    run["output"] = Value::String(projection.output);
     run["conversation"] = serde_json::to_value(projection.conversation)?;
     let launch = state.launches.get(&record.id).ok_or("missing launch")?;
     run["route"] = match launch {
@@ -190,6 +190,7 @@ pub(super) fn run_record(state: &Store, record: &crate::model::Run, live: bool) 
         }),
         Launch::LegacyUnspecified => json!({"kind":"legacy_unspecified"}),
         Launch::Fixture { .. } => json!({"kind":"fixture"}),
+        Launch::App { app, .. } => json!({"kind":"app","app":app,"label":launch.label()}),
         Launch::Harness {
             harness,
             workflow,

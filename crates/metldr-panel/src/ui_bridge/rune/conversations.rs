@@ -634,7 +634,7 @@ fn close_tab(state: &mut State, id: &str, tx: &mut Tx) {
     let Some(core) = state.core() else { return };
     let active = core.scope.conversation.clone();
     if id != active {
-        super::draft::remove(&core.scope.store, id);
+        super::draft::close_chat(&core.scope.store, id);
         state.tabs.rows.retain(|tab| tab.id != id);
         tx.focus(format!("chat-tab-{active}"));
         return;

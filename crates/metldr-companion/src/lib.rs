@@ -12,6 +12,7 @@ mod agent;
 mod agent_model;
 mod agent_owner;
 mod agent_settings;
+mod apps;
 mod browser_action;
 mod browser_io;
 mod browser_mcp;

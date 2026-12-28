@@ -10,10 +10,6 @@ use serde_json::{Value, json};
 pub struct Context {
     #[serde(default)]
     pub full_sentence: String,
-    #[serde(default)]
-    pub context_before: String,
-    #[serde(default)]
-    pub context_after: String,
     /// The page's declared language, which saves a detection.
     #[serde(default)]
     pub page_lang: String,
@@ -74,20 +70,15 @@ pub fn priority(detected: &str, chosen: &[String]) -> Vec<String> {
     order
 }
 
-/// The text a language is detected from: the sentence, or the word with its neighbours.
+/// Repeat the word when the sentence is too short for language detection.
 pub fn detection_text(word: &str, context: &Context) -> String {
     let sentence = if context.full_sentence.is_empty() {
-        format!(
-            "{} {word} {}",
-            context.context_before, context.context_after
-        )
-        .trim()
-        .to_owned()
+        word
     } else {
-        context.full_sentence.clone()
+        &context.full_sentence
     };
     if sentence.len() > word.len() && sentence.len() >= 20 {
-        sentence
+        sentence.to_owned()
     } else {
         format!("{sentence} {word}").trim().to_owned()
     }
@@ -96,15 +87,10 @@ pub fn detection_text(word: &str, context: &Context) -> String {
 pub const SYSTEM: &str = "You are a dictionary. Define words concisely.";
 
 pub fn prompt(word: &str, language: &str, context: &Context) -> String {
-    let context = if !context.full_sentence.is_empty() {
-        format!("Context: \"{}\"", context.full_sentence)
-    } else if !context.context_before.is_empty() || !context.context_after.is_empty() {
-        format!(
-            "Context: \"{} [{word}] {}\"",
-            context.context_before, context.context_after
-        )
-    } else {
+    let context = if context.full_sentence.is_empty() {
         String::new()
+    } else {
+        format!("Context: \"{}\"", context.full_sentence)
     };
     format!(
         "{context}\n\nDefine \"{word}\" ({language}). Return: part of speech, \
@@ -262,6 +248,24 @@ pub fn from_local(record: &Value, language: &str) -> Option<Lookup> {
 #[cfg(test)]
 mod checks {
     use super::*;
+
+    #[test]
+    fn lookup_from_an_older_page() {
+        let context: Context = serde_json::from_value(json!({
+            "fullSentence": "Set the table for dinner.",
+            "contextBefore": "Set the", "contextAfter": "for dinner.", "pageLang": "en"
+        }))
+        .unwrap();
+        assert_eq!(context.page_lang, "en");
+        assert_eq!(
+            detection_text("table", &context),
+            "Set the table for dinner."
+        );
+        assert!(
+            prompt("table", "en", &context).starts_with("Context: \"Set the table for dinner.\"")
+        );
+        assert_eq!(detection_text("table", &Context::default()), "table table");
+    }
 
     #[test]
     fn language_order() {

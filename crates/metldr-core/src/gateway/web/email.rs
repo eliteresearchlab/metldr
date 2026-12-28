@@ -192,8 +192,32 @@ pub(super) async fn email_replies(id: &str, content: &str, metadata: &Value, for
 
 /// The kept summary of email `id` and how many messages its thread had: `{cached, emailCount}`.
 pub(super) async fn email_cache(id: String) -> JsValue {
-    let summary = read(SUMMARIES, &id, "value").await.unwrap_or_default();
-    let count = read(SESSIONS, &id, "emailCount").await.and_then(|n| n.as_u64()).unwrap_or(0);
+    let read_count = || async { read(SESSIONS, &id, "emailCount").await.and_then(|n| n.as_u64()).unwrap_or(0) };
+    let cached = async {
+        let Some(db) = page_summary::cache().await else {
+            return Some((Value::Null, read_count().await));
+        };
+        let names = js_sys::Array::of2(&SUMMARIES.into(), &SESSIONS.into());
+        let tx = db.transaction_with_str_sequence(&names);
+        db.close();
+        let tx = tx.ok()?;
+        let key = id.as_str().into();
+        let summary = tx.object_store(SUMMARIES).ok()?.get(&key).ok()?;
+        let count = tx.object_store(SESSIONS).ok()?.get(&key).ok()?;
+        // Requests finish in order, so the summary is ready when the count arrives.
+        let count = from_js(&idb::done(&count).await.ok()?);
+        let mut record = from_js(&summary.result().ok()?);
+        Some((record.get_mut("value").map(Value::take).unwrap_or_default(),
+            count["emailCount"].as_u64().unwrap_or(0)))
+    };
+    let (summary, count) = match cached.await {
+        Some(pair) => pair,
+        None => {
+            let summary = read(SUMMARIES, &id, "value").await.unwrap_or_default();
+            let count = read_count().await;
+            (summary, count)
+        }
+    };
     to_js(&json!({"cached": summary, "emailCount": count}))
 }
 

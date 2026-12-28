@@ -44,6 +44,7 @@ Local changes:
 * The web mirror shows `role("toolbar")` as a named container, and `role("progressbar")` and `role("meter")` as one element each with `aria-valuenow`, `aria-valuemin`, `aria-valuemax` and `aria-valuetext` (a progress bar with no value is indeterminate). The mirror's JSON is written straight into one buffer instead of through a `serde_json::Value` tree.
 * The items an arrow key moves between come from the group's own subtree, with the membership test before the reachability one, instead of every node on the page.
 * On start the web host corrects the canvas height as well as its width when Chromium's emulated device scale reports CSS pixels, so the chat no longer lays out at half height and scrolls its content under the tab bar.
+* The thread's text measurer skips the glyph bitmap page used only for drawing.
 * `text::add_fonts` registers fallback fonts on a running app: every text system on the thread (windows, overlays, the measurer) registers them as script and CJK fallbacks on its next frame and lays out again, and `font_epoch` moves.
 * Web input stops untrusted (`isTrusted` false) input types in the window capture phase, before the page's listeners and winit's. Mirror presses and focus name the browser's trust and the mirror revision they were rendered from, and the runtime refuses any other (`runtime/input/provenance.rs`).
 * The `examples` directory and its `[[example]]` entries are not vendored; metldr builds none of them.
@@ -53,6 +54,8 @@ Local changes:
 * On the web a text field that takes focus without a gesture, such as from `Tx::focus`, also takes the browser's keyboard focus when the canvas or the empty page holds it, so typing goes into it at once. Touch waits for a tap.
 * When the web mirror removes a menu containing the focused item, focus goes back to the canvas so the trigger can take it.
 * On the web a focused text field leaves the browser's own shortcuts (address bar, reload, find, zoom) to the browser, as the canvas does.
+* The web accessibility mirror borrows element and parent paths from the current layout until it finishes writing each update.
+* `El::paint_inside_padding` draws a control’s face and focus ring inside its padding. Anchored overlays, including menus and tooltips, use that inset rectangle for layout and painting. Pointer input and the accessibility mirror use the full layout box.
 
 The MIT license and bundled Inter and IBM Plex Mono font licenses remain beside their source assets.
 

@@ -797,6 +797,9 @@ impl RuntimeCore {
                 // Subtree blur runs once after rasterization, never on each primitive as well.
                 let blur = 0.0;
                 let k_px = sc * s;
+                let outer = r;
+                let r = n.face_rect(outer, k_px);
+                let (w, h) = ((r[2] - r[0]).max(0.0), (r[3] - r[1]).max(0.0));
                 let native_material = match n.material {
                     // A dimmed-out element takes no native view: its fallback draws nothing.
                     Some(material) if self.materials.len() < crate::MAX_NATIVE_MATERIALS
@@ -1081,7 +1084,7 @@ impl RuntimeCore {
                 self.paint_content(
                     i,
                     paint_content::LeafBox {
-                        r,
+                        r: outer,
                         r_exact,
                         raw_size: [raw_edges[2] - raw_edges[0], raw_edges[3] - raw_edges[1]],
                         radii,

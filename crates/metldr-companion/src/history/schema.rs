@@ -154,12 +154,16 @@ pub(super) struct Conversation {
 }
 
 pub(super) fn conversation_number(profile: &Profile, id: &str) -> Result<u64> {
-    let number = id
-        .strip_prefix(&format!("{}:", profile.store))
-        .and_then(|suffix| suffix.parse::<u64>().ok())
+    let suffix = id
+        .strip_prefix(profile.store.as_str())
+        .and_then(|rest| rest.strip_prefix(':'))
+        .ok_or("invalid conversation identity")?;
+    let number = suffix
+        .parse::<u64>()
+        .ok()
         .filter(|number| *number > 0 && *number < profile.next)
         .ok_or("invalid conversation identity")?;
-    if id != format!("{}:{number}", profile.store) {
+    if suffix.starts_with(['0', '+']) {
         return Err("noncanonical conversation identity".into());
     }
     Ok(number)

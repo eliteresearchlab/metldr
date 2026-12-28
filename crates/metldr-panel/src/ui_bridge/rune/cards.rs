@@ -87,6 +87,54 @@ pub(super) fn pill(p: &Palette, typography: Typography, label: impl Into<String>
     pill.role("button").focusable(enabled).disabled(!enabled).opacity(if enabled { 1.0 } else { 0.5 }).label(label)
 }
 
+/// Elapsed time for press guards, independent of changes to the wall clock.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn now_ms() -> f64 {
+    web_sys::window().and_then(|window| window.performance()).map_or(0.0, |clock| clock.now())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn now_ms() -> f64 {
+    use std::{sync::OnceLock, time::Instant};
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1_000.0
+}
+
+/// The card whose main button is under the pointer, and since when.
+#[derive(Clone, Default)]
+pub(super) struct Shown(std::rc::Rc<std::cell::RefCell<(String, f64)>>);
+
+impl Shown {
+    /// How long a new card ignores its main button: the second half of a double click on the
+    /// card before it must not press what took its place.
+    const SETTLE_MS: f64 = 500.0;
+
+    pub(super) fn draw(&self, card: String, now: f64) {
+        let mut shown = self.0.borrow_mut();
+        if shown.0 != card {
+            *shown = (card, now);
+        }
+    }
+
+    pub(super) fn settled(&self, now: f64) -> bool {
+        now - self.0.borrow().1 >= Self::SETTLE_MS
+    }
+
+    /// Ignore a second press even if the first one has not yet changed the button.
+    pub(super) fn press(&self, now: f64) -> bool {
+        if !self.settled(now) {
+            return false;
+        }
+        self.0.borrow_mut().1 = now;
+        true
+    }
+
+    /// Whether an answer comes too soon to count. A no always counts.
+    pub(super) fn early(&self, approve: bool) -> bool {
+        approve && !self.settled(now_ms())
+    }
+}
+
 /// One answer to pick: a check mark, then `text` and what it means.
 pub(super) fn option(p: &Palette, typography: Typography, text: &str, about: &str, key: String, picked: bool, enabled: bool) -> El {
     let mark = row().size(16.0, 16.0).radius(5.0).center();
@@ -126,6 +174,7 @@ pub(super) fn press<S: 'static>(el: El, typography: Typography, enabled: bool, h
 pub(super) fn plan<S: 'static>(
     plan: &crate::model::TaskPlanView,
     enabled: bool,
+    shown: &Shown,
     p: &Palette,
     typography: Typography,
     decide: fn(&mut S, crate::model::TaskPlanView, bool, &mut Tx),
@@ -148,14 +197,19 @@ pub(super) fn plan<S: 'static>(
         PlanState::Approved => card.child(state(p, typography, p.green, "Approved")),
         PlanState::Declined => card.child(state(p, typography, p.ink_3, "Declined")),
         PlanState::Proposed => card.child(choices([(true, "Approve"), (false, "Decline")].map(|(approve, label)| {
-            let (pressed, entered) = (plan.clone(), plan.clone());
+            let (shown, asked) = (shown.clone(), plan.clone());
+            let answer = move |state: &mut S, tx: &mut Tx| {
+                if !shown.early(approve) {
+                    decide(state, asked.clone(), approve, tx);
+                }
+            };
             let pill = pill(p, typography, label, plan_key(plan, approve), enabled, approve);
-            press(pill, typography, enabled, move |state: &mut S, tx| decide(state, pressed.clone(), approve, tx)).on_key(move |state: &mut S, key, tx| {
+            press(pill, typography, enabled, answer.clone()).on_key(move |state: &mut S, key, tx| {
                 if key.key != ::rune::Key::Enter {
                     return false;
                 }
                 if !tx.key_repeat() {
-                    decide(state, entered.clone(), approve, tx);
+                    answer(state, tx);
                 }
                 true
             })
@@ -164,7 +218,13 @@ pub(super) fn plan<S: 'static>(
 }
 
 /// A page action: what it does and where, then its choices while it waits, or how it ended.
-pub(super) fn action(row: &browser_actions::UiBrowserAction, p: &Palette, typography: Typography) -> El {
+pub(super) fn action<S: 'static>(
+    row: &browser_actions::UiBrowserAction,
+    shown: &Shown,
+    p: &Palette,
+    typography: Typography,
+    decide: fn(&mut S, browser_actions::DecisionKey, &mut Tx),
+) -> El {
     let (action, display) = (&row.action, &row.display);
     let pending = action.phase == crate::model::BrowserActionPhase::Pending;
     let place = !display.details.iter().any(|detail| matches!(detail.part, "source" | "destination"));
@@ -188,6 +248,11 @@ pub(super) fn action(row: &browser_actions::UiBrowserAction, p: &Palette, typogr
     card.child(choices([(true, row.approve, "Approve"), (false, row.decline, "Decline")].map(|(approve, enabled, label)| {
         let decision = browser_actions::DecisionKey { id: action.id.clone(), revision: action.revision, approve };
         let pill = pill(p, typography, label, decision.element_key(), enabled, approve).label(format!("{label} browser action at {}", action.url));
-        press(pill, typography, enabled, move |state: &mut State, tx| state.decide_browser_action(decision.clone(), tx))
+        let shown = shown.clone();
+        press(pill, typography, enabled, move |state: &mut S, tx| {
+            if !shown.early(approve) {
+                decide(state, decision.clone(), tx);
+            }
+        })
     })))
 }

@@ -224,7 +224,7 @@ impl crate::flow::Owner {
 }
 
 pub(super) fn fit_wire(reply: &mut Value) -> Result<()> {
-    if serde_json::to_vec(reply)?.len() <= crate::FRAME_MAX {
+    if crate::wire::json_len(reply)? <= crate::FRAME_MAX {
         return Ok(());
     }
     if let Some(runs) = reply["view"]["runs"].as_array_mut() {
@@ -243,7 +243,7 @@ pub(super) fn fit_wire(reply: &mut Value) -> Result<()> {
             }
         }
     }
-    if serde_json::to_vec(reply)?.len() > crate::FRAME_MAX
+    if crate::wire::json_len(reply)? > crate::FRAME_MAX
         && let Some(runs) = reply["view"]["runs"].as_array_mut() {
             for run in runs {
                 if let Some(reports) = run["activity"].as_array_mut() {
@@ -256,7 +256,7 @@ pub(super) fn fit_wire(reply: &mut Value) -> Result<()> {
                 }
             }
         }
-    if serde_json::to_vec(reply)?.len() > crate::FRAME_MAX {
+    if crate::wire::json_len(reply)? > crate::FRAME_MAX {
         return Err("required native view exceeds frame bound".into());
     }
     Ok(())
