@@ -269,7 +269,14 @@ impl Matrix<'_> {
                 && self.own(r).all(|c| c.style.th)
                 && self.own(r).map(|c| (c.col, &c.text)).eq(self.own(0).map(|c| (c.col, &c.text)))
         };
-        let mut table = if plain && (header || numbered) {
+        // A second heading row: every cell, blank ones too, is a heading above ordinary cells.
+        let second = || self.values.iter().filter(|c| c.cell.row == 1);
+        let stacked = header
+            && second().count() > 1
+            && second().all(|c| c.style.th)
+            && !repeated(1)
+            && self.values.iter().any(|c| c.cell.row > 1 && !c.style.th);
+        let mut table = if plain && !stacked && (header || numbered) {
             // A calendar can have a complete header. A single named column is also
             // a valid list, even when all its values happen to be numbers.
             if g.n_cols > 1 && model::get().ok_or(Rejected)?.kind.class(&self.table_features().0) == 1 {
@@ -519,6 +526,21 @@ mod tests {
         menu.attrs.class = "menu".into();
         assert_eq!(collect(std::slice::from_ref(&menu), &["team"], false).err(), Some(Rejected));
         assert_eq!(collect(&[menu, g], &["team"], false).err(), Some(Mismatch));
+    }
+
+    #[test]
+    fn a_second_heading_row_is_never_a_value() {
+        let mut g = grid(&[&["Product", "Price"], &["Item", "USD"], &["Soap", "5"], &["Rice", "7"]]);
+        g.cells.iter_mut().for_each(|c| c.style = Style { th: c.row < 2, ..Style::default() });
+        let page = collect(&[g], &[], false).unwrap();
+        assert_eq!((page.columns.len(), page.rows), (2, vec![vec!["Soap".into(), "5".into()], vec!["Rice".into(), "7".into()]]));
+    }
+
+    #[test]
+    fn a_row_of_labels_with_a_blank_value_stays_a_row() {
+        let mut g = grid(&[&["Product", "Region", "Price"], &["Soap", "UK", ""], &["Rice", "US", "7"]]);
+        g.cells.iter_mut().for_each(|c| c.style = Style { th: c.row == 0 || c.row == 1 && c.col < 2, ..Style::default() });
+        assert_eq!(collect(&[g], &["product"], false).unwrap().rows, [["Soap"], ["Rice"]]);
     }
 
     #[test]
