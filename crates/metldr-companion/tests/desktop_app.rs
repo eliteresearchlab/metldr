@@ -252,7 +252,9 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     app.ask("initialize", json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"app","version":"1"}}));
     assert_eq!(app.answer()["result"]["protocolVersion"], "2025-11-25");
     app.ask("tools/list", json!({}));
-    assert_eq!(app.answer()["result"]["tools"].as_array().unwrap().len(), 16);
+    let advertised = app.answer();
+    let tools = advertised["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), metldr_browser_tools::tools::TOOLS.len());
 
     app.refused("has not allowed");
     assert_eq!(panel.row()["asking"], true, "the first use asks the reader");
@@ -280,14 +282,19 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     assert!(failed && text.contains("propose_task_plan"), "{text}");
     let plan = json!({"goal":"Order tea","intended_effects":["Open the order page"],"scope":"This shop"});
     assert!(!app.call("propose_task_plan", plan.clone()).0);
-    let waiting = app.ask("tools/call", json!({"name":"navigate_page","arguments":step}));
+    let group = json!({"name":"run_steps","arguments":{"steps":[
+        {"name":"status","arguments":{}},
+        {"name":"navigate_page","arguments":step},
+        {"name":"navigate_page","arguments":step}
+    ]}});
+    let waiting = app.ask("tools/call", group.clone());
     std::thread::sleep(Duration::from_millis(500));
     let (failed, text) = app.call("network_requests", json!({}));
     assert!(failed && text.contains("did not start"), "a call behind the waiting step ends only itself: {text}");
     app.give_up(waiting);
     let (failed, text) = app.call("network_requests", json!({}));
     assert!(!failed && text.contains("marigold"), "a step the app gave up on ends only itself: {text}");
-    app.ask("tools/call", json!({"name":"navigate_page","arguments":step}));
+    app.ask("tools/call", group);
     std::thread::sleep(Duration::from_millis(500));
     let view = panel.view();
     assert_eq!((&view["task_plan"]["proposer"], &view["task_plan"]["run"]), (&json!("Cursor"), &run));

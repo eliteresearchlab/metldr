@@ -23,6 +23,25 @@ fn decodes_the_shared_browser_calls_and_bounds_untrusted_arguments() {
             kind: SecretKind::OneTimeCode
         }
     );
+    let status = json!({"name":"status","arguments":{}});
+    let click = json!({"name":"click","arguments":{"ref":"e1"}});
+    let group = |steps| decode_call("run_steps", json!({"steps":steps}));
+    assert_eq!(
+        group(vec![click.clone(), status.clone()]).unwrap(),
+        Call::Steps(vec![Call::Act { tool: ActTool::Click, args: json!({"ref":"e1"}) }, Call::Status])
+    );
+    for count in [1, 2, 12, 13] {
+        assert_eq!(group(vec![status.clone(); count]).is_ok(), (2..=12).contains(&count));
+    }
+    for bad in [
+        json!({"name":"run_steps","arguments":{"steps":[status,status]}}),
+        json!({"name":"propose_task_plan","arguments":{"goal":"a","intended_effects":["b"],"scope":"c"}}),
+        json!({"name":"status","arguments":{},"extra":true}),
+        json!({"name":"click","arguments":{"ref":"?"}}),
+    ] {
+        assert!(group(vec![click.clone(), bad]).is_err());
+    }
+    assert!(group(vec![json!({"name":"snapshot_page","arguments":{}}), click]).is_err());
     // Every page action keeps its arguments as given once they pass the tool's checks.
     for (name, arguments) in [
         ("click", json!({"ref":"e12"})),
@@ -139,6 +158,7 @@ fn decodes_the_shared_browser_calls_and_bounds_untrusted_arguments() {
             "propose_task_plan",
             "network_requests",
             "enter_secret",
+            "run_steps",
         ]
     );
     assert!(
