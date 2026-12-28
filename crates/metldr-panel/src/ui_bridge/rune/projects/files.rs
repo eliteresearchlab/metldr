@@ -80,11 +80,8 @@ pub(super) fn confirm_discard(s: &mut State, tx: &mut Tx, action: fn(&mut State,
 }
 
 fn discard(s: &mut State, tx: &mut Tx) {
-    let e = editor(s);
-    if let Some(action) = e.discard.take() {
-        e.dirty = false;
-        action(s, tx);
-    }
+    // A cancelled picker leaves the old editor and its unsaved changes intact.
+    if let Some(action) = editor(s).discard.take() { action(s, tx); }
 }
 
 pub(super) fn open(state: &mut State, tx: &mut Tx) {
@@ -95,7 +92,7 @@ pub(super) fn open(state: &mut State, tx: &mut Tx) {
 }
 
 pub(super) fn back(state: &mut State, tx: &mut Tx) {
-    if confirm_discard(state, tx, back) { return; }
+    if confirm_discard(state, tx, open) { return; }
     let Some(view) = &state.projects.files else { return };
     if view.editor.is_some() || view.selection.is_some() { return open(state, tx); }
     state.projects.files = None;
@@ -248,7 +245,10 @@ fn choose() -> Result<(JsValue, JsFuture), JsValue> {
 }
 
 fn upload(state: &mut State, tx: &mut Tx) {
-    if confirm_discard(state, tx, upload) { return; }
+    if !confirm_discard(state, tx, pick) { pick(state, tx); }
+}
+
+fn pick(state: &mut State, _: &mut Tx) {
     let Ok((input, chosen)) = choose() else { state.projects.error = READ_ERROR.into(); return };
     let original = state.projects.files.as_ref().and_then(|v| v.editor.as_ref()?.original.clone());
     state.projects.busy = true;

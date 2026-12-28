@@ -165,12 +165,14 @@ pub(super) fn open(state: &mut State, tx: &mut Tx) {
 }
 
 pub(super) fn close(state: &mut State, tx: &mut Tx) {
-    if !state.projects.busy {
-        if files::confirm_discard(state, tx, close) { return; }
-        state.projects.files = None;
-        state.projects.open = false;
-        tx.focus("projects-open");
-    }
+    if state.projects.busy || files::confirm_discard(state, tx, close_now) { return; }
+    close_now(state, tx);
+}
+
+fn close_now(state: &mut State, tx: &mut Tx) {
+    state.projects.files = None;
+    state.projects.open = false;
+    tx.focus("projects-open");
 }
 
 fn finish(state: &mut State, tx: &mut Tx) {
@@ -454,7 +456,7 @@ pub(super) fn view(state: &State) -> El {
             body = body.child(row().w_full().justify_between()
                 .child(button("All projects", "projects-list", |s, tx| { s.projects.show(None); tx.focus("project-new"); }))
                 .child(button("Edit project", "project-edit", |s, tx| s.projects.edit(tx))))
-                .child(font.text(&project.name).font(font.font(18.0, 600.0)).wrap().role("heading"));
+                .child(font.text(&project.name).font(font.font(18.0, 600.0)).wrap_anywhere().role("heading"));
             if !project.brief.is_empty() {
                 body = body.child(font.text(&project.brief).wrap());
                 if member == panel.selected.as_ref() {
