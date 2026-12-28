@@ -3,6 +3,21 @@ use serde_json::{Value, json};
 
 use super::Capture;
 
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Measurements {
+    text: f64,
+    html: f64,
+    linked: f64,
+    paragraphs: f64,
+    controls: f64,
+    forms: f64,
+    drawn: u32,
+    has_article_tag: bool,
+    has_main: bool,
+    h1_count: u32,
+}
+
 fn items(value: &Value) -> &[Value] {
     match value {
         Value::Null => &[],
@@ -51,6 +66,40 @@ fn kind(item: &Value) -> Option<&str> {
 }
 
 impl Capture {
+    // Use the captured address, even if the tab has navigated since the DOM was read.
+    fn page_signals(&self) -> Value {
+        const DASHBOARD: [&str; 4] = ["dashboard", "admin", "console", "panel"];
+        const SOCIAL: [&str; 5] = ["twitter.com", "facebook.com", "instagram.com", "tiktok.com", "linkedin.com"];
+        let m = &self.signals;
+        let text = m.text.max(1.0);
+        let ratio = m.controls / m.paragraphs.max(1.0);
+        let address = self.url.split('#').next().unwrap_or_default();
+        let (base, query) = address.split_once('?').unwrap_or((address, ""));
+        let authority = base.split_once("://").map_or(base, |(_, rest)| rest);
+        let path = authority.find('/').map_or("", |i| &authority[i..]).to_ascii_lowercase();
+        let host = self.meta["hostname"].as_str().unwrap_or_default();
+        let search = query.split(['?', '&']).any(|pair| {
+            let Some((key, _)) = pair.split_once('=') else { return false };
+            ["q", "query", "search"].iter().any(|k| key.eq_ignore_ascii_case(k))
+        });
+        json!({
+            "isNotThePage": !self.instead.is_empty(),
+            "isSPA": self.url.contains("#/") || ratio > 1.4 || m.forms > m.paragraphs * 0.6,
+            "isDashboard": DASHBOARD.iter().any(|word| path.contains(word)),
+            "isSearch": path.contains("search") || search,
+            "isCart": path.contains("cart") || path.contains("checkout"),
+            "isFeed": path.contains("/feed") || path.contains("/rss"),
+            "isSocialFeed": SOCIAL.iter().any(|site| host.contains(site)),
+            "canvasHeavy": m.drawn >= 3,
+            "hasArticleTag": m.has_article_tag,
+            "hasMain": m.has_main,
+            "h1Count": m.h1_count,
+            "textDensity": text / m.html.max(text),
+            "linkDensity": m.linked / text,
+            "buttonToParagraphRatio": ratio,
+        })
+    }
+
     pub(super) fn describe(&self) -> (String, Value) {
         let mut facts = String::new();
         let mut byline = None;
@@ -84,7 +133,7 @@ impl Capture {
             plain(&self.meta[key]).or(linked).or_else(|| plain(&self.meta[fallback]))
         };
         (facts, json!({
-            "pageSignals": self.signals,
+            "pageSignals": self.page_signals(),
             "author": field("author", author, "byline"),
             "publication": field("publication", publisher, "hostname"),
             "publishDate": field("publishDate", date, "date"),
