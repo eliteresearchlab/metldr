@@ -2,6 +2,7 @@ use crate::{
     agent_model::{Activity, Launch},
     model::{Page, Run, Source, Status, Store, View},
 };
+use redb::{ReadableDatabase, ReadableTable};
 use std::{collections::BTreeMap, path::PathBuf};
 
 const STORE: &str = "0123456789abcdef0123456789abcdef";
@@ -22,6 +23,17 @@ impl Drop for Directory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+pub(super) fn profile(history: &super::History) -> crate::Result<super::schema::Profile> {
+    let read = history.db.begin_read()?;
+    let table = read.open_table(super::schema::META)?;
+    super::schema::decode(
+        table
+            .get("profile")?
+            .ok_or("missing history profile")?
+            .value(),
+    )
 }
 
 pub(super) fn legacy() -> Store {
