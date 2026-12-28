@@ -9,7 +9,8 @@ use crate::pins::{self as storage, Pin, files};
 use std::sync::Arc;
 mod cells;
 mod edit;
-mod pages;
+mod json;
+pub(super) mod pages;
 use storage::sheets::reader::{Reader, Request};
 
 /// A text file (Lucide file-text).
@@ -53,9 +54,48 @@ struct Preview {
     selected: JsValue,
     name: String,
     text: String,
+    formatted: Option<Formatted>,
     cells: Option<cells::Grid>,
     pdf: Option<web_sys::Blob>,
     notice: Option<&'static str>,
+}
+
+pub(super) struct Formatted {
+    // JSON changes whitespace only. Markdown can hide destinations and comments.
+    json: Option<String>,
+    pub(super) source: bool,
+}
+
+impl Formatted {
+    pub(super) fn new(name: &str, text: &str, source: bool) -> Option<Self> {
+        if text.len() > metldr_conversation::MAX_QUESTION_BYTES || text.trim().is_empty() { return None; }
+        let suffix = name.rsplit_once('.')?.1;
+        let json = match suffix.to_ascii_lowercase().as_str() {
+            "json" => Some(json::pretty(text)?),
+            "md" | "markdown" => None,
+            _ => return None,
+        };
+        Some(Self { json, source })
+    }
+
+    pub(super) fn view(&self, state: &State, text: &str) -> El {
+        if self.source { return plain(state, text, true); }
+        match &self.json {
+            Some(json) => plain(state, json, true),
+            None => markdown::view(text, state.preferences.typography(), state.preferences.palette(), None),
+        }
+    }
+
+    fn toggle(&self, state: &State) -> El {
+        let label = if !self.source { "Show source" } else if self.json.is_some() { "Format JSON" } else { "Show preview" };
+        rows::action(state, "pin-source", label, false, true, Cue::Press, |s, tx| {
+            let Some(panel) = s.pins.as_mut() else { return };
+            let Some(preview) = &mut panel.preview else { return };
+            let Some(format) = &mut preview.formatted else { return };
+            format.source = !format.source;
+            tx.focus("pin-source");
+        }).ml(0.0).radius(chat::ROW)
+    }
 }
 
 pub(super) struct Panel {
@@ -175,7 +215,8 @@ async fn perform(chat: Rc<Chat>, alive: std::sync::Weak<()>, version: u64, actio
         }
         let files::Reading { text, pdf, notice } = reading?;
         check_file(&chat, &id, &selected).await?;
-        return Ok(Outcome::Preview(Preview { id, selected, name, text, cells: None, pdf, notice }));
+        let formatted = if pdf.is_none() { Formatted::new(&name, &text, false) } else { None };
+        return Ok(Outcome::Preview(Preview { id, selected, name, text, formatted, cells: None, pdf, notice }));
     }
     if let Action::Page(id, selected, request) = action {
         check_file(&chat, &id, &selected).await?;
@@ -497,12 +538,14 @@ pub(super) fn back(state: &mut State, tx: &mut Tx) {
 }
 
 fn header(state: &State, name: &str) -> El {
+    rows::file_header(state, "pin-cancel", "Cancel", name, back)
+}
+
+fn plain(state: &State, text: &str, mono: bool) -> El {
     let (p, t) = (state.preferences.palette(), state.preferences.typography());
-    let cancel = row().key("pin-cancel").label("Cancel").size(d::TARGET, d::TARGET)
-        .center().radius(chat::ROW).child(rows::chevron(p, true));
-    row().w_full().gap(d::HINT).items_center()
-        .child(rows::button(state, cancel, true, Cue::Press, back))
-        .child(t.text(name).font(d::group(t)).role("heading").grow(1.0).shrink().min_w(0.0).wrap_anywhere())
+    let mut body = t.text(text).font(d::label(t)).wrap_anywhere().selectable(true);
+    if mono { body = body.spans(vec![::rune::Span::new(0, text.len()).mono()]); }
+    col().w_full().padding(d::INSET).radius(chat::MENU).fill(chat::prompt(p)).border(d::RULE, p.line).child(body)
 }
 
 fn preview(state: &State, file: &Preview) -> El {
@@ -516,8 +559,13 @@ fn preview(state: &State, file: &Preview) -> El {
             .child(rows::hint(state, notice))
             .child(pages::launch(state));
     }
-    let raw = || col().w_full().padding(d::INSET).radius(chat::MENU).fill(chat::prompt(p)).border(d::RULE, p.line)
-        .child(t.text(&file.text).font(d::label(t)).wrap_anywhere().selectable(true));
+    let raw = || plain(state, &file.text, false);
+    if let Some(format) = &file.formatted && !format.source && format.json.is_none() {
+        return col().key("pin-markdown").w_full().gap(d::EDGE).child(header)
+            .child(rows::hint(state, "Check the source before adding it to the prompt."))
+            .child(row().w_full().child(format.toggle(state)))
+            .child(format.view(state, &file.text));
+    }
     let id = file.id.clone();
     let selected = file.selected.clone();
     let add = row().key("pin-insert").label("Add to prompt").min_h(d::TARGET).px(d::INSET)
@@ -530,6 +578,8 @@ fn preview(state: &State, file: &Preview) -> El {
         .hover(p.ink_2).press(p.ink_3);
     let (actions, content) = if let Some(grid) = &file.cells && let Some(toggle) = grid.toggle(state) {
         (rows::actions(toggle, add), grid.view(state, raw))
+    } else if let Some(format) = &file.formatted {
+        (rows::actions(format.toggle(state), add), format.view(state, &file.text))
     } else if file.pdf.is_some() {
         // The page toolbar sits lower. Keep the preview buttons still when returning from it.
         (rows::actions(pages::launch(state), add).key("pdf-preview-actions"), raw())

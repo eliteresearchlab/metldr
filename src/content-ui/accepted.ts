@@ -1,13 +1,40 @@
-// Whether the reader accepted how metldr uses their data (`data_use.rs`, which asks). Nothing on a
-// page starts before that; a page already open starts when they accept.
+// The reader can accept or withdraw on an already open page. Each accepted period owns
+// its listeners, frames and outstanding reads until withdrawal or script replacement.
 const VERSION = 1
 
-export async function onceAccepted(start: () => void): Promise<void> {
-  const kept = await chrome.storage.local.get('dataUse') as { dataUse?: number }
-  if (kept.dataUse === VERSION) return start()
-  chrome.storage.onChanged.addListener(function changed(changes, area) {
-    if (area !== 'local' || changes.dataUse?.newValue !== VERSION) return
-    chrome.storage.onChanged.removeListener(changed)
-    start()
-  })
+export function whileAccepted(start: (signal: AbortSignal) => void): void {
+  document.dispatchEvent(new Event('metldr:retire'))
+  for (const stale of document.querySelectorAll('iframe[aria-label^="metldr "]')) stale.remove()
+
+  const changes = chrome.storage.onChanged
+  let updated = false
+  let active: AbortController | undefined
+
+  function apply(value: unknown) {
+    if (value !== VERSION) {
+      active?.abort()
+      active = undefined
+    } else if (!active && chrome.runtime?.id) {
+      active = new AbortController()
+      start(active.signal)
+    }
+  }
+
+  function changed(values: Record<string, chrome.storage.StorageChange>, area: string) {
+    if (area !== 'local' || !values.dataUse) return
+    updated = true
+    apply(values.dataUse.newValue)
+  }
+
+  document.addEventListener('metldr:retire', () => {
+    updated = true
+    if (chrome.runtime?.id) changes.removeListener(changed)
+    active?.abort()
+  }, { once: true })
+
+  // A change during the read supersedes the stored snapshot, including a removal.
+  changes.addListener(changed)
+  void chrome.storage.local.get('dataUse').then(kept => {
+    if (!updated) apply(kept.dataUse)
+  }, () => { /* A later acceptance can still start this page. */ })
 }

@@ -57,7 +57,7 @@ impl Document {
             None => return Err("Choose a cell range first.".into()),
         };
         let cells = address.and_then(|a| Grid::parse(sheet, a, &text));
-        Ok(Preview { name, id: self.id.clone(), selected: self.selected.clone(), text, cells, pdf: None, notice: None })
+        Ok(Preview { name, id: self.id.clone(), selected: self.selected.clone(), text, cells, pdf: None, notice: None, formatted: None })
     }
 }
 

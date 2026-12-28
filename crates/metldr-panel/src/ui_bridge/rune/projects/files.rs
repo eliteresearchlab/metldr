@@ -5,6 +5,7 @@ use js_sys::{Array, Uint8Array};
 use std::collections::BTreeSet;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::Blob;
+pub(in super::super) mod preview;
 
 const READ_ERROR: &str = "Could not read that file. Reopen Projects and try again.";
 const LARGE: &str = "Each file can be up to 64 MiB.";
@@ -63,12 +64,21 @@ struct Editor {
     original: Option<String>,
     path: TextEdit,
     text: TextEdit,
+    formatted: Option<pins::Formatted>,
     // Preserve binary data and long files unchanged. A preview is never saved as the full file.
     source: Option<Blob>,
+    pdf: bool,
     image: Option<(String, ::rune::Pixels)>,
     removing: bool,
     dirty: bool,
     discard: Option<fn(&mut State, &mut Tx)>,
+}
+
+impl Editor {
+    fn can_preview(&self) -> bool {
+        self.original.is_some() && !self.dirty && !self.removing && self.discard.is_none()
+            && self.text.preedit.is_none() && self.path.preedit.is_none()
+    }
 }
 
 pub(super) fn confirm_discard(s: &mut State, tx: &mut Tx, action: fn(&mut State, &mut Tx)) -> bool {
@@ -118,20 +128,31 @@ async fn bytes(blob: &Blob, start: u32, len: u32) -> Result<Uint8Array, JsValue>
     Ok(Uint8Array::new(&JsFuture::from(part.array_buffer()).await?))
 }
 
-async fn snapshot(blob: &Blob) -> Result<(Blob, u32), JsValue> {
-    let parts = Array::new();
-    let mut crc = crc32fast::Hasher::new();
+async fn checksum(blob: &Blob, parts: Option<&Array>) -> Result<u32, JsValue> {
     const CHUNK: u32 = 1 << 20;
-    let mut buffer = vec![0; (blob.size() as u32).min(CHUNK) as usize];
-    for start in (0..blob.size() as u32).step_by(CHUNK as usize) {
-        let chunk = bytes(blob, start, CHUNK).await?;
-        let slice = &mut buffer[..chunk.length() as usize];
+    if blob.size() > MAX_FILE as f64 { return Err(JsValue::NULL); }
+    let size = blob.size() as u32;
+    let mut crc = crc32fast::Hasher::new();
+    let mut buffer = vec![0; size.min(CHUNK) as usize];
+    for start in (0..size).step_by(CHUNK as usize) {
+        let len = (size - start).min(CHUNK);
+        let chunk = bytes(blob, start, len).await?;
+        if chunk.length() != len { return Err(JsValue::NULL); }
+        let slice = &mut buffer[..len as usize];
         chunk.copy_to(slice);
         crc.update(slice);
-        let saved = Blob::new_with_u8_array_sequence(&Array::of1(&chunk))?;
-        parts.push(&saved);
+        if let Some(parts) = parts {
+            let saved = Blob::new_with_u8_array_sequence(&Array::of1(&chunk))?;
+            parts.push(&saved);
+        }
     }
-    Ok((Blob::new_with_blob_sequence(&parts)?, crc.finalize()))
+    Ok(crc.finalize())
+}
+
+async fn snapshot(blob: &Blob) -> Result<(Blob, u32), JsValue> {
+    let parts = Array::new();
+    let crc = checksum(blob, Some(&parts)).await?;
+    Ok((Blob::new_with_blob_sequence(&parts)?, crc))
 }
 
 fn save_file(state: &mut State, _: &mut Tx) {
@@ -179,18 +200,20 @@ fn remove(state: &mut State, _: &mut Tx) {
     }
 }
 
-async fn read(id: &str, file: &File) -> Result<Blob, JsValue> {
-    let body = blobs::read(id, &file.revision).await?;
-    if body.size() != file.size as f64 { return Err(JsValue::NULL); }
+async fn checked_body(id: &str, file: &File) -> Result<Blob, &'static str> {
+    let body = blobs::read(id, &file.revision).await.map_err(|_| READ_ERROR)?;
+    if body.size() != file.size as f64 { return Err(READ_ERROR); }
+    if checksum(&body, None).await.map_err(|_| READ_ERROR)? != file.crc { return Err(READ_ERROR); }
     Ok(body)
 }
 
-async fn preview(name: String, body: Blob, original: Option<String>) -> Result<Editor, JsValue> {
+async fn prepare(name: String, body: Blob, original: Option<String>) -> Result<Editor, JsValue> {
     let mut e = Editor { original, ..Default::default() };
     e.path.replace_text(name);
     let limit = metldr_conversation::MAX_QUESTION_BYTES as u32;
     let sample = bytes(&body, 0, limit).await?.to_vec();
     let kind = pictures::rune_picture_type(&sample);
+    e.pdf = kind == "application/pdf";
     if kind.starts_with("image/") {
         if let Ok(data) = crate::flow::project_picture(&body, &kind, false).await {
             let pixels = ::rune::Pixels::new();
@@ -220,8 +243,12 @@ fn show(state: &mut State, name: &str) {
     p.error.clear();
     spawn_local(async move {
         let result = async {
-            let body = read(&id, &file).await?;
-            preview(name.clone(), body, Some(name)).await
+            let body = checked_body(&id, &file).await?;
+            let mut e = prepare(name.clone(), body, Some(name)).await?;
+            if e.source.is_none() {
+                e.formatted = pins::Formatted::new(&e.path.text, &e.text.text, true);
+            }
+            Ok::<_, JsValue>(e)
         }.await;
         update(move |s, tx| match result {
             Ok(e) => {
@@ -260,7 +287,7 @@ fn pick(state: &mut State, _: &mut Tx) {
             let name = original.clone().or_else(|| crate::string_property(&file, "name").ok())?;
             let body = file.dyn_into::<Blob>().ok()?;
             if body.size() > MAX_FILE as f64 { return Some(Err(LARGE)); }
-            Some(preview(name, body, original).await.map_err(|_| READ_ERROR))
+            Some(prepare(name, body, original).await.map_err(|_| READ_ERROR))
         }.await.unwrap_or(Err(READ_ERROR));
         update(move |s, tx| match result {
             Ok(mut e) => {
@@ -279,12 +306,17 @@ pub(super) fn export_all(s: &mut State, _: &mut Tx) {
 
 fn export(s: &mut State, single: Option<&str>) {
     let p = &mut s.projects;
+    if p.busy { return; }
     let Some(id) = p.selected.clone() else { return };
     let Some(project) = p.selected() else { return };
     let selection = p.files.as_ref().and_then(|view| view.selection.as_ref());
     let files: Vec<_> = project.files.iter()
         .filter(|(name, _)| single.is_none_or(|one| one == *name) && selection.is_none_or(|set| set.contains(*name)))
         .map(|(path, file)| (path.clone(), file.clone())).collect();
+    if selection.is_some_and(|set| set.len() != files.len()) || (single.is_some() && files.is_empty()) {
+        p.error = CHANGED.into();
+        return;
+    }
     if files.is_empty() { p.error = "Choose at least one file.".into(); return; }
     let zip = single.is_none();
     let filename = match single {
@@ -303,13 +335,13 @@ fn export(s: &mut State, single: Option<&str>) {
                 let (headers, directory) = archive::headers(files.iter().map(|(path, f)| (path.as_str(), f.size, f.crc)))?;
                 for (header, (_, file)) in headers.into_iter().zip(&files) {
                     parts.push(&Uint8Array::from(header.as_slice()));
-                    let body = read(&id, file).await.map_err(|_| READ_ERROR)?;
+                    let body = checked_body(&id, file).await?;
                     parts.push(&body);
                 }
                 parts.push(&Uint8Array::from(directory.as_slice()));
                 Blob::new_with_blob_sequence(&parts).map_err(|_| READ_ERROR)?
             } else {
-                read(&id, &files[0].1).await.map_err(|_| READ_ERROR)?
+                checked_body(&id, &files[0].1).await?
             };
             gateway::locked(async move {
                 if stored().await? != previous { return Ok(Err(CHANGED)); }
@@ -332,6 +364,7 @@ pub(super) fn member(state: &State) -> bool {
 fn share(state: &mut State, tx: &mut Tx) {
     if !member(state) || !idle(state) || state.projects.busy { return; }
     let Some(e) = state.projects.files.as_ref().and_then(|v| v.editor.as_ref()) else { return };
+    if e.formatted.as_ref().is_some_and(|format| !format.source) { return; }
     if e.text.preedit.is_some() || e.path.preedit.is_some() { return; }
     if e.dirty {
         state.projects.error = "Save this file before adding it to the prompt.".into();
@@ -384,7 +417,8 @@ impl View {
         let Some(project) = s.projects.selected() else { return body };
         let detail = self.selection.is_some() || self.editor.is_some();
         let back_label = if detail { "Back to files" } else { "Back to project" };
-        body = body.child(button(back_label, "file-back", back));
+        let saved = self.editor.as_ref().filter(|e| e.discard.is_none()).and_then(|e| e.original.as_ref());
+        if saved.is_none() { body = body.child(button(back_label, "file-back", back)); }
         if let Some(e) = &self.editor {
             if e.discard.is_some() {
                 return body.child(t.text("Discard unsaved file changes?").role("alert"))
@@ -394,8 +428,30 @@ impl View {
                     }))
                     .child(button("Discard changes", "file-discard", discard));
             }
-            if let Some(path) = &e.original {
-                body = body.child(t.text(path).font(d::group(t)).wrap_anywhere().role("heading"));
+            if let Some(path) = saved {
+                let mut header = rows::file_header(s, "file-back", back_label, path, back);
+                let enabled = !s.projects.busy && e.can_preview();
+                if let Some(format) = &e.formatted {
+                    let label = if format.source { "Show preview" } else { "Show source" };
+                    header = header.child(rows::action(s, "file-preview", label, false, enabled, Cue::Press, |s, tx| {
+                        if s.projects.busy { return; }
+                        let e = editor(s);
+                        if !e.can_preview() { return; }
+                        if let Some(format) = &mut e.formatted {
+                            format.source = !format.source;
+                            tx.focus("file-preview");
+                        }
+                    }).ml(0.0).radius(theme::chat::ROW));
+                }
+                if enabled {
+                    let open = conversations::icon_button(&rows::EXTERNAL, d::ICON, d::TARGET, theme::chat::ROW, p)
+                        .key("file-preview-tab").label("Open preview in new tab");
+                    header = header.child(rows::button(s, open, true, Cue::Press, preview::open));
+                }
+                body = body.child(header);
+                if let Some(format) = &e.formatted && !format.source {
+                    return body.child(format.view(s, &e.text.text));
+                }
             } else {
                 let path = rows::input(s, "file-path", &e.path, d::TARGET, |s| &mut editor(s).path)
                     .on_input_change(|s: &mut State, _| editor(s).dirty = true);

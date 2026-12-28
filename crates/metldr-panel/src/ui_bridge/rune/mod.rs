@@ -2906,6 +2906,8 @@ const SUMMARY_REQUEST: &str = "Summarize this page.";
 
 thread_local! {
     static HOST: RefCell<Option<AppHandle<State>>> = const { RefCell::new(None) };
+    static OPEN_PREVIEW: RefCell<Option<Function>> = const { RefCell::new(None) };
+    static SAVED_PREVIEW: Cell<Option<String>> = const { Cell::new(None) };
     /// The page's font loader, called once with `"scripts"`, `"cjk"` and `"emoji"` when the chat
     /// first lays out text that needs each.
     static WANT_FONTS: RefCell<Option<Function>> = const { RefCell::new(None) };
@@ -2935,6 +2937,65 @@ fn read_fonts(buffers: &js_sys::Array, names: &[&str]) -> Result<Vec<Vec<u8>>, J
     Ok(files)
 }
 
+fn open_saved_preview(descriptor: String) -> Result<(), JsValue> {
+    let pending = OPEN_PREVIEW.with_borrow(|open| {
+        open.as_ref().ok_or(JsValue::NULL)?.call1(&JsValue::NULL, &descriptor.into())
+    })?;
+    let tab = crate::promise(pending)?;
+    spawn_local(async move {
+        if tab.await.is_err() {
+            projects::preview_failed();
+        }
+    });
+    Ok(())
+}
+
+fn take_saved_preview() -> Option<String> {
+    SAVED_PREVIEW.take()
+}
+
+fn run_panel(app: App<State>) -> Result<(), JsValue> {
+    let app = app.canvas_id("metldr-rune-chat").full_viewport().tab_visits_controls(true);
+    let handle = app.handle();
+    app.try_run().map_err(|error| crate::err(&error))?;
+    HOST.with_borrow_mut(|host| *host = Some(handle));
+    Ok(())
+}
+
+#[wasm_bindgen]
+pub fn start_saved_preview(fonts: js_sys::Array, want_fonts: Function, thumbnail: Function, saved: Option<String>) -> Result<(), JsValue> {
+    let fonts = read_fonts(&fonts, &fonts::NAMES)?;
+    crate::flow::install_pick(thumbnail);
+    WANT_FONTS.with_borrow_mut(|want| *want = Some(want_fonts));
+    SAVED_PREVIEW.set(saved);
+    let spec = AppSpec {
+        fonts: fonts::retain(fonts),
+        families: fonts::FAMILIES,
+        setup: Some(projects::preview::setup),
+        poll: Some(projects::preview::poll),
+        ..AppSpec::new("File preview", (640.0, 720.0), State::default, projects::preview::view)
+    };
+    run_panel(App::new(spec).on_frame_drawn(|_| ask_for_fonts()))
+}
+
+#[wasm_bindgen]
+pub fn invalidate_saved_preview(catalog: Option<String>) {
+    SAVED_PREVIEW.take();
+    HOST.with_borrow(|host| {
+        if let Some(handle) = host {
+            handle.update(move |state, tx| projects::preview::invalidate(state, tx, catalog));
+        }
+    });
+}
+
+#[wasm_bindgen]
+pub fn stop_saved_preview() {
+    SAVED_PREVIEW.take();
+    if let Some(handle) = HOST.with_borrow_mut(Option::take) {
+        handle.quit();
+    }
+}
+
 #[wasm_bindgen]
 pub fn start_rune_chat(
     capture: Function,
@@ -2946,66 +3007,57 @@ pub fn start_rune_chat(
     dictate: Function,
     task_bridge: Function,
     listen_for_schedule: Function,
+    open_preview: Function,
 ) -> Result<(), JsValue> {
-    HOST.with(|host| {
-        let mut host = host.borrow_mut();
-        if host.is_some() {
-            return Err(crate::err(
-                "Rune already owns this document. Reload to reopen it.",
-            ));
-        }
-        let fonts = read_fonts(&fonts, &fonts::NAMES)?;
-        crate::flow::install_capture(capture);
-        dictation::install(dictate);
-        tasks::BRIDGE.with(|bridge| bridge.replace(Some(task_bridge)));
-        crate::flow::install_pick(pick);
-        crate::flow::install_read_pdf(read_pdf);
-        WANT_FONTS.with(|want| *want.borrow_mut() = Some(want_fonts));
-        let spec = AppSpec {
-            fonts: fonts::retain(fonts),
-            families: fonts::FAMILIES,
-            setup: Some(setup),
-            poll: Some(poll),
-            on_key: Some(key),
-            ..AppSpec::new("metldr", (640.0, 720.0), State::default, view)
-        };
-        let mut listen = Some(listen_for_drafts);
-        let mut schedules = Some(listen_for_schedule);
-        let app = App::new(spec)
-            .canvas_id("metldr-rune-chat")
-            .full_viewport()
-            .tab_visits_controls(true)
-            .on_frame_drawn(move |runtime| {
-                ask_for_fonts();
-                let ready = matches!(runtime.state.session, Session::Ready(_) | Session::Gateway(_));
-                // After consent, task history works even without a model.
-                if (ready || matches!(runtime.state.session, Session::Failed)) && let Some(start) = schedules.take() {
-                    let _ = start.call0(&JsValue::UNDEFINED);
-                }
-                // Wait for the chat and any restored draft before taking the question.
-                if ready && let Some(start) = listen.take() {
-                    let _ = start.call0(&JsValue::UNDEFINED);
-                }
-                if let Some(updates) = &runtime.state.updates {
-                    runtime.state.answers.drawn(
-                        if runtime.state.tasks.open() || runtime.state.projects.open || runtime.state.pins.is_some() || runtime.state.settings_open || runtime.state.conversations.is_open() {
-                            [0.0; 4]
-                        } else {
-                            runtime.state.thread_rect.get()
-                        },
-                        updates,
-                        &runtime.state.activities,
-                        runtime.state.preferences.palette(),
-                        runtime.state.preferences.typography(),
-                    );
-                }
-            })
-            .compositor(glimm::Glimm::default());
-        let handle = app.handle();
-        app.try_run().map_err(|error| crate::err(&error))?;
-        *host = Some(handle);
-        Ok(())
-    })
+    if HOST.with_borrow(Option::is_some) {
+        return Err(crate::err("Rune already owns this document. Reload to reopen it."));
+    }
+    OPEN_PREVIEW.with_borrow_mut(|open| *open = Some(open_preview));
+    let fonts = read_fonts(&fonts, &fonts::NAMES)?;
+    crate::flow::install_capture(capture);
+    dictation::install(dictate);
+    tasks::BRIDGE.with(|bridge| bridge.replace(Some(task_bridge)));
+    crate::flow::install_pick(pick);
+    crate::flow::install_read_pdf(read_pdf);
+    WANT_FONTS.with(|want| *want.borrow_mut() = Some(want_fonts));
+    let spec = AppSpec {
+        fonts: fonts::retain(fonts),
+        families: fonts::FAMILIES,
+        setup: Some(setup),
+        poll: Some(poll),
+        on_key: Some(key),
+        ..AppSpec::new("metldr", (640.0, 720.0), State::default, view)
+    };
+    let mut listen = Some(listen_for_drafts);
+    let mut schedules = Some(listen_for_schedule);
+    let app = App::new(spec)
+        .on_frame_drawn(move |runtime| {
+            ask_for_fonts();
+            let ready = matches!(runtime.state.session, Session::Ready(_) | Session::Gateway(_));
+            // After consent, task history works even without a model.
+            if (ready || matches!(runtime.state.session, Session::Failed)) && let Some(start) = schedules.take() {
+                let _ = start.call0(&JsValue::UNDEFINED);
+            }
+            // Wait for the chat and any restored draft before taking the question.
+            if ready && let Some(start) = listen.take() {
+                let _ = start.call0(&JsValue::UNDEFINED);
+            }
+            if let Some(updates) = &runtime.state.updates {
+                runtime.state.answers.drawn(
+                    if runtime.state.tasks.open() || runtime.state.projects.open || runtime.state.pins.is_some() || runtime.state.settings_open || runtime.state.conversations.is_open() {
+                        [0.0; 4]
+                    } else {
+                        runtime.state.thread_rect.get()
+                    },
+                    updates,
+                    &runtime.state.activities,
+                    runtime.state.preferences.palette(),
+                    runtime.state.preferences.typography(),
+                );
+            }
+        })
+        .compositor(glimm::Glimm::default());
+    run_panel(app)
 }
 
 #[wasm_bindgen]

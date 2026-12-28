@@ -4,18 +4,16 @@
 use super::*;
 use super::dictionary::group_key;
 use crate::{dictionary, word::{self, Context, Lookup}};
-use serde::Deserialize;
 use web_sys::{IdbDatabase, IdbKeyRange};
 
 const API_MS: u32 = 8_000;
 
 /// `word` and its page context to `{definitions, synonyms, language, source}`.
-pub(super) async fn gateway_word_lookup(word: &str, context: &Value) -> Result<Lookup, Error> {
+pub(super) async fn gateway_word_lookup(word: &str, context: Context) -> Result<Lookup, Error> {
     let word = word::normalize(word);
     if word.is_empty() || word.len() > 100 {
         return Err("That word cannot be looked up.".into());
     }
-    let context = Context::deserialize(context).unwrap_or_default();
     let stored = from_js(
         &JsFuture::from(storage_get(&to_js(&json!(["selectedLanguages"]))).map_err(err)?)
             .await

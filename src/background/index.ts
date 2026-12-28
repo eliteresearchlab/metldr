@@ -54,7 +54,7 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 // Scheduled tasks. The worker module decides; the bridge acts on the run's own tab and gives each
-// command one answer. Calling without a command stops the tab and releases a pending wait.
+// command one answer. Only a run that reaches its first step needs the tab bridge.
 const SCHEDULES = 'metldr.schedules';
 const SCHEDULE_TABS = 'metldr.scheduleTabs';
 const SCHEDULE_NOTIFICATIONS = 'metldr.scheduleNotifications';
@@ -67,25 +67,37 @@ const scheduleTabsReady = chrome.storage.session.get(SCHEDULE_TABS).then(saved =
   return true;
 }).catch(() => false);
 const saveScheduleTabs = () => chrome.storage.session.set({ [SCHEDULE_TABS]: [...scheduleTabs] });
-let answered: (event: string) => void = () => {};
-const inTab = taskBridge({ rune_task: (_, event) => answered(event) }, async id => {
+let inTab: ReturnType<typeof taskBridge> | undefined;
+let answered: ((event?: string) => void) | undefined;
+
+async function ownScheduleTab(id: number) {
   if (!await scheduleTabsReady) throw Error('Could not check schedule tabs.');
   scheduleTabs.add(id);
   await saveScheduleTabs();
-});
-function runStep(command?: string) {
-  if (command === undefined) {
-    inTab('{"stop":true}');
-    answered('{}');
-    return;
-  }
-  return new Promise<string>(resolve => {
-    const timer = setTimeout(resolve, 25_000, '{"error":"The page did not answer.","lost":true}');
+}
+
+// Release the wait and retire the bridge session before a late result can reach another step.
+function stopStep() {
+  answered?.();
+  inTab?.('{"stop":true}');
+}
+
+function runStep(command?: string, timeout?: number) {
+  if (command === undefined) return stopStep();
+  const send = inTab ??= taskBridge({ rune_task: (_, event) => answered?.(event) }, ownScheduleTab);
+  return new Promise<string | undefined>((resolve, reject) => {
+    const timer = setTimeout(stopStep, timeout);
     answered = event => {
+      answered = undefined;
       clearTimeout(timer);
       resolve(event);
     };
-    inTab(command);
+    try {
+      send(command);
+    } catch (error) {
+      reject(error);
+      stopStep();
+    }
   });
 }
 
@@ -303,7 +315,24 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     console.error('metldr could not check a page title trigger.'));
 });
 
-async function openScheduleTab(name: string, windowId?: number): Promise<void> {
+type ScheduleOpen = { name: string; windowId?: number; at: number };
+let scheduleClick = 0;
+
+async function saveScheduleOpen(route: ScheduleOpen, fallback?: number): Promise<void> {
+  await navigator.locks.request(SCHEDULE_OPEN, async () => {
+    if (fallback !== undefined) {
+      // The original click may have been consumed or replaced while the tab opened.
+      const saved = (await chrome.storage.session.get(SCHEDULE_OPEN))[SCHEDULE_OPEN] as ScheduleOpen | undefined;
+      if (!saved || saved.at !== route.at || saved.name !== route.name || saved.windowId !== route.windowId) return;
+      route = { ...route, windowId: fallback };
+    }
+    await chrome.storage.session.set({ [SCHEDULE_OPEN]: route });
+  });
+}
+
+async function openScheduleTab(route: ScheduleOpen, click: number): Promise<void> {
+  if (click !== scheduleClick) return;
+  const { windowId } = route;
   const url = chrome.runtime.getURL('chat.html');
   let opened = windowId !== undefined
     ? await chrome.tabs.create({ url, active: true, windowId }).catch(() => undefined)
@@ -311,10 +340,8 @@ async function openScheduleTab(name: string, windowId?: number): Promise<void> {
   if (!opened && windowId !== undefined) {
     opened = await chrome.tabs.create({ url, active: true }).catch(() => undefined);
   }
-  if (opened && opened.windowId !== windowId) {
-    await chrome.storage.session.set({
-      [SCHEDULE_OPEN]: { name, windowId: opened.windowId, at: Date.now() },
-    }).catch(() => {});
+  if (click === scheduleClick && opened && opened.windowId !== windowId) {
+    await saveScheduleOpen(route, opened.windowId).catch(() => {});
   }
 }
 
@@ -326,19 +353,22 @@ function registerNotificationClick(): void {
   chrome.notifications.onClicked.addListener(id => {
     const match = /^metldr\.schedule:task:([^:]+)$/.exec(id);
     if (!match) return;
+    const click = ++scheduleClick;
     void chrome.notifications.clear(id).catch(() => false);
     chrome.tabs.query({ active: true, lastFocusedWindow: true }, ([tab]) => {
+      if (click !== scheduleClick) return;
       const windowId = tab?.windowId;
       const route = windowId === undefined
         ? { name: match[1], at: Date.now() }
         : { name: match[1], windowId, at: Date.now() };
-      void chrome.storage.session.set({ [SCHEDULE_OPEN]: route }).catch(() => {});
+      // Keep the click gesture for openPanel while the intent waits for the lock.
+      void saveScheduleOpen(route).catch(() => {});
       if (tab?.id !== undefined && tab.id >= 0) {
         openPanel(tab.id, answer => {
-          if (!(answer as { success?: boolean })?.success) void openScheduleTab(match[1], windowId);
+          if (!(answer as { success?: boolean })?.success) void openScheduleTab(route, click);
         });
       } else {
-        void openScheduleTab(match[1], windowId);
+        void openScheduleTab(route, click);
       }
     });
   });

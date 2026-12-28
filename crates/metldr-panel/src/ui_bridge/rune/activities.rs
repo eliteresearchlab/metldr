@@ -846,39 +846,29 @@ pub(super) fn download(filename: &str, kind: &str, text: &str) -> Result<(), JsV
     let args = js_sys::Array::new();
     args.push(&parts);
     args.push(&options);
-    let blob = js_sys::Reflect::construct(&blob, &args)?;
+    let blob = js_sys::Reflect::construct(&blob, &args)?.dyn_into::<web_sys::Blob>()?;
     download_blob(filename, &blob)
 }
 
-pub(super) fn download_blob(filename: &str, blob: &JsValue) -> Result<(), JsValue> {
-    let global = js_sys::global();
-    let url_api = js_sys::Reflect::get(&global, &"URL".into())?;
-    let url = method(&url_api, "createObjectURL")?
-        .call1(&url_api, blob)?
-        .as_string()
-        .ok_or_else(|| crate::err("File URL unavailable."))?;
-    let document = web_sys::window()
-        .and_then(|w| w.document())
-        .ok_or_else(|| crate::err("Document unavailable."))?;
-    let anchor = document
-        .create_element("a")?
-        .dyn_into::<web_sys::HtmlElement>()?;
-    anchor.set_attribute("href", &url)?;
+pub(super) fn download_blob(filename: &str, blob: &web_sys::Blob) -> Result<(), JsValue> {
+    let window = web_sys::window().ok_or_else(|| crate::err("Window unavailable."))?;
+    let document = window.document().ok_or_else(|| crate::err("Document unavailable."))?;
+    let body = document.body().ok_or_else(|| crate::err("Document body unavailable."))?;
+    let anchor = document.create_element("a")?.dyn_into::<web_sys::HtmlElement>()?;
     anchor.set_attribute("download", filename)?;
-    document
-        .body()
-        .ok_or_else(|| crate::err("Document body unavailable."))?
-        .append_child(&anchor)?;
+    let url = web_sys::Url::create_object_url_with_blob(blob)?;
+    if let Err(error) = anchor.set_attribute("href", &url).and_then(|_| body.append_child(&anchor)) {
+        let _ = web_sys::Url::revoke_object_url(&url);
+        return Err(error);
+    }
     anchor.click();
     anchor.remove();
-    let revoke = Closure::once_into_js(move || {
-        if let Ok(f) = method(&url_api, "revokeObjectURL") {
-            let _ = f.call1(&url_api, &url.into());
-        }
-    });
-    web_sys::window()
-        .ok_or_else(|| crate::err("Window unavailable."))?
-        .set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 0)?;
+    // Cleanup failure cannot undo a click already sent to the browser.
+    let revoke = Closure::once_into_js(move || { let _ = web_sys::Url::revoke_object_url(&url); });
+    let callback = revoke.unchecked_ref::<js_sys::Function>();
+    if window.set_timeout_with_callback_and_timeout_and_arguments_0(callback, 0).is_err() {
+        let _ = callback.call0(&JsValue::NULL);
+    }
     Ok(())
 }
 

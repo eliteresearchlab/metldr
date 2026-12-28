@@ -4,7 +4,7 @@
 // The frame's size before it reports one: the bar and the room for its shadow.
 const SIZE = [372, 72]
 
-export function showPdfTools(): void {
+export function showPdfTools(): () => void {
   const frame = document.createElement('iframe')
   frame.setAttribute('aria-label', 'metldr PDF tools')
   // The frame's address is the extension's dynamic one, so the default 'src' list never matches it.
@@ -15,13 +15,18 @@ export function showPdfTools(): void {
     'border:0', 'margin:0', 'padding:0', 'background:transparent', 'color-scheme:normal', 'z-index:2147483646'
   ].join(';')
   frame.src = chrome.runtime.getURL('inpage/pdf.html')
-  window.addEventListener('message', event => {
+  function onMessage(event: MessageEvent) {
     // The browser sets the origin, so a page script cannot pass for the frame.
-    const fromFrame = event.source === frame.contentWindow && event.origin === `chrome-extension://${chrome.runtime.id}`
+    const fromFrame = event.source && event.source === frame.contentWindow && event.origin === `chrome-extension://${chrome.runtime.id}`
     const size = fromFrame && event.data?.metldr === 'pdf' ? event.data.size : null
     if (!Array.isArray(size)) return
     frame.style.width = `${Number(size[0]) || SIZE[0]}px`
     frame.style.height = `${Number(size[1]) || SIZE[1]}px`
-  })
+  }
+  window.addEventListener('message', onMessage)
   document.documentElement.appendChild(frame)
+  return () => {
+    window.removeEventListener('message', onMessage)
+    frame.remove()
+  }
 }

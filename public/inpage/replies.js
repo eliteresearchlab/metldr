@@ -8,6 +8,8 @@ const phase = report => replies_phase(JSON.stringify(report))
 let thread = null
 let suggestions = []
 let asked = 0
+let pending = null
+let opening = null
 
 async function fonts() {
   const manifest = await (await fetch('/chat/fonts/manifest.json')).json()
@@ -22,33 +24,45 @@ async function load(fresh) {
   phase({ phase: 'writing' })
   const request = { type: 'GENERATE_REPLY_SUGGESTIONS', emailId: thread, forceRegenerate: fresh }
   const reply = await chrome.runtime.sendMessage(request).catch(error => ({ error: error.message }))
-  // A newer thread was asked for while this one was written.
+  // A pending switch may still be the same thread. Keep its answer only if it is.
+  while (pending && ask === asked) await pending
   if (ask !== asked) return
-  suggestions = (reply?.suggestions ?? []).filter(s => typeof s?.body === 'string' && s.body.trim().length > 10)
+  suggestions = reply?.suggestions ?? []
   if (suggestions.length) phase({ phase: 'ready', suggestions })
   else if (reply?.error && reply.error !== 'no valid suggestions generated') phase({ phase: 'failed', error: reply.error })
   else phase({ phase: 'empty' })
 }
 
 // The current job, read from the Gmail tab's script through the extension.
-async function pull() {
-  const job = await chrome.runtime.sendMessage({ type: 'INPAGE_PULL' }).catch(() => null)
-  if (!job?.thread || job.thread === thread) return
-  thread = job.thread
+async function pull(retry = false) {
+  const request = chrome.runtime.sendMessage({ type: 'INPAGE_PULL' }).catch(() => null)
+  pending = request
+  const job = await request
+  if (pending !== request) return
+  pending = null
+  if (retry) {
+    if (job?.opening === opening && job.thread === thread) load(true)
+    return
+  }
+  opening = job?.opening
+  if (job?.thread === thread) return
+  thread = job?.thread ?? null
   suggestions = []
-  load(false)
+  if (thread) load(false)
+  else asked++
 }
 
 const actions = name => {
-  if (name === 'retry') return load(true)
+  if (pending || !opening) return
+  if (name === 'retry') return pull(true)
   const index = Number(name.split(':')[1])
   const picked = suggestions[index]
-  if (name.startsWith('insert:') && picked) post({ insert: picked.body })
+  if (name.startsWith('insert:') && picked) post({ insert: picked.body, opening })
 }
 
 const [files, stored] = await Promise.all([fonts(), chrome.storage.local.get('theme'), init()])
 const sized = (width, height) => post({ size: [width, height] })
-start_replies(files, stored.theme ?? 'catppuccin', sized, () => post({ close: true }), actions)
+start_replies(files, stored.theme ?? 'catppuccin', sized, () => post({ close: true, opening }), actions)
 chrome.storage.onChanged.addListener((changes, area) => {
   const theme = area === 'local' ? changes.theme?.newValue : undefined
   if (typeof theme === 'string') inpage_theme(theme)

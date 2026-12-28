@@ -72,11 +72,12 @@ struct Builder<'a> {
     block_end: usize,
     align: Vec<Alignment>,
     rows: Vec<Vec<Inline>>,
-    tables: Tables<'a>,
+    tables: Option<Tables<'a>>,
     table_index: usize,
 }
 
-pub(super) fn view(source: &str, typography: Typography, palette: &Palette, tables: Tables<'_>) -> El {
+/// File previews have no chat actions or live links.
+pub(super) fn view<'a>(source: &str, typography: Typography, palette: &Palette, tables: impl Into<Option<Tables<'a>>>) -> El {
     let mut b = Builder {
         palette,
         typography,
@@ -86,11 +87,11 @@ pub(super) fn view(source: &str, typography: Typography, palette: &Palette, tabl
         block_end: 0,
         align: Vec::new(),
         rows: Vec::new(),
-        tables,
+        tables: tables.into(),
         table_index: 0,
     };
     for (event, span) in events(source).into_offset_iter() {
-        if matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::Table(_))) {
+        if b.tables.is_some() && matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::Table(_))) {
             b.block_end = block_end(source, &span);
         }
         b.event(event);
@@ -149,6 +150,11 @@ impl Builder<'_> {
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
+            Event::Html(text) | Event::InlineHtml(text) if self.tables.is_none() => {
+                let start = self.inline.text.len();
+                self.inline.text.push_str(&text);
+                self.inline.spans.push(Span::new(start, self.inline.text.len()).mono());
+            }
             Event::Code(text) => {
                 let start = self.inline.text.len();
                 self.inline.text.push_str(&text);
@@ -196,7 +202,8 @@ impl Builder<'_> {
                     TagEnd::Emphasis => self.inline.spans.push(Span::new(start, end).italic()),
                     TagEnd::Strong => self.inline.spans.push(Span::new(start, end).bold()),
                     TagEnd::Strikethrough => self.inline.strikes.push((start, end)),
-                    _ => self.inline.links.push((start, end, url)),
+                    _ if self.tables.is_some() => self.inline.links.push((start, end, url)),
+                    _ => (),
                 }
             }
             TagEnd::Paragraph | TagEnd::HtmlBlock => self.paragraph(),
@@ -286,8 +293,9 @@ impl Builder<'_> {
     fn fence(&mut self) {
         let mut inline = std::mem::take(&mut self.inline);
         let info = self.code.take().unwrap_or_default();
-        if let Some(chart) = super::chart::written(&info, &inline.text, self.typography, self.palette) {
-            let copy = copy::button(self.tables, Target::FencedChart(self.block_end), self.palette);
+        if let Some(tables) = self.tables
+            && let Some(chart) = super::chart::written(&info, &inline.text, self.typography, self.palette) {
+            let copy = copy::button(tables, Target::FencedChart(self.block_end), self.palette);
             return self.push(chart.child(row().w_full().justify_end().child(copy)));
         }
         inline.text.truncate(inline.text.trim_end().len());
@@ -296,16 +304,16 @@ impl Builder<'_> {
         }
         inline.spans = vec![Span::new(0, inline.text.len()).mono()];
         let code = self.text(inline, self.typography.font(12.0, 400.0).lh(18.0 * self.typography.scale)).wrap_anywhere();
-        let copy = copy::button(self.tables, Target::Code(self.block_end), self.palette);
+        let copy = self.tables.map(|tables| copy::button(tables, Target::Code(self.block_end), self.palette));
         self.push(row().w_full().pl(12.0).radius(8.0).fill(self.palette.field).border(1.0, self.palette.line)
             .child(code.grow(1.0).shrink().py(10.0))
-            .child(copy));
+            .children(copy));
     }
 
     fn table(&mut self) {
         let rows = std::mem::take(&mut self.rows);
-        let tables = Tables { table: Target::Table(self.block_end), ..self.tables };
-        self.push(grid("Table", rows, &self.align, self.typography, self.palette, Some((tables, self.table_index))));
+        let controls = self.tables.map(|tables| (Tables { table: Target::Table(self.block_end), ..tables }, self.table_index));
+        self.push(grid("Table", rows, &self.align, self.typography, self.palette, controls));
         self.table_index += 1;
     }
 }

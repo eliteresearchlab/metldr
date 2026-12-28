@@ -12,48 +12,63 @@ export class ReplyFrame {
   private frame: HTMLIFrameElement | null = null
   private compose: ComposeView | null = null
   private thread: string | null = null
+  private route: string | null = null
+  private opening = 0
   private size: [number, number] = [392, 152]
   private listening: AbortController | null = null
 
-  init(sdk: InboxSDK): void {
-    sdk.Compose.registerComposeViewHandler(view => this.attach(view))
-    // The frame asks the extension for its job, and the extension asks this script.
-    chrome.runtime.onMessage.addListener((message, _sender, respond) => {
-      if (message?.type !== 'INPAGE_PULL' || message.frame !== 'replies') return false
-      respond(this.thread ? { thread: this.thread } : null)
-      return false
+  init(sdk: InboxSDK, signal: AbortSignal): void {
+    const detach = sdk.Compose.registerComposeViewHandler(view => this.attach(view, signal))
+    signal.addEventListener('abort', () => {
+      detach()
+      this.frame?.remove()
+      this.frame = null
     })
     // Only this frame is heard: the size it needs, when to close and the reply picked.
     window.addEventListener('message', event => {
-      const fromFrame = this.frame !== null && event.source === this.frame.contentWindow
+      const fromFrame = event.source && event.source === this.frame?.contentWindow
         && event.origin === `chrome-extension://${chrome.runtime.id}` && event.data?.metldr === 'replies'
       if (!fromFrame) return
       if (Array.isArray(event.data.size)) {
         this.size = [Number(event.data.size[0]) || this.size[0], Number(event.data.size[1]) || this.size[1]]
         this.place()
       }
+      if (event.data.opening !== this.opening || !this.current()) return
       if (typeof event.data.insert === 'string') {
         this.insert(event.data.insert)
         this.hide()
       }
       if (event.data.close) this.hide()
-    })
+    }, { signal })
+  }
+
+  job() {
+    return this.current() ? { thread: this.thread, opening: this.opening } : null
   }
 
   // A reply in a thread gets the button; a new email has no thread to answer.
-  private attach(view: ComposeView): void {
-    const thread = threadFromUrl() ?? (view.getThreadID() || null)
+  private attach(view: ComposeView, signal: AbortSignal): void {
+    if (signal.aborted) return
+    const route = threadFromUrl()
+    const thread = route ?? view.getThreadID()
     if (!thread) return
     view.addButton({
       title: 'Reply suggestions',
       iconUrl: chrome.runtime.getURL('assets/logo/metldr-mark-small.svg'),
       orderHint: 100,
-      onClick: () => this.toggle(view, thread)
+      onClick: () => { if (!signal.aborted) this.toggle(view, thread, route) }
     })
-    view.on('destroy', () => { if (this.compose === view) this.hide() })
+    view.on('destroy', () => { if (!signal.aborted && this.compose === view) this.hide() })
   }
 
-  private toggle(view: ComposeView, thread: string): void {
+  // A posted action can arrive after Gmail has switched the thread or opened a different reply.
+  private current(): boolean {
+    return !!this.compose && !this.compose.destroyed && threadFromUrl() === this.route
+      && (this.route ?? this.compose.getThreadID()) === this.thread
+  }
+
+  private toggle(view: ComposeView, thread: string, route: string | null): void {
+    if (view.destroyed || route !== threadFromUrl()) return
     if (this.compose === view) return this.hide()
     if (!this.listening) {
       this.listening = new AbortController()
@@ -62,6 +77,8 @@ export class ReplyFrame {
       window.addEventListener('scroll', () => this.place(), { passive: true, capture: true, signal })
       document.addEventListener('keydown', event => { if (event.key === 'Escape') this.hide() }, { signal })
     }
+    this.opening++
+    this.route = route
     this.compose = view
     this.thread = thread
     const frame = this.ensureFrame()
@@ -87,6 +104,8 @@ export class ReplyFrame {
     this.listening?.abort()
     this.listening = null
     this.compose = null
+    this.thread = null
+    this.route = null
     if (this.frame) this.frame.style.visibility = 'hidden'
   }
 

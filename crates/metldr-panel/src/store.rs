@@ -3,7 +3,7 @@ use wasm_bindgen::JsValue;
 
 /// The version of the data notice the reader accepted; the content scripts read it too
 /// (`src/content-ui/accepted.ts`).
-pub(crate) const ACCEPTED: (&str, f64) = ("dataUse", 1.0);
+pub(crate) use metldr_core::gateway::DATA_USE as ACCEPTED;
 
 /// Whether the reader accepted this version. A store that cannot be read has no answer.
 pub(crate) async fn accepted() -> bool {

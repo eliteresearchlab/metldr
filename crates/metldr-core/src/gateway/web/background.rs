@@ -75,11 +75,21 @@ pub(super) use idb::in_line;
 /// The answer to one message, or `None` when the worker's script handles that type.
 #[wasm_bindgen]
 pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
+    // An already open tab can still send a message while its listeners are being removed.
+    // Check before copying a selection or mail thread into the worker.
+    let kind = get(&message, "type").as_string().unwrap_or_default();
+    if matches!(kind.as_str(), "SUMMARIZE_EMAIL" | "GET_REPLY_SUGGESTIONS" | "GENERATE_REPLY_SUGGESTIONS"
+        | "SUMMARIZE_PAGE" | "INPAGE_PULL" | "WORD_LOOKUP" | "GET_EMAIL_CACHE" | "GLOBAL_CHAT") {
+        let (key, version) = crate::gateway::DATA_USE;
+        if !read(key).await.is_ok_and(|v| v.as_f64() == Some(version)) {
+            return JsValue::NULL;
+        }
+    }
     let msg = from_js(&message);
     let sender = from_js(&sender);
     let tab = sender["tab"]["id"].as_i64().map(|id| id as i32);
     let text = |key: &str| msg[key].as_str().unwrap_or_default().to_owned();
-    let answer = match msg["type"].as_str().unwrap_or_default() {
+    let answer = match kind.as_str() {
         "OPENROUTER_SIGN_IN" | "OPENROUTER_EXPIRE" => openrouter::request(&msg, &sender).await,
         "SUMMARIZE_EMAIL" => email_summary_answer(msg).await,
         "GET_REPLY_SUGGESTIONS" => kept_replies_answer(&text("emailId")).await,
@@ -89,7 +99,7 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
             None => json!({"success": false, "error": "no tab"}),
         },
         "INPAGE_PULL" => return inpage_pull(&sender, tab).await,
-        "WORD_LOOKUP" => word_answer(&msg).await,
+        "WORD_LOOKUP" => word_answer(&msg, &sender).await,
         "DICTIONARY" => {
             return dictionary::dictionary_request(message).await.unwrap_or_else(|e| to_js(&json!({"error": err(e)})));
         }
@@ -140,7 +150,7 @@ async fn kept_replies_answer(id: &str) -> Value {
         return json!({"success": false, "error": error});
     }
     match email::kept_replies(id).await {
-        Some(suggestions) => json!({"success": true, "suggestions": suggestions}),
+        Some(suggestions) => thread::suggestions(suggestions),
         None => json!({"success": false, "error": "no suggestions available"}),
     }
 }
@@ -156,7 +166,7 @@ async fn replies_answer(msg: &Value, sender_tab: Option<i32>) -> Value {
     }
     let force = msg["forceRegenerate"].as_bool().unwrap_or(false);
     if !force && let Some(kept) = email::kept_replies(id).await {
-        return json!({"success": true, "suggestions": kept});
+        return thread::suggestions(kept);
     }
     let tab = match sender_tab {
         Some(tab) => Some(tab),
@@ -178,7 +188,7 @@ async fn replies_answer(msg: &Value, sender_tab: Option<i32>) -> Value {
         .unwrap_or_default();
     let content = read["content"].as_str().unwrap_or_default();
     match email::email_replies(id, content, &read["metadata"], force).await {
-        Some(suggestions) => json!({"success": true, "suggestions": suggestions}),
+        Some(suggestions) => thread::suggestions(suggestions),
         None => json!({"success": false, "error": "no valid suggestions generated"}),
     }
 }
@@ -209,11 +219,15 @@ async fn inpage_pull(sender: &Value, tab: Option<i32>) -> JsValue {
     }
 }
 
-async fn word_answer(msg: &Value) -> Value {
+async fn word_answer(msg: &Value, sender: &Value) -> Value {
     let Some(word) = msg["word"].as_str() else {
         return json!({"success": false, "error": "invalid word"});
     };
-    match word::gateway_word_lookup(word, &msg["context"]).await {
+    let context = crate::word::Context::from_page(&msg["context"], || {
+        sender["tab"]["url"].as_str().and_then(|url| web_sys::Url::new(url).ok())
+            .map(|url| url.hostname()).unwrap_or_default()
+    });
+    match word::gateway_word_lookup(word, context).await {
         Ok(result) => {
             spawn_local(stats::record(&crate::stats::Event::Lookup));
             json!({"success": true, "result": result})

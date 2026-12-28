@@ -106,19 +106,23 @@ impl Original {
         if matches!(self, Self::Sheet { .. }) && expected.size() > super::super::sheets::MAX_INPUT as f64 {
             return false;
         }
-        let size = expected.size();
-        if size != actual.size() { return false; }
-        // The file can exceed wasm32's address space. Only a slice needs to fit in memory.
-        const PART: f64 = (1 << 20) as f64;
-        let mut start = 0.0;
-        while start < size {
-            let end = (start + PART).min(size);
-            let chunk = |blob: &Blob| blob.slice_with_f64_and_f64(start, end);
-            let (Ok(x), Ok(y)) = (chunk(expected), chunk(actual)) else { return false };
-            let (Ok(x), Ok(y)) = (bytes(&x).await, bytes(&y).await) else { return false };
-            if x.len() != (end - start) as usize || x != y { return false; }
-            start = end;
-        }
-        true
+        same_bytes(expected, actual).await
     }
+}
+
+pub(super) async fn same_bytes(expected: &Blob, actual: &Blob) -> bool {
+    let size = expected.size();
+    if size != actual.size() { return false; }
+    // The file can exceed wasm32's address space. Only a slice needs to fit in memory.
+    const PART: f64 = (1 << 20) as f64;
+    let mut start = 0.0;
+    while start < size {
+        let end = (start + PART).min(size);
+        let chunk = |blob: &Blob| blob.slice_with_f64_and_f64(start, end);
+        let (Ok(x), Ok(y)) = (chunk(expected), chunk(actual)) else { return false };
+        let (Ok(x), Ok(y)) = (bytes(&x).await, bytes(&y).await) else { return false };
+        if x.len() != (end - start) as usize || x != y { return false; }
+        start = end;
+    }
+    true
 }

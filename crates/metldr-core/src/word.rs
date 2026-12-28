@@ -15,6 +15,29 @@ pub struct Context {
     pub page_lang: String,
 }
 
+#[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
+impl Context {
+    /// A page's two-letter language takes precedence over a language subdomain.
+    /// Older lookups already have a resolved pageLang, or no hint at all.
+    pub(crate) fn from_page(value: &Value, hostname: impl FnOnce() -> String) -> Self {
+        let mut context = Self::deserialize(value).unwrap_or_default();
+        if let Some(tag) = value["documentLang"].as_str() {
+            let valid = |tag: &str| tag.len() == 2 && tag.bytes().all(|b| b.is_ascii_lowercase());
+            let declared = tag.split('-').next().unwrap_or_default().to_ascii_lowercase();
+            context.page_lang = if valid(&declared) {
+                declared
+            } else {
+                let host = hostname();
+                match host.split_once('.') {
+                    Some((label, _)) if valid(label) => label.to_owned(),
+                    _ => String::new(),
+                }
+            };
+        }
+        context
+    }
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Definition {
@@ -251,11 +274,10 @@ mod checks {
 
     #[test]
     fn lookup_from_an_older_page() {
-        let context: Context = serde_json::from_value(json!({
+        let context = Context::from_page(&json!({
             "fullSentence": "Set the table for dinner.",
             "contextBefore": "Set the", "contextAfter": "for dinner.", "pageLang": "en"
-        }))
-        .unwrap();
+        }), || panic!("older lookups need no hostname"));
         assert_eq!(context.page_lang, "en");
         assert_eq!(
             detection_text("table", &context),
@@ -269,6 +291,12 @@ mod checks {
 
     #[test]
     fn language_order() {
+        let hint = |tag: &str, host: &str| Context::from_page(&json!({"documentLang": tag}), || host.into()).page_lang;
+        assert_eq!(hint("AR-", "de.example"), "ar");
+        assert_eq!(hint("eng", "de.example"), "de");
+        assert_eq!(hint("?#", "de.example"), "de");
+        assert_eq!(hint("", "example.de"), "");
+        assert_eq!(hint("", "12.example"), "");
         assert_eq!(chosen(&json!(null)), ["en"]);
         assert_eq!(chosen(&json!({"a": "de", "b": "fr"})), ["de", "fr"]);
         assert_eq!(chosen(&json!("es")), ["es"]);
