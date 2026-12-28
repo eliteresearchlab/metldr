@@ -256,6 +256,8 @@ export function capturePage(find, about) {
   };
   const entry = performance.getEntriesByType("navigation")[0];
   const status = entry?.name === location.href.split("#")[0] ? entry.responseStatus : 0;
+  // A replayed task needs only this check, and a long page never cancels its stop.
+  if (about === "task") return { instead: replacement(document, status, 0) };
   if (find?.collect) {
     // A pager supplies an address, never a command. Never follow a redirect or insert fetched
     // content into a live document. A template also keeps images and frames from loading.

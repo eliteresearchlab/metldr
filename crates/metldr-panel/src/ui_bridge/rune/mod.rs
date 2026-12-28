@@ -40,6 +40,7 @@ use theme::settings as d;
 use crate::interaction_audio::Cue;
 mod sources;
 mod stats;
+mod tasks;
 mod store;
 mod summary_settings;
 mod theme;
@@ -195,6 +196,7 @@ struct State {
     preferences: preferences::Preferences,
     page_tools: page_tools::PageTools,
     stats: stats::Stats,
+    tasks: tasks::Tasks,
     stats_open: bool,
     settings_open: bool,
     openrouter: OpenRouter,
@@ -247,6 +249,7 @@ impl Default for State {
             preferences: preferences::Preferences::default(),
             page_tools: page_tools::PageTools::default(),
             stats: stats::Stats::default(),
+            tasks: Default::default(),
             stats_open: false,
             settings_open: false,
             openrouter: OpenRouter::Idle,
@@ -1095,6 +1098,7 @@ fn setup(state: &mut State, wake: ::rune::Waker) {
 
 /// Starts the chat: the companion's conversation, or what `poll` opens when it is not there.
 async fn connect(updates: &Rc<Updates>) {
+    tasks::load();
     updates.presentation.borrow_mut().notice = Some(false);
     updates.changed();
     let connected = async {
@@ -1684,6 +1688,13 @@ fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
         tx.focus("rune-composer-field");
         return true;
     }
+    if state.tasks.open() {
+        if key.key == ::rune::Key::Escape {
+            state.tasks.close(state.settings_open, tx);
+            return true;
+        }
+        return false;
+    }
     if key.key == ::rune::Key::Escape && state.conversations.is_open() {
         state.conversations.close(tx);
         true
@@ -1735,6 +1746,7 @@ enum Destination {
     Dictionaries,
     Prompts,
     Notes,
+    Tasks,
     OpenRouter,
     Providers,
     Agents,
@@ -1757,6 +1769,7 @@ impl Destination {
             Self::Dictionaries => "Dictionaries",
             Self::Prompts => "Saved prompts",
             Self::Notes => "Your notes",
+            Self::Tasks => tasks::LIST,
             Self::OpenRouter => "OpenRouter",
             Self::Providers => "Providers",
             Self::Agents => "Agents",
@@ -1771,6 +1784,7 @@ impl Destination {
             Self::Dictionaries => "settings-dictionaries",
             Self::Prompts => "settings-section-prompts",
             Self::Notes => "settings-notes",
+            Self::Tasks => "settings-section-tasks",
             Self::OpenRouter => "settings-openrouter",
             Self::Providers => "settings-section-providers",
             Self::Agents => "settings-section-agents",
@@ -1781,9 +1795,12 @@ impl Destination {
 
     fn row(self, s: &State, selected: Option<Self>, value: &str) -> El {
         rows::value(s, self.key(), self.title(), value, selected == Some(self), move |s, tx| {
-            s.destination = Some(self);
             s.setup_error = false;
             s.settings.clear_keys();
+            if self == Self::Tasks {
+                return s.tasks.choose("", tx);
+            }
+            s.destination = Some(self);
             if selected.is_none() { tx.focus("settings-up"); return; }
             match self {
                 Self::Summaries => tx.focus(format!("summary-mode-{}", s.page_tools.summaries.mode)),
@@ -1833,7 +1850,13 @@ fn settings_index(s: &State, selected: Option<Destination>, popup: &mut Option<E
         s.page_tools.lookup(s),
         Dictionaries.row(s, selected, &s.page_tools.selection()),
     ]);
-    let mut chat = vec![s.page_tools.prompts.index(s, selected), Notes.row(s, selected, s.page_tools.notes.value())];
+    let count = s.tasks.list.len();
+    let tasks = if count == 0 { "None".into() } else { count.to_string() };
+    let mut chat = vec![
+        s.page_tools.prompts.index(s, selected),
+        Notes.row(s, selected, s.page_tools.notes.value()),
+        Tasks.row(s, selected, &tasks),
+    ];
     match &s.session {
         Session::Ready(core) => {
             let view = core.page.view.borrow();
@@ -2192,6 +2215,7 @@ fn setup_view(state: &State) -> El {
         .filter(|error| error != "host disconnected");
     let set_up = conversations::button(p, typography, "Set up", "panel-setup-open".into(), true, |state: &mut State, _| state.open_setup());
     let retry = conversations::button(p, typography, "Try again", "panel-setup-retry".into(), true, |_: &mut State, _| retry_models());
+    let tasks = conversations::button(p, typography, tasks::LIST, "panel-setup-tasks".into(), true, |state: &mut State, tx| state.tasks.choose("", tx));
     col()
         .key("panel-setup")
         .w_full()
@@ -2199,10 +2223,13 @@ fn setup_view(state: &State) -> El {
         .child(hero(typography, "metldr needs a model to answer").color(p.ink).role("heading").level(1))
         .child(typography.text("Use a model on this device, an AI provider key, or the metldr companion.").wrap().color(p.ink_2))
         .children(error.map(|error| typography.text(error).role("status").wrap()))
-        .child(row().gap(8.0).child(set_up).child(retry))
+        .child(row().gap(8.0).child(set_up).child(retry).child(tasks))
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
+    if state.tasks.open() {
+        return tasks::view(state);
+    }
     if matches!(state.session, Session::Notice) {
         return card(state, Vec::new(), page_body(state, None, None, None, data_use::view(state)));
     }
@@ -2551,6 +2578,7 @@ pub fn start_rune_chat(
     want_fonts: Function,
     listen_for_drafts: Function,
     dictate: Function,
+    task_bridge: Function,
 ) -> Result<(), JsValue> {
     HOST.with(|host| {
         let mut host = host.borrow_mut();
@@ -2562,6 +2590,7 @@ pub fn start_rune_chat(
         let fonts = read_fonts(&fonts, &fonts::NAMES)?;
         crate::flow::install_capture(capture);
         dictation::install(dictate);
+        tasks::BRIDGE.with(|bridge| bridge.replace(Some(task_bridge)));
         crate::flow::install_pick(pick);
         crate::flow::install_read_pdf(read_pdf);
         WANT_FONTS.with(|want| *want.borrow_mut() = Some(want_fonts));
@@ -2588,7 +2617,7 @@ pub fn start_rune_chat(
                 }
                 if let Some(updates) = &runtime.state.updates {
                     runtime.state.answers.drawn(
-                        if runtime.state.settings_open || runtime.state.conversations.is_open() {
+                        if runtime.state.tasks.open() || runtime.state.settings_open || runtime.state.conversations.is_open() {
                             [0.0; 4]
                         } else {
                             runtime.state.thread_rect.get()

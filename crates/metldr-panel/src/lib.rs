@@ -32,6 +32,8 @@ mod reading;
 mod run_display;
 mod site;
 #[cfg(feature = "rune-ui")]
+mod taught;
+#[cfg(feature = "rune-ui")]
 mod ui_bridge;
 #[cfg(any(feature = "worker", test))]
 mod worker;

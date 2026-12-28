@@ -1,0 +1,6 @@
+password passwd passcode pwd kennwort passwort motdepasse geheimzahl
+onetime otp otc =pin 2fa mfa tfa verificationcode securitycode authenticationcode authcode digit
+card credit debit kartennummer =number =cc ccnum ccexp ccname cccsc cctype ccmonth ccyear ccgiven ccfamily ccadditional
+cvv cvd cvc csc expiry expiration mmyy iban ssn apikey
+passphrase secret token privatekey seedphrase recovery backupcode confirmationcode =code
+memorable securityanswer socialsecurity taxid passport sortcode dateofbirth birthdate

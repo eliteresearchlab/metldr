@@ -13,7 +13,7 @@ const POINTS: [(&str, &str); 5] = [
     ("Sent to the model you choose", "Your questions, and the page, PDF or Gmail thread they are about. An open thread is summarized as you read it. The model runs on this device, at the service your key belongs to, or in your installed agent."),
     ("Sent to look things up", "A word you double click, to dictionaryapi.dev and then your model, unless a dictionary you downloaded has it."),
     ("Dictation", "Chrome can turn speech into text on this device. If you agree, metldr can send a recording to OpenAI, Groq or your local server instead. metldr never saves audio."),
-    ("Kept on this device", "Your chats, summaries, the text you can search, your keys and daily counts of what you used. Removing metldr from Chrome deletes what it kept there."),
+    ("Kept on this device", "Your chats, taught tasks, summaries, the text you can search, your keys and daily counts of what you used. Removing metldr from Chrome deletes what it kept there."),
     ("Never", "metldr has no server. Your data is not sold, used for ads or used to train models by metldr."),
 ];
 
