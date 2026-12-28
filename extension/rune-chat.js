@@ -81,28 +81,12 @@ function listenForDrafts(chat) {
 function listenForSchedule(chat) {
   if (!globalThis.chrome?.storage?.session) return;
   const key = "metldr.scheduleOpen";
-  let taking = false;
   async function take() {
-    if (taking || document.hidden) return;
-    taking = true;
+    if (document.hidden || typeof chat.rune_chat_open_schedule !== "function") return;
     try {
-      const saved = await chrome.storage.session.get(key);
-      const open = saved?.[key];
-      if (!open || typeof open.name !== "string" || !open.name) return;
-      if (typeof open.at === "number" && Date.now() - open.at > 120_000) {
-        await chrome.storage.session.remove(key);
-        return;
-      }
-      if (typeof open.windowId === "number") {
-        const current = await chrome.windows.getCurrent().catch(() => null);
-        if (typeof current?.id === "number" && current.id !== open.windowId) return;
-      }
-      if (typeof chat.rune_chat_open_schedule !== "function") return;
-      await chrome.storage.session.remove(key);
-      chat.rune_chat_open_schedule(open.name);
-    } catch {} finally {
-      taking = false;
-    }
+      const name = await chat.take_schedule_open();
+      if (name) chat.rune_chat_open_schedule(name);
+    } catch {}
   }
   chrome.storage.session.onChanged.addListener(changes => {
     if (changes[key]?.newValue) void take();
