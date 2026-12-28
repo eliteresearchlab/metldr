@@ -3,6 +3,7 @@
 //! grows, and one fenced as a chart draws each finished line. Links open through Rune's checked `open_url`; HTML shows as the text it is and images
 //! as their description, so an answer never loads anything.
 use super::State;
+use super::theme::chat::BODY;
 use super::preferences::{Palette, Typography};
 use ::rune::{El, Link, LinkPaint, Span, Tx, col, row};
 use rune_markdown::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -16,7 +17,9 @@ pub(super) struct Tables<'a> {
     pub open: Option<usize>,
 }
 
-const BODY: f32 = 13.0;
+pub(super) fn body_font(t: Typography) -> ::rune::TextStyle {
+    t.font(BODY, 400.0).lh(24.0 * t.scale)
+}
 /// Lists and quotes nested deeper than this show as the text they are, so a hostile answer
 /// cannot exhaust the stack.
 const DEPTH: usize = 24;
@@ -187,7 +190,7 @@ impl Builder<'_> {
     }
 
     fn body(&self) -> ::rune::TextStyle {
-        self.typography.font(BODY, 400.0).lh(BODY * 1.625 * self.typography.scale)
+        body_font(self.typography)
     }
 
     fn push(&mut self, el: El) {
@@ -222,9 +225,9 @@ impl Builder<'_> {
 
     fn heading(&mut self, level: HeadingLevel) {
         let (size, level) = match level {
-            HeadingLevel::H1 => (18.0, 1),
-            HeadingLevel::H2 => (16.0, 2),
-            HeadingLevel::H3 => (14.0, 3),
+            HeadingLevel::H1 => (21.0, 1),
+            HeadingLevel::H2 => (18.0, 2),
+            HeadingLevel::H3 => (16.0, 3),
             _ => (BODY, 4),
         };
         let inline = std::mem::take(&mut self.inline);

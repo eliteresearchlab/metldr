@@ -221,8 +221,6 @@ struct State {
     picker: Option<&'static str>,
     confirm: Option<rows::Confirm>,
     setup_error: bool,
-    /// The home reveal has drawn its hidden first frame and now eases in.
-    welcome_revealed: bool,
     conversations: conversations::Conversations,
     projects: projects::Projects,
     pins: Option<pins::Panel>,
@@ -279,7 +277,6 @@ impl Default for State {
             settings_open: false,
             openrouter: OpenRouter::Idle,
             destination: None, picker: None, confirm: None, setup_error: false,
-            welcome_revealed: false,
             conversations: conversations::Conversations::default(),
             projects: projects::Projects::default(),
             pins: None,
@@ -1564,10 +1561,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         state
             .activities
             .sync(&core, &updates, &presentation.messages);
-        if !presentation.messages.messages.is_empty() {
-            // A later empty chat replays the home reveal.
-            state.welcome_revealed = false;
-        }
         if state
             .answers
             .sync(&state.activities, &presentation.messages.messages, &updates)
@@ -2334,73 +2327,24 @@ fn stats_view(state: &State) -> El {
 /// The widest a chat, its prompt box and the screens over it grow, for a comfortable line.
 const COLUMN: f32 = 720.0;
 
-/// A full panel screen over the chat: its title, a Close back to the chat, and `body` scrolling
-/// in a card. `key` names the card and the Close (`{key}-card`, `{key}-back`).
+/// Keep the header in place while the full width of the panel accepts scrolling.
 fn screen(state: &State, title: &str, key: &str, body: El, close: fn(&mut State, &mut Tx)) -> El {
-    let palette = state.preferences.palette();
-    let typography = state.preferences.typography();
-    let title = row()
-        .w_full()
-        .max_w(COLUMN)
-        .items_center()
-        .justify_between()
-        .child(typography.text(title).font(typography.font(16.0, 600.0)).role("heading"))
-        .child(conversations::sheet_button(palette, typography, "Close", format!("{key}-back"), true, close).label("Back to chat"));
-    // The scroll area is as wide as the card, so the wheel works beside the column too.
-    let body = col().w_full().items_center().child(body.max_w(COLUMN)).grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false });
-    col()
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .fill(palette.canvas)
-        .color(palette.ink)
-        .padding(10.0)
-        .material(palette)
-        .child(
-            col()
-                .key(format!("{key}-card"))
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .items_center()
-                .gap(12.0)
-                .padding(16.0)
-                .fill(palette.page)
-                .border(1.0, palette.line)
-                .radius(14.0)
-                .clip_rounded(14.0)
-                .child(title)
-                .child(body),
-        )
+    let (p, t) = (state.preferences.palette(), state.preferences.typography());
+    let back = conversations::sheet_button(p, t, "Close", format!("{key}-back"), true, close)
+        .label("Back to chat");
+    let header = row().w_full().max_w(COLUMN).items_center().justify_between().gap(12.0)
+        .child(t.text(title).font(theme::settings::title(t)).shrink().wrap().role("heading"))
+        .child(back);
+    let scroll = col().w_full().items_center().child(body.max_w(COLUMN))
+        .grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false });
+    let panel = col().key(format!("{key}-card")).w_full().grow(1.0).min_h(0.0)
+        .items_center().gap(20.0).padding(16.0).child(header).child(scroll);
+    card(state, Vec::new(), panel)
 }
 
-/// The heading of an empty panel: 26 px, tight leading and negative tracking, as the reference's.
 fn hero(typography: preferences::Typography, line: &str) -> El {
-    typography
-        .text(line)
-        .font(typography.font(26.0, 400.0).lh(26.0 * 1.35 * typography.scale).tracking(-0.02 * 26.0 * typography.scale))
-        .wrap()
-}
-
-/// The two lines an empty chat opens with. While history loads (`hold`) they keep their space
-/// unseen, so the controls under them never move when the reveal starts.
-fn welcome(state: &State, reduced_motion: bool, hold: bool) -> El {
-    let (p, typography) = (state.preferences.palette(), state.preferences.typography());
-    let greeting = hero(typography, "Welcome to metldr").color(p.ink_3).role("heading").level(1);
-    let question = hero(typography, "What do you want to do?").color(p.ink);
-    if hold {
-        return col().child(greeting).child(question).opacity(0.0).a11y_hidden();
-    }
-    let shown = reduced_motion || state.welcome_revealed;
-    let lines = col()
-        .child(theme::reveal(greeting, shown, theme::REVEAL_GREETING))
-        .child(theme::reveal(question, shown, theme::REVEAL_QUESTION));
-    if shown {
-        return lines;
-    }
-    lines.on_drawn_layout_tx(|state: &mut State, _, _| {
-        state.welcome_revealed = true;
-    })
+    typography.text(line).font(typography.font(theme::chat::TITLE, 500.0)
+        .lh(30.0 * typography.scale)).wrap()
 }
 
 /// One fixed status line with its lamp: a longer status never rewraps the controls or moves the
@@ -2424,7 +2368,10 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color, compact: bool) -> E
         .grow(1.0)
         .key("conversation-status")
         .role("status");
-    let readout = row().w_full().gap(6.0).items_center().child(theme::led(lamp, p)).child(line);
+    let brand = (!compact && !p.crafted() && status == "Ready").then(|| {
+        typography.text("metldr").font(typography.font(17.0, 600.0)).mr(6.0)
+    });
+    let readout = row().w_full().gap(6.0).items_center().children(brand).child(theme::led(lamp, p)).child(line);
     let readout = if p.crafted() { readout.px(if compact { 4.0 } else { 10.0 }).py(5.0) } else { readout };
     if p.molded() {
         theme::lcd(readout, p)
@@ -2464,7 +2411,7 @@ fn bar(state: &State, cx: &Cx<State>, status: &str, lamp: ::rune::Color, problem
 
 /// The chat under its card's header: `bar`, then `head` and the thread scrolling in one centred
 /// 720 px column, then `composer`.
-fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<El>, thread: El) -> El {
+fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<El>, thread: El, start: Option<El>) -> El {
     // Each has its own key, so the prompt box comes back in its place instead of sliding from Stop.
     let (dock, composer) = match &state.updates {
         Some(updates) if composer.is_some() && updates.collecting() => ("collect-dock", Some(collect::stop(state).max_w(COLUMN))),
@@ -2473,8 +2420,6 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
     // A scroll area does not count its own bottom padding, so the space below the last message is here.
     let body = col().w_full().max_w(COLUMN).pb(16.0).gap(32.0)
         .children(projects::context(state)).children(head).child(thread);
-    // An empty chat starts from the top, not the centre: a row that arrives late lands under the
-    // others and moves none of them.
     let scroll = col()
         .w_full()
         .px(16.0)
@@ -2486,6 +2431,10 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         .min_h(0.0);
     let scroll = metldr_ui::scroll_area::viewport(scroll, "Messages", true);
     let paused = (!matches!(state.session, Session::Notice)).then(|| tasks::schedules::notice(state)).flatten();
+    // Equal flexible spaces keep late project and saved page rows out of the prompt layout.
+    let centered = start.is_some() && dock == "composer-dock";
+    let title = centered.then(|| hero(state.preferences.typography(), "How can I help?")
+        .role("heading").level(1).self_center().mb(22.0));
     col()
         .key("chat-panel")
         .w_full()
@@ -2494,46 +2443,37 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         .children(bar.map(|bar| col().w_full().px(16.0).items_center().child(bar.max_w(COLUMN))))
         .children(paused.map(|line| col().w_full().px(16.0).items_center().child(line.max_w(COLUMN))))
         .child(scroll)
-        .children(composer.map(|composer| col().key(dock).w_full().px(16.0).pb(24.0).center_y().child(composer)))
+        .children(title)
+        .children(composer.map(|composer| col().key(dock).w_full().px(16.0).pb(16.0).center_y().child(composer)))
+        .children(start)
+        .children(centered.then(|| col().grow(1.3)))
 }
 
 /// The reader's own message: inset from the left, further on a `wide` panel, and wrapped inside it.
 fn asked(body: El, p: &preferences::Palette, wide: bool) -> El {
-    let bubble = col().px(14.0).py(8.0).radius(12.0).fill(p.field).border(1.0, p.line).shrink().min_w(0.0).child(body);
+    let bubble = col().px(16.0).py(10.0).radius(theme::chat::BUBBLE).fill(p.field).shrink().min_w(0.0).child(body);
     row().w_full().justify_end().pl(if wide { 96.0 } else { 40.0 }).child(bubble)
 }
 
-/// What an empty chat offers to start with, one under another; on a theme with its own keys, side
-/// by side.
-fn starters(p: &preferences::Palette, entries: impl IntoIterator<Item = El>) -> El {
-    let (list, axis) = match p.crafted() {
-        true => (row().w_full().flex_wrap().gap(8.0), ::rune::FocusAxis::Horizontal),
-        false => (col().w_full(), ::rune::FocusAxis::Vertical),
-    };
-    metldr_ui::toolbar::toolbar(list.children(entries), "Start with", metldr_ui::toolbar::Props { axis, wrap: true })
+/// A short window keeps its shortcuts in the scroll area so the prompt stays reachable.
+fn starters(entries: impl IntoIterator<Item = El>) -> El {
+    let list = row().w_full().px(12.0).justify_center().flex_wrap().gap(8.0).children(entries);
+    metldr_ui::toolbar::toolbar(list, "Start with", Default::default())
 }
 
-/// The panel's one card on the canvas: its header rows, then the chat.
+fn room_for_start(cx: &Cx<State>, scale: f32) -> bool {
+    cx.layout_size("chat-panel").is_none_or(|[_, h]| h >= 500.0 * scale)
+}
+
 fn card(state: &State, header: Vec<El>, body: El) -> El {
     let p = state.preferences.palette();
-    let card = theme::module(col(), p)
-        .key("chat-card")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .radius(14.0)
-        .clip_rounded(14.0)
-        .children(header)
-        .child(body);
-    col()
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .fill(p.canvas)
-        .color(p.ink)
-        .padding(10.0)
-        .material(p)
-        .child(card)
+    let panel = col().key("chat-card").w_full().h_full().min_h(0.0)
+        .color(p.ink).children(header).child(body);
+    if !p.crafted() {
+        return panel.fill(p.page);
+    }
+    let panel = theme::module(panel, p).radius(theme::chat::FRAME).clip_rounded(theme::chat::FRAME);
+    col().w_full().h_full().padding(10.0).fill(p.canvas).material(p).child(panel)
 }
 
 /// The chat without the companion: the same shell, answered by the extension's own routes.
@@ -2556,12 +2496,12 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     let everywhere = gateway.everywhere();
     let summarize = |state: &mut State, _: &mut Tx| state.summarize_page(true);
     let mut tools = Vec::with_capacity(6);
-    let mut head = None;
+    let mut start = None;
     if empty {
-        head = Some(col().w_full().gap(24.0).child(welcome(state, cx.is_reduced_motion(), false)).child(starters(p, [
-            conversations::entry(p, typography, "Summarize page", "gateway-summarize".into(), &conversations::SUMMARY, !p.crafted(), idle, summarize),
-            conversations::entry_toggle(p, typography, "Search everything", "gateway-everywhere", &conversations::SEARCH, !p.crafted(), idle, everywhere, State::search_everywhere),
-        ])));
+        start = Some(starters([
+            conversations::entry(p, typography, "Summarize page", "gateway-summarize".into(), &conversations::SUMMARY, idle, summarize),
+            conversations::entry_toggle(p, typography, "Search everything", "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere),
+        ]));
     } else {
         tools.push(conversations::tool(state, "New chat", "gateway-new-chat", &conversations::COMPOSE, idle, projects::new_browser_chat));
         tools.push(conversations::tool(state, "Summarize page", "gateway-summarize", &conversations::SUMMARY, idle, summarize));
@@ -2570,7 +2510,8 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     tools.extend(screens(state));
     let advice = state.updates.as_ref().and_then(|u| u.presentation.borrow().update_advice.clone());
     let bar = bar(state, cx, status, lamp, error.as_deref().or(advice.as_deref()), tools);
-    card(state, Vec::new(), page_body(state, Some(bar), Some(composer), head, thread)).children(theme::tooltip(state))
+    let head = if room_for_start(cx, typography.scale) && !running && error.is_none() { None } else { start.take() };
+    card(state, Vec::new(), page_body(state, Some(bar), Some(composer), head, thread, start)).children(theme::tooltip(state))
 }
 
 /// Screens shared by both chat modes.
@@ -2630,7 +2571,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         return panel.view(state);
     }
     if matches!(state.session, Session::Notice) {
-        return card(state, Vec::new(), page_body(state, None, None, None, data_use::view(state)));
+        return card(state, Vec::new(), page_body(state, None, None, None, data_use::view(state), None));
     }
     if state.settings_open {
         return settings_view(state, cx);
@@ -2669,7 +2610,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     typography
                         .text(content)
                         .wrap_anywhere()
-                        .font(typography.font(13.0, 400.0).lh(13.0 * 1.625 * typography.scale))
+                        .font(markdown::body_font(typography))
                         .color(ink)
                         .selectable(true)
                 } else if content.len() <= budget {
@@ -2702,8 +2643,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                             .shrink()
                             .color(palette.ink_2)
                             .px(8.0)
-                            .py(5.0)
-                            .radius(8.0)
+                            .py(13.0)
+                            .min_h(theme::TARGET)
+                            .radius(palette.action_radius())
                             .border(1.0, palette.line)
                             .key(format!("cite-{id}-{n}"))
                             .role("button")
@@ -2775,7 +2717,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 );
             }
         }
-        return card(state, Vec::new(), page_body(state, None, None, None, thread));
+        return card(state, Vec::new(), page_body(state, None, None, None, thread, None));
     };
     let connection = connection::UiConnectionSnapshot::read(core);
     state.step_card.draw(waiting_step(&core.page.view.borrow()), cards::now_ms());
@@ -2795,8 +2737,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     let answers = core.ensure_current().is_ok() && core.flow().is_connected();
     thread = thread.children(desktop_apps::ask(state, &core.page.view.borrow(), answers));
-    // Layout follows whether the chat has messages, so it does not jump when history finishes
-    // loading; the welcome holds its space and only its reveal waits for the load.
     let empty = state
         .updates
         .as_ref()
@@ -2913,18 +2853,17 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         let lamp = if fault { p.red } else if status == "Ready" { p.green } else { p.orange };
         bar(state, cx, status, lamp, problem, tools)
     };
-    // The composer is docked from the start, so neither late history nor the first message moves
-    // it under the pointer.
-    let mut head = col().w_full().gap(if empty { 24.0 } else { 16.0 });
-    if empty {
-        head = head.child(welcome(state, cx.is_reduced_motion(), core.history_loading.get())).child(starters(p, [
-            conversations::entry(p, typography, "Summarize page", "summarize-page".into(), &conversations::SUMMARY, !p.crafted(), can_start, summarize),
-        ]));
+    let mut head = col().w_full().gap(16.0);
+    let mut start = empty.then(|| starters([
+        conversations::entry(p, typography, "Summarize page", "summarize-page".into(), &conversations::SUMMARY, can_start, summarize),
+    ]));
+    if !room_for_start(cx, typography.scale) || !answers || running || core.history_loading.get() {
+        head = head.children(start.take());
     }
     head = head.children(state.conversations.paging(state));
     head = head.child(state.sources.view(typography, p));
     let body = metldr_ui::tabs::panel(
-        page_body(state, Some(bar), Some(composer), Some(head), thread),
+        page_body(state, Some(bar), Some(composer), Some(head), thread, start),
         state.tabs.title(&core.scope.conversation).unwrap_or("New chat"),
     );
     card(state, vec![state.conversations.tabs(state, core), col().w_full().h(1.0).fill(p.line)], body)

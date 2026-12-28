@@ -1,8 +1,17 @@
 //! Read-only local references. A preview stays in this panel until the reader
 //! explicitly copies its text into the draft.
 use super::*;
+use super::theme::settings as d;
+use crate::interaction_audio::Cue;
 use crate::pins::{self as storage, Pin, files};
 use std::sync::Arc;
+
+/// A text file (Lucide file-text).
+const FILE: ::rune::Icon = ::rune::Icon {
+    name: "metldr-pins-file",
+    view: 24.0,
+    body: r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 enum Chat {
     Browser(Rc<gateway::Gateway>, u64),
@@ -228,48 +237,126 @@ impl Panel {
 
     pub(super) fn view(&self, state: &State) -> El {
         let (p, font) = (state.preferences.palette(), state.preferences.typography());
-        let button = |title: &str, key: String, action: Action| {
-            conversations::sheet_button(p, font, title, key, !self.busy, move |s, _| run(s, action.clone()))
+        let enabled = !self.busy;
+        let secondary = |title: &str, key: String, action: Action| {
+            conversations::sheet_button(p, font, title, key, enabled, move |s, _| run(s, action.clone()))
         };
-        let mut body = col().w_full().gap(12.0);
+        let primary = |title: &str, key: String, icon: &'static ::rune::Icon, action: Action| {
+            let face = row().key(key).label(title).min_h(d::TARGET).px(d::EDGE)
+                .gap(d::HINT).items_center().radius(p.action_radius()).fill(p.ink)
+                .child(::rune::el::icon(icon, d::GLYPH).color(p.page))
+                .child(font.legend(title).font(d::action(font)).color(p.page).wrap());
+            rows::button(state, face, enabled, Cue::Press, move |s, _| run(s, action.clone()))
+                .hover(p.ink_2).press(p.ink_3)
+        };
+        let mut body = col().w_full().gap(d::INSET);
         if !self.error.is_empty() {
-            body = body.child(font.text(&self.error).wrap_anywhere().role("alert").color(p.red));
+            body = body.child(rows::status(state, &self.error, true));
         }
         if self.busy {
-            body = body.child(font.text("Waiting for Chrome…").role("status"));
+            body = body.child(rows::status(state, "Waiting for Chrome…", false));
         } else if let Some(file) = &self.preview {
-            body = body.child(font.text(&file.name).wrap_anywhere().role("heading"))
-                .child(row().gap(8.0)
-                    .child(conversations::sheet_button(p, font, "Cancel", "pin-cancel".into(), true, |s, tx| {
-                        if let Some(panel) = &mut s.pins { panel.preview = None; panel.error.clear(); }
-                        tx.focus("pin-file");
-                    }))
-                    .child(button("Add to prompt", "pin-insert".into(), Action::Insert(file.id.clone()))))
-                .child(font.text("Check for private information before sending.").color(p.ink_2).wrap_anywhere())
-                .child(font.text(&file.text).wrap_anywhere());
+            let header = row()
+                .w_full()
+                .gap(d::GAP)
+                .items_center()
+                .child(::rune::el::icon(&FILE, d::ICON).color(p.ink_2))
+                .child(
+                    font.text(&file.name)
+                        .font(d::group(font))
+                        .wrap_anywhere()
+                        .role("heading")
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                );
+            let actions = row()
+                .w_full()
+                .flex_wrap()
+                .gap(d::GAP)
+                .items_center()
+                .child(conversations::sheet_button(p, font, "Cancel", "pin-cancel".into(), true, |s, tx| {
+                    if let Some(panel) = &mut s.pins {
+                        panel.preview = None;
+                        panel.error.clear();
+                    }
+                    tx.focus("pin-file");
+                }))
+                .child(primary("Add to prompt", "pin-insert".into(), &composer::PLUS, Action::Insert(file.id.clone())));
+            let warning = rows::hint(state, "Check for private information before sending.");
+            let content = col()
+                .w_full()
+                .padding(d::EDGE)
+                .radius(d::MENU_RADIUS)
+                .fill(p.field)
+                .child(
+                    font.text(&file.text)
+                        .font(d::label(font))
+                        .wrap_anywhere()
+                        .selectable(true),
+                );
+            body = body
+                .child(col().w_full().gap(d::GAP).child(header).child(actions).child(warning))
+                .child(content);
         } else {
-            body = body.child(row().gap(8.0)
-                .child(button("Pin file", "pin-file".into(), Action::Pin(false)))
-                .child(button("Pin folder", "pin-folder".into(), Action::Pin(true))))
-                .child(font.text("Pins stay in this chat. Choose a text file or PDF to preview. After a browser restart, allow reading again.").wrap_anywhere().color(p.ink_2));
-            for pin in &self.pins {
-                let id = &pin.id;
-                let control = |title: &str, key: String, action: Action| {
-                    button(title, key, action).label(format!("{title} {}", pin.name))
-                };
-                body = body.child(font.text(&pin.name).wrap_anywhere().role("heading"));
-                let mut controls = row().w_full().flex_wrap().gap(8.0);
-                if pin.enabled {
-                    let (title, action) = if !pin.confirmed {
-                        ("Allow read", Action::Confirm(id.clone()))
-                    } else {
-                        (if pin.folder { "Choose file" } else { "Preview" }, Action::Preview(id.clone()))
+            let actions = row()
+                .w_full()
+                .flex_wrap()
+                .gap(d::GAP)
+                .items_center()
+                .child(primary("Pin file", "pin-file".into(), &composer::PLUS, Action::Pin(false)))
+                .child(secondary("Pin folder", "pin-folder".into(), Action::Pin(true)));
+            let hint = rows::hint(state, "Pins stay in this chat. After a browser restart, allow reading again to preview text or PDFs.");
+            body = body.child(col().w_full().gap(d::GAP).child(actions).child(hint));
+            if !self.pins.is_empty() {
+                let list = self.pins.iter().map(|pin| {
+                    let id = pin.id.clone();
+                    let control = |title: &str, key: String, action: Action| {
+                        secondary(title, key, action).label(format!("{title} {}", pin.name))
                     };
-                    controls = controls.child(control(title, format!("pin-read-{id}"), action));
-                }
-                body = body.child(controls
-                    .child(control(if pin.enabled { "Disable" } else { "Enable" }, format!("pin-toggle-{id}"), Action::Enable(id.clone(), !pin.enabled)))
-                    .child(control("Unpin", format!("pin-remove-{id}"), Action::Remove(id.clone()))));
+                    let icon = if pin.folder { &projects::FOLDER } else { &FILE };
+                    let name = row()
+                        .w_full()
+                        .gap(d::GAP)
+                        .items_center()
+                        .child(::rune::el::icon(icon, d::GLYPH).color(if pin.enabled { p.ink_2 } else { p.ink_3 }))
+                        .child(
+                            font.text(&pin.name)
+                                .font(d::action(font))
+                                .color(if pin.enabled { p.ink } else { p.ink_2 })
+                                .wrap_anywhere()
+                                .role("heading")
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0),
+                        );
+                    let mut controls = row().w_full().flex_wrap().gap(d::GAP).items_center();
+                    if pin.enabled {
+                        let (title, action) = if !pin.confirmed {
+                            ("Allow read", Action::Confirm(id.clone()))
+                        } else {
+                            (
+                                if pin.folder { "Choose file" } else { "Preview" },
+                                Action::Preview(id.clone()),
+                            )
+                        };
+                        controls = controls.child(control(title, format!("pin-read-{id}"), action));
+                    }
+                    controls = controls
+                        .child(control(
+                            if pin.enabled { "Disable" } else { "Enable" },
+                            format!("pin-toggle-{id}"),
+                            Action::Enable(id.clone(), !pin.enabled),
+                        ))
+                        .child(
+                            rows::danger(state, format!("pin-remove-{id}"), "Unpin", enabled, move |s, _| {
+                                run(s, Action::Remove(id.clone()))
+                            })
+                            .label(format!("Unpin {}", pin.name)),
+                        );
+                    col().w_full().gap(d::HINT).py(d::PAD).child(name).child(controls)
+                });
+                body = body.child(rows::list(state, list));
             }
         }
         screen(state, "Pinned files and folders", "pins", body, close)

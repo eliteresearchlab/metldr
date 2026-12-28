@@ -21,13 +21,13 @@
  */
 
 use super::theme::ThemeCaret;
-use super::theme::{Palette, TARGET};
+use super::theme::{Palette, TARGET, chat};
 use super::prompts::USAGE;
 use super::tasks;
 use super::{Menu, Mode, State};
 use ::rune::{Cx, El, Icon, Key, KeyEvent, Side, TextStyle, Tx, col, row};
 
-const CONTROL: f32 = 28.0;
+const CONTROL: f32 = 32.0;
 const MODEL_WIDTH: f32 = 160.0;
 const SIDE: f32 = (TARGET - CONTROL) / 2.0;
 // The target starts at the bottom of the field. Take the remaining space from the frame.
@@ -35,8 +35,7 @@ const GAP: f32 = 6.0;
 const BELOW: f32 = TARGET - CONTROL - GAP;
 const BORDER: f32 = 1.0;
 // Rune's border takes no layout space. Include it in the inset from the outer curve.
-const INSET: f32 = 14.0 + BORDER;
-const RADIUS: f32 = 22.0;
+const INSET: f32 = 11.0 + BORDER;
 /// The most saved prompts the `/` list shows at once.
 const COMMANDS: usize = 8;
 /// The `/` list's last row. A saved prompt's name holds no space, so none can take it.
@@ -285,7 +284,7 @@ fn button(key: &'static str, label: &'static str, icon: &'static Icon, color: ::
         .w(TARGET)
         .px(SIDE)
         .center()
-        .child(::rune::el::icon(icon, 16.0).color(color))
+        .child(::rune::el::icon(icon, 19.0).color(color))
         .role("button")
         .focusable(true);
     super::theme::tip(key_el, key, label, state)
@@ -322,12 +321,12 @@ fn prompt(el: El, state: &State) -> El {
 
 /// The composer's corner radius on the theme's material.
 fn radius(p: &Palette) -> f32 {
-    if p.neon() { 3.0 } else if p.retro() { 6.0 } else { RADIUS }
+    if p.neon() { 3.0 } else if p.retro() { 6.0 } else { chat::PROMPT }
 }
 
 /// A key's corner follows the frame's curve; the sharper themes keep their own key corner.
 pub(super) fn key_radius(p: &Palette) -> f32 {
-    if p.neon() { 2.0 } else if p.retro() { 4.0 } else { RADIUS - INSET }
+    if p.neon() { 2.0 } else if p.retro() { 4.0 } else { chat::PROMPT - INSET }
 }
 
 /// The composer's frame on the theme's material: a neon frame's hairline lights while focused,
@@ -400,18 +399,18 @@ pub(super) fn menu_row(
     row()
         .key(key)
         .w_full()
-        .h(30.0)
+        .h(TARGET)
         .gap(8.0)
         .px(8.0)
         .center_y()
-        .radius(6.0)
+        .radius(chat::ROW)
         .hover(p.hover)
         .focus_highlight(p.hover)
         .child(
             typography
                 .legend(name)
                 .grow(1.0)
-                .font(typography.font(12.5, 500.0))
+                .font(typography.font(14.0, 500.0))
                 .color(p.ink)
                 .truncate(),
         )
@@ -443,17 +442,17 @@ fn menu_line(
     row()
         .key(key)
         .w_full()
-        .h(36.0)
+        .h(TARGET)
         .gap(10.0)
         .px(8.0)
         .center_y()
-        .radius(6.0)
+        .radius(chat::ROW)
         .fill(if active { p.hover } else { p.surface })
         .hover(p.hover)
         .focus_highlight(p.hover)
         .press(p.line_strong)
         .children(icon)
-        .child(typography.legend(name.to_owned()).font(typography.font(12.5, 500.0)).color(p.ink).truncate())
+        .child(typography.legend(name.to_owned()).font(typography.font(14.0, 500.0)).color(p.ink).truncate())
         .child(typography.legend(said.to_owned()).grow(1.0).font(typography.font(12.0, 400.0)).color(p.ink_3).truncate())
         .label(label)
 }
@@ -559,12 +558,12 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
     )
     .key("rune-composer-field")
     .w_full()
-    .min_h(68.0)
+    .min_h(TARGET)
     .max_h(100.0)
     .padding(8.0)
     .color(p.ink)
     .label("Prompt")
-    .placeholder("Write a message…", p.ink_3)
+    .placeholder("Ask anything", p.ink_3)
     .caret(p.ink, p.accent.alpha(0.28))
     .theme_caret(p)
     .on_edit(|state: &mut State| &mut state.draft)
@@ -694,7 +693,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
             typography
                 .legend(model_label.clone())
                 .ml(6.0)
-                .font(typography.font(12.0, 500.0))
+                .font(typography.font(13.0, 500.0))
                 .color(p.ink_2)
                 .truncate(),
         )
@@ -859,11 +858,11 @@ fn menu(state: &State, running: bool) -> Option<El> {
                 }
                 if query.is_empty() {
                     if state.gateway().is_some() {
-                        let files = menu_line(typography, p, "rune-attach-document".into(), Some((&PAPERCLIP, 16.0)), "Attach a PDF or picture", "", false).min_h(44.0);
+                        let files = menu_line(typography, p, "rune-attach-document".into(), Some((&PAPERCLIP, 16.0)), "Attach a PDF or picture", "", false);
                         rows = rows.child(metldr_ui::combobox::option(files, false, false, State::pick_document));
                     }
                     if marker.is_none() {
-                        let pins = menu_line(typography, p, "pins-open".into(), Some((&PAPERCLIP, 16.0)), "Pinned files and folders", "", false).min_h(44.0);
+                        let pins = menu_line(typography, p, "pins-open".into(), Some((&PAPERCLIP, 16.0)), "Pinned files and folders", "", false);
                         rows = rows.child(metldr_ui::combobox::option(pins, !super::pins::available(state), false, super::pins::open));
                         let teach = menu_line(typography, p, "rune-teach".into(), Some((&TEACH, 15.0)), "Teach a task", "", false);
                         rows = rows.child(metldr_ui::combobox::option(teach, running, false, tasks::teach));
@@ -893,16 +892,8 @@ fn menu(state: &State, running: bool) -> Option<El> {
                     );
                 }
             }
-            let list = col()
-                    .key("rune-source-menu")
-                    .w_full()
-                    .gap(5.0)
-                    .padding(4.0)
-                    .fill(p.surface)
-                    .border(1.0, p.line)
-                    .radius(10.0)
-                    .shadow(0.0, 8.0, p.line.alpha(0.28))
-                    .child(rows);
+            let list = menu_panel(p).key("rune-source-menu").w_full()
+                .child(rows).scroll(::rune::ScrollSpec { stick_bottom: false });
             // The prompt keeps focus while the list is open; opened from its trigger, focus sits
             // in the list and returns to the trigger.
             let list = metldr_ui::combobox::list(list, if marker == Some('/') { "Saved prompts" } else { "Sources" }, "rune-composer", Side::Top, "rune-source-trigger", super::theme::pop_in(p), |state: &mut State, _| close_menu(state));
@@ -966,27 +957,7 @@ fn menu(state: &State, running: bool) -> Option<El> {
                     col().key("rune-mode-rows").w_full(),
                     |rows, (mode, label)| {
                         let disabled = state.capture_disabled();
-                        let mode_row = row()
-                            .key(label)
-                            .w_full()
-                            .h(30.0)
-                            .px(8.0)
-                            .center_y()
-                            .radius(6.0)
-                            .hover(p.hover)
-                            .focus_highlight(p.hover)
-                            .child(
-                                typography
-                                    .legend(label)
-                                    .grow(1.0)
-                                    .font(typography.font(12.5, 500.0))
-                                    .color(p.ink),
-                            )
-                            .child(if state.mode == mode {
-                                ::rune::el::icon(&CHECK, 13.0).color(p.ink)
-                            } else {
-                                ::rune::el().size(13.0, 13.0)
-                            })
+                        let mode_row = menu_row(typography, p, label.into(), label.into(), "", state.mode == mode)
                             .label(label)
                             .press(p.line_strong);
                         let close: metldr_ui::menu::CloseOnSelect<State> = Some(std::rc::Rc::new(close_menu));
@@ -1016,18 +987,18 @@ fn menu(state: &State, running: bool) -> Option<El> {
 /// The raised list shared by the chat's menus.
 pub(super) fn menu_panel(p: &Palette) -> El {
     col()
-        .padding(4.0)
+        .padding(6.0)
         .fill(p.surface)
         .border(1.0, p.line)
-        .radius(10.0)
-        .shadow(0.0, 8.0, p.line.alpha(0.28))
+        .radius(chat::MENU)
+        .shadow(3.0, 12.0, p.line.alpha(0.28))
 }
 
 /// The model menu scrolls past 384 px.
 fn model_panel(rows: El, p: &Palette) -> El {
     let menu = menu_panel(p)
         .key("rune-model-menu")
-        .min_w(176.0)
+        .min_w(240.0)
         .max_w(416.0)
         .max_h(384.0)
         .child(rows)
@@ -1136,7 +1107,7 @@ mod tests {
                     let rect = |key| nodes.iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
                     let [left, top, w, h] = rect("rune-composer");
                     let [_, field, _, height] = rect("rune-composer-field");
-                    assert_eq!(h, 132.0);
+                    assert_eq!(h, 106.0);
                     let face = [left + w - INSET - CONTROL, top + h - INSET - CONTROL, CONTROL, CONTROL];
                     assert!(rt.instances.iter().any(|item| item.rect == face), "{theme} {width} {face:?}");
                     if !running {

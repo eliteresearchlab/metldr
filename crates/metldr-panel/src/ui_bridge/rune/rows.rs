@@ -134,7 +134,7 @@ pub(super) fn action(s: &State, key: impl Into<String>, label: &str, primary: bo
     let mut el = row().key(key).label(label).min_h(d::TARGET).min_w(d::TARGET).items_center()
         .child(t.legend(label).font(d::action(t)).color(ink).wrap());
     if primary {
-        el = el.px(d::ICON).radius(d::RADIUS).fill(if enabled { p.ink } else { p.field });
+        el = el.px(d::ICON).radius(p.action_radius()).fill(if enabled { p.ink } else { p.field });
     } else {
         el = el.px(d::GAP).ml(-d::GAP);
     }

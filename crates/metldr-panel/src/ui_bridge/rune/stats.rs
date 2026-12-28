@@ -93,7 +93,7 @@ impl Stats {
             let checked = self.days == days;
             let key = format!("stats-period-{days}");
             let el = row().items_center().child(typography.legend(label)).label(label).key(key)
-                .px(10.0).py(6.0).radius(8.0).fill(typography.field);
+                .px(10.0).min_h(super::theme::TARGET).radius(palette.action_radius()).fill(typography.field);
             let el = match (typography.lip, typography.neon) {
                 (Some(lip), _) => super::theme::on_lip(el, lip, false),
                 (None, Some(accent)) => super::theme::neon_key(el, accent),
