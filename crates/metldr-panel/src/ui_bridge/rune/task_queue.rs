@@ -9,7 +9,6 @@ use crate::ui_bridge::connection::UiConnectionSnapshot;
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
-#[derive(Clone)]
 pub(super) struct TaskFence {
     core: Weak<Core>,
     flow: FlowClient,
@@ -42,7 +41,7 @@ impl TaskFence {
         view.pi_profile == self.pi_profile
             && view.codex_profile == self.codex_profile
             && view.opencode_profile == self.opencode_profile
-            && claude_profile(view) == self.claude_profile
+            && claude_profile(view) == self.claude_profile.as_ref()
     }
 
     fn destination_matches(&self, destination: &Destination) -> bool {
@@ -99,10 +98,10 @@ fn destination_matches(route: &RunRoute, expected: Option<&Destination>, destina
     }
 }
 
-fn claude_profile(view: &PageView) -> Option<AgentProfile> {
+fn claude_profile(view: &PageView) -> Option<&AgentProfile> {
     view.agent_settings.agents.iter()
         .find(|row| row.agent == AgentKind::Claude)
-        .and_then(|row| row.profile.clone())
+        .and_then(|row| row.profile.as_ref())
 }
 
 fn connected(core: &Core) -> bool {
@@ -170,7 +169,7 @@ pub(super) fn fence(state: &State) -> Option<Rc<TaskFence>> {
             pi_profile: view.pi_profile.clone(),
             codex_profile: view.codex_profile.clone(),
             opencode_profile: view.opencode_profile.clone(),
-            claude_profile: claude_profile(view),
+            claude_profile: claude_profile(view).cloned(),
         })
     })?
     .map(Rc::new)
@@ -191,10 +190,6 @@ fn pending_correction_run(run: &RunView) -> bool {
             CorrectionState::Pending | CorrectionState::Dispatching | CorrectionState::Uncertain { .. }
         )
     })
-}
-
-fn pending_correction(state: &State, core: &Core, run: &RunView) -> bool {
-    state.corrections.pending() || core.correction_operation.borrow().blocked() || pending_correction_run(run)
 }
 
 fn same_context(state: &State, core: &Core, view: &PageView, fence: &TaskFence) -> bool {
@@ -221,11 +216,10 @@ fn same_context(state: &State, core: &Core, view: &PageView, fence: &TaskFence) 
 
 fn delivery_ready(state: &State, core: &Core, view: &PageView, run: &RunView, fence: &TaskFence) -> bool {
     if !state.can_send()
-        || !fence.source_matches(view)
-        || !fence.profiles_match(view)
         || !fence.run_matches(view, run)
         || pending_approval(view)
-        || pending_correction(state, core, run)
+        || state.corrections.pending()
+        || core.correction_operation.borrow().blocked()
     {
         return false;
     }
@@ -281,7 +275,7 @@ fn step(state: &State, fence: &TaskFence) -> Step {
     }
 }
 
-fn deliver(state: &mut State, fence: &TaskFence) {
+fn deliver(state: &mut State, fence: Rc<TaskFence>) {
     let submitted = match &state.next {
         Some(queued) => queued.submitted(&state.draft.text),
         None => return,
@@ -307,14 +301,13 @@ fn deliver(state: &mut State, fence: &TaskFence) {
 
 fn poll_delivery(state: &mut State) -> bool {
     let Some(delivery) = state.task_delivery.as_ref() else { return false };
-    let request = delivery.request.clone();
     let current = delivery.core.upgrade().is_some_and(|owner| {
         state.core().is_some_and(|core| Rc::ptr_eq(&owner, core))
     });
     let accepted = state.updates.as_ref()
         .and_then(|updates| updates.presentation.borrow_mut().accepted_queue.take());
     if let Some(accepted) = accepted
-        && accepted == request
+        && accepted == delivery.request
         && current
     {
         state.task_delivery = None;
@@ -322,8 +315,7 @@ fn poll_delivery(state: &mut State) -> bool {
             && matches!(&queued.fence, NextFence::Task(_))
             && queued.matches(&state.draft.text)
         {
-            let confirmed = queued.confirmed().to_owned();
-            state.settle_sent(&confirmed, true);
+            state.settle_sent(queued.confirmed(), true);
         }
         return true;
     }
@@ -354,15 +346,11 @@ pub(super) fn upkeep(state: &mut State) -> bool {
             changed = true;
         }
         Step::Deliver => {
-            deliver(state, fence.as_ref());
+            deliver(state, fence);
             changed = true;
         }
     }
     changed
-}
-
-pub(super) fn poll(state: &mut State) {
-    let _ = upkeep(state);
 }
 
 #[cfg(test)]

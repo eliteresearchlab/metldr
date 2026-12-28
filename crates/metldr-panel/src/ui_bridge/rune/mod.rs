@@ -76,7 +76,7 @@ enum OpenRouter {
 #[derive(Clone)]
 enum NextFence {
     Gateway(gateway::FollowUp),
-    Task(std::rc::Rc<task_queue::TaskFence>),
+    Task(Rc<task_queue::TaskFence>),
 }
 
 enum Session {
@@ -418,8 +418,7 @@ impl State {
             delivery.cancelled.set(true);
         }
         if let Some(queued) = self.next.take() {
-            let confirmed = queued.confirmed().to_owned();
-            self.cancel_queued_sent(&confirmed);
+            self.cancel_queued_sent(queued.confirmed());
         }
         if let Some(updates) = &self.updates {
             updates.presentation.borrow_mut().accepted_queue = None;
@@ -967,7 +966,7 @@ impl State {
             return;
         }
         if self.next.as_ref().is_some_and(|queued| matches!(&queued.fence, NextFence::Task(_))) {
-            task_queue::poll(self);
+            task_queue::upkeep(self);
             return;
         }
         if self.next.as_ref().is_some_and(|queued| !queued.matches(&self.draft.text)) {
@@ -1062,7 +1061,7 @@ impl State {
 
     fn start_task_delivery(
         &mut self,
-        fence: &task_queue::TaskFence,
+        fence: Rc<task_queue::TaskFence>,
         text: String,
     ) -> Result<(String, Rc<Cell<bool>>), FlowError> {
         // Automatic delivery never opens a new task tab and always checks the refreshed view.
@@ -1072,7 +1071,7 @@ impl State {
             text,
             false,
             false,
-            Some((fence.clone(), Rc::clone(&cancelled))),
+            Some((fence, Rc::clone(&cancelled))),
         )?;
         Ok((request, cancelled))
     }
@@ -1083,7 +1082,7 @@ impl State {
         text: String,
         summary: bool,
         drafted: bool,
-        queued: Option<(task_queue::TaskFence, Rc<Cell<bool>>)>,
+        queued: Option<(Rc<task_queue::TaskFence>, Rc<Cell<bool>>)>,
     ) -> Result<String, FlowError> {
         let core = self.core().cloned().ok_or(FlowError::Disconnected)?;
         let updates = self.updates.clone().ok_or(FlowError::Disconnected)?;
