@@ -76,7 +76,7 @@ const PAPERCLIP: Icon = Icon {
     view: 24.0,
     body: "<path d=\"m21.4 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
 };
-const TABLE: Icon = Icon {
+pub(super) const TABLE: Icon = Icon {
     name: "metldr-table",
     view: 24.0,
     body: "<path d=\"M4 5h16v14H4zM4 10h16M4 14.5h16M10 5v14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/>",

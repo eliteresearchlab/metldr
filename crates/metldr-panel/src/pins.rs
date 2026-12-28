@@ -1,5 +1,6 @@
 //! Per-chat file and folder pins. Handles stay in IndexedDB; read confirmation is session-only.
 pub(crate) mod files;
+pub(crate) mod sheets;
 use js_sys::{Array, Object, Reflect};
 use metldr_core::gateway::idb;
 use wasm_bindgen::{JsCast, JsValue};
@@ -90,7 +91,7 @@ async fn permission(handle: &JsValue, method: &str) -> Result<String, JsValue> {
     crate::await_call(handle, method, &[options]).await?.as_string().ok_or_else(refused)
 }
 
-async fn granted(handle: &JsValue) -> bool {
+pub(crate) async fn granted(handle: &JsValue) -> bool {
     permission(handle, "queryPermission").await.is_ok_and(|state| state == "granted")
 }
 

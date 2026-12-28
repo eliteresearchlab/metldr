@@ -305,7 +305,7 @@ impl Builder<'_> {
     fn table(&mut self) {
         let rows = std::mem::take(&mut self.rows);
         let tables = Tables { table: Target::Table(self.block_end), ..self.tables };
-        self.push(grid("Table", rows, &self.align, self.typography, self.palette, tables, self.table_index));
+        self.push(grid("Table", rows, &self.align, self.typography, self.palette, Some((tables, self.table_index))));
         self.table_index += 1;
     }
 }
@@ -329,12 +329,12 @@ fn text(mut inline: Inline, font: ::rune::TextStyle, typography: Typography, pal
 }
 
 /// A table of plain text, drawn as an answer's own.
-pub(super) fn table(
-    name: &str, columns: &[String], rows: &[Vec<String>], typography: Typography, palette: &Palette, tables: Tables<'_>,
+pub(super) fn table<'a>(
+    name: &str, columns: &[String], rows: &[Vec<String>], typography: Typography, palette: &Palette, tables: impl Into<Option<Tables<'a>>>,
 ) -> El {
     let line = |cells: &[String]| cells.iter().map(|text| Inline { text: text.clone(), ..Inline::default() }).collect();
     let rows = std::iter::once(line(columns)).chain(rows.iter().map(|row| line(row))).collect();
-    grid(name, rows, &vec![Alignment::None; columns.len()], typography, palette, tables, 0)
+    grid(name, rows, &vec![Alignment::None; columns.len()], typography, palette, tables.into().map(|t| (t, 0)))
 }
 
 /// Whether a cell holds a number, with a sign, a currency or a short unit.
@@ -353,10 +353,8 @@ fn grid(
     align: &[Alignment],
     typography: Typography,
     palette: &Palette,
-    tables: Tables<'_>,
-    index: usize,
+    controls: Option<(Tables<'_>, usize)>,
 ) -> El {
-    let actions = export::actions(tables, index, typography, palette);
     let right: Vec<bool> = align.iter().enumerate().map(|(n, align)| match align {
         Alignment::None => {
             let mut values = rows.iter().skip(1).filter_map(|row| row.get(n)).filter(|cell| !cell.text.trim().is_empty());
@@ -412,6 +410,8 @@ fn grid(
         table = table.child(line);
     }
     let table = if scrolls { row().w_full().scroll_x().child(table.min_w(least)) } else { table };
+    let Some((tables, index)) = controls else { return table };
+    let actions = export::actions(tables, index, typography, palette);
     // Keep the count, Continue and Save table together even when the chat follows its end.
     let table = if matches!(tables.table, Target::Collection(..)) {
         metldr_ui::scroll_area::viewport(col().w_full().max_h(320.0).child(table), name, false)

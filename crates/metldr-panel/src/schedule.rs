@@ -157,7 +157,7 @@ fn weekday(day: i64) -> usize {
 }
 
 /// Year, month and day of the month (Howard Hinnant's civil-from-days).
-fn civil(day: i64) -> (i64, i64, i64) {
+pub(crate) fn civil(day: i64) -> (i64, i64, i64) {
     let z = day + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

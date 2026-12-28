@@ -7,6 +7,9 @@ use ::rune::el::icon;
 use crate::interaction_audio::Cue;
 use crate::pins::{self as storage, Pin, files};
 use std::sync::Arc;
+mod cells;
+mod edit;
+use storage::sheets::reader::{Reader, Request};
 
 /// A text file (Lucide file-text).
 const FILE: ::rune::Icon = ::rune::Icon {
@@ -46,8 +49,10 @@ impl Chat {
 
 struct Preview {
     id: String,
+    selected: JsValue,
     name: String,
     text: String,
+    cells: Option<cells::Grid>,
 }
 
 pub(super) struct Panel {
@@ -56,6 +61,9 @@ pub(super) struct Panel {
     pins: Vec<Pin>,
     menu: Option<String>,
     preview: Option<Preview>,
+    workbook: Option<cells::Workbook>,
+    saved: Option<String>,
+    reader: Reader,
     busy: bool,
     error: String,
 }
@@ -78,6 +86,7 @@ pub(super) fn open(state: &mut State, tx: &mut Tx) {
     state.source_engaged = false;
     state.pins = Some(Panel {
         chat: Rc::new(chat), alive: Arc::new(()), pins: vec![], preview: None, menu: None,
+        reader: Reader::default(), workbook: None, saved: None,
         busy: false, error: String::new(),
     });
     tx.focus("pins-back");
@@ -97,12 +106,18 @@ enum Action {
     Enable(String, bool),
     Confirm(String),
     Preview(String),
-    Insert(String),
+    Cells(cells::Document, String, Option<String>, usize),
+    Prepare(Box<edit::Draft>),
+    Save(Box<edit::Save>),
+    Insert(String, JsValue),
 }
 
 enum Outcome {
     List(Vec<Pin>),
     Preview(Preview),
+    Workbook(cells::Workbook),
+    Prepared(edit::Review),
+    Saved(String),
     Applied,
 }
 
@@ -113,7 +128,7 @@ async fn access(chat: Rc<Chat>, id: String) -> Result<JsValue, JsValue> {
     }).await
 }
 
-async fn perform(chat: Rc<Chat>, alive: std::sync::Weak<()>, version: u64, action: Action) -> Result<Outcome, String> {
+async fn perform(chat: Rc<Chat>, alive: std::sync::Weak<()>, version: u64, action: Action, request: Request) -> Result<Outcome, String> {
     let changed = "Access changed. Select Allow read to preview the file again.";
     let check = || alive.upgrade().ok_or(JsValue::NULL).map(|_| ());
     let cancelled = |error: JsValue| {
@@ -126,19 +141,45 @@ async fn perform(chat: Rc<Chat>, alive: std::sync::Weak<()>, version: u64, actio
         check().map_err(|_| changed)?;
         let selected = files::select(&root).await.map_err(cancelled)?;
         let name = crate::string_property(&selected, "name").map_err(|_| changed)?;
-        access(chat.clone(), id.clone()).await.map_err(|_| changed)?;
+        let root = access(chat.clone(), id.clone()).await.map_err(|_| changed)?;
+        if !files::contains(&root, &selected).await {
+            return Err("Choose a file inside the pinned folder.".into());
+        }
         check().map_err(|_| changed)?;
+        if let Some(format) = cells::format(&name) {
+            let book = cells::Document::open(id.clone(), name, selected, format, request).await?;
+            let root = access(chat, id).await.map_err(|_| changed)?;
+            if !book.document.current(&root).await { return Err(changed.into()); }
+            return Ok(Outcome::Workbook(book));
+        }
         let text = files::read(&selected).await;
         if matches!(text.as_deref(), Err(e) if e == files::PERMISSION || e == files::READ_ERROR) {
             let _ = storage::invalidate(&id).await;
         }
         let text = text?;
-        access(chat, id.clone()).await.map_err(|_| changed)?;
-        return Ok(Outcome::Preview(Preview { id, name, text }));
+        let root = access(chat, id.clone()).await.map_err(|_| changed)?;
+        if !files::current(&root, &selected).await { return Err(changed.into()); }
+        return Ok(Outcome::Preview(Preview { id, selected, name, text, cells: None }));
     }
-    if let Action::Insert(id) = action {
+    if let Action::Cells(document, sheet, address, room) = action {
+        let root = access(chat.clone(), document.id.clone()).await.map_err(|_| changed)?;
+        if !document.current(&root).await { return Err(changed.into()); }
+        check().map_err(|_| changed)?;
+        let result = document.preview(request, &sheet, address.as_deref(), room).await?;
+        let root = access(chat, document.id.clone()).await.map_err(|_| changed)?;
+        if !document.current(&root).await { return Err(changed.into()); }
+        return Ok(Outcome::Preview(result));
+    }
+    if let Action::Prepare(draft) = action {
+        return draft.prepare(chat, request).await.map(Outcome::Prepared);
+    }
+    if let Action::Save(edit) = action {
+        return edit.write(chat, alive).await.map(Outcome::Saved);
+    }
+    if let Action::Insert(id, selected) = action {
         gateway::locked(async move {
-            storage::handle(&chat.owner(false).await?, &id).await?;
+            let root = storage::handle(&chat.owner(false).await?, &id).await?;
+            if !files::current(&root, &selected).await { return Err(JsValue::NULL); }
             apply_edit(move |s, tx| {
                 if alive.upgrade().is_none() || !s.pins.as_ref().is_some_and(|p| p.current(s)) { return; }
                 let Some(panel) = s.pins.as_mut() else { return };
@@ -149,7 +190,7 @@ async fn perform(chat: Rc<Chat>, alive: std::sync::Weak<()>, version: u64, actio
                 }
                 let Some(file) = panel.preview.as_mut() else { return };
                 if file.text.len() > crate::prompt_room(&s.draft.text) {
-                    panel.error = "Make room in the prompt for the full file first.".into();
+                    panel.error = "Make room in the prompt before adding this selection.".into();
                     return;
                 }
                 let (suffix, _) = crate::prompt_suffix(&s.draft.text, std::mem::take(&mut file.text));
@@ -196,6 +237,7 @@ fn run(state: &mut State, action: Action) {
     let Some(panel) = state.pins.as_mut() else { return };
     if panel.busy { return; }
     panel.busy = true;
+    panel.saved = None;
     panel.error.clear();
     let version = state.draft_version;
     let chat = panel.chat.clone();
@@ -204,11 +246,15 @@ fn run(state: &mut State, action: Action) {
         Action::Pin(true) => Some("pin-folder".into()),
         Action::Pin(false) | Action::Remove(_) => Some("pin-file".into()),
         Action::Enable(id, _) => Some(format!("pin-more-{id}")),
-        Action::Preview(id) | Action::Confirm(id) | Action::Insert(id) => Some(format!("pin-read-{id}")),
+        Action::Preview(id) | Action::Confirm(id) | Action::Insert(id, _) => Some(format!("pin-read-{id}")),
+        Action::Cells(..) => Some("sheet-range".into()),
+        Action::Prepare(_) => Some("sheet-review".into()),
+        Action::Save(_) => Some("sheet-save".into()),
     };
     let alive = Arc::downgrade(&panel.alive);
+    let request = panel.reader.request();
     spawn_local(async move {
-        let result = perform(chat.clone(), alive.clone(), version, action).await;
+        let result = perform(chat.clone(), alive.clone(), version, action, request).await;
         let refreshed = if result.as_ref().is_err_and(|e| !e.is_empty()) {
             gateway::locked(async move { storage::list(&chat.owner(false).await?).await }).await.ok()
         } else { None };
@@ -221,18 +267,28 @@ fn run(state: &mut State, action: Action) {
                     panel.busy = false;
                     match result {
                         Err(e) => {
-                            if let Some(list) = refreshed {
-                                panel.pins = list;
-                                panel.preview = None;
+                            if let Some(list) = refreshed { panel.pins = list; }
+                            if panel.workbook.as_ref().is_some_and(|w| !panel.pins.iter().any(|p| p.id == w.document.id && p.confirmed)) {
+                                panel.workbook = None;
                             }
+                            if panel.workbook.is_none() { panel.preview = None; }
                             panel.error = e;
+                        }
+                        Ok(Outcome::Prepared(review)) => edit::ready(panel, review),
+                        Ok(Outcome::Saved(name)) => {
+                            panel.saved = Some(name);
+                            panel.workbook = None;
+                            panel.preview = None;
+                            tx.focus("pin-file");
+                            return;
                         }
                         Ok(Outcome::List(pins)) => panel.pins = pins,
                         Ok(Outcome::Preview(file)) => panel.preview = Some(file),
+                        Ok(Outcome::Workbook(book)) => panel.workbook = Some(book),
                         Ok(Outcome::Applied) => {}
                     }
                     if let Some(key) = focus && tx.focused() != Some("pins-back") {
-                        tx.focus(if panel.preview.is_some() { "pin-cancel".into() } else { key });
+                        tx.focus(if panel.preview.is_some() || panel.workbook.is_some() { "pin-cancel".into() } else { key });
                     }
                 });
             }
@@ -250,10 +306,15 @@ impl Panel {
         if !self.error.is_empty() {
             body = body.child(rows::status(state, &self.error, true));
         }
+        if let Some(name) = &self.saved {
+            body = body.child(rows::status(state, format!("Saved {name}"), false));
+        }
         if self.busy {
             body = body.child(rows::status(state, "Waiting for Chrome…", false));
         } else if let Some(file) = &self.preview {
             body = body.child(preview(state, file));
+        } else if let Some(book) = &self.workbook {
+            body = body.child(book.view(state));
         } else {
             let add = |folder| {
                 let (key, label, glyph) = if folder {
@@ -344,36 +405,72 @@ fn dismiss(state: &mut State) {
 
 pub(super) fn back(state: &mut State, tx: &mut Tx) {
     if let Some(panel) = &mut state.pins {
+        if panel.busy { return close(state, tx); }
         if let Some(id) = panel.menu.take() {
             tx.focus(format!("pin-more-{id}"));
             return;
         }
+        if let Some(grid) = panel.preview.as_mut().and_then(|p| p.cells.as_mut())
+            && let Some(editor) = grid.editor.as_mut() {
+            panel.error.clear();
+            if editor.back() { tx.focus("cell-0"); }
+            else { grid.editor = None; tx.focus("sheet-edit"); }
+            return;
+        }
         if let Some(file) = panel.preview.take() {
             panel.error.clear();
-            tx.focus(format!("pin-read-{}", file.id));
+            if panel.workbook.is_some() { tx.focus("sheet-range"); }
+            else { tx.focus(format!("pin-read-{}", file.id)); }
+            return;
+        }
+        if let Some(book) = &mut panel.workbook {
+            panel.error.clear();
+            if book.back(tx) { return; }
+            tx.focus(format!("pin-read-{}", book.document.id));
+            panel.workbook = None;
             return;
         }
     }
     close(state, tx);
 }
 
-fn preview(state: &State, file: &Preview) -> El {
+fn header(state: &State, name: &str) -> El {
     let (p, t) = (state.preferences.palette(), state.preferences.typography());
     let cancel = row().key("pin-cancel").label("Cancel").size(d::TARGET, d::TARGET)
         .center().radius(chat::ROW).child(rows::chevron(p, true));
-    let header = row().w_full().gap(d::HINT).items_center()
+    row().w_full().gap(d::HINT).items_center()
         .child(rows::button(state, cancel, true, Cue::Press, back))
-        .child(t.text(&file.name).font(d::group(t)).role("heading").grow(1.0).shrink().min_w(0.0).wrap_anywhere());
-    let content = col().w_full().padding(d::INSET).radius(chat::MENU).fill(chat::prompt(p)).border(d::RULE, p.line)
+        .child(t.text(name).font(d::group(t)).role("heading").grow(1.0).shrink().min_w(0.0).wrap_anywhere())
+}
+
+fn preview(state: &State, file: &Preview) -> El {
+    if let Some(grid) = &file.cells && let Some(edit) = &grid.editor {
+        return edit.view(state, file, grid);
+    }
+    let (p, t) = (state.preferences.palette(), state.preferences.typography());
+    let header = header(state, &file.name);
+    let raw = || col().w_full().padding(d::INSET).radius(chat::MENU).fill(chat::prompt(p)).border(d::RULE, p.line)
         .child(t.text(&file.text).font(d::label(t)).wrap_anywhere().selectable(true));
     let id = file.id.clone();
+    let selected = file.selected.clone();
     let add = row().key("pin-insert").label("Add to prompt").min_h(d::TARGET).px(d::INSET)
         .gap(d::HINT).items_center().radius(p.action_radius()).fill(p.ink)
         .child(icon(&composer::PLUS, d::GLYPH).color(p.page))
         .child(t.legend("Add to prompt").font(d::action(t)).color(p.page).wrap());
-    let add = rows::button(state, add, true, Cue::Press, move |s, _| run(s, Action::Insert(id.clone())))
+    let add = rows::button(state, add, true, Cue::Press, move |s, _| {
+        run(s, Action::Insert(id.clone(), selected.clone()));
+    })
         .hover(p.ink_2).press(p.ink_3);
-    col().w_full().gap(d::EDGE).child(header)
+    let (actions, content) = if let Some(grid) = &file.cells && let Some(toggle) = grid.toggle(state) {
+        (rows::actions(toggle, add), grid.view(state, raw))
+    } else {
+        (row().w_full().justify_end().child(add), raw())
+    };
+    let body = col().w_full().gap(d::EDGE).child(header)
         .child(rows::hint(state, "Check for private information before sending."))
-        .child(row().w_full().justify_end().child(add)).child(content)
+        .child(actions).child(content);
+    if file.cells.as_ref().is_some_and(|grid| !grid.editable.is_empty()) {
+        body.child(conversations::entry(p, t, "Edit cells", "sheet-edit".into(), &conversations::COMPOSE,
+            true, true, edit::begin).px(d::EDGE).radius(chat::ROW))
+    } else { body }
 }
