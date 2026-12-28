@@ -255,9 +255,9 @@ async fn summarize(tab: i32, mut msg: Value) -> Value {
     };
     let gate = summary_gate::summary_gate(&page, manual).await;
     match gate.action {
-        "skip" => return json!({"success": false, "skip": true, "reason": gate.reason}),
+        "auto" => {}
         "prompt" => return json!({"success": false, "prompt": true, "reason": gate.reason}),
-        _ => {}
+        _ => return json!({"success": false, "skip": true, "reason": gate.reason}),
     }
     if let Err(error) = cache_ready().await {
         return json!({"success": false, "error": error});
