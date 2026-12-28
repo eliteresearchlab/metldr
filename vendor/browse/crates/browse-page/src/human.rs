@@ -35,16 +35,6 @@ pub struct InputState {
     last_key_at: Option<Instant>,
 }
 
-/// OPENCODE_BROWSER_HUMAN_INPUT, when set, wins over the extension's setting (0/false/off/no: off).
-pub fn override_from_env() -> Option<bool> {
-    let value = std::env::var("OPENCODE_BROWSER_HUMAN_INPUT").ok()?;
-    let value = value.trim();
-    if value.is_empty() {
-        return None;
-    }
-    Some(!matches!(value.to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
-}
-
 // A small xorshift generator: timing jitter needs no cryptographic randomness, and no extra dependency.
 fn next_u64() -> u64 {
     use std::cell::Cell;

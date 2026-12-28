@@ -835,7 +835,9 @@ fn browser_review_budget_tracks_only_the_saved_pending_approval() {
 
 #[test]
 fn browser_owner_saves_approval_dispatch_and_observation_before_acknowledging() {
-    with_owner(false, |owner, proposal| {
+    with_owner(false, |owner, mut proposal| {
+        let Intent::Act { elements, .. } = &mut proposal.intent else { unreachable!() };
+        elements[0].frame_origin = Some("https://other.test".into());
         let (pending, mut rx) = propose(owner, proposal.clone());
         cached(owner, proposal.clone(), &pending);
         assert!(owner.browser_decide(&pending.id, 2, true).is_err());
@@ -891,6 +893,10 @@ fn browser_owner_saves_approval_dispatch_and_observation_before_acknowledging() 
         cached(owner, proposal.clone(), &verified);
         let mut state = saved(owner);
         assert_eq!(state.propose_browser(proposal.clone()).unwrap(), verified);
+        let mut moved = proposal.clone();
+        let Intent::Act { elements, .. } = &mut moved.intent else { unreachable!() };
+        elements[0].frame_origin = None;
+        assert!(state.propose_browser(moved).is_err());
         let mut changed = proposal;
         let Intent::Act { args, .. } = &mut changed.intent else {
             unreachable!()
@@ -924,6 +930,7 @@ fn browser_owner_saves_approval_dispatch_and_observation_before_acknowledging() 
         )
         .unwrap();
         assert_eq!(projected["browser_actions"][0]["outcome"], "acted");
+        assert_eq!(projected["browser_actions"][0]["elements"][0]["frame_origin"], "https://other.test");
         assert_eq!(
             projected["browser_actions"][0]["elements"][0]["name"],
             "Email address"

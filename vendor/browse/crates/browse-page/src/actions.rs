@@ -66,6 +66,14 @@ fn describe(resolved: &Resolved, spec: &Spec) -> String {
     if resolved.label.is_empty() { spec.label() } else { format!("{} ({})", resolved.label, spec.label()) }
 }
 
+/// A control already resolved by identity must not be looked up again after it detaches.
+pub(crate) async fn exact_point(page: &Arc<TabPage>, input: &mut Input<'_>, resolved: &Resolved, options: PointerOptions) -> Result<Point> {
+    prepare(page, input, resolved, Instant::now() + options.timeout, options).await.map_err(|error| match error {
+        Prepare::Detached => anyhow!("The control changed; take a new snapshot"),
+        Prepare::Failed(error) => error,
+    })
+}
+
 async fn prepare(page: &Arc<TabPage>, input: &mut Input<'_>, resolved: &Resolved, deadline: Instant, options: PointerOptions) -> std::result::Result<Point, Prepare> {
     let element = &resolved.element;
     let name = if resolved.label.is_empty() { "the element".to_string() } else { resolved.label.clone() };
@@ -149,19 +157,35 @@ async fn to_page(page: &Arc<TabPage>, element: &Element, local: Point) -> Result
     Ok((point, chain))
 }
 
+/// Check the actual pointer position without scrolling or resolving a replacement element.
+pub(crate) async fn verify_pointer(page: &Arc<TabPage>, element: &Element, at: Point) -> Result<()> {
+    let (origin, mut chain) = to_page(page, element, Point { x: 0.0, y: 0.0 }).await?;
+    let local = Point { x: at.x - origin.x, y: at.y - origin.y };
+    for (_, point) in &mut chain {
+        point.x += local.x;
+        point.y += local.y;
+    }
+    if let Some(cover) = hit_test(page, element, local, &chain).await? {
+        bail!("The pointer is now over {cover}; take a new snapshot");
+    }
+    Ok(())
+}
+
 async fn hit_test(page: &Arc<TabPage>, element: &Element, local: Point, chain: &[(Element, Point)]) -> Result<Option<String>> {
     let result = page.call_element(element, "hitTest", vec![v(local.x), v(local.y)], true).await?;
     match result.as_str() {
         Some("done") => {}
         Some("notconnected") => bail!("The element's document changed while checking it"),
         Some(cover) => return Ok(Some(cover.to_string())),
-        None => {}
+        None => bail!("Could not check the element at the pointer"),
     }
     // An overlay in a parent document can cover the whole iframe.
     for (owner, point) in chain {
-        let result = page.call_element(owner, "hitTest", vec![v(point.x), v(point.y)], true).await?;
-        if let Some(cover) = result.as_str().filter(|r| *r != "done" && *r != "notconnected") {
-            return Ok(Some(cover.to_string()));
+        let result = page.call_element(owner, "hitTest", vec![v(point.x), v(point.y), v(true)], true).await?;
+        match result.as_str() {
+            Some("done") => {}
+            Some(cover) => return Ok(Some(cover.to_string())),
+            None => bail!("Could not check the frame at the pointer"),
         }
     }
     Ok(None)

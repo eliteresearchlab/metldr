@@ -247,7 +247,12 @@ pub(super) fn action<S: 'static>(
     }
     card.child(choices([(true, row.approve, "Approve"), (false, row.decline, "Decline")].map(|(approve, enabled, label)| {
         let decision = browser_actions::DecisionKey { id: action.id.clone(), revision: action.revision, approve };
-        let pill = pill(p, typography, label, decision.element_key(), enabled, approve).label(format!("{label} browser action at {}", action.url));
+        let mut target = action.url.clone();
+        for detail in display.details.iter().filter(|detail| detail.part == "frame") {
+            target.push_str(", frame ");
+            target.push_str(&detail.value);
+        }
+        let pill = pill(p, typography, label, decision.element_key(), enabled, approve).label(format!("{label} browser action at {target}"));
         let shown = shown.clone();
         press(pill, typography, enabled, move |state: &mut S, tx| {
             if !shown.early(approve) {

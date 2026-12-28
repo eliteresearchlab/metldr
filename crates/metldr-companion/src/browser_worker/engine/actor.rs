@@ -1,5 +1,5 @@
 use super::{
-    Job, Kind, Operation, Request, Result, TIMEOUT, Target,
+    ActProgress, Job, Kind, Operation, Request, Result, TIMEOUT, Target, TargetElement,
     events::{PageLogs, Subscriptions},
     runtime::{self, ContextMap, FrameContext, Transport},
 };
@@ -46,7 +46,7 @@ struct Pending {
 }
 enum Work {
     Init(Initialization),
-    CreateWorld,
+    CreateWorld(Option<String>),
     /// The consented secret typed into the focused field; the owner adds the secret.
     EnterSecret {
         action: Action,
@@ -77,8 +77,9 @@ enum Completion {
 
 struct ActWindow {
     action: String,
+    frames: Vec<FrameContext>,
     until: Instant,
-    sent: Arc<AtomicBool>,
+    progress: Arc<ActProgress>,
 }
 
 pub(super) struct Actor {
@@ -99,6 +100,7 @@ pub(super) struct Actor {
     offers: VecDeque<runtime::Dispatch>,
     inflight: FuturesUnordered<BoxFuture<'static, (Completion, runtime::Result<Value>)>>,
     acting: Option<ActWindow>,
+    prepared: Option<(Proposal, Vec<FrameContext>)>,
     busy: bool,
     seen: HashSet<(String, u64)>,
     navigation: Option<Navigation>,
@@ -107,6 +109,7 @@ pub(super) struct Actor {
     page_logs: PageLogs,
     network: super::network::NetworkLog,
     page_events: broadcast::Sender<browse_core::CdpEvent>,
+    page_attached: bool,
 }
 impl Actor {
     pub(super) fn new(
@@ -145,6 +148,7 @@ impl Actor {
             offers: VecDeque::new(),
             inflight: FuturesUnordered::new(),
             acting: None,
+            prepared: None,
             busy: false,
             seen: HashSet::new(),
             navigation: None,
@@ -153,6 +157,7 @@ impl Actor {
             page_logs,
             network,
             page_events,
+            page_attached: false,
         }
     }
     /// Requests own execution outcomes, so the drive result ends here with the transport.
@@ -176,6 +181,14 @@ impl Actor {
                 }
             }
             let now = Instant::now();
+            // Reserve the last second for the root instead of failing the attachment with a child.
+            if let Some(child) = self.pending.values()
+                .filter(|p| p.deadline <= now + std::time::Duration::from_secs(1))
+                .find_map(|p| p.work.child_setup())
+            {
+                self.transport_event(self.contexts.child_detach(child)?)?;
+                continue;
+            }
             if self.ready.is_some() && now >= self.init_deadline
                 || self.pending.values().any(|p| now >= p.deadline)
                 || self
@@ -189,7 +202,7 @@ impl Actor {
                 if !self
                     .pending
                     .values()
-                    .any(|p| matches!(p.work, Work::Init(_) | Work::CreateWorld))
+                    .any(|p| matches!(p.work, Work::Init(_) | Work::CreateWorld(_)))
                 {
                     if self.ready.is_some() && self.contexts.is_ready() {
                         self.granted_root = self.contexts.main_context();
@@ -215,7 +228,10 @@ impl Actor {
                 completed=self.inflight.next(),if !self.inflight.is_empty()=>{
                     let (completion,result)=completed.ok_or("browser completion stream ended")?;
                     match completion {
-                        Completion::Command(id)=>self.transport.reply(id,result)?,
+                        Completion::Command(id)=>{
+                            // A detached session can still finish an outstanding RPC.
+                            if self.pending.contains_key(&id) { self.transport.reply(id,result)? }
+                        }
                         Completion::Confirmation(nav,context,url)=>self.confirmed(nav,context,url,result)?,
                         Completion::Window(job)=>{
                             if result.is_err() {self.acting=None}
@@ -231,6 +247,13 @@ impl Actor {
         }
     }
     fn transport_event(&mut self, event: runtime::RawEvent) -> Result<()> {
+        // Chrome may still send events or a later detach for a child we retired locally.
+        if !self.contexts.owns(event.session.as_deref())
+            || event.method == "Target.detachedFromTarget" && event.params["sessionId"]
+                .as_str().is_some_and(|child| !self.contexts.owns(Some(child)))
+        {
+            return Ok(());
+        }
         // A subscribed event from an unowned session is dropped before any handler or context state sees it.
         if !self
             .subscriptions
@@ -239,15 +262,31 @@ impl Actor {
             return Ok(());
         }
         self.documents.event(&event);
-        if self.page_events.receiver_count() != 0 && self.contexts.owns(event.session.as_deref()) {
+        let change = self.contexts.event(&event)?;
+        if self.page_attached && (event.method.starts_with("Page.") || matches!(event.method.as_str(),
+            "Target.attachedToTarget" | "Target.detachedFromTarget" | "Input.dragIntercepted" | "Inspector.targetCrashed"
+        )) {
+            let params = if event.method == "Page.windowOpen" {
+                // A popup can carry a sign-in token even in its path. Report only its origin.
+                let origin = event.params["url"].as_str()
+                    .and_then(|url| reqwest::Url::parse(url).ok())
+                    .filter(|url| matches!(url.scheme(), "http" | "https"))
+                    .map(|url| url.origin().ascii_serialization());
+                json!({"url": origin.unwrap_or_default()})
+            } else {
+                event.params
+            };
             let _ = self.page_events.send(browse_core::CdpEvent {
                 method: event.method.clone(),
-                params: event.params.clone(),
+                params,
                 session_id: event.session.clone(),
             });
         }
-        let change = self.contexts.event(&event)?;
         if event.method == "Target.detachedFromTarget" {
+            for id in self.transport.retain_sessions(|session| self.contexts.owns(Some(session))) {
+                self.result(id, Err("the child frame detached".into()))?;
+            }
+            self.offers.retain(|cmd| self.pending.contains_key(&cmd.id));
             self.page_logs
                 .retain_sessions(|session| self.contexts.owns(session));
         }
@@ -257,9 +296,9 @@ impl Actor {
             }
             runtime::Change::CreateWorld { session, frame } if self.world_allowed() => self.queue(
                 "Page.createIsolatedWorld",
-                session,
+                session.clone(),
                 json!({"frameId":frame,"worldName":runtime::AUTOMATION_WORLD,"grantUniveralAccess":false}),
-                Work::CreateWorld,
+                Work::CreateWorld(session),
                 if self.ready.is_none() && !self.navigation_granted {
                     self.granted_root.clone()
                 } else {
@@ -271,6 +310,15 @@ impl Actor {
         Ok(())
     }
     fn notice(&mut self, notice: Notice) -> Result<()> {
+        if let Some(window) = &self.acting
+            && notice.session.is_none()
+            && (notice.method == "Page.frameNavigated"
+                && notice.params["frame"]["id"] == window.frames[0].frame_id()
+                && notice.params["frame"]["parentId"].is_null()
+                || notice.method == "metldr.detached")
+        {
+            window.progress.navigated.store(true, Ordering::Release);
+        }
         if notice.method == "metldr.detached" {
             return Err("browser attachment ended".into());
         }
@@ -321,8 +369,10 @@ impl Actor {
             .pending
             .get(&command.id)
             .ok_or("unknown actor dispatch")?;
+        let input = command.method.starts_with("Input.")
+            || super::page::script_input(&command.method, &command.params);
         let guard = (|| -> Result<()> {
-            if matches!(pending.work, Work::CreateWorld) && !self.world_allowed() {
+            if matches!(pending.work, Work::CreateWorld(_)) && !self.world_allowed() {
                 return Err("browser setup grant is stale".into());
             }
             if Instant::now() >= pending.deadline
@@ -332,6 +382,11 @@ impl Actor {
             }
             if let Some(context) = &pending.context {
                 self.contexts.validate(context)?;
+            }
+            if let Some(window) = &self.acting && input {
+                for frame in &window.frames {
+                    self.contexts.validate(frame)?;
+                }
             }
             match &pending.work {
                 Work::EnterSecret { action, .. } | Work::Navigate { action, .. } => self
@@ -392,10 +447,10 @@ impl Actor {
             _ => self.client.begin(operation)?,
         };
         if matches!(pending.work, Work::Page(_))
-            && command.method.starts_with("Input.")
+            && input
             && let Some(window) = &self.acting
         {
-            window.sent.store(true, Ordering::Release);
+            window.progress.sent.store(true, Ordering::Release);
         }
         if navigating {
             self.navigation_granted = true;
@@ -445,13 +500,21 @@ impl Actor {
     }
 }
 impl Work {
+    fn child_setup(&self) -> Option<&str> {
+        match self {
+            Self::Init(init) => init.session.as_deref(),
+            Self::CreateWorld(session) => session.as_deref(),
+            _ => None,
+        }
+    }
+
     fn job(&self) -> Option<&Job> {
         match self {
             Self::EnterSecret { job, .. } | Self::Navigate { job, .. } | Self::Page(job) => {
                 Some(job)
             }
             Self::FrameTree(nav) => Some(&nav.job),
-            Self::Init(_) | Self::CreateWorld => None,
+            Self::Init(_) | Self::CreateWorld(_) => None,
         }
     }
 }

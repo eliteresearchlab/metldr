@@ -377,10 +377,13 @@ impl<'a> Input<'a> {
         .await
     }
 
-    pub async fn click(&mut self, at: Point, button: &str, count: i64) -> Result<()> {
-        self.move_to(at, 1).await?;
+    pub async fn click(&mut self, at: Point, button: &str, count: i64, target: Option<&crate::page::Element>) -> Result<()> {
+        let at = self.move_to(at, 1).await?;
         let new_tab = button == "middle" || self.modifiers & (CONTROL | META | SHIFT) != 0;
         for n in 1..=count.max(1) {
+            if let Some(element) = target {
+                crate::actions::verify_pointer(self.page, element, at).await?;
+            }
             self.down(button, n).await?;
             self.bounded |= new_tab;
             self.up(button, n).await?;

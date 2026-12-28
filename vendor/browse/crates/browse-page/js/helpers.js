@@ -147,10 +147,17 @@
     // ref keeps meaning that element even when a lookalike is inserted before it.
     rememberRefs(refs) {
       this.refElements = new Map()
+      this.optionLists = new WeakMap()
       for (const ref of refs) {
         try {
           const { matches } = this.refMatches(ref.role, ref.name, ref.selector)
-          if (matches.length === 1) this.refElements.set(ref.id, new WeakRef(matches[0]))
+          if (matches.length !== 1) continue
+          const node = matches[0]
+          if (ref.role === "option") {
+            const list = node.closest('[role="listbox"]')
+            if (list) this.optionLists.set(node, new WeakRef(list))
+          }
+          this.refElements.set(ref.id, new WeakRef(node))
         } catch {}
       }
       return this.refElements.size
@@ -161,6 +168,9 @@
     refResolve(id, role, name, selector) {
       const naming = createNaming()
       const remembered = this.refElements?.get(id)?.deref()
+      // A replacement option or a different owning list needs a fresh ref, even with the same id.
+      if (role === "option" && (!remembered?.isConnected ||
+          (this.optionLists?.get(remembered)?.deref() ?? null) !== remembered.closest('[role="listbox"]'))) return "none"
       if (remembered && remembered.isConnected) {
         if (role == null) return remembered
         if (naming.roleFor(remembered) !== role || (name != null && naming.identityNameFor(remembered, role) !== name)) return "none"
@@ -415,9 +425,17 @@
       return rectOf(element)
     },
     // "done" or a description of the element that would receive the click instead.
-    hitTest(element, x, y) {
+    hitTest(element, x, y, owner = false) {
       const target = this.inj.retarget(element, "button-link")
       if (!target || !target.isConnected) return "notconnected"
+      let hit = document.elementFromPoint(x, y)
+      while (hit?.shadowRoot) {
+        const inner = hit.shadowRoot.elementFromPoint(x, y)
+        if (!inner || inner === hit) break
+        hit = inner
+      }
+      if (owner) return hit === element ? "done" : "another element over the frame"
+      if (hit instanceof HTMLIFrameElement || hit instanceof HTMLFrameElement) return "an embedded page"
       const result = this.inj.expectHitTarget({ x, y }, target)
       return result === "done" ? "done" : result.hitTargetDescription
     },
@@ -437,6 +455,19 @@
     // Input preparation.
     fill(element, value) {
       return this.inj.fill(element, value)
+    },
+    // Only the supplied text enters this event. A page that cancels it owns the insertion.
+    pasteText(element, text) {
+      const ready = () => element.isConnected && element.getRootNode().activeElement === element &&
+        !this.isSecret(element) && !element.disabled && !element.readOnly &&
+        (element.isContentEditable || element instanceof HTMLTextAreaElement ||
+         (element instanceof HTMLInputElement && /^(text|search|url|tel|email)$/.test(element.type)))
+      if (!ready()) return "lost"
+      const clipboardData = new DataTransfer()
+      clipboardData.setData("text/plain", text)
+      const event = new ClipboardEvent("paste", { clipboardData, bubbles: true, composed: true, cancelable: true })
+      if (!element.dispatchEvent(event)) return "handled"
+      return ready() ? "insert" : "lost"
     },
     focus(element) {
       return this.inj.focusNode(element, true)
@@ -488,8 +519,108 @@
       const result = this.inj.elementState(element, "checked")
       return result.matches
     },
-    selectOptions(element, options) {
-      return this.inj.selectOptions(element, options)
+    // A list belongs to the control only through containment or an unambiguous ARIA link.
+    customOption(control, choice, expected) {
+      if (!control.isConnected) return "stale"
+      if (this.inj.retarget(control, "follow-label") instanceof HTMLSelectElement) return "native"
+      // The interactive snapshot gives an open list's options their own refs.
+      const direct = control.matches('[role="option"]')
+      if (!direct && !control.matches('[role="combobox"],[role="listbox"],[aria-haspopup="listbox"]')) return "unsupported"
+      if (!choice) return "missing"
+      const id = !direct && (control.getAttribute("aria-controls") || control.getAttribute("aria-owns"))
+      let list = direct ? control.closest('[role="listbox"]') : control
+      if (!list) return "unsupported"
+      if (direct && this.optionLists?.get(control)?.deref() !== list) return "stale"
+      if (id) {
+        if (/\s/.test(id)) return "ambiguous"
+        const linked = control.getRootNode().querySelectorAll("#" + CSS.escape(id))
+        if (linked.length > 1) return "ambiguous"
+        list = linked[0]
+        if (list && !list.matches('[role="listbox"]')) return "unsupported"
+      } else if (!list.matches('[role="listbox"]')) {
+        const contained = list.querySelectorAll('[role="listbox"]')
+        if (contained.length > 1) return "ambiguous"
+        list = contained[0]
+      }
+      const naming = createNaming()
+      const matches = Array.from(list?.querySelectorAll('[role="option"]') || []).filter(option =>
+        option.closest('[role="listbox"]') === list && naming.accessibleName(option) === choice)
+      if (matches.length > 1) return "ambiguous"
+      const option = matches[0]
+      if (direct && option !== control) return "missing"
+      if (expected && expected !== option) return "stale"
+      // A single-select list can mark the highlighted option on pointer movement.
+      if (!expected && option && (option.getAttribute("aria-checked") === "true" ||
+          (list.getAttribute("aria-multiselectable") === "true" && option.getAttribute("aria-selected") === "true")))
+        return "selected"
+      if (option && !hiddenFromAria(option)) {
+        if (option.closest('[aria-disabled="true"],:disabled')) return "disabled"
+        return expected ? this.optionEvidence(option, control, choice) : option
+      }
+      return !direct && !control.matches('[role="listbox"],[aria-expanded="true"]') ? "open" : "missing"
+    },
+    // Capture these after hovering and again after clicking. Closing a list can mean cancellation.
+    optionEvidence(option, control, choice) {
+      const checked = option.isConnected && option.getAttribute("aria-checked") === "true"
+      const list = option.closest('[role="listbox"]')
+      const selected = option.isConnected && option.getAttribute("aria-selected") === "true" &&
+        (list?.getAttribute("aria-multiselectable") === "true" ||
+          (list && (list === control || control === option) && !hiddenFromAria(option) &&
+            !Array.from(list.querySelectorAll('[role="option"][aria-selected="true"]')).some(other =>
+              other !== option && other.closest('[role="listbox"]') === list)))
+      const value = control.isConnected && (control.value === choice || control.getAttribute("aria-valuetext") === choice)
+      // A list's own text can change just because its options disappeared.
+      const display = !control.isConnected || control.contains(option) || control.matches('[role="listbox"]')
+        ? null : control.innerText?.trim() === choice
+      return { checked, selected, value, display }
+    },
+    nativeOptions(element, options, approved) {
+      const select = this.inj.retarget(element, "follow-label")
+      if (select instanceof HTMLSelectElement) {
+        if (!select.multiple && options.length > 1) return "error:ambiguous"
+        const normalize = s => s.replace(/[\u200b\u00ad]/g, "").trim().replace(/\s+/g, " ")
+        const available = Array.from(select.options)
+        for (const [index, { valueOrLabel: value }] of options.entries()) {
+          if (value === undefined) continue
+          const label = normalize(value)
+          let matches = available.filter(option => option.label === value)
+          if (!matches.length) matches = available.filter(option => normalize(option.label) === label)
+          if (!matches.length) matches = available.filter(option => option.value === value)
+          if (!matches.length) return "error:optionsnotfound"
+          const first = matches[0]
+          if (matches.some(option => option.value !== first.value || option.label !== first.label))
+            return "error:ambiguous"
+          options[index] = matches.find(option => !option.matches(":disabled")) || first
+        }
+      }
+      if (approved) {
+        const values = this.preparedChoices?.get(select)
+        if (!values || values.length !== options.length || approved.length !== options.length ||
+            options.some((o, i) => o.label !== approved[i] || o.value !== values[i] || o.matches(":disabled")))
+          return "error:choicechanged"
+      }
+      return options
+    },
+    choiceLabels(element, values) {
+      const select = this.inj.retarget(element, "follow-label")
+      if (!(select instanceof HTMLSelectElement)) return []
+      const options = this.nativeOptions(element, [].concat(values).map(value => ({ valueOrLabel: String(value) })))
+      if (!Array.isArray(options)) return options
+      if (options.some(option => option.matches(":disabled"))) return "error:optionnotenabled"
+      // Keep hidden values in the isolated world. A replacement control or world loses approval.
+      this.preparedChoices ??= new WeakMap()
+      this.preparedChoices.set(select, options.map(option => option.value))
+      return options.map(option => option.label)
+    },
+    choicesMatch(element, options, approved) {
+      return Array.isArray(this.nativeOptions(element, options, approved))
+    },
+    selectOptions(element, options, approved) {
+      const matched = this.nativeOptions(element, options, approved)
+      if (approved) this.preparedChoices?.delete(this.inj.retarget(element, "follow-label"))
+      if (!Array.isArray(matched)) return matched
+      const result = this.inj.selectOptions(element, matched)
+      return approved && Array.isArray(result) ? approved : result
     },
     fileInput(element) {
       const target = this.inj.retarget(element, "follow-label")
@@ -531,6 +662,11 @@
       let active = document.activeElement
       while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
       return !!active && (active === element || element.contains(active))
+    },
+    focusInFrame() {
+      let active = document.activeElement
+      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
+      return active instanceof HTMLIFrameElement || active instanceof HTMLFrameElement
     },
     activeElementIsEditable() {
       let active = document.activeElement

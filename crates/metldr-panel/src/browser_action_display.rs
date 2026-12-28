@@ -18,10 +18,14 @@ pub(crate) struct Detail {
 }
 
 /// The card title of a page action: to approve, and once it ran.
-fn act_title(tool: &str) -> (&'static str, &'static str) {
+fn act_title(tool: &str, args: &Value) -> (&'static str, &'static str) {
     match tool {
+        "click" if args["button"] == "middle" => ("Approve middle click", "Middle click"),
+        "click" if args["button"] == "right" => ("Approve right click", "Right click"),
+        "click" if args["clickCount"] == 2 => ("Approve double click", "Double click"),
         "click" => ("Approve click", "Click"),
         "fill" => ("Approve fill", "Fill"),
+        "type" if args["paste"] == true => ("Approve paste", "Paste"),
         "type" => ("Approve typing", "Typing"),
         "press" => ("Approve key press", "Key press"),
         "select" => ("Approve option choice", "Option choice"),
@@ -38,6 +42,12 @@ fn named(element: &BrowserElement) -> String {
     } else {
         format!("{} \"{}\"", element.role, element.name)
     }
+}
+
+fn choice(element: Option<&BrowserElement>, value: String) -> String {
+    let Some(element) = element.filter(|e| !e.option_labels.is_empty()) else { return value };
+    let labels = element.option_labels.join(", ");
+    if labels == value { value } else { format!("{labels} ({value})") }
 }
 
 /// One text, or a list joined with commas.
@@ -67,8 +77,8 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
     let title = match &action.intent {
         BrowserActionIntent::Navigate { .. } if pending => "Approve navigation",
         BrowserActionIntent::Navigate { .. } => "Navigation",
-        BrowserActionIntent::Act { tool, .. } => {
-            let (ask, done) = act_title(tool);
+        BrowserActionIntent::Act { tool, args, .. } => {
+            let (ask, done) = act_title(tool, args);
             if pending { ask } else { done }
         }
         BrowserActionIntent::EnterSecret { .. } if pending => "Enter a secret",
@@ -80,7 +90,7 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
         BrowserActionIntent::EnterSecret {
             element, secret, ..
         } => {
-            add("destination", "Site", origin(&action.url));
+            add("destination", "Site", element.frame_site().map(str::to_owned).unwrap_or_else(|| origin(&action.url)));
             add("field", "Field", named(element));
             add("secret", "Kind", secret.label().to_owned());
         }
@@ -94,6 +104,16 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
             elements,
         } => {
             add("destination", "Page", action.url.clone());
+            for (i, element) in elements.iter().enumerate() {
+                if let Some(site) = element.frame_site()
+                    && !elements[..i].iter().any(|other| other.frame_site() == Some(site))
+                {
+                    add("frame", "Frame", site.to_owned());
+                }
+            }
+            if args["button"] == "middle" {
+                add("clipboard", "Selection", "A middle click can paste selected text from another app.".into());
+            }
             let target = |index: usize| elements.get(index).map(named);
             match tool.as_str() {
                 "fill" if args["fields"].is_array() => {
@@ -105,7 +125,7 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
                     {
                         add("field", "Field", named(element));
                         if let Some(value) = field["value"].as_str() {
-                            add("value", "Value", value.to_owned());
+                            add("value", "Value", choice(Some(element), value.to_owned()));
                         } else {
                             add("value", "State", checked(&field["checked"]));
                         }
@@ -114,7 +134,7 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
                 "fill" => {
                     add("field", "Field", target(0).unwrap_or_default());
                     if let Some(value) = args["value"].as_str() {
-                        add("value", "Value", value.to_owned());
+                        add("value", "Value", choice(elements.first(), value.to_owned()));
                     } else {
                         add("value", "State", checked(&args["checked"]));
                     }
@@ -141,7 +161,7 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
                 }
                 "select" => {
                     add("field", "Control", target(0).unwrap_or_default());
-                    add("value", "Choice", listed(&args["values"]));
+                    add("value", "Choice", choice(elements.first(), listed(&args["values"])));
                 }
                 "drag" => {
                     add("button", "From", target(0).unwrap_or_default());

@@ -205,7 +205,7 @@ pub(crate) struct TaskPlanView {
 
 /// What a chat's browser runs may do without asking (BR2b-2). Ask: the plan and every step
 /// ask. Auto: the plan asks, then steps that cannot submit, send, buy, pay or delete run. Full
-/// access: nothing asks. A secret entry always asks.
+/// access approves other steps too. Secrets, middle clicks and clipboard shortcuts always ask.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ApprovalMode {
@@ -484,9 +484,20 @@ pub(crate) struct BrowserElement {
     pub(crate) reference: String,
     pub(crate) role: String,
     pub(crate) name: String,
+    #[serde(default, deserialize_with = "present")]
+    pub(crate) frame_origin: Option<String>,
+    #[serde(default)]
+    pub(crate) option_labels: Vec<String>,
 }
 
 impl BrowserElement {
+    pub(crate) fn frame_site(&self) -> Option<&str> {
+        self.frame_origin.as_deref().map(|site| match site {
+            "://" => "embedded page without an address",
+            site => site,
+        })
+    }
+
     fn valid(&self) -> bool {
         (1..=16).contains(&self.reference.len())
             && self
@@ -497,6 +508,13 @@ impl BrowserElement {
             && self.role.len() <= 64
             && self.name.len() <= 256
             && !self.name.chars().any(char::is_control)
+            && self.option_labels.len() <= 32
+            && self.option_labels.iter().all(|s| s.len() <= 512 && !s.chars().any(char::is_control))
+            && self.frame_origin.as_deref().is_none_or(|site| {
+                site == "://" || valid_ascii_label(site, 512) && site.strip_prefix("https://")
+                    .or_else(|| site.strip_prefix("http://"))
+                    .is_some_and(|rest| !rest.contains(['/', '\\']) && endpoint_host(rest).is_some())
+            })
     }
 }
 
@@ -2660,6 +2678,11 @@ mod tests {
             BrowserActionIntent::Act { tool, elements, .. }
                 if tool == "fill" && elements[0].name == "Email address"
         ));
+        let mut embedded = action(serde_json::json!({}));
+        embedded["elements"][0]["frame_origin"] = "https://other.test".into();
+        assert!(decode(&mut view, embedded.clone()).is_ok());
+        embedded["elements"][0]["frame_origin"] = "https://other.test/path".into();
+        assert!(decode(&mut view, embedded).is_err());
         assert_eq!(
             decoded.browser_actions[0].phase,
             BrowserActionPhase::Pending

@@ -27,6 +27,8 @@ mod runtime;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 type Reply = oneshot::Sender<runtime::Result<Value>>;
+/// The snapshot's element and its child frame id, if any. Frame ids stay in the worker.
+type TargetElement = (Element, Option<String>);
 struct Job {
     reply: Reply,
     deadline: Instant,
@@ -35,6 +37,11 @@ struct Job {
 struct Request {
     kind: Kind,
     job: Job,
+}
+#[derive(Default)]
+struct ActProgress {
+    sent: AtomicBool,
+    navigated: AtomicBool,
 }
 enum Kind {
     /// A command from Browse's page layer; see `page::route`.
@@ -47,15 +54,15 @@ enum Kind {
         tool: String,
         act: String,
         args: Value,
-        elements: Vec<Element>,
+        elements: Vec<TargetElement>,
     },
     /// Opens the act window of an approved step, so the extension passes its trusted input.
-    ActBegin(Action, Arc<AtomicBool>),
+    ActBegin(Action, Arc<ActProgress>),
     /// Closes the act window of the action with this id.
     ActEnd(String),
     PrepareSecret {
         tool: String,
-        element: Element,
+        element: TargetElement,
         kind: SecretKind,
     },
     /// Types the consented secret into the focused field; the owner adds the secret.
@@ -232,26 +239,28 @@ impl Engine {
         self.request(Kind::NetworkRequests).await
     }
     /// The elements `args` names, as the latest snapshot showed them.
-    async fn elements(&self, refs: &[&str]) -> Result<Vec<Element>> {
+    async fn elements(&self, refs: &[&str]) -> Result<Vec<TargetElement>> {
         let known = self.page.refs(refs).await?;
-        let elements: Vec<Element> = refs
+        let elements: Vec<TargetElement> = refs
             .iter()
             .zip(known)
             .map(|(reference, found)| {
-                let (role, name) = found.ok_or_else(|| {
+                let (role, name, frame) = found.ok_or_else(|| {
                     super::Refusal(format!(
                         "ref {reference} is not in the latest snapshot; take a new snapshot"
                     ))
                 })?;
-                Ok(Element {
+                Ok((Element {
                     reference: (*reference).into(),
                     role: bound(&role, 64),
                     name: bound(name.as_deref().unwrap_or_default(), 256),
-                })
+                    frame_origin: None,
+                    option_labels: vec![],
+                }, frame))
             })
             .collect::<Result<_>>()?;
         if let Ok(mut acted) = self.acted.lock() {
-            acted.extend(elements.iter().map(|e| e.name.clone()).filter(|n| !n.is_empty()));
+            acted.extend(elements.iter().map(|(e, _)| e.name.clone()).filter(|n| !n.is_empty()));
             let drop = acted.len().saturating_sub(3);
             acted.drain(..drop);
         }
@@ -263,7 +272,22 @@ impl Engine {
         act: &str,
         args: &Value,
     ) -> Result<Proposal> {
-        let elements = self.elements(&named_refs(args)).await?;
+        let mut elements = self.elements(&named_refs(args)).await?;
+        let mut selects = std::collections::HashSet::new();
+        for (i, (element, _)) in elements.iter_mut().enumerate() {
+            let values = match act {
+                "select" => &args["values"],
+                "fill" if args["fields"].is_array() => &args["fields"][i]["value"],
+                "fill" if matches!(element.role.as_str(), "combobox" | "listbox") => &args["value"],
+                _ => continue,
+            };
+            if !values.is_null() {
+                element.option_labels = self.page.option_labels(&element.reference, values).await?;
+                if !element.option_labels.is_empty() && !selects.insert(element.reference.as_str()) {
+                    return Err(super::Refusal("Choose from each list only once per step.".into()).into());
+                }
+            }
+        }
         self.request(Kind::PrepareAct {
             tool: tool.into(),
             act: act.into(),
@@ -285,16 +309,16 @@ impl Engine {
         }
     }
     /// Opens the step's act window, or the outcome that ends the step before any input.
-    async fn open_window(&self, action: &Action) -> std::result::Result<Arc<AtomicBool>, Outcome> {
-        let sent = Arc::new(AtomicBool::new(false));
+    async fn open_window(&self, action: &Action) -> std::result::Result<Arc<ActProgress>, Outcome> {
+        let progress = Arc::new(ActProgress::default());
         match self
             .effect(
-                Kind::ActBegin(action.clone(), sent.clone()),
+                Kind::ActBegin(action.clone(), progress.clone()),
                 "the act window was not confirmed",
             )
             .await
         {
-            Outcome::Acted { .. } => Ok(sent),
+            Outcome::Acted { .. } => Ok(progress),
             outcome => Err(outcome),
         }
     }
@@ -303,23 +327,43 @@ impl Engine {
     }
     /// Runs an approved page action with the browser's trusted input.
     pub(super) async fn act(&self, action: &Action) -> Outcome {
-        let Intent::Act { tool, args, .. } = &action.proposal.intent else {
+        let Intent::Act { tool, args, elements } = &action.proposal.intent else {
             return Outcome::Prevented {
                 reason: "not a page action".into(),
             };
         };
-        let sent = match self.open_window(action).await {
-            Ok(sent) => sent,
+        let progress = match self.open_window(action).await {
+            Ok(progress) => progress,
             Err(outcome) => return outcome,
         };
-        let result = self.page.tool(tool, args.clone()).await;
+        let mut args = args.clone();
+        if matches!(tool.as_str(), "select" | "fill") {
+            for (i, element) in elements.iter().enumerate() {
+                let field = if args["fields"].is_array() { &mut args["fields"][i] } else { &mut args };
+                field["approvedLabels"] = serde_json::json!(element.option_labels);
+            }
+        }
+        let result = self.page.tool(tool, args).await;
         self.close_window(action).await;
+        let sent = progress.sent.load(Ordering::Acquire);
+        if sent && progress.navigated.load(Ordering::Acquire) {
+            return Outcome::Uncertain {
+                reason: "The page navigated. Inspecting the result needs a fresh browser grant.".into(),
+            };
+        }
         match result {
-            Ok(result) => Outcome::Acted {
-                result: bound_lines(&result, 4096),
-            },
+            Ok(result) => {
+                // Partial input must stop the task even when the page reported why it stopped.
+                if let Ok(report) = serde_json::from_str::<Value>(&result)
+                    && let Some(reason) = report["interrupted"].as_str()
+                {
+                    let reason = bound(reason, 200);
+                    return if sent { Outcome::Uncertain { reason } } else { Outcome::Prevented { reason } };
+                }
+                Outcome::Acted { result: bound_lines(&result, 4096) }
+            }
             // Even a later read can fail after the page has already handled the input.
-            Err(_) if sent.load(Ordering::Acquire) => Outcome::Uncertain {
+            Err(_) if sent => Outcome::Uncertain {
                 reason: "the result of the dispatched page input could not be verified".into(),
             },
             Err(error) => Outcome::Prevented {

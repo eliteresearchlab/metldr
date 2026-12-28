@@ -95,13 +95,22 @@ pub(super) enum Route {
     Refused,
 }
 
-pub(super) fn route(method: &str) -> Route {
+/// These helpers can change a field and dispatch events without an Input command.
+pub(super) fn script_input(method: &str, params: &Value) -> bool {
+    static WRITES: OnceLock<[String; 3]> = OnceLock::new();
+    method == "Runtime.callFunctionOn"
+        && WRITES.get_or_init(|| ["pasteText", "selectOptions", "fill"].map(|name| {
+            browse_page::page::encode_call(name, &[]).1
+        })).iter().any(|declaration| params["functionDeclaration"] == *declaration)
+}
+
+pub(super) fn route(method: &str, params: &Value) -> Route {
     if DONE.contains(&method) {
         Route::Done
+    } else if INPUT.contains(&method) || script_input(method, params) {
+        Route::Input
     } else if READ.contains(&method) {
         Route::Send
-    } else if INPUT.contains(&method) {
-        Route::Input
     } else {
         Route::Refused
     }
@@ -162,7 +171,8 @@ impl Browser for AttachedTab {
         anyhow::bail!("metldr works only in the attached tab")
     }
     async fn tabs(&self) -> anyhow::Result<Vec<TabInfo>> {
-        Ok(Vec::new())
+        // Use the page's windowOpen events. We have no grant to enumerate the reader's tabs.
+        anyhow::bail!("only the attached tab is available")
     }
     async fn close_tab(&self, _tab: TabId) -> anyhow::Result<()> {
         anyhow::bail!("metldr works only in the attached tab")
@@ -200,7 +210,10 @@ impl Page {
         let tab = TabId::from(tab);
         let browser = AttachedTab {
             tab,
-            cdp: Arc::new(ActorCdp { requests, events }),
+            cdp: Arc::new(ActorCdp {
+                requests,
+                events,
+            }),
             state: Arc::default(),
         };
         Self {
@@ -258,6 +271,7 @@ impl Page {
         }
         let mut text = String::new();
         metldr_core::decide::elements::write_shortlist(&shortlist, ranked.len(), &by, &mut text);
+        text.extend(browse_page::missing_frames(outline.lines()));
         Ok(json!({ "kind": "page_snapshot", "text": text }))
     }
 
@@ -266,10 +280,30 @@ impl Page {
     pub(super) async fn refs(
         &self,
         ids: &[&str],
-    ) -> crate::Result<Vec<Option<(String, Option<String>)>>> {
+    ) -> crate::Result<Vec<Option<(String, Option<String>, Option<String>)>>> {
         browse_page::snapshot_ref_names(&self.context, self.tab, ids)
             .await
             .map_err(|error| error.to_string().into())
+    }
+
+    /// Resolve native option values before approval. Custom lists choose by visible name only.
+    pub(super) async fn option_labels(&self, reference: &str, values: &Value) -> crate::Result<Vec<String>> {
+        let (page, element, _) = browse_page::resolve_element(
+            &self.context, self.tab, Some(reference), None, std::time::Duration::from_secs(5),
+        ).await.map_err(|e| e.to_string())?;
+        // Do not send the contents of ordinary text fields to the page during preparation.
+        let kind = page.call_element(&element, "kind", vec![], false).await.map_err(|e| e.to_string())?;
+        if !matches!(kind.as_str(), Some("select" | "select-multiple")) {
+            return Ok(Vec::new());
+        }
+        let labels = page.call_element(&element, "choiceLabels", vec![browse_page::page::v(values)], true)
+            .await.map_err(|e| e.to_string())?;
+        if !labels.is_array() {
+            return Err(super::super::Refusal(format!(
+                "Cannot resolve an enabled, unique choice for {reference}. Fill dependent lists in separate steps."
+            )).into());
+        }
+        Ok(serde_json::from_value(labels)?)
     }
 
     /// Focuses the password or one-time code field `reference` with its text selected, so the
@@ -298,6 +332,15 @@ impl Page {
         }
         call("focus").await?;
         call("selectText").await?;
+        // A child document can retain its activeElement after focus moves to another frame.
+        let mut frame = element.frame.clone();
+        while frame != page.main_frame() {
+            let owner = page.frame_owner(&frame).await.map_err(|e| e.to_string())?;
+            if page.call_element(&owner, "isFocused", vec![], false).await.map_err(|e| e.to_string())? != true {
+                return Err("the secret frame lost focus".into());
+            }
+            frame = owner.frame;
+        }
         if call("isFocused").await? != json!(true) {
             return Err("the secret field did not take focus".into());
         }
@@ -308,6 +351,14 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_writes_count_as_input_but_reading_choices_does_not() {
+        for name in ["pasteText", "selectOptions", "fill", "choiceLabels", "choicesMatch"] {
+            let params = json!({"functionDeclaration":browse_page::page::encode_call(name, &[]).1});
+            assert_eq!(matches!(route("Runtime.callFunctionOn", &params), Route::Input), matches!(name, "pasteText" | "selectOptions" | "fill"));
+        }
+    }
 
     #[test]
     fn page_scripts_cross_the_native_pipe_as_markers() {

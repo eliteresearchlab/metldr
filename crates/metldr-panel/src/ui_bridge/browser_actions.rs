@@ -295,6 +295,8 @@ pub(super) fn pending_action() -> BrowserActionView {
                 reference: "e1".into(),
                 role: "textbox".into(),
                 name: "Name".into(),
+                frame_origin: None,
+                option_labels: vec![],
             }],
         },
         phase: BrowserActionPhase::Pending,

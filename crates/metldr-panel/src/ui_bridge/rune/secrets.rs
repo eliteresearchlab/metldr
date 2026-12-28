@@ -105,7 +105,7 @@ pub(super) fn card(
     };
     let palette = state.preferences.palette();
     let ink = palette.ink;
-    let site = origin(&action.url);
+    let site = element.frame_site().map(str::to_owned).unwrap_or_else(|| origin(&action.url));
     let proposer = state
         .core()
         .and_then(|core| {

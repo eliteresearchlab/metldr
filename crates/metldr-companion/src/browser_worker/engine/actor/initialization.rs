@@ -1,8 +1,9 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
 
-/// Page setup commands sent together, in order, before `Runtime.runIfWaitingForDebugger`.
+/// Page setup commands before `Runtime.runIfWaitingForDebugger`.
 const PAGE_SETUP: usize = 9;
+const AUTO_ATTACH: usize = 6;
 
 impl Actor {
     pub(super) fn initialize(&mut self, session: Option<String>, page: bool) -> Result<()> {
@@ -20,10 +21,13 @@ impl Actor {
                 remaining: None,
             });
         }
-        // The browser handles one session's commands in arrival order, so pipelining keeps the
-        // same execution order as waiting for each reply and saves one round trip per command.
-        let remaining = Arc::new(AtomicUsize::new(PAGE_SETUP));
+        // Chrome may announce a child before the parent's frame tree reply arrives. Chain
+        // auto-attach to that reply so we can verify the parent before accepting the child.
+        let remaining = Arc::new(AtomicUsize::new(PAGE_SETUP - 1));
         for step in 0..PAGE_SETUP {
+            if step == AUTO_ATTACH {
+                continue;
+            }
             self.initialize_step(Initialization {
                 session: session.clone(),
                 page,
@@ -45,7 +49,7 @@ impl Actor {
                 3 => Some(("Page.setLifecycleEventsEnabled", json!({"enabled":true}))),
                 4 => Some(("Network.enable", json!({}))),
                 5 => Some(("Network.setCacheDisabled", json!({"cacheDisabled":false}))),
-                6 => Some((
+                AUTO_ATTACH => Some((
                     "Target.setAutoAttach",
                     json!({"autoAttach":true,"flatten":true,"waitForDebuggerOnStart":false}),
                 )),
@@ -69,6 +73,10 @@ impl Actor {
     }
     /// Advances setup after one reply: the last pipelined page reply releases the final step.
     pub(super) fn initialized(&mut self, mut init: Initialization) -> Result<()> {
+        if init.page && init.step == 1 {
+            init.step = AUTO_ATTACH;
+            return self.initialize_step(init);
+        }
         if let Some(remaining) = init.remaining.take() {
             if remaining.fetch_sub(1, Ordering::AcqRel) != 1 {
                 return Ok(());

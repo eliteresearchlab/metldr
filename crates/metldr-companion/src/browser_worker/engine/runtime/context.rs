@@ -9,6 +9,7 @@ type SessionKey = Option<String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameContext {
+    pub origin: Option<String>,
     generation: [u8; 16],
     target: String,
     frame: String,
@@ -42,6 +43,7 @@ pub struct ContextMap {
 
 struct Session {
     parent: SessionKey,
+    target: String,
     parent_frame: Option<String>,
     page: bool,
     ready: bool,
@@ -49,6 +51,7 @@ struct Session {
 }
 
 struct Frame {
+    origin: Option<String>,
     parent: Option<String>,
     session: SessionKey,
     loader: String,
@@ -60,6 +63,7 @@ struct Frame {
 struct Execution {
     numeric: i64,
     unique: String,
+    origin: Option<String>,
 }
 
 pub enum Change {
@@ -82,6 +86,7 @@ impl ContextMap {
                 None,
                 Session {
                     parent: None,
+                    target: target.into(),
                     parent_frame: None,
                     page: true,
                     ready: false,
@@ -170,6 +175,7 @@ impl ContextMap {
                     Some(child.clone()),
                     Session {
                         parent: event.session.clone(),
+                        target: text(info, "targetId")?.into(),
                         parent_frame,
                         page,
                         ready: false,
@@ -197,6 +203,7 @@ impl ContextMap {
                     self.frames.insert(
                         id.into(),
                         Frame {
+                            origin: None,
                             parent: Some(parent.into()),
                             session: event.session.clone(),
                             loader: String::new(),
@@ -301,18 +308,43 @@ impl ContextMap {
         if !self.sessions.get(&frame.session)?.ready || frame.loader.is_empty() {
             return None;
         }
+        let execution = frame.context.as_ref()?;
+        // Chrome's frame tree can name a sandbox's URL site or mark inherited srcdoc as opaque.
+        // The live execution context reports the origin in which input would run.
+        let origin = match (execution.origin.as_deref(), frame.origin.as_deref()) {
+            (Some("://" | "null"), _) => Some("://".into()),
+            (Some(site), Some("://")) if frame.url == "about:srcdoc" => Some(site.to_owned()),
+            (Some(site), Some(tree)) if site == tree => Some(site.to_owned()),
+            _ => None,
+        };
         Some(FrameContext {
+            origin,
             generation: self.generation,
             target: self.target.clone(),
             frame: id.into(),
             session: frame.session.clone(),
-            unique: frame.context.as_ref()?.unique.clone(),
+            unique: execution.unique.clone(),
         })
     }
 
     /// Whether a session belongs to this tab. Events from any other session are not ours.
     pub fn owns(&self, session: Option<&str>) -> bool {
         self.sessions.contains_key(&session.map(str::to_owned))
+    }
+
+    /// Replay only live iframe attachments, without page URLs or titles.
+    pub fn children(&self) -> impl Iterator<Item = browse_core::CdpEvent> + '_ {
+        self.sessions.iter().filter_map(|(id, session)| {
+            let parent = session.parent_frame.as_ref()?;
+            Some(browse_core::CdpEvent {
+                session_id: session.parent.clone(),
+                method: "Target.attachedToTarget".into(),
+                params: serde_json::json!({
+                    "sessionId": id,
+                    "targetInfo": {"type":"iframe", "targetId":session.target, "parentFrameId":parent}
+                }),
+            })
+        })
     }
 
     pub fn validate(&self, context: &FrameContext) -> Result<()> {
@@ -370,6 +402,7 @@ impl ContextMap {
         self.frames.insert(
             id,
             Frame {
+                origin: value["securityOrigin"].as_str().map(str::to_owned),
                 parent,
                 session: owner,
                 loader,
@@ -419,19 +452,26 @@ impl ContextMap {
         {
             return Err("duplicate live unique execution context".into());
         }
+        let origin = value["origin"].as_str().map(str::to_owned);
+        let execution = Execution { numeric, unique, origin };
         if let Some(current) = self.frames.get_mut(&frame).filter(|f| f.session == key) {
-            if current.context.as_ref().is_some_and(|c| c.unique != unique) {
-                current.context = None;
-            }
-            current.context = Some(Execution { numeric, unique });
+            current.context = Some(execution);
         } else {
             if self.provisional.len() + self.frames.len() >= MAX_FRAMES {
                 return Err("execution context capacity reached".into());
             }
-            self.provisional
-                .insert((key, frame), Execution { numeric, unique });
+            self.provisional.insert((key, frame), execution);
         }
         Ok(Change::None)
+    }
+
+    /// Use the tracked parent when retiring an unresponsive child locally.
+    pub fn child_detach(&self, child: &str) -> Result<RawEvent> {
+        Ok(RawEvent {
+            session: self.session(Some(child))?.parent.clone(),
+            method: "Target.detachedFromTarget".into(),
+            params: serde_json::json!({"sessionId": child}),
+        })
     }
 
     fn detach(&mut self, parent: Option<&str>, child: &str) -> Result<()> {
@@ -570,7 +610,7 @@ mod checks {
             "context":{"id":6,"uniqueId":"page-context","auxData":{"frameId":"child-frame","isDefault":true}}
         }))).unwrap(),Change::CreateWorld{session:Some(owner),frame} if owner=="actual-child-session" && frame=="child-frame")
         );
-        map.tree(Some("actual-child-session"),&json!({"frame":{"id":"child-frame","loaderId":"child-load","url":"https://child.test/"}})).unwrap();
+        map.tree(Some("actual-child-session"),&json!({"frame":{"id":"child-frame","loaderId":"child-load","url":"https://child.test/","securityOrigin":"https://child.test"}})).unwrap();
         assert!(map.context("child-frame").is_none());
         map.ready(Some("actual-child-session")).unwrap();
         assert!(map.context("child-frame").is_none());
@@ -579,12 +619,15 @@ mod checks {
         }))).unwrap();
         assert!(map.context("child-frame").is_none());
         map.event(&event(Some("actual-child-session"),"Runtime.executionContextCreated",json!({
-            "context":{"id":7,"name":AUTOMATION_WORLD,"uniqueId":"actual-unique-context","auxData":{"frameId":"child-frame","isDefault":false}}
+            "context":{"id":7,"name":AUTOMATION_WORLD,"origin":"https://child.test","uniqueId":"actual-unique-context","auxData":{"frameId":"child-frame","isDefault":false}}
         }))).unwrap();
         let context = map.context("child-frame").unwrap();
+        assert_eq!(context.origin.as_deref(), Some("https://child.test"));
         assert_eq!(context.unique_context_id(), "actual-unique-context");
         assert_eq!(context.target_id(), "selected-target");
         assert_eq!(context.session_id(), "actual-child-session");
+        let attachment = map.children().next().unwrap();
+        assert_eq!(attachment.params["targetInfo"]["targetId"], "different-child-target");
         assert_eq!(map.parent_frame("child-frame"), Some("root-frame"));
         map.validate(&context).unwrap();
         assert!(
@@ -609,12 +652,14 @@ mod checks {
         ))
         .unwrap();
         assert!(map.validate(&context).is_err());
-        map.event(&event(
-            None,
-            "Target.detachedFromTarget",
-            json!({"sessionId":"actual-child-session"}),
-        ))
-        .unwrap();
+        map.event(&event(Some("actual-child-session"),"Runtime.executionContextCreated",json!({
+            "context":{"id":9,"name":AUTOMATION_WORLD,"origin":"://","uniqueId":"sandbox","auxData":{"frameId":"child-frame","isDefault":false}}
+        }))).unwrap();
+        assert_eq!(map.context("child-frame").unwrap().origin.as_deref(), Some("://"));
+        let detach = map.child_detach("actual-child-session").unwrap();
+        assert_eq!(detach, event(None, "Target.detachedFromTarget", json!({"sessionId":"actual-child-session"})));
+        map.event(&detach).unwrap();
+        assert_eq!(map.children().count(), 0);
         assert!(map.context("child-frame").is_none());
         assert!(
             map.event(&event(
