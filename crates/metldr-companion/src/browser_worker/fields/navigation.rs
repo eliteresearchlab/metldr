@@ -14,7 +14,7 @@ impl Tools {
         let proposal = self
             .attached()?
             .prepare_navigation(tool_use_id, destination)
-            .await?;
+            .await;
         match self.settle(proposal, stop, budget).await? {
             Outcome::Navigated {
                 binding,

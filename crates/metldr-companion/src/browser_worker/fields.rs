@@ -123,13 +123,10 @@ impl Tools {
                 return Err("browser task stopped".into());
             }
             let id = format!("{prefix}{index}");
-            let before = self.used;
             let result = match self.single(&id, step, stop, budget).await {
                 Ok(result) => result,
                 // Keep the completed prefix on a retry, even when the next ref is stale.
                 Err(error) if error.is::<Refusal>() => {
-                    // A stale ref can fail before a proposal reaches the owner.
-                    self.used = before + 1;
                     serde_json::to_value(Outcome::Prevented { reason: error.to_string() })?
                 }
                 Err(error) => return Err(error),
@@ -212,14 +209,14 @@ impl Tools {
                 let proposal = self
                     .attached()?
                     .prepare_act(call_id, tool.as_str(), args)
-                    .await?;
+                    .await;
                 self.perform(proposal, stop, budget).await
             }
             Call::EnterSecret { reference, kind } => {
                 let proposal = self
                     .attached()?
                     .prepare_secret(call_id, reference, (*kind).into())
-                    .await?;
+                    .await;
                 self.perform(proposal, stop, budget).await
             }
             Call::Snapshot { args } => self.attached()?.snapshot(args.clone()).await,
@@ -282,7 +279,7 @@ impl Tools {
 
     async fn perform(
         &mut self,
-        proposal: Proposal,
+        proposal: Result<Proposal>,
         stop: &AtomicBool,
         budget: Option<&browser_owner::Budget>,
     ) -> Result<Value> {
@@ -293,14 +290,15 @@ impl Tools {
         Ok(serde_json::to_value(outcome)?)
     }
 
-    /// Carries out one step. One taken back counts too, or an app could show cards without end.
+    /// A stale ref or a withdrawn approval still uses one step.
     async fn settle(
         &mut self,
-        proposal: Proposal,
+        proposal: Result<Proposal>,
         stop: &AtomicBool,
         budget: Option<&browser_owner::Budget>,
     ) -> Result<Outcome> {
         self.used += 1;
+        let proposal = proposal?;
         let approved = action(&self.client, Some(stop), |ack| {
             browser_owner::Event::Proposed {
                 proposal,
@@ -575,7 +573,7 @@ mod failed_attach_check {
     }
 
     #[tokio::test]
-    async fn steps_an_app_takes_back_use_up_the_task() {
+    async fn stale_and_withdrawn_steps_use_up_the_task() {
         let (tx, rx) = mpsc::sync_channel::<FlowEvent>(8);
         let client = Client { run: "run".into(), tx };
         let (_notices, events) = tokio::sync::mpsc::channel(1);
@@ -586,7 +584,14 @@ mod failed_attach_check {
                 let _ = ack.send(Err(browser_owner::WITHDRAWN.into()));
             }
         });
-        for step in 0..super::super::MAX_TOOL_CALLS {
+        let stale = Err(Refusal("ref e404 is not in the latest snapshot".into()).into());
+        let error = tools.perform(stale, &go, None).await.unwrap_err();
+        assert!(
+            error.is::<Refusal>() && error.to_string().contains("latest snapshot"),
+            "{error}"
+        );
+        assert_eq!(tools.used, 1);
+        for step in 1..super::super::MAX_TOOL_CALLS {
             let proposal = Proposal {
                 run: "run".into(),
                 tool_use_id: format!("step-{step}"),
@@ -602,8 +607,9 @@ mod failed_attach_check {
                 url: source().url,
                 intent: Intent::Navigate { destination: source().url },
             };
-            assert!(tools.settle(proposal, &go, None).await.unwrap_err().is::<Refusal>());
+            assert!(tools.settle(Ok(proposal), &go, None).await.unwrap_err().is::<Refusal>());
         }
+        assert_eq!(tools.used, super::super::MAX_TOOL_CALLS);
         let error = tools.dispatch("next", Call::Status, &go, None).await.unwrap_err();
         assert!(!error.is::<Refusal>() && error.to_string().contains("step limit"), "{error}");
         drop(tools);
