@@ -46,8 +46,10 @@ struct Page {
 
 impl Page {
     fn matches(&self, names: &[String]) -> bool {
-        !self.rows.is_empty() && (names.is_empty()
-            || self.columns.iter().map(|s| s.to_lowercase()).eq(names.iter().map(String::as_str)))
+        if names.is_empty() {
+            return self.table || !self.rows.is_empty();
+        }
+        self.columns.iter().map(|s| s.to_lowercase()).eq(names.iter().map(String::as_str))
     }
 }
 
@@ -127,7 +129,7 @@ impl Collection {
             _ if self.rows.len() == MAX_ROWS => "Reached the limit of 5,000 rows.".into(),
             _ if bytes > MAX_BYTES => "Reached the 2 MB text limit.".into(),
             _ if page.full => "Reached the table size limit.".into(),
-            _ if empty => "No matching rows were found on this page.".into(),
+            _ if empty && !page.table => "No matching rows were found on this page.".into(),
             _ if page.off_path => "The next link leads to another part of this site.".into(),
             None => "The next link leaves this site or is invalid.".into(),
             Some(next) if next.is_empty() => "No next page link was found.".into(),
@@ -306,10 +308,11 @@ impl State {
         spawn_local(async move {
             let first = async {
                 let (tab, url) = gateway::active_tab().await.ok()?;
-                if pdf(&url) || (chat.starts_with("http") && chat != gateway::page_key(&url)) { return None }
+                if chat.starts_with("http") && chat != gateway::page_key(&url) { return None }
+                if pdf(&url) { return Some(None) }
                 crate::flow::check_access(&url, true).await.ok()?;
                 let page = read_page(tab, json!({"source":url,"url":url,"fields":names})).await?;
-                page.matches(&names).then_some((url, page))
+                Some(page.matches(&names).then_some((url, page)))
             }.await;
             HOST.with_borrow(|host| {
                 let Some(host) = host else { return };
@@ -317,7 +320,10 @@ impl State {
                     if state.draft.text.trim() != question || !state.can_send() || state.collection_chat().as_ref() != Some(&chat) {
                         return;
                     }
-                    let Some((source, page)) = first else { return state.send_question() };
+                    let Some(probe) = first else {
+                        return state.fail(FlowError::Host("Could not read the table. Check site access and try again.".into()));
+                    };
+                    let Some((source, page)) = probe else { return state.send_question() };
                     let Some(updates) = state.updates.clone() else { return };
                     let after = updates.presentation.borrow().messages.messages.len();
                     state.clear_draft();
@@ -446,12 +452,17 @@ mod tests {
 
     #[test]
     fn collect_only_matching_fields_on_web_pages() {
-        let p = page("001", "");
+        let mut p = page("001", "two");
+        assert!(p.matches(&fields(&start().question).unwrap()));
+        p.rows.clear();
         assert!(p.matches(&fields(&start().question).unwrap()));
         for q in ["extract the dates from every page", "Extract the main arguments from all pages", "collect ID and cost from every page"] {
             assert!(!p.matches(&fields(q).unwrap()));
         }
         assert!(pdf("https://example.org/report.PDF?q=1#page=3"));
+        let mut saved = start();
+        saved.accept(p);
+        assert_eq!(saved.next.as_deref(), Some("two"));
     }
 
     #[test]

@@ -283,19 +283,29 @@ export function capturePage(find, about) {
       const usable = a => !a.closest("[aria-disabled=true],.disabled,[download],[hidden]");
       const loose = a => usable(a) && !a.closest(":not(body):is(article,[role=article],[role=comment],[class*='comment' i],[id*='comment' i],[rel~=ugc])");
       const named = a => /^(?:(?:go to )?next(?: page)?\s*[›»>→]?|[›»>→])$/i.test(clean(a.getAttribute("aria-label") || a.textContent));
-      let link, related;
+      let link, related, best = 0, conflict = false;
       for (const pager of root.querySelectorAll("nav,[role=navigation],.pagination,.pager,.nav-links,[aria-label*='pagination' i]")) {
         const links = Array.from(pager.querySelectorAll("a[href]")).filter(usable);
         related ??= links.find(a => a.relList.contains("next"));
-        link = links.find(named);
-        if (link) break;
         const current = pager.querySelector("[aria-current=page],.active,.current,strong,b")
           ?? links.find(a => URL.parse(a.getAttribute("href"), url)?.href === url)
           ?? pager.querySelector("span:not(a span)");
         const number = Number(current?.textContent);
-        if (Number.isInteger(number) && number > 0) link = links.find(a => Number(a.textContent) === number + 1);
-        if (link) break;
+        const explicit = pager.matches(".pagination,.pager,[aria-label*='pagination' i]");
+        for (const a of links) {
+          const numbered = Number.isInteger(number) && number > 0 && Number(a.textContent) === number + 1;
+          if (!numbered && !named(a)) continue;
+          const rank = 1 + (explicit ? 2 : 0) + (numbered || a.relList.contains("next") ? 1 : 0);
+          if (rank > best) {
+            link = a;
+            best = rank;
+            conflict = false;
+          } else if (rank === best && URL.parse(a.getAttribute("href"), url)?.href !== URL.parse(link.getAttribute("href"), url)?.href) {
+            conflict = true;
+          }
+        }
       }
+      if (conflict) return { next: "" };
       const pager = !!link;
       link ??= related ?? Array.from(root.querySelectorAll("link[rel~=next][href],a[rel~=next][href]")).find(loose)
         ?? Array.from(root.querySelectorAll("a[href]")).find(a => named(a) && loose(a));
@@ -311,7 +321,6 @@ export function capturePage(find, about) {
       // Include the unrequested columns too. Keep only the checksum of their text.
       let digest = 2166136261;
       const include = value => {
-        if (!value) return;
         digest = Math.imul(digest ^ value.length, 16777619);
         for (let i = 0; i < value.length; i++) digest = Math.imul(digest ^ value.charCodeAt(i), 16777619);
       };
@@ -353,6 +362,7 @@ export function capturePage(find, about) {
           if ((header && row === table.rows[0]) || row.closest("thead,tfoot") || skipped(row)) continue;
           if (group !== row.parentNode) { group = row.parentNode; spans = []; }
           const cells = placed(row, spans, row.rowIndex).map(text);
+          digest = Math.imul(digest ^ cells.length, 16777619);
           cells.forEach(include);
           add(indices.map(i => cells[i] ?? ""));
         }
@@ -360,23 +370,29 @@ export function capturePage(find, about) {
         const instead = replacement(root, code, 0);
         if (instead || find.collect.table) return { ...empty, instead };
         if (!fields.length) columns = ["Item"];
+        const matched = new Set();
         for (const item of main.querySelectorAll("li,article,[role=listitem]")) {
           if (full) break;
           if (item.closest("nav,[role=navigation],.pager,.pagination,li li") || skipped(item)) continue;
           const value = text(item);
           include(value);
-          if (!fields.length || fields.length === 1 && fields[0].toLowerCase() === "item") add([value]);
-          else {
+          if (!fields.length || fields.length === 1 && requested[0] === "item") {
+            matched.add("item");
+            add([value]);
+          } else {
             const parts = item.querySelectorAll("[itemprop],[data-label]");
             add(requested.map(key => {
               for (const part of parts) {
-                if ([part.getAttribute("itemprop"), part.getAttribute("data-label")].some(n => n?.toLowerCase() === key) && !skipped(part)) return text(part);
+                if ([part.getAttribute("itemprop"), part.getAttribute("data-label")].some(n => n?.toLowerCase() === key) && !skipped(part)) {
+                  matched.add(key);
+                  return text(part);
+                }
               }
               return "";
             }));
           }
         }
-        if (!detached && fields.some((_, i) => !rows.some(row => row[i]))) return empty;
+        if (!detached && requested.some(key => !matched.has(key))) return empty;
       }
       const instead = rows.length ? (code >= 400 ? String(code) : "") : replacement(root, code, 0);
       return { columns, rows, table: !!chosen, digest: digest >>> 0, full, ...next(root), instead };
@@ -397,21 +413,27 @@ export function capturePage(find, about) {
       template.innerHTML = html + decoder.decode();
       hidden = new Map();
       const visible = new Set();
+      const combination = (key, names) => key + ":" + names.sort().join(" ");
       const check = { checkOpacity: true, checkVisibilityCSS: true };
       const items = ":is(li,article,[role=listitem])";
       for (const node of document.querySelectorAll(items + "[class]," + items + " [class],table [class]")) {
         const key = position(node);
         if (node.checkVisibility(check) || getComputedStyle(node).display === "contents") {
+          visible.add(combination(key, [...node.classList]));
           for (const name of node.classList) visible.add(key + "/" + name);
         } else if (node.parentElement?.checkVisibility(check) && !node.hidden && !node.style.display && !node.style.visibility && !node.style.opacity) {
           if (!hidden.has(key)) hidden.set(key, []);
           hidden.get(key).push({ names: [...node.classList], collapsed: getComputedStyle(node).display === "none" });
         }
       }
-      // Only the combination of remaining classes is evidence of hidden text.
+      // Classes can be visible separately and hidden only when combined.
       for (const [key, rules] of hidden) {
-        for (const rule of rules) rule.names = rule.names.filter(name => !visible.has(key + "/" + name));
-        hidden.set(key, rules.filter(rule => rule.names.length));
+        hidden.set(key, rules.filter(rule => {
+          if (!rule.names.length || visible.has(combination(key, rule.names))) return false;
+          const unique = rule.names.filter(name => !visible.has(key + "/" + name));
+          if (unique.length) rule.names = unique;
+          return true;
+        }));
       }
       detached = true;
       return extract(template.content, response.status);
