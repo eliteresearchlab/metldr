@@ -450,13 +450,19 @@ impl Gateway {
                 _ => Ok(()),
             };
         };
-        let id = self.next_id();
-        show(&updates, &format!("gateway-{id}"), "Summarize page".into(), text.clone());
-        self.shown.borrow_mut().push(("Summarize page".into(), text));
-        self.shown_ids.borrow_mut().push(format!("gateway-{id}"));
+        self.append(&updates, "Summarize page".into(), text);
         self.persist();
         updates.changed();
         Ok(())
+    }
+
+    fn append(&self, updates: &Updates, text: String, answer: String) {
+        let id = format!("gateway-{}", self.next_id());
+        show(updates, &id, text.clone(), answer.clone());
+        let mut shown = self.shown.borrow_mut();
+        shown.push((text, answer));
+        self.shown_ids.borrow_mut().push(id);
+        self.pictures.retain_from(shown.len().saturating_sub(KEPT_SHOWN));
     }
 
     /// A new question follows the active tab. A retry belongs to the original
@@ -497,15 +503,12 @@ impl Gateway {
             } else {
                 ("Summarize this document.".into(), Rc::default())
             };
-            let id = format!("gateway-{}", self.next_id());
             let shown = self.shown.borrow().len();
             let with_pictures = !files.is_empty();
             if with_pictures {
                 self.pictures.history.borrow_mut().push(pictures::Batch { shown, turn: None, files });
             }
-            show(&updates, &id, text.clone(), String::new());
-            self.shown.borrow_mut().push((text.clone(), String::new()));
-            self.shown_ids.borrow_mut().push(id);
+            self.append(&updates, text.clone(), String::new());
             (text, with_pictures)
         };
         updates.presentation.borrow_mut().error = None;
@@ -884,7 +887,7 @@ impl Gateway {
             page: self.page.borrow().clone(),
             turns,
             shown: shown[start..].to_vec(),
-            pictures: self.pictures.history.borrow().iter().filter(|b| b.shown >= start).cloned().map(|mut b| {
+            pictures: self.pictures.history.borrow().iter().cloned().map(|mut b| {
                 b.shown -= start;
                 b.turn = b.kept_turn(&omitted);
                 b

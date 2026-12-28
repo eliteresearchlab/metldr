@@ -166,6 +166,12 @@ impl Pictures {
             || (self.probe.get().is_none() && self.supported.get() != Some(false)))
     }
 
+    /// Release the bytes when the question leaves the saved history, even if
+    /// the reader keeps this panel open.
+    pub fn retain_from(&self, first: usize) {
+        self.history.borrow_mut().retain(|batch| batch.shown >= first);
+    }
+
     fn used(&self) -> usize {
         self.history.borrow().iter().flat_map(|b| b.files.iter()).map(Picture::bytes).sum()
     }
@@ -385,6 +391,9 @@ mod tests {
         assert!(chat.check_size(&[]).is_err());
         assert!(chat.take().is_err());
         assert_eq!(chat.draft.borrow().len(), PICTURES - 1);
+        chat.retain_from(1);
+        assert_eq!(chat.used(), 0);
+        assert!(chat.add(picture()).is_ok());
     }
 
     #[test]
