@@ -46,7 +46,7 @@ enum Change {
 pub(super) struct Tasks {
     pub list: Vec<Saved>,
     schedules: Vec<Schedule>,
-    pub(super) notifications: schedules::Notifications,
+    notifications: schedules::Notifications,
     form: schedules::Form,
     draft: Schedule,
     unscheduled: Option<Schedule>,
@@ -68,6 +68,27 @@ fn update(f: impl FnOnce(&mut Tasks, &mut Tx) + Send + 'static) {
     HOST.with(|host| {
         if let Some(host) = host.borrow().as_ref() {
             host.update(move |state, tx| f(&mut state.tasks, tx));
+        }
+    });
+}
+
+fn document_visible() -> bool {
+    web_sys::window().and_then(|window| window.document()).is_none_or(|document| !document.hidden())
+}
+
+/// Updates tasks with whether the chat itself is visible and its own screen is not open.
+fn update_visible(f: impl FnOnce(&mut Tasks, bool, &mut Tx) + Send + 'static) {
+    HOST.with(|host| {
+        if let Some(host) = host.borrow().as_ref() {
+            host.update(move |state, tx| {
+                let visible = !state.tasks.open()
+                    && !state.settings_open
+                    && !state.stats_open
+                    && !state.conversations.is_open()
+                    && !matches!(state.session, super::Session::Notice)
+                    && document_visible();
+                f(&mut state.tasks, visible, tx);
+            });
         }
     });
 }

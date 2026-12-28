@@ -49,9 +49,16 @@ pub(super) struct Form {
 
 #[derive(Default)]
 pub(super) struct Notifications {
-    pub on: bool,
-    pub busy: bool,
-    pub error: String,
+    on: bool,
+    busy: bool,
+    error: String,
+    ready: bool,
+    result: Option<ResultNotice>,
+}
+
+struct ResultNotice {
+    name: String,
+    outcome: Outcome,
 }
 
 async fn notifications_allowed() -> bool {
@@ -95,15 +102,74 @@ async fn change_notifications(on: bool) -> Result<bool, ()> {
 pub(in super::super) fn load() {
     spawn_local(async {
         let text = store::text(KEY).await;
-        let notifications = notifications_enabled().await;
-        update(move |t, _| {
-            t.notifications.on = notifications;
-            match text.map_or(Ok(Vec::new()), |text| serde_json::from_str(&text)) {
-                Ok(list) => t.schedules = list,
-                Err(_) => t.error = "Could not read your schedules.".into(),
+        let loaded = text.as_deref().map_or(Ok(Vec::new()), |text| serde_json::from_str::<Vec<Schedule>>(text));
+        update(move |t, _| match loaded {
+            Ok(list) => {
+                t.schedules = list;
+                t.notifications.ready = true;
             }
+            Err(_) => t.error = "Could not read your schedules.".into(),
         });
     });
+    load_notifications();
+}
+
+fn load_notifications() {
+    spawn_local(async {
+        let on = notifications_enabled().await;
+        update(move |t, _| t.notifications.on = on);
+    });
+}
+
+pub(in super::super) fn notifications_changed(opted_in: bool) {
+    spawn_local(async move {
+        let on = opted_in && notifications_allowed().await;
+        update(move |t, _| t.notifications.on = on);
+    });
+}
+
+pub(in super::super) fn changed(text: Option<String>) {
+    let visible = document_visible();
+    update_visible(move |t, chat_visible, _| {
+        let next: Vec<Schedule> = match text.as_deref().map_or(Ok(Vec::new()), |text| serde_json::from_str::<Vec<Schedule>>(text)) {
+            Ok(list) => list,
+            Err(_) => {
+                t.error = "Could not read your schedules.".into();
+                return;
+            }
+        };
+        let fresh = if t.notifications.ready && visible && chat_visible {
+            fresh_result(&t.schedules, &next)
+        } else {
+            None
+        };
+        t.schedules = next;
+        if let Some((name, outcome)) = fresh {
+            t.notifications.result = Some(ResultNotice { name, outcome });
+        } else if let Some(result) = &t.notifications.result
+            && !t.schedules.iter().any(|schedule| schedule.task.name == result.name)
+        {
+            t.notifications.result = None;
+        }
+    });
+}
+
+fn fresh_result(previous: &[Schedule], next: &[Schedule]) -> Option<(String, Outcome)> {
+    let mut latest: Option<(i64, String, Outcome)> = None;
+    for schedule in next {
+        let Some(old) = previous.iter().find(|old| old.task.name == schedule.task.name) else { continue };
+        let Some(run) = schedule.runs.first() else { continue };
+        if old.runs.first().is_some_and(|first| first.due == run.due && first.outcome == run.outcome) {
+            continue;
+        }
+        if old.runs.iter().any(|old| old.due == run.due && old.outcome == run.outcome) {
+            continue;
+        }
+        if latest.as_ref().is_none_or(|latest| run.due > latest.0) {
+            latest = Some((run.due, schedule.task.name.clone(), run.outcome));
+        }
+    }
+    latest.map(|(_, name, outcome)| (name, outcome))
 }
 
 pub(super) async fn stored() -> Vec<Schedule> {
@@ -155,7 +221,11 @@ impl Tasks {
     }
 
     pub(super) fn open_schedule(&mut self, at: usize, tx: &mut Tx) {
+        let name = self.list[at].current.name.clone();
         self.reset(Screen::Scheduled);
+        if self.notifications.result.as_ref().is_some_and(|result| result.name == name) {
+            self.notifications.result = None;
+        }
         self.at = Some(at);
         self.run.task = self.list[at].current.clone();
         if self.scheduled().is_none() { self.plan(tx) } else { tx.focus("task-close") }
@@ -353,7 +423,6 @@ impl Tasks {
                     None => t.error = "metldr did not answer. Try again.".into(),
                 }
             });
-            load();
         });
     }
 
@@ -415,7 +484,17 @@ impl Tasks {
     }
 }
 
-/// One notice takes the reader to schedules that need attention.
+fn result_words(name: &str, outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Done => format!("The schedule for {name} finished."),
+        Outcome::Failed => format!("The schedule for {name} failed."),
+        Outcome::Stopped => format!("The schedule for {name} stopped."),
+        Outcome::Missed => format!("The schedule for {name} was missed."),
+        Outcome::Skipped => format!("The schedule for {name} was skipped."),
+    }
+}
+
+/// One notice takes the reader to schedules that need attention or the latest fresh result.
 pub(in super::super) fn notice(state: &State) -> Option<El> {
     let t = &state.tasks;
     let mut notices = (0..t.list.len()).filter_map(|at| {
@@ -423,15 +502,38 @@ pub(in super::super) fn notice(state: &State) -> Option<El> {
         let paused = s.paused.is_some() || s.ended(&t.list);
         (paused || s.title.as_ref()?.pending.is_some()).then_some((at, paused))
     });
-    let (at, paused) = notices.next()?;
-    let more = notices.count();
-    let words = match more {
-        0 if !paused => format!("{} is waiting for your approval.", t.list[at].current.name),
-        0 => format!("The schedule for {} is paused.", t.list[at].current.name),
-        _ => format!("{} schedules need your attention.", more + 1),
-    };
     let v = View { p: state.preferences.palette(), font: state.preferences.typography() };
-    let row = row()
+    if let Some((at, paused)) = notices.next() {
+        let more = notices.count();
+        let words = match more {
+            0 if !paused => format!("{} is waiting for your approval.", t.list[at].current.name),
+            0 => format!("The schedule for {} is paused.", t.list[at].current.name),
+            _ => format!("{} schedules need your attention.", more + 1),
+        };
+        let line = row()
+            .w_full()
+            .min_h(44.0)
+            .items_center()
+            .gap(8.0)
+            .radius(6.0)
+            .key("schedule-notice")
+            .label(words.clone())
+            .hover(v.p.hover)
+            .press(v.p.press)
+            .child(v.text(words).grow(1.0))
+            .child(v.chevron());
+        return Some(metldr_ui::button::button(line, Default::default(), move |s: &mut State, tx| {
+            s.sound(crate::interaction_audio::Cue::Press);
+            s.dictation.cancel();
+            if more == 0 { s.tasks.open_schedule(at, tx) } else { s.tasks.choose("", tx) }
+        }));
+    }
+    let result = t.notifications.result.as_ref()?;
+    let at = t.list.iter().position(|saved| saved.current.name == result.name)?;
+    t.schedule_of(at)?;
+    let words = result_words(&result.name, result.outcome);
+    let name = result.name.clone();
+    let line = row()
         .w_full()
         .min_h(44.0)
         .items_center()
@@ -443,11 +545,22 @@ pub(in super::super) fn notice(state: &State) -> Option<El> {
         .press(v.p.press)
         .child(v.text(words).grow(1.0))
         .child(v.chevron());
-    Some(metldr_ui::button::button(row, Default::default(), move |s: &mut State, tx| {
+    let open = metldr_ui::button::button(line, Default::default(), move |s: &mut State, tx| {
         s.sound(crate::interaction_audio::Cue::Press);
         s.dictation.cancel();
-        if more == 0 { s.tasks.open_schedule(at, tx) } else { s.tasks.choose("", tx) }
-    }))
+        let Some(at) = s.tasks.list.iter().position(|saved| saved.current.name == name) else { return };
+        if s.tasks.schedule_of(at).is_none() {
+            s.tasks.notifications.result = None;
+            return;
+        }
+        s.tasks.notifications.result = None;
+        s.tasks.open_schedule(at, tx);
+    });
+    let dismiss = v.button("schedule-notice-dismiss", "Dismiss", move |s: &mut State, tx| {
+        s.tasks.notifications.result = None;
+        tx.focus("rune-composer-field");
+    });
+    Some(row().w_full().gap(4.0).items_center().child(open.grow(1.0)).child(dismiss))
 }
 
 impl View<'_> {
@@ -518,7 +631,7 @@ impl View<'_> {
         } else if t.notifications.busy {
             self.note("Waiting for Chrome.")
         } else {
-            self.note("Turning this on asks Chrome for permission. Only while the panel is hidden, and notification text stays generic.")
+            self.note("Only while this panel is hidden. No task details are shown.")
         };
         col().w_full().gap(4.0).child(switch).child(note)
     }

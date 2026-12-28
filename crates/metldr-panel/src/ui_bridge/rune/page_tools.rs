@@ -119,8 +119,20 @@ impl PageTools {
                 if has(metldr_core::page::NOTES) {
                     notes.load(wake.clone());
                 }
-                if has(crate::schedule::KEY) || has(crate::schedule::NOTIFY_KEY) {
-                    tasks::schedules::load();
+                if has(crate::schedule::KEY) {
+                    let text = crate::get(&changes, crate::schedule::KEY)
+                        .and_then(|change| crate::get(&change, "newValue"))
+                        .ok()
+                        .and_then(|value| value.as_string());
+                    tasks::schedules::changed(text);
+                }
+                if has(crate::schedule::NOTIFY_KEY) {
+                    let opted_in = crate::get(&changes, crate::schedule::NOTIFY_KEY)
+                        .and_then(|change| crate::get(&change, "newValue"))
+                        .ok()
+                        .and_then(|value| value.as_bool())
+                        == Some(true);
+                    tasks::schedules::notifications_changed(opted_in);
                 }
                 if has(SUMMARY_PREFS) {
                     summaries.load(wake.clone());
