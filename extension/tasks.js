@@ -264,7 +264,8 @@ const hold = task => new Promise((acquired, reject) => {
 // The panel owns the connection. Closing it removes the recorder even on an idle page. In the
 // `background`, for schedules, the bridge watches only the run's own hidden tab through Chrome's
 // debugger and listens to no tab event outside that run.
-export function taskBridge(chat, background = false) {
+export function taskBridge(chat, ownTab) {
+  const background = !!ownTab;
   let live;
   const active = session => live === session && !session.terminal;
   async function discardTab(session) {
@@ -401,6 +402,9 @@ export function taskBridge(chat, background = false) {
       session.takenOver = true;
       settle(session, {error:"You opened its tab, so the run stopped.", lost:false});
     }
+    if (!active(session)) return dropStart(session);
+    // Chrome may report a new title before the navigation promise resolves.
+    await ownTab(tab.id);
     if (!active(session)) return dropStart(session);
     watchDebugger(session);
     const target = {tabId:tab.id};

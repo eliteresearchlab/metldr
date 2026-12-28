@@ -34,6 +34,7 @@ impl<T: Into<String>> From<T> for Halt {
 thread_local! {
     static LIST: RefCell<Option<(String, Vec<Schedule>)>> = const { RefCell::new(None) };
     static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
+    static TITLE_EPOCH: Cell<u64> = const { Cell::new(0) };
 }
 
 fn busy() -> bool {
@@ -166,6 +167,7 @@ async fn ready() -> (bool, Vec<String>) {
 
 /// Cancel a pending tab check too, before it can apply a step.
 pub(super) fn stop(name: Option<&str>) {
+    TITLE_EPOCH.set(TITLE_EPOCH.get().wrapping_add(1));
     let bridge = LIVE.with_borrow_mut(|live| {
         live.as_mut().filter(|live| name.is_none_or(|name| name == live.name))?.bridge.take()
     });
@@ -360,8 +362,11 @@ fn catch_up_soon(bridge: Function) {
 pub async fn schedule(bridge: Function, command: Option<String>) -> Option<String> {
     let Some(command) = command else { return catch_up(bridge).await.err() };
     let mut command: Value = serde_json::from_str(&command).ok()?;
+    let title = command["op"] == "title";
     let answer = obey(&mut command, &bridge).await;
-    catch_up_soon(bridge);
+    if !title {
+        catch_up_soon(bridge);
+    }
     answer.err()
 }
 
@@ -469,14 +474,19 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
         if busy() {
             return Ok(());
         }
-        let url = command["url"].as_str().unwrap_or_default().to_owned();
+        let url = command["url"].as_str().unwrap_or_default();
         let Some(title) = command["title"].as_str() else { return Ok(()); };
-        if url.is_empty() || title.trim().is_empty() {
+        if url.is_empty() {
             return Ok(());
         }
+        let epoch = TITLE_EPOCH.get();
         let digest = schedule::title_digest(title);
         let (ready, held) = ready().await;
         let job = claim(bridge, |list, tasks| {
+            // The run slot can change while Chrome reads windows, locks and storage.
+            if busy() || TITLE_EPOCH.get() != epoch {
+                return Ok(None);
+            }
             let mut chosen = None;
             for (at, s) in list.iter_mut().enumerate() {
                 if s.task.url != url || s.title.is_none() {
@@ -556,8 +566,12 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
             })
             .await?;
         }
+        let epoch = TITLE_EPOCH.get();
         let (ready, held) = ready().await;
         let job = claim(bridge, |list, tasks| {
+            if TITLE_EPOCH.get() != epoch {
+                return Err(STALE.to_owned());
+            }
             if busy() {
                 return Err("A scheduled task is running. Try again when it ends.".into());
             }

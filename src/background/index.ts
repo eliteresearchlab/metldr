@@ -62,28 +62,15 @@ const scheduleTabs = new Set<number>();
 const scheduleTabsReady = chrome.storage.session.get(SCHEDULE_TABS).then(saved => {
   const ids = saved[SCHEDULE_TABS];
   if (Array.isArray(ids)) for (const id of ids) if (Number.isInteger(id)) scheduleTabs.add(id);
-}).catch(() => {});
-const saveScheduleTabs = () => {
-  void scheduleTabsReady.then(() =>
-    chrome.storage.session.set({ [SCHEDULE_TABS]: [...scheduleTabs] })).catch(() => {});
-};
-const rememberScheduleTab = (event: string) => {
-  try {
-    const opened = JSON.parse(event);
-    const id = opened?.opened && opened.tab?.id;
-    if (Number.isInteger(id) && id >= 0) {
-      scheduleTabs.add(id);
-      saveScheduleTabs();
-    }
-  } catch {}
-};
+  return true;
+}).catch(() => false);
+const saveScheduleTabs = () => chrome.storage.session.set({ [SCHEDULE_TABS]: [...scheduleTabs] });
 let answered: (event: string) => void = () => {};
-const inTab = taskBridge({
-  rune_task: (_, event) => {
-    rememberScheduleTab(event);
-    answered(event);
-  },
-}, true);
+const inTab = taskBridge({ rune_task: (_, event) => answered(event) }, async id => {
+  if (!await scheduleTabsReady) throw Error('Could not check schedule tabs.');
+  scheduleTabs.add(id);
+  await saveScheduleTabs();
+});
 function runStep(command?: string) {
   if (command === undefined) {
     inTab('{"stop":true}');
@@ -111,21 +98,49 @@ const catchUp = () => {
     error => console.error('metldr could not run its schedules.', error));
 };
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === SCHEDULES) catchUp(); });
-// Title triggers read only the active page address and a transient digest; no title is kept.
-async function reportTitle(tabId: number, url: string, title: string): Promise<void> {
-  await scheduleTabsReady;
-  if (scheduleTabs.has(tabId)) return;
-  const stored = await chrome.storage.local.get(SCHEDULES).catch(() => undefined);
-  if (!stored?.[SCHEDULES]) return;
-  await loadWorker();
-  await schedule(runStep, JSON.stringify({ op: 'title', tab: tabId, url, title }));
+// Keep only the latest update per tab while the worker is busy. A page can change its
+// title much faster than Chrome can read storage. Only the worker can authorize a run.
+const titles = new Map<number, { url: string; title: string }>();
+let reporting = false;
+let titleUrls: Set<string> | undefined;
+chrome.storage.local.onChanged.addListener(changes => {
+  if (changes[SCHEDULES]) titleUrls = undefined;
+});
+async function reportTitles() {
+  reporting = true;
+  try {
+    if (!await scheduleTabsReady) return;
+    for (const [id, update] of titles) {
+      if (scheduleTabs.has(id)) {
+        titles.delete(id);
+        continue;
+      }
+      if (!titleUrls) {
+        const stored = (await chrome.storage.local.get(SCHEDULES))[SCHEDULES];
+        const list = JSON.parse(stored || '[]');
+        titleUrls = new Set<string>();
+        for (const item of list) if (item.title && item.paused == null) titleUrls.add(item.task.url);
+      }
+      const watched = titleUrls.has(update.url);
+      if (watched) await loadWorker();
+      if (titles.get(id) !== update) continue;
+      titles.delete(id);
+      if (!watched) continue;
+      await schedule(runStep, JSON.stringify({ op: 'title', ...update }));
+    }
+  } finally {
+    titles.clear();
+    reporting = false;
+  }
 }
-let titleQueue = Promise.resolve();
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (typeof changeInfo.title !== 'string' || typeof tab.url !== 'string' || !tab.url) return;
-  const url = tab.url;
-  const title = changeInfo.title;
-  titleQueue = titleQueue.then(() => reportTitle(tabId, url, title)).catch(() =>
+  if (changeInfo.url) titles.delete(tabId);
+  if (tab.incognito || !tab.url || typeof changeInfo.title !== 'string' || scheduleTabs.has(tabId)) return;
+  if (titleUrls && !titleUrls.has(tab.url)) return;
+  // Move a newer update behind other tabs, including when this tab is being checked.
+  titles.delete(tabId);
+  titles.set(tabId, { url: tab.url, title: changeInfo.title });
+  if (!reporting) void reportTitles().catch(() =>
     console.error('metldr could not check a page title trigger.'));
 });
 // A run that was due may have waited for a window.
@@ -149,8 +164,9 @@ async function tabClosed(tabId: number) {
   await openrouter_return(tabId);
 }
 chrome.tabs.onRemoved.addListener(tabId => {
+  titles.delete(tabId);
   void scheduleTabsReady.then(() => {
-    if (scheduleTabs.delete(tabId)) saveScheduleTabs();
+    if (scheduleTabs.delete(tabId)) void saveScheduleTabs().catch(() => {});
   });
   void tabClosed(tabId).catch(() => {});
 });
@@ -168,6 +184,7 @@ chrome.omnibox.onInputEntered.addListener(text => {
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === 'stop-all-runs') {
+    titles.clear();
     loadWorker().then(stop_all_runs, error => console.error('metldr could not stop its runs.', error));
     return;
   }
