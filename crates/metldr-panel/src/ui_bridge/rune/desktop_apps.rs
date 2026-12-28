@@ -9,6 +9,7 @@ use crate::model::{AppState, ApprovalMode, DesktopAppView, PageView};
 
 /// A pressable text of full touch height.
 const TARGET: f32 = 44.0;
+const RECONNECT: &str = "Reload the panel to reconnect.";
 
 /// The row in the settings index; none before the companion has looked for apps.
 pub(super) fn index(s: &State, selected: Option<Destination>, apps: &[DesktopAppView]) -> Option<El> {
@@ -35,7 +36,7 @@ pub(super) fn page(s: &State) -> El {
     let core = s.core().filter(|core| core.ensure_current().is_ok() && core.flow().is_connected());
     let mut out = col().w_full().gap(d::FIELD_GAP);
     if core.is_none() {
-        out = out.child(rows::status(s, "Reload the panel to reconnect.", true));
+        out = out.child(rows::status(s, RECONNECT, true));
     }
     let Some(page) = s.core() else { return out };
     list(s, out, &page.page.view.borrow().agent_settings.apps, core.is_some())
@@ -167,11 +168,12 @@ pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
 
 impl State {
     fn change_app(&mut self, change: AppChange, app: &str) {
-        let (Some(core), Some(updates)) = (self.core().cloned(), self.updates.clone()) else {
-            return;
+        let Some(updates) = self.updates.clone() else { return };
+        let Some(core) = self.core().filter(|core| core.flow().is_connected()).cloned() else {
+            return self.fail(FlowError::Host(RECONNECT.into()));
         };
-        if core.ensure_current().is_err() || !core.flow().is_connected() {
-            return;
+        if let Err(error) = core.ensure_current() {
+            return self.fail(error);
         }
         let app = app.to_owned();
         spawn_local(async move {
