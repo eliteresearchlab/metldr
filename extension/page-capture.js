@@ -427,17 +427,33 @@ export function capturePage(find, about) {
           hidden.set(combination(key, names), { key, names, collapsed: getComputedStyle(node).display === "none" });
         }
       }
-      // Classes can be visible separately and hidden only when combined.
-      const rules = new Map();
-      for (const [signature, { key, names, collapsed }] of hidden) {
-        if (!names.length || visible.has(signature)) continue;
-        const unique = names.filter(name => !visible.has(key + "/" + name));
-        if (!rules.has(key)) rules.set(key, []);
-        rules.get(key).push({ names: unique.length ? unique : names, collapsed });
+      // Classes can be visible separately and hidden only when combined. Look rules up by their rarest class.
+      const uses = new Map(), rules = new Map();
+      for (const { key, names } of hidden.values()) {
+        for (const name of names) uses.set(key + "/" + name, (uses.get(key + "/" + name) ?? 0) + 1);
       }
+      for (const { key, names, collapsed } of hidden.values()) {
+        const unique = names.filter(name => !visible.has(key + "/" + name));
+        // A single class that also shows elsewhere says nothing about other combinations.
+        if (!unique.length && names.length < 2) continue;
+        const rule = unique.length ? unique : names;
+        const rarest = key + "/" + rule.reduce((a, b) => uses.get(key + "/" + b) < uses.get(key + "/" + a) ? b : a);
+        if (!rules.has(rarest)) rules.set(rarest, []);
+        rules.get(rarest).push({ names: rule, collapsed });
+      }
+      const learned = node => {
+        const key = position(node), names = [...node.classList];
+        const signature = combination(key, names);
+        if (visible.has(signature)) return;
+        if (hidden.has(signature)) return hidden.get(signature);
+        for (const name of names) {
+          const rule = rules.get(key + "/" + name)?.find(r => r.names.every(n => node.classList.contains(n)));
+          if (rule) return rule;
+        }
+      };
       // Mark the inert copy so a lookup that jumps straight to a row or field also checks its parents.
-      for (const node of template.content.querySelectorAll(rules.size ? "[class],[style]" : "[style]")) {
-        const rule = node.classList.length && rules.get(position(node))?.find(r => r.names.every(name => node.classList.contains(name)));
+      for (const node of template.content.querySelectorAll(hidden.size ? "[class],[style]" : "[style]")) {
+        const rule = node.classList.length ? learned(node) : undefined;
         if (rule?.collapsed || node.style?.display === "none") node.setAttribute("hidden", "");
         else if (rule || node.style?.visibility === "hidden" || node.style?.opacity === "0") node.setAttribute("aria-hidden", "true");
       }
