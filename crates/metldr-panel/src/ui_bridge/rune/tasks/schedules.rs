@@ -10,8 +10,8 @@ const REPEATS: [(Repeat, &str); 5] = [
     (Repeat::Weekly, "Every week"),
     (Repeat::Monthly, "Every month"),
 ];
-const RULES: &str = "It runs in a background tab, with this panel open or closed. It stops if a page has changed, asks you to sign in or needs you in another way. After three failures in a row it pauses.";
-const LATE: &str = "If Chrome is closed at that time, it runs when you open Chrome that day. After that day the run is missed. If a run is still going when the next one is due, the next one is skipped.";
+const RULES: &str = "It runs in a background tab, with this panel open or closed. It stops if a control is missing or different. If you open its tab during a run, the run stops. A failed run leaves its tab open. After three failures in a row it pauses.";
+const LATE: &str = "If Chrome is closed or offline at that time, it runs when it can that day. After that day the run is missed. If a run is still going when the next one is due, the next one is skipped.";
 
 #[derive(Default)]
 pub(super) struct Form {
@@ -174,7 +174,7 @@ impl Tasks {
     }
 
     pub(super) fn restore_schedule(&mut self, schedule: Schedule) {
-        self.order(json!({"op":"save","schedule":schedule}), |t, tx| {
+        self.order(json!({"op":"restore","schedule":schedule}), |t, tx| {
             t.unscheduled = None;
             tx.focus("task-close");
         });
@@ -197,8 +197,7 @@ impl Tasks {
         if self.screen != Screen::Consent {
             return None;
         }
-        let recorded = &self.draft.task.steps[step];
-        recorded.asks(&recorded.target).then(|| self.draft.allowed.contains(&step))
+        schedule::asks(&self.draft.task.steps[step]).then(|| self.draft.allowed.contains(&step))
     }
 
     pub(super) fn set_allowed(&mut self, step: usize, on: bool) {
@@ -207,7 +206,43 @@ impl Tasks {
     }
 }
 
+/// Show paused schedules in chat, including those that need fresh consent.
+pub(in super::super) fn notice(state: &State) -> Option<El> {
+    let t = &state.tasks;
+    let halted = |at: &usize| {
+        t.schedule_of(*at).is_some_and(|s| s.paused.is_some() || s.ended(&t.list))
+    };
+    let mut halted = (0..t.list.len()).filter(halted);
+    let (at, more) = (halted.next()?, halted.count());
+    let words = match more {
+        0 => format!("The schedule for {} is paused.", t.list[at].current.name),
+        _ => format!("{} schedules are paused.", more + 1),
+    };
+    let v = View { p: state.preferences.palette(), font: state.preferences.typography() };
+    let row = row()
+        .w_full()
+        .min_h(44.0)
+        .items_center()
+        .gap(8.0)
+        .radius(6.0)
+        .key("schedule-notice")
+        .label(words.clone())
+        .hover(v.p.hover)
+        .press(v.p.press)
+        .child(v.text(words).grow(1.0))
+        .child(v.chevron());
+    Some(metldr_ui::button::button(row, Default::default(), move |s: &mut State, tx| {
+        s.sound(crate::interaction_audio::Cue::Press);
+        s.dictation.cancel();
+        if more == 0 { s.tasks.open_schedule(at, tx) } else { s.tasks.choose("", tx) }
+    }))
+}
+
 impl View<'_> {
+    fn chevron(self) -> El {
+        ::rune::el::icon(&composer::CHEVRON, 14.0).icon_rotation(-std::f32::consts::FRAC_PI_2).color(self.p.ink_2)
+    }
+
     fn note(self, value: impl Into<String>) -> El {
         self.font.text(value).color(self.p.ink_2).wrap()
     }
@@ -223,9 +258,6 @@ impl View<'_> {
             Some(s) if s.next.is_none() => "Finished".into(),
             Some(s) => s.plan.words(),
         };
-        let chevron = ::rune::el::icon(&composer::CHEVRON, 14.0)
-            .icon_rotation(-std::f32::consts::FRAC_PI_2)
-            .color(self.p.ink_2);
         let row = row()
             .w_full()
             .min_h(44.0)
@@ -238,7 +270,7 @@ impl View<'_> {
             .press(self.p.press)
             .child(self.font.legend("Schedule").font(self.font.font(14.0, 500.0)))
             .child(self.note(value).grow(1.0).min_w(0.0).align(::rune::Align::End))
-            .child(chevron);
+            .child(self.chevron());
         metldr_ui::button::button(row, Default::default(), move |s: &mut State, tx| {
             if !s.tasks.writing {
                 s.sound(crate::interaction_audio::Cue::Press);
@@ -279,16 +311,18 @@ impl View<'_> {
         let once = t.form.repeat == Repeat::Once;
         let time = format!("Time in {}", t.draft.plan.zone.replace('_', " "));
         let group = metldr_ui::choice::radio_group(col().w_full().key("plan-repeat"), "Repeat", Default::default());
-        let asked = t.run.task.steps.iter().enumerate().filter(|(_, step)| step.ask);
+        let asked = || t.run.task.steps.iter().enumerate().filter(|(_, step)| step.ask);
+        let kept = "Answers for “Ask each time” stay on this device until you delete the schedule.";
         out.child(group.children(radios))
             .child(self.field("plan-from", if once { "Day" } else { "First day" }, &t.form.from, |s| &mut s.tasks.form.from))
             .child(self.field("plan-time", &time, &t.form.time, |s| &mut s.tasks.form.time))
             .children((!once).then(|| {
                 self.field("plan-until", "Last day, if it should end", &t.form.until, |s| &mut s.tasks.form.until)
             }))
-            .children(asked.map(|(i, step)| {
+            .children(asked().map(|(i, step)| {
                 self.field(format!("answer-{i}"), &step.target.label, &t.answers[i], move |s| &mut s.tasks.answers[i])
             }))
+            .children(asked().next().map(|_| self.note(kept)))
     }
 
     /// Everything the reader agrees to, but for the steps, which follow.
@@ -323,6 +357,7 @@ impl View<'_> {
             (_, Some(why)) if why.is_empty() => Some("Paused".into()),
             (_, Some(why)) => Some(format!("Paused. {why}")),
             _ if s.next.is_none() => Some("Finished".into()),
+            _ if s.tries > 0 => Some("The page did not load. It tries again soon.".into()),
             _ => None,
         };
         let turn = match live {
@@ -340,7 +375,7 @@ impl View<'_> {
         let offset = schedule::offset(&s.plan.zone);
         let runs = s.runs.iter().map(|run| {
             let result = match run.outcome {
-                Outcome::Done => "Done",
+                Outcome::Done => "All steps done",
                 Outcome::Failed => "Failed",
                 Outcome::Stopped => "Stopped",
                 Outcome::Missed => "Missed",

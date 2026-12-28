@@ -5,12 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use metldr_core::stats::day_number;
 use serde::{Deserialize, Serialize};
 
-use crate::taught::{Action, Saved, Task};
+use crate::taught::{Action, Saved, Step, Task};
 
 pub const KEY: &str = "metldr.schedules";
 pub const EDITED: &str = "You edited the task. Review the schedule to allow it again.";
 const MAX_RUNS: usize = 20;
 const MAX_FAILURES: u8 = 3;
+/// How often a page that does not load is opened for one occurrence.
+const MAX_TRIES: u8 = 3;
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 1_440 * MINUTE;
 
@@ -160,6 +162,9 @@ pub struct Record {
 pub struct Attempt {
     pub due: i64,
     pub step: usize,
+    /// The reader pressed Run now.
+    #[serde(default)]
+    pub by_hand: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -175,12 +180,24 @@ pub struct Schedule {
     /// Why it is paused; empty when the reader paused it.
     pub paused: Option<String>,
     pub failures: u8,
+    /// How often the page did not load for the time due now.
+    #[serde(default)]
+    pub tries: u8,
     pub running: Option<Attempt>,
     pub runs: Vec<Record>,
 }
 
+/// Whether `step` needs its own yes on the consent screen. "Run without asking" was said of runs
+/// the reader watches, so it counts for nothing here.
+pub fn asks(step: &Step) -> bool {
+    step.needs_consent(&step.target)
+}
+
 /// Why a task can only be run by hand. Step numbers count the opening address as step 1.
 pub fn barred(task: &Task) -> Option<String> {
+    if task.shortened {
+        return Some("This task cannot run on a schedule because its saved address may be incomplete.".into());
+    }
     let steps = &task.steps;
     steps.iter().enumerate().find_map(|(i, step)| {
         let n = i + 2;
@@ -215,7 +232,7 @@ impl Schedule {
                 && self.values.get(&i).is_none_or(|value| value.is_empty() || value.len() > 4_096)
             {
                 Some(format!("Fill in “{}”.", step.target.label))
-            } else if step.asks(&step.target) && !self.allowed.contains(&i) {
+            } else if asks(step) && !self.allowed.contains(&i) {
                 Some(format!("Allow step {n}, or remove it from the task."))
             } else {
                 None
@@ -225,24 +242,66 @@ impl Schedule {
     }
 
     /// Takes the occurrence due now, or records why it does not run. Of the times that passed only
-    /// the last can run, and only on its own day.
-    pub fn claim(&mut self, now: i64, offset: &impl Fn(i64) -> i64) -> bool {
+    /// the last can run, and only on its own day. While Chrome is not `ready`, it stays due.
+    pub fn claim(&mut self, now: i64, offset: &impl Fn(i64) -> i64, ready: bool) -> bool {
+        const MISSED: &str = "Chrome was closed or offline.";
         let Some(mut due) = self.next.filter(|&at| at <= now && self.paused.is_none()) else { return false };
-        self.next = self.plan.next(due, offset);
-        while let Some(later) = self.next.filter(|&at| at <= now) {
-            self.record(due, Outcome::Missed, "Chrome was not running.");
+        let mut next = self.next_unclaimed(due, offset);
+        while let Some(later) = next.filter(|&at| at <= now) {
+            self.record(due, Outcome::Missed, MISSED);
             due = later;
-            self.next = self.plan.next(due, offset);
+            next = self.next_unclaimed(due, offset);
         }
-        if day(due, offset) != day(now, offset) {
-            self.record(due, Outcome::Missed, "Chrome was not running.");
+        let today = day(due, offset) == day(now, offset);
+        if today && self.running.is_none() && !ready {
+            self.next = Some(due);
+            return false;
+        }
+        self.next = next;
+        if !today {
+            self.record(due, Outcome::Missed, MISSED);
         } else if self.running.is_some() {
             self.record(due, Outcome::Skipped, "The run before it was still going.");
         } else {
-            self.running = Some(Attempt { due, step: 1 });
+            self.running = Some(Attempt { due, step: 1, by_hand: false });
             return true;
         }
         false
+    }
+
+    /// A backwards clock change can put a claimed occurrence in the future.
+    pub fn next_unclaimed(&self, mut after: i64, offset: &impl Fn(i64) -> i64) -> Option<i64> {
+        loop {
+            let at = self.plan.next(after, offset)?;
+            if !self.running.as_ref().is_some_and(|run| run.due == at) && !self.runs.iter().any(|run| run.due == at) {
+                return Some(at);
+            }
+            after = at;
+        }
+    }
+
+    /// Bring an implausibly distant time back to the next unclaimed occurrence.
+    pub fn correct(&mut self, now: i64, offset: &impl Fn(i64) -> i64) {
+        if let Some(at) = self.next.filter(|&at| at > now && self.paused.is_none())
+            && let Some(first) = self.next_unclaimed(now, offset)
+            && first < at
+        {
+            self.next = Some(first);
+        }
+    }
+
+    /// Ends a run whose page never loaded. Nothing was done, so it stays due a few times and never
+    /// counts towards the pause. Says whether it stays due.
+    pub fn unloaded(&mut self, why: &str) -> bool {
+        let Some(run) = self.running.take() else { return false };
+        let again = !run.by_hand && self.tries + 1 < MAX_TRIES;
+        if again {
+            self.tries += 1;
+            self.next = Some(run.due);
+        } else {
+            self.record(run.due, Outcome::Failed, why);
+        }
+        again
     }
 
     pub fn finish(&mut self, outcome: Outcome, why: &str) {
@@ -269,6 +328,7 @@ impl Schedule {
     }
 
     fn record(&mut self, due: i64, outcome: Outcome, why: &str) {
+        self.tries = 0;
         self.runs.insert(0, Record { due, outcome, why: why.into() });
         self.runs.truncate(MAX_RUNS);
     }
@@ -320,7 +380,7 @@ pub fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::taught::{Control, Step};
+    use crate::taught::Control;
 
     const HOUR: i64 = 60 * MINUTE;
 
@@ -381,25 +441,48 @@ mod tests {
     fn an_occurrence_is_claimed_once_and_late_ones_run_only_on_their_day() {
         let mut s = Schedule { plan: plan(Repeat::Daily, "2026-01-01", "09:00"), ..Default::default() };
         s.next = Some(utc("2026-01-01", "09:00"));
-        assert!(s.claim(utc("2026-01-03", "21:00"), &london));
+        assert!(s.claim(utc("2026-01-03", "21:00"), &london, true));
         assert_eq!(s.running.as_ref().unwrap().due, utc("2026-01-03", "09:00"));
         assert_eq!(s.runs.iter().filter(|r| r.outcome == Outcome::Missed).count(), 2);
-        assert!(!s.claim(utc("2026-01-03", "21:01"), &london), "claimed");
-        assert!(!s.claim(utc("2026-01-04", "09:00"), &london));
+        assert!(!s.claim(utc("2026-01-03", "21:01"), &london, true), "claimed");
+        assert!(!s.claim(utc("2026-01-04", "09:00"), &london, true));
         assert_eq!(s.runs[0].outcome, Outcome::Skipped);
         // The stored claim is all a new worker sees.
         let mut s: Schedule = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         s.interrupted();
         assert_eq!((s.runs[0].outcome, s.failures), (Outcome::Failed, 1));
-        assert!(!s.claim(utc("2026-01-04", "09:01"), &london));
-        assert!(!s.claim(utc("2026-01-06", "00:10"), &london), "yesterday's is missed");
+        assert!(!s.claim(utc("2026-01-04", "09:01"), &london, true));
+        assert!(!s.claim(utc("2026-01-06", "00:10"), &london, true), "yesterday's is missed");
         for n in 2..=3 {
             assert!(s.paused.is_none());
-            assert!(s.claim(utc("2026-01-04", "09:00") + n * DAY, &london));
+            assert!(s.claim(utc("2026-01-04", "09:00") + n * DAY, &london, true));
             s.finish(Outcome::Failed, "No matching control.");
         }
         assert_eq!(s.paused.as_deref(), Some("Three runs in a row failed. No matching control."));
-        assert!(!s.claim(utc("2026-01-09", "09:00"), &london));
+        assert!(!s.claim(utc("2026-01-09", "09:00"), &london, true));
+    }
+
+    #[test]
+    fn a_run_that_cannot_start_stays_due_and_never_pauses() {
+        let mut s = Schedule { plan: plan(Repeat::Daily, "2026-01-01", "09:00"), ..Default::default() };
+        let due = utc("2026-01-02", "09:00");
+        s.next = Some(utc("2026-01-01", "09:00"));
+        assert!(!s.claim(due + MINUTE, &london, false));
+        assert_eq!((s.next, s.runs.len()), (Some(due), 1), "yesterday's is missed, today's waits");
+        for again in [true, true, false] {
+            assert!(s.claim(due + HOUR, &london, true));
+            assert_eq!(s.unloaded("The page did not load."), again);
+        }
+        assert_eq!((s.runs[0].outcome, s.failures, s.tries), (Outcome::Failed, 0, 0));
+        assert_eq!(s.next, Some(due + DAY));
+        s.correct(due - MINUTE, &london);
+        assert_eq!(s.next, Some(due + DAY), "a small step back repeats nothing");
+        s.next = Some(due + 90 * DAY);
+        s.correct(due + HOUR, &london);
+        assert_eq!(s.next, Some(due + DAY));
+        s.next = Some(due + 2 * DAY);
+        s.correct(due + HOUR, &london);
+        assert_eq!(s.next, Some(due + DAY));
     }
 
     #[test]
@@ -421,6 +504,11 @@ mod tests {
         assert_eq!(s.refused().as_deref(), Some("Allow step 3, or remove it from the task."));
         s.allowed.insert(1);
         assert_eq!(s.refused(), None);
+        s.task.steps[1].target.label = "Show more".into();
+        s.task.steps[1].skip = true;
+        s.allowed.clear();
+        assert_eq!(s.refused().as_deref(), Some("Allow step 3, or remove it from the task."), "run without asking");
+        s.task = saved.current.clone();
         assert!(!s.ended(std::slice::from_ref(&saved)));
         saved.save(saved.current.clone());
         assert!(s.ended(&[saved]), "the same steps in a new version");
@@ -435,5 +523,10 @@ mod tests {
             step.target.navigates = true;
         }
         assert_eq!(barred(&task), None);
+        task.shortened = true;
+        assert!(barred(&task).is_some());
+        let mut old = serde_json::to_value(&task).unwrap();
+        old.as_object_mut().unwrap().remove("shortened");
+        assert!(barred(&serde_json::from_value(old).unwrap()).is_some());
     }
 }

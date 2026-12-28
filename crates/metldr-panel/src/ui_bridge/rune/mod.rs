@@ -2185,12 +2185,14 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         .grow(1.0)
         .min_h(0.0);
     let scroll = metldr_ui::scroll_area::viewport(scroll, "Messages", true);
+    let paused = (!matches!(state.session, Session::Notice)).then(|| tasks::schedules::notice(state)).flatten();
     col()
         .key("chat-panel")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .children(bar.map(|bar| col().w_full().px(16.0).py(6.0).items_center().child(bar.max_w(COLUMN))))
+        .children(paused.map(|line| col().w_full().px(16.0).items_center().child(line.max_w(COLUMN))))
         .child(scroll)
         .children(composer.map(|composer| col().key(dock).w_full().px(16.0).pb(24.0).center_y().child(composer)))
 }

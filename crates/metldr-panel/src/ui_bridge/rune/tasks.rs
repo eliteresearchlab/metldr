@@ -311,6 +311,10 @@ impl Tasks {
     }
 
     fn launch(&mut self, new: bool, tx: &mut Tx) {
+        if self.at.and_then(|i| self.schedule_of(i)).is_some_and(|s| s.running.is_some()) {
+            self.error = "This task is already running. Wait until it ends.".into();
+            return;
+        }
         if let Some(i) = self
             .run
             .task
@@ -353,10 +357,12 @@ impl Tasks {
                 };
                 if let Some(new) = new {
                     t.screen = Screen::Running;
-                    t.command(json!({"start":true,"tab":tab,"url":address,"newTab":new,"sites":t.run.task.sites}));
+                    t.command(json!({"start":true,"tab":tab,"task":t.run.task.name,"url":address,"newTab":new,"sites":t.run.task.sites}));
                 } else {
                     // An address can contain form answers or credentials in its query or fragment.
-                    t.run.task.url = url.split(['?', '#']).next().unwrap().to_owned();
+                    let kept = url.split(['?', '#']).next().unwrap();
+                    t.run.task.shortened = kept != url;
+                    t.run.task.url = kept.to_owned();
                     t.command(json!({"start":true,"tab":tab,"watch":true,"urlAtStart":url}));
                 }
             });

@@ -112,6 +112,15 @@ impl Step {
 
     /// Before a run, the recorded control answers. During replay, check the live control too.
     pub fn asks(&self, control: &Control) -> bool {
+        self.ask_for(control, self.skip)
+    }
+
+    /// A schedule always needs its own permission, even for steps skipped in a watched run.
+    pub fn needs_consent(&self, control: &Control) -> bool {
+        self.ask_for(control, false)
+    }
+
+    fn ask_for(&self, control: &Control, skip: bool) -> bool {
         if control.repeat || self.action == Action::Choose && consequence(&self.value).is_some() {
             return true;
         }
@@ -120,7 +129,7 @@ impl Step {
             || (self.action == Action::Choose && (!control.english || !recorded.english))
             || self.action == Action::Enter
             || [control, recorded].into_iter().any(|c| c.submit || c.consequential());
-        effect && !(self.skip && self.can_skip(recorded) && self.can_skip(control))
+        effect && !(skip && self.can_skip(recorded) && self.can_skip(control))
     }
 
     pub fn clean(&mut self) {
@@ -178,8 +187,15 @@ pub struct Task {
     pub name: String,
     pub version: u32,
     pub url: String,
+    /// Earlier recordings did not say whether the query or fragment was removed.
+    #[serde(default = "unknown_address")]
+    pub shortened: bool,
     pub sites: Vec<String>,
     pub steps: Vec<Step>,
+}
+
+fn unknown_address() -> bool {
+    true
 }
 
 impl Task {

@@ -61,8 +61,11 @@ const SCHEDULES = 'metldr.schedules';
 let answered: (event: string) => void = () => {};
 const inTab = taskBridge({ rune_task: (_, event) => answered(event) }, true);
 const runStep = (command: string) => new Promise<string>(resolve => {
-  answered = resolve;
-  setTimeout(resolve, 25_000, '{"error":"The page did not answer."}');
+  const timer = setTimeout(resolve, 25_000, '{"error":"The page did not answer.","lost":true}');
+  answered = event => {
+    clearTimeout(timer);
+    resolve(event);
+  };
   inTab(command);
 });
 
@@ -77,6 +80,8 @@ const catchUp = () => {
     error => console.error('metldr could not run its schedules.', error));
 };
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === SCHEDULES) catchUp(); });
+// A run that was due may have waited for a window.
+chrome.windows.onCreated.addListener(catchUp);
 // Chrome can lose an alarm in a restart or an update.
 chrome.runtime.onStartup.addListener(catchUp);
 chrome.runtime.onInstalled.addListener(catchUp);

@@ -10,14 +10,25 @@ use crate::{
 use js_sys::{Function, Promise};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
-/// The tab each schedule's last run left open. Tab numbers mean nothing after a restart, and
-/// neither does session storage.
-const TABS: &str = "metldr.schedule.tabs";
 const STOPPED: &str = "You stopped it.";
+const LONGEST: i64 = 10 * 60_000;
 
 struct Live {
     name: String,
+    started: i64,
     stopped: bool,
+}
+
+/// Why a run ended early. `lost`: the page gave no answer.
+struct Halt {
+    why: String,
+    lost: bool,
+}
+
+impl<T: Into<String>> From<T> for Halt {
+    fn from(why: T) -> Self {
+        Self { why: why.into(), lost: false }
+    }
 }
 
 thread_local! {
@@ -42,10 +53,15 @@ async fn read<T: serde::de::DeserializeOwned>(key: &str) -> Result<Vec<T>, Strin
     serde_json::from_str(&value.as_string().unwrap_or_default()).map_err(|_| format!("Could not read {key}."))
 }
 
-/// Applies `edit` to the schedules and waits until Chrome has kept the result.
-async fn change<T>(edit: impl FnOnce(&mut Vec<Schedule>, &[Saved]) -> T) -> Result<T, String> {
+async fn saved_tasks() -> Result<Vec<Saved>, String> {
     let mut tasks: Vec<Saved> = read(taught::KEY).await?;
     taught::recheck(&mut tasks);
+    Ok(tasks)
+}
+
+/// Applies `edit` to the schedules and waits until Chrome has kept the result.
+async fn change<T>(edit: impl FnOnce(&mut Vec<Schedule>, &[Saved]) -> T) -> Result<T, String> {
+    let tasks = saved_tasks().await?;
     if LIST.with_borrow(Option::is_none) {
         let list: Vec<Schedule> = read(KEY).await?;
         LIST.with_borrow_mut(|kept| {
@@ -68,8 +84,10 @@ async fn change<T>(edit: impl FnOnce(&mut Vec<Schedule>, &[Saved]) -> T) -> Resu
         LIST.with_borrow_mut(Option::take);
         return Err("Could not save the schedule. Check available storage.".into());
     }
-    // During a run the alarm notices a worker that was stopped half way.
-    let when = if busy() { Some(schedule::now() + 30_000) } else { next };
+    // During a run the alarm notices a worker that was stopped half way. What is due already waits
+    // for Chrome to be ready.
+    let now = schedule::now();
+    let when = if busy() { Some(now + 30_000) } else { next.map(|at| if at > now { at } else { now + 60_000 }) };
     let alarms = chrome_api("alarms").map_err(|e| js_message(&e))?;
     let set = match when {
         Some(when) => {
@@ -90,7 +108,7 @@ async fn claim(
         pick(list, tasks).map(|at| {
             at.map(|at| {
                 taken.set(true);
-                LIVE.set(Some(Live { name: list[at].task.name.clone(), stopped: false }));
+                LIVE.set(Some(Live { name: list[at].task.name.clone(), started: schedule::now(), stopped: false }));
                 list[at].clone()
             })
         })
@@ -103,19 +121,43 @@ async fn claim(
 }
 
 /// Asks the tab bridge for one step and gives its one answer.
-async fn ask(bridge: &Function, command: Value) -> Result<Value, String> {
+async fn ask(bridge: &Function, command: Value) -> Result<Value, Halt> {
     let answer = async {
         let sent = bridge.call1(&JsValue::UNDEFINED, &command.to_string().into())?;
         JsFuture::from(sent.dyn_into::<Promise>()?).await
     };
     let text = answer.await.ok().and_then(|text| text.as_string()).unwrap_or_default();
     let event: Value = serde_json::from_str(&text).map_err(|_| "The page is unavailable.")?;
-    event["error"].as_str().map_or(Ok(()), |why| Err(why.to_owned())).map(|()| event)
+    match event["error"].as_str() {
+        Some(why) => Err(Halt { why: why.into(), lost: event["lost"] == true }),
+        None => Ok(event),
+    }
 }
 
-fn stopped() -> Result<(), String> {
-    let stopped = LIVE.with_borrow(|live| live.as_ref().is_none_or(|live| live.stopped));
-    if stopped { Err(STOPPED.into()) } else { Ok(()) }
+fn stopped() -> Result<(), &'static str> {
+    LIVE.with_borrow(|live| match live {
+        Some(live) if !live.stopped && schedule::now() - live.started < LONGEST => Ok(()),
+        Some(live) if !live.stopped => Err("It took more than 10 minutes."),
+        _ => Err(STOPPED),
+    })
+}
+
+/// Whether a run can start: a window to open its tab in, and a connection. Also the locks of the
+/// tasks that run now, in a panel or here.
+async fn ready() -> (bool, Vec<String>) {
+    let look = async {
+        let normal = js_sys::JSON::parse(r#"{"windowTypes":["normal"]}"#)?;
+        let windows = await_call(&chrome_api("windows")?, "getAll", &[normal]).await?;
+        let window = js_sys::Array::from(&windows).iter().any(|w| get(&w, "incognito").is_ok_and(|on| on == false));
+        let navigator = get(&js_sys::global(), "navigator")?;
+        let held = get(&await_call(&get(&navigator, "locks")?, "query", &[]).await?, "held")?;
+        let held = js_sys::Array::from(&held).iter().filter_map(|lock| {
+            let name = get(&lock, "name").ok()?.as_string()?;
+            Some(name.strip_prefix("metldr.task.")?.to_owned())
+        }).collect();
+        Ok::<_, JsValue>((window && get(&navigator, "onLine")? == true, held))
+    };
+    look.await.unwrap_or_default()
 }
 
 /// Stops the run in progress before its next step.
@@ -128,19 +170,23 @@ pub(super) fn stop(name: Option<&str>) {
 }
 
 /// Does what the reader allowed and nothing else: `Run::decide` judges every step, and any answer
-/// but "perform" ends the run.
-async fn perform(job: &Schedule, bridge: &Function) -> Result<(), String> {
+/// but "perform" ends the run. `tab` is the one it opened.
+async fn perform(job: &Schedule, bridge: &Function, tab: &mut Value) -> Result<(), Halt> {
     if !store::accepted().await {
         return Err("Open metldr and accept how it uses your data.".into());
     }
     let task = &job.task;
     flow::check_access(&task.url, false).await.map_err(|e| e.to_string())?;
-    let start = json!({"start":true,"id":1,"url":task.url,"newTab":true,"sites":task.sites,"fields":PRIVATE_FIELDS});
-    let opened = ask(bridge, start).await?;
-    replace_tab(&task.name, &opened["tab"]).await;
+    let start = json!({"start":true,"id":1,"task":task.name,"url":task.url,"newTab":true,"sites":task.sites,"fields":PRIVATE_FIELDS});
+    *tab = ask(bridge, start).await?["tab"].take();
     let mut run = Run { task: task.clone(), done: 1, corrected: false };
+    for step in &mut run.task.steps {
+        // As `schedule::asks`: only this schedule's own consent counts.
+        step.skip = false;
+    }
     loop {
         let (i, step) = (run.done - 1, run.done + 1);
+        let asked = |step| Err(format!("Step {step}. The page asked a question that needs you.").into());
         change(|list, tasks| {
             if job.ended(tasks) {
                 return Err(EDITED.to_owned());
@@ -151,10 +197,15 @@ async fn perform(job: &Schedule, bridge: &Function) -> Result<(), String> {
             Ok(())
         })
         .await??;
-        let mut seen = ask(bridge, json!({"id":1,"scan":run.look()})).await?;
+        stopped()?;
+        // Before the first step nothing was done; after it, a lost page is a failed run.
+        let mut seen = ask(bridge, json!({"id":1,"scan":run.look()})).await.map_err(|h| Halt { lost: h.lost && i == 0, ..h })?;
+        if seen["asked"] == true {
+            return asked(step - 1);
+        }
         // The page did not settle after a click.
         if seen["performed"] == false {
-            return Err(format!("Step {step}. {}", seen["reason"].as_str().unwrap_or("The page changed.")));
+            return Err(format!("Step {step}. {}", seen["reason"].as_str().unwrap_or("The page changed.")).into());
         }
         let site = seen["origin"].take();
         let found: Vec<Control> = serde_json::from_value(seen["candidates"].take()).unwrap_or_default();
@@ -163,10 +214,22 @@ async fn perform(job: &Schedule, bridge: &Function) -> Result<(), String> {
         let why = match run.decide(site.as_str().unwrap_or_default(), &found, allowed) {
             Decision::Done => return Ok(()),
             Decision::Perform(index) => {
-                let step = &task.steps[i];
-                let value = job.values.get(&i).filter(|_| step.ask).unwrap_or(&step.value);
+                let taught = &task.steps[i];
+                if found[index] != taught.target {
+                    return Err(format!("Step {step}. The control changed.").into());
+                }
+                let value = job.values.get(&i).filter(|_| taught.ask).unwrap_or(&taught.value);
+                // Finding a late control can take seconds. Consent may have ended during the scan.
+                if job.ended(&saved_tasks().await?) {
+                    return Err(EDITED.into());
+                }
                 stopped()?;
-                seen = ask(bridge, json!({"id":1,"apply":{"index":index,"value":value}})).await?;
+                seen = ask(bridge, json!({"id":1,"apply":{"index":index,"value":value}})).await.map_err(|h| {
+                    if h.lost { format!("Step {step} may have been done. {}", h.why).into() } else { h }
+                })?;
+                if seen["asked"] == true {
+                    return asked(step);
+                }
                 if seen["performed"] == true {
                     run.done += 1;
                     continue;
@@ -178,24 +241,18 @@ async fn perform(job: &Schedule, bridge: &Function) -> Result<(), String> {
             Decision::Manual => "This step needs you.",
             Decision::Correct(why) | Decision::Stop(why) => why,
         };
-        return Err(format!("Step {step}. {why}"));
+        return Err(format!("Step {step}. {why}").into());
     }
 }
 
-/// Remembers the tab this run opened and closes the one its last run left, unless it was used.
-async fn replace_tab(name: &str, tab: &Value) {
+/// Closes the tab a run opened, unless the reader looked at it.
+async fn close_tab(tab: &Value) {
     let _ = async {
-        let session = get(&chrome_api("storage")?, "session")?;
         let tabs = chrome_api("tabs")?;
-        let kept = get(&await_call(&session, "get", &[TABS.into()]).await?, TABS)?;
-        let mut kept: Value = serde_json::from_str(&kept.as_string().unwrap_or_default()).unwrap_or(json!({}));
-        let old = std::mem::replace(&mut kept[name], tab.clone());
-        let id = JsValue::from(old["id"].as_f64());
-        let items = Object::new();
-        js_sys::Reflect::set(&items, &TABS.into(), &kept.to_string().into())?;
-        await_call(&session, "set", &[items.into()]).await?;
+        let Some(id) = tab["id"].as_f64() else { return Ok(()) };
+        let id = JsValue::from(id);
         let now = await_call(&tabs, "get", &[id.clone()]).await?;
-        if get(&now, "lastAccessed")?.as_f64() == old["lastAccessed"].as_f64() {
+        if get(&now, "active")? == false && get(&now, "lastAccessed")?.as_f64() == tab["lastAccessed"].as_f64() {
             await_call(&tabs, "remove", &[id]).await?;
         }
         Ok::<_, JsValue>(())
@@ -205,56 +262,72 @@ async fn replace_tab(name: &str, tab: &Value) {
 
 /// Runs what is due, one task at a time. Safe to call at any moment, as often as Chrome likes.
 async fn catch_up(bridge: Function) -> Result<(), String> {
-    while let Some(job) = claim(|list, tasks| {
-        list.retain(|s| live(&s.task.name) || tasks.iter().any(|saved| saved.current.name == s.task.name));
-        let now = schedule::now();
-        let mut due = None;
-        for (at, s) in list.iter_mut().enumerate() {
-            if s.paused.is_none() && s.ended(tasks) {
-                s.paused = Some(EDITED.into());
-            }
-            // Another task waits for its turn; the same one is recorded as skipped.
-            if due.is_none()
-                && (!busy() || live(&s.task.name))
-                && s.claim(now, &schedule::offset(&s.plan.zone))
-            {
-                due = Some(at);
-            }
+    let mut waiting = Vec::new();
+    loop {
+        let (ready, mut held) = ready().await;
+        held.extend_from_slice(&waiting);
+        let Some(job) = claim(|list, tasks| due(list, tasks, ready, &held)).await? else { return Ok(()) };
+        // Leave a failed first load for the next wake, without delaying other due tasks.
+        if work(&job, &bridge).await? {
+            waiting.push(job.task.name);
         }
-        Ok(due)
-    })
-    .await?
-    {
-        work(job, &bridge).await?;
     }
-    Ok(())
 }
 
-async fn work(job: Schedule, bridge: &Function) -> Result<(), String> {
+/// Picks what runs now: the first schedule whose time has come, if Chrome is `ready` for it.
+fn due(list: &mut Vec<Schedule>, tasks: &[Saved], ready: bool, held: &[String]) -> Result<Option<usize>, String> {
+    list.retain(|s| live(&s.task.name) || tasks.iter().any(|saved| saved.current.name == s.task.name));
+    let now = schedule::now();
+    let mut due = None;
+    for (at, s) in list.iter_mut().enumerate() {
+        if s.paused.is_none() && s.ended(tasks) {
+            s.paused = Some(EDITED.into());
+        }
+        let offset = schedule::offset(&s.plan.zone);
+        s.correct(now, &offset);
+        // Another task waits for its turn; the same one is recorded as skipped.
+        if due.is_none()
+            && (!busy() || live(&s.task.name))
+            && s.claim(now, &offset, ready && !held.contains(&s.task.name))
+        {
+            due = Some(at);
+        }
+    }
+    Ok(due)
+}
+
+async fn work(job: &Schedule, bridge: &Function) -> Result<bool, String> {
+    let mut tab = Value::Null;
     let result = match job.refused() {
-        Some(why) => Err(why),
-        None => perform(&job, bridge).await,
+        Some(why) => Err(why.into()),
+        None => perform(job, bridge, &mut tab).await,
     };
-    // The bridge answers nothing to this; the tab stays for the reader.
+    // The bridge answers nothing to this.
     let _ = bridge.call1(&JsValue::UNDEFINED, &json!({"stop":true}).to_string().into());
     let name = &job.task.name;
     let kept = change(|list, _| {
         LIVE.set(None);
-        if let Some(s) = list.iter_mut().find(|s| s.task.name == *name) {
-            // What came due meanwhile is skipped, not run late.
-            s.claim(schedule::now(), &schedule::offset(&s.plan.zone));
-            match &result {
-                Ok(()) => s.finish(Outcome::Done, ""),
-                Err(why) if why == STOPPED => s.finish(Outcome::Stopped, why),
-                Err(why) => s.finish(Outcome::Failed, why),
-            }
+        let Some(s) = list.iter_mut().find(|s| s.task.name == *name && s.running.is_some()) else { return false };
+        // What came due meanwhile is skipped, not run late.
+        s.claim(schedule::now(), &schedule::offset(&s.plan.zone), true);
+        match &result {
+            Ok(()) => s.finish(Outcome::Done, ""),
+            Err(halt) if halt.why == STOPPED => s.finish(Outcome::Stopped, STOPPED),
+            Err(halt) if halt.lost => return s.unloaded(&halt.why),
+            Err(halt) => s.finish(Outcome::Failed, &halt.why),
         }
+        false
     })
     .await;
     if kept.is_err() && live(name) {
         LIVE.set(None);
     }
-    kept
+    // Only a failed run leaves its tab, for the reader to see.
+    let retry = kept?;
+    if retry || result.is_ok() || result.is_err_and(|h| h.why == STOPPED) {
+        close_tab(&tab).await;
+    }
+    Ok(retry)
 }
 
 fn catch_up_soon(bridge: Function) {
@@ -283,7 +356,7 @@ fn find(list: &[Schedule], name: &str) -> Result<usize, String> {
 async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
     let now = schedule::now();
     let op = command["op"].take();
-    if op == "save" {
+    if op == "save" || op == "restore" {
         let mut new: Schedule = serde_json::from_value(command["schedule"].take()).map_err(|_| "Could not read the schedule.")?;
         return change(|list, tasks| {
             if new.ended(tasks) {
@@ -292,14 +365,17 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
             if let Some(why) = new.refused() {
                 return Err(why);
             }
-            new.next = new.plan.next(now, &schedule::offset(&new.plan.zone));
-            if new.next.is_none() {
-                return Err("That time has passed.".into());
-            }
-            new.running = None;
             let old = list.iter().position(|s| s.task.name == new.task.name);
-            if old.is_some_and(|at| list[at].running.is_some()) {
+            if live(&new.task.name) || old.is_some_and(|at| list[at].running.is_some()) {
                 return Err("It is running now. Stop it first.".into());
+            }
+            // Undo keeps a finished Once schedule finished, even if the clock moved back.
+            new.running = None;
+            if op == "save" || new.next.is_some() {
+                new.next = new.next_unclaimed(now, &schedule::offset(&new.plan.zone));
+                if op == "save" && new.next.is_none() {
+                    return Err("That time has passed.".into());
+                }
             }
             if let Some(at) = old {
                 new.runs = list.remove(at).runs;
@@ -311,6 +387,7 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
     }
     let name = command["name"].as_str().unwrap_or_default();
     if op == "run" {
+        let (ready, held) = ready().await;
         let job = claim(|list, tasks| {
             if busy() {
                 return Err("A scheduled task is running. Try again when it ends.".into());
@@ -319,14 +396,20 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
             if list[at].ended(tasks) {
                 return Err(EDITED.into());
             }
-            list[at].running = Some(schedule::Attempt { due: now, step: 1 });
+            if held.iter().any(|task| task == name) {
+                return Err("This task is already running. Wait until it ends.".into());
+            }
+            if !ready {
+                return Err("A run needs a connection and a normal Chrome window.".into());
+            }
+            list[at].running = Some(schedule::Attempt { due: now, step: 1, by_hand: true });
             Ok(Some(at))
         })
         .await?;
         let bridge = bridge.clone();
         spawn_local(async move {
             if let Some(job) = job {
-                let _ = work(job, &bridge).await;
+                let _ = work(&job, &bridge).await;
             }
             catch_up_soon(bridge);
         });
@@ -345,7 +428,8 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
             Some("resume") => {
                 s.paused = None;
                 s.failures = 0;
-                s.next = s.plan.next(now, &schedule::offset(&s.plan.zone));
+                s.tries = 0;
+                s.next = s.next_unclaimed(now, &schedule::offset(&s.plan.zone));
             }
             Some("stop") => {}
             _ => return Err("Unknown command.".to_owned()),

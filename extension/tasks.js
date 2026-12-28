@@ -93,8 +93,9 @@ function taskPage({ listen, origin, hidden = false, action, label, role, choice,
   const state = globalThis[key];
   const last = state.last;
   const now = performance.now();
-  const settling = last && now - last.time < (last.changed ? 180 : 800);
-  if (!action) return settling ? {pending:true} : {candidates:[]};
+  // Chrome slows the timers of a hidden page, so its quiet moments say less.
+  const settling = last && now - last.time < (hidden ? 1500 : last.changed ? 180 : 800);
+  if (!action) return settling ? {pending:true} : {candidates:[], path:location.pathname};
   const found = [];
   for (const el of document.querySelectorAll(controls)) {
     if (el.matches(":disabled,[aria-disabled=true],[readonly]") || !el.checkVisibility({visibilityProperty:true,opacityProperty:true})) continue;
@@ -121,7 +122,7 @@ function taskPage({ listen, origin, hidden = false, action, label, role, choice,
     }
   }
   const candidates = found.map(item => item.target);
-  if (!apply) return {candidates};
+  if (!apply) return {candidates, path: location.pathname};
   delete state.match;
   if (candidates.length !== apply.candidates.length ||
       candidates.some((c, i) => Object.keys(c).some(k => c[k] !== apply.candidates[i][k]))) return false;
@@ -239,34 +240,76 @@ function recordTask({listen, origin}) {
   return true;
 }
 
+// A page that is not in front gets Cancel from confirm() and prompt() at once. These two run in the
+// page's own world to notice that. The page could forge the mark, so it may only ever fail a run.
+function markQuestions(key) {
+  if (key in globalThis) return {asked:globalThis[key].asked};
+  let asked = false;
+  const restore = [];
+  Object.defineProperty(globalThis, key, {configurable:true, value:{
+    get asked() { return asked; },
+    clear() {
+      for (const undo of restore) undo();
+      delete globalThis[key];
+    },
+  }});
+  for (const name of ["confirm", "prompt"]) {
+    const native = globalThis[name];
+    const wrap = function (...args) {
+      asked = true;
+      return native.apply(this, args);
+    };
+    globalThis[name] = wrap;
+    if (globalThis[name] !== wrap) return {asked:true};
+    restore.push(() => { if (globalThis[name] === wrap) globalThis[name] = native; });
+  }
+  return {asked:false};
+}
+const askedQuestion = key => ({asked:globalThis[key]?.asked === true});
+
+// One run of a task at a time, in any panel or on a schedule. Chrome frees the lock of a page or
+// worker that goes away.
+const hold = task => new Promise((acquired, reject) => {
+  navigator.locks.request("metldr.task." + task, {ifAvailable:true}, lock => {
+    if (!lock) return acquired();
+    return new Promise(release => acquired(release));
+  }).catch(reject);
+});
+
 // The panel owns the connection. Closing it removes the recorder even on an idle page. In the
 // `background`, for schedules, the bridge listens to no tab event, so it never wakes the worker.
 export function taskBridge(chat, background = false) {
   let live;
   function stop() {
     live?.port?.disconnect();
+    live?.free?.();
     if (live?.documentId) {
       const target = {tabId:live.tab, documentIds:[live.documentId]};
-      chrome.scripting.executeScript({target, func:key => globalThis[key]?.clear(), args:[live.key]}).catch(() => {});
+      for (const world of background ? ["ISOLATED", "MAIN"] : ["ISOLATED"]) {
+        chrome.scripting.executeScript({target, world, func:key => globalThis[key]?.clear(), args:[live.key]}).catch(() => {});
+      }
     }
     live = null;
   }
   function report(session, event) {
     if (session === live) chat.rune_task(session.id, JSON.stringify(event));
   }
-  function fail(session, error) {
+  // `lost`: the page gave no answer, so what it did is not known.
+  function fail(session, error, lost) {
     if (live !== session) return;
-    report(session, {error});
+    report(session, {error, lost});
     stop();
   }
   const unavailable = "The page changed or is unavailable. Check site access.";
-  async function inject(session, func, args, documentId) {
+  async function inject(session, func, args, documentId, world = "ISOLATED") {
     if (session !== live) throw Error();
     const target = {tabId:session.tab, ...(documentId && {documentIds:[documentId]})};
-    const [frame] = await chrome.scripting.executeScript({target, func, args});
+    const [frame] = await chrome.scripting.executeScript({target, func, args, world});
     if (session !== live || frame?.result == null) throw Error();
     return frame;
   }
+  const asked = (session, documentId) => inject(session, askedQuestion, [session.key], documentId, "MAIN")
+    .then(({result}) => result.asked, () => false);
   async function watch(session, url) {
     const origin = URL.parse(url)?.origin;
     if (session !== live || !session.teaching) return;
@@ -298,13 +341,17 @@ export function taskBridge(chat, background = false) {
     let started;
     await wait(100);
     for (let i = 0; i < 100 && live === session; ++i) {
-      const tab = await chrome.tabs.get(session.tab);
-      if (tab.active === background) return fail(session, background ? "You opened its tab, so the run stopped." : "You switched tabs.");
+      const tab = await chrome.tabs.get(session.tab).catch(() => null);
+      if (!tab) return fail(session, "The tab closed.");
+      if (tab.active === background || background && tab.lastAccessed !== session.lastAccessed) {
+        return fail(session, background ? "You opened its tab, so the run stopped." : "You switched tabs.");
+      }
       if (tab.status !== "complete" || tab.pendingUrl) {await wait(100); continue}
       const origin = new URL(tab.url).origin;
       if (!session.sites.includes(origin)) return fail(session, "The tab left the recorded sites.");
       const {documentId, result} = await inject(session, capturePage, [null, "task"]);
       if (command.approved && session.match?.documentId !== documentId) return fail(session, "The page changed before approval.");
+      if (/^[45]\d\d$/.test(result.instead)) return fail(session, "The page did not load.", true);
       if (result.instead || result.pdf) return fail(session, result.instead === "sign-in" ? "Sign in yourself before running this task."
         : result.instead === "check" ? "The site needs a robot check." : "The page is unavailable.");
       session.documentId = documentId;
@@ -317,26 +364,40 @@ export function taskBridge(chat, background = false) {
       const candidates = match.candidates;
       started ??= performance.now();
       if (match.pending || command.scan && !command.approved && (!candidates.length || candidates.some(c => c.repeat))) {
-        if (performance.now() - started < 3500) {await wait(150); continue}
-        if (match.pending && !command.scan) return fail(session, "The page did not settle.");
-        if (match.pending) return report(session, {performed:false, reason:"The page did not settle after the click."});
+        if (performance.now() - started < (background ? 6000 : 3500)) {await wait(150); continue}
+      }
+      if (background && session.acted && await asked(session, documentId)) return report(session, {asked:true});
+      if (match.pending) {
+        if (!command.scan) return fail(session, "The page did not settle.");
+        return report(session, {performed:false, reason:"The page did not settle after the click."});
+      }
+      if (background && !session.acted && (origin !== session.origin || match.path !== session.path)) {
+        return fail(session, "The site opened another page than the one you taught.");
       }
       session.match = {query, candidates, documentId};
       report(session, {origin, candidates});
       return;
     }
-    fail(session, "The page did not finish loading.");
+    fail(session, "The page did not finish loading.", true);
   }
   async function dispatch(session, command) {
     if (command.start) {
       session.tab = command.tab;
       session.sites = command.sites;
       if (command.url) {
+        const free = await hold(command.task);
+        if (session !== live) return free?.();
+        if (!free) return fail(session, "This task is already running. Wait until it ends.", true);
+        session.free = free;
+        const url = new URL(command.url);
+        session.path = url.pathname;
+        session.origin = url.origin;
         if (command.newTab) session.tab = null;
         const tab = command.newTab ? await open(command.url)
           : await chrome.tabs.update(command.tab, {url:command.url});
-        if (!tab) return fail(session, "No Chrome window was open.");
+        if (!tab) return fail(session, "No Chrome window was open.", true);
         session.tab = tab.id;
+        session.lastAccessed = tab.lastAccessed;
         report(session, {opened:true, tab:{id:tab.id, lastAccessed:tab.lastAccessed}});
         return;
       }
@@ -353,7 +414,15 @@ export function taskBridge(chat, background = false) {
       session.match = null;
       const destination = candidates[command.apply.index]?.destination;
       if (destination && !session.sites.includes(destination)) return fail(session, "This control leads outside the recorded sites.");
+      if (background) {
+        const tab = await chrome.tabs.get(session.tab);
+        if (tab.active || tab.lastAccessed !== session.lastAccessed) return fail(session, "You opened its tab, so the run stopped.");
+        const {result} = await inject(session, markQuestions, [session.key], documentId, "MAIN");
+        if (result.asked) return report(session, {asked:true});
+      }
+      session.acted = true;
       const {result} = await inject(session, taskPage, [{...query, apply:{...command.apply, candidates}}], documentId);
+      if (background && await asked(session, documentId)) return report(session, {asked:true});
       const reason = result.refused ? "The field did not accept this value."
         : result.changed ? "The page or control changed." : undefined;
       report(session, {performed:result === true, reason});
@@ -370,7 +439,7 @@ export function taskBridge(chat, background = false) {
     if (command.stop) return;
     if (command.start) live = {id:command.id, fields:command.fields, key:crypto.randomUUID()};
     const s = live;
-    if (s && s.id === command.id) dispatch(s, command).catch(() => fail(s, unavailable));
+    if (s && s.id === command.id) dispatch(s, command).catch(() => fail(s, unavailable, true));
   };
   if (background) return send;
   chrome.tabs.onRemoved.addListener(id => {
