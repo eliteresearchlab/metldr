@@ -97,7 +97,8 @@ impl View<'_> {
             &state.agent_settings,
             !self.operations.is_empty() || self.settings.job.is_some(),
         );
-        let mut reply = json!({"v":crate::WIRE_VERSION,"request":request,"kind":kind,"view":view,"ended":ended});
+        let mut reply = json!({"v":crate::WIRE_VERSION,"request":request,"kind":kind,"ended":ended});
+        reply["view"] = view;
         crate::tool_report::fit_wire(&mut reply)?;
         Ok(reply)
     }
