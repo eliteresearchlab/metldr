@@ -841,9 +841,11 @@ async fn chrome_ai(
     cancel.abort.set(controller).map_err(|_| "The model session already started.")?;
     let mut pictures = messages.iter().any(|m| !m.pictures.is_empty());
     let mut options = pictures::chrome_options(pictures);
-    if availability(&model, &options, Some(&signal)).await != "ready" {
+    let state = availability(&model, &options, Some(&signal)).await;
+    if state != "ready" {
+        cancel.check()?;
         // A text question can follow a picture from an earlier model.
-        if !pictures || cancel.is_stopped() {
+        if !pictures || (!last.pictures.is_empty() && state != "absent") {
             return Err(CHROME_NOT_READY.into());
         }
         pictures = super::send_pictures(messages, Some(false), "Chrome built-in AI")?;
