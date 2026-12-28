@@ -25,15 +25,19 @@ async function summarize(fresh) {
   else phase({ phase: 'failed', error: reply?.error || 'The summary failed.' })
 }
 
-// A kept summary shows at once; one written before the thread grew is written again.
+// Show a saved summary immediately. Refresh a longer thread only while it is visible.
 async function open() {
   const ask = ++asked
   const kept = await chrome.runtime.sendMessage({ type: 'GET_EMAIL_CACHE', emailId: job.thread }).catch(() => null)
   if (ask !== asked) return
   if (!kept?.cached) return phase({ phase: 'offer' })
   const grew = kept.emailCount > 0 && job.count > 0 && kept.emailCount !== job.count
-  if (grew) summarize(true)
-  else phase({ phase: 'ready', summary: kept.cached })
+  if (!grew || document.hidden) phase({ phase: 'ready', summary: kept.cached })
+  if (!grew) return
+  while (ask === asked && document.hidden) {
+    await new Promise(seen => document.addEventListener('visibilitychange', seen, { once: true }))
+  }
+  if (ask === asked) summarize(true)
 }
 
 // The current job, read from the Gmail tab's script through the extension.
