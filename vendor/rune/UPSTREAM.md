@@ -53,6 +53,7 @@ Local changes:
 * On the web a text field that takes focus without a gesture, such as from `Tx::focus`, also takes the browser's keyboard focus when the canvas or the empty page holds it, so typing goes into it at once. Touch waits for a tap.
 * When the web mirror removes a menu containing the focused item, focus goes back to the canvas so the trigger can take it.
 * On the web a focused text field leaves the browser's own shortcuts (address bar, reload, find, zoom) to the browser, as the canvas does.
+* The web accessibility mirror borrows element and parent paths from the current layout until it finishes writing each update.
 
 The MIT license and bundled Inter and IBM Plex Mono font licenses remain beside their source assets.
 
