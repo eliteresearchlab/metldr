@@ -370,8 +370,8 @@ impl View<'_> {
             true => Some(self.button("schedule-pause", "Pause", |s, _| s.tasks.tell("pause"))),
             false => Some(self.button("schedule-resume", "Resume", |s, _| s.tasks.tell("resume"))),
         };
-        let skip = (live && s.running.is_none() && s.next.is_some()).then(|| {
-            let (due, version) = (s.next.unwrap(), s.task.version);
+        let skip = s.next.filter(|_| live && s.running.is_none()).map(|due| {
+            let version = s.task.version;
             self.button("schedule-skip", "Skip next run", move |s, _| s.tasks.skip_next(due, version))
         });
         let controls = row()

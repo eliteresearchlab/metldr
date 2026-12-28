@@ -11,6 +11,7 @@ pub const KEY: &str = "metldr.schedules";
 pub const EDITED: &str = "You edited the task. Review the schedule to allow it again.";
 const MAX_RUNS: usize = 20;
 const MAX_FAILURES: u8 = 3;
+const CLEARED_SKIP: &str = "Skipped before the schedule changed.";
 /// How often a page that does not load is opened for one occurrence.
 const MAX_TRIES: u8 = 3;
 const MINUTE: i64 = 60_000;
@@ -27,7 +28,7 @@ pub enum Repeat {
 }
 
 /// Days are counted from 1970-01-01 in the reader's own time zone.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Plan {
     pub repeat: Repeat,
     pub from: i64,
@@ -301,13 +302,42 @@ impl Schedule {
     }
 
     /// A backwards clock change can put a claimed occurrence in the future.
-    pub fn next_unclaimed(&self, mut after: i64, offset: &impl Fn(i64) -> i64) -> Option<i64> {
+    pub fn next_unclaimed(&self, after: i64, offset: &impl Fn(i64) -> i64) -> Option<i64> {
+        self.next_unclaimed_with(&self.runs, offset, after, false)
+    }
+
+    pub(crate) fn next_unclaimed_with(
+        &self,
+        runs: &[Record],
+        offset: &impl Fn(i64) -> i64,
+        mut after: i64,
+        forget_skips: bool,
+    ) -> Option<i64> {
+        if !forget_skips
+            && let Some(skip) = runs.iter().find(|run| run.outcome == Outcome::Skipped && run.why.is_empty())
+        {
+            after = after.max(skip.due);
+        }
         loop {
             let at = self.plan.next(after, offset)?;
-            if !self.running.as_ref().is_some_and(|run| run.due == at) && !self.runs.iter().any(|run| run.due == at) {
+            let recorded = runs.iter().any(|run| {
+                run.due == at
+                    && !(run.outcome == Outcome::Skipped
+                        && (run.why == CLEARED_SKIP || forget_skips && run.why.is_empty()))
+            });
+            if !self.running.as_ref().is_some_and(|run| run.due == at) && !recorded {
                 return Some(at);
             }
             after = at;
+        }
+    }
+
+    /// A changed plan or task version starts without an old explicit skip floor.
+    pub fn forget_skips(&mut self) {
+        for run in &mut self.runs {
+            if run.outcome == Outcome::Skipped && run.why.is_empty() {
+                run.why = CLEARED_SKIP.into();
+            }
         }
     }
 
@@ -362,8 +392,12 @@ impl Schedule {
         self.tries = 0;
         self.runs.insert(0, Record { due, outcome, why: why.into() });
         while self.runs.len() > MAX_RUNS {
-            // Skipped due times keep clock corrections from rearming a skipped occurrence.
-            let Some(at) = self.runs.iter().rposition(|run| run.outcome != Outcome::Skipped) else { break };
+            // Keep the newest outcome and the latest explicit skip; trim older history.
+            let marker = self.runs.iter().position(|run| run.outcome == Outcome::Skipped && run.why.is_empty());
+            let mut at = self.runs.len() - 1;
+            while at > 0 && Some(at) == marker {
+                at -= 1;
+            }
             self.runs.remove(at);
         }
     }
@@ -613,8 +647,29 @@ mod tests {
         assert_eq!(s.runs.len(), MAX_RUNS);
         s.correct(due - MINUTE, &london);
         assert_eq!(s.next, Some(due + DAY), "eviction cannot rearm the skipped time");
+        assert_eq!(s.next_unclaimed(utc("2026-01-01", "08:00"), &london), Some(due + DAY));
+        let mut changed_plan = s.clone();
+        changed_plan.forget_skips();
+        assert_eq!(changed_plan.next_unclaimed(utc("2026-01-01", "08:00"), &london), Some(utc("2026-01-01", "09:00")));
+        assert_eq!(changed_plan.next_unclaimed(due - DAY, &london), Some(due), "new plan may use the same due time");
         let changed = vec![Saved { current: Task { version: 2, ..Default::default() }, ..Default::default() }];
         assert!(s.skip_next(due + DAY, 1, &changed, &london).is_err(), "ended");
+        let mut many = Schedule {
+            task: tasks[0].current.clone(),
+            plan: plan(Repeat::Daily, "2026-01-01", "09:00"),
+            next: Some(utc("2026-01-02", "09:00")),
+            ..Default::default()
+        };
+        for _ in 0..25 {
+            let at = many.next.unwrap();
+            many.skip_next(at, 1, &tasks, &london).unwrap();
+        }
+        assert_eq!(many.runs.len(), MAX_RUNS);
+        assert!(many.runs.iter().all(|run| run.outcome == Outcome::Skipped));
+        let last = many.next.unwrap();
+        many.record(last, Outcome::Done, "");
+        assert_eq!((many.runs.len(), many.runs[0].due, many.runs[0].outcome), (MAX_RUNS, last, Outcome::Done));
+        assert_eq!(many.runs.iter().filter(|run| run.outcome == Outcome::Skipped).count(), MAX_RUNS - 1);
         let once_due = utc("2026-01-01", "09:00");
         let mut once = Schedule {
             task: tasks[0].current.clone(),
