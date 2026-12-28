@@ -115,7 +115,8 @@ fn page_blocked(core: &Core, view: &PageView) -> bool {
         || core.page.settings.borrow().blocked()
         || view.provider_settings.busy
         || view.provider_settings.pending.is_some()
-        || view.agent_settings.busy
+        // A running task locks agent settings. Delivery still needs the full idle check.
+        || (view.agent_settings.busy && view.active_run().is_none())
 }
 
 fn candidate<T>(state: &State, read: impl FnOnce(&Rc<Core>, &PageView, &RunView) -> T) -> Option<T> {
