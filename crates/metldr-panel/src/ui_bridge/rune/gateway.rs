@@ -96,6 +96,12 @@ pub(super) struct RouteChoice {
     pub(super) label: String,
 }
 
+pub(super) enum Question {
+    Draft(String),
+    Retry(String),
+    Document,
+}
+
 pub(super) struct Gateway {
     /// Chrome closes it with the idle service worker; [`Gateway::post`] opens it again.
     port: RefCell<JsValue>,
@@ -453,28 +459,31 @@ impl Gateway {
         Ok(())
     }
 
-    /// Asks `text` of the page in the active tab, the attached document or everything read. The
-    /// question shows at once, and stays when nothing answers it.
-    pub(super) async fn ask(
-        self: Rc<Self>,
-        text: String,
-        files: Option<Rc<Vec<pictures::Picture>>>,
-        updates: Rc<Updates>,
-    ) -> Result<(), FlowError> {
+    /// A new question follows the active tab. A retry belongs to the original
+    /// page and cannot transfer its pictures to another chat.
+    pub(super) async fn ask(self: Rc<Self>, question: Question, updates: Rc<Updates>) -> Result<(), FlowError> {
+        let retry = matches!(question, Question::Retry(_));
+        if retry && !self.unanswered() { return Ok(()); }
+        let retry_picture = retry && self.pictures.history.borrow().last()
+            .is_some_and(|batch| batch.shown + 1 == self.shown.borrow().len());
+        let everywhere = self.everywhere.get() && !retry_picture;
         self.waiting.set(true);
-        let everywhere = self.everywhere.get();
-        let mut tab = None;
-        if !everywhere && self.document.borrow().is_none() {
-            tab = active_tab().await.ok();
+        let needs_tab = !everywhere && self.document.borrow().is_none();
+        let tab = if needs_tab { active_tab().await.ok() } else { None };
+        let (text, with_pictures) = if let Question::Retry(key) = question {
+            // Neither the displayed chat nor the tab may have changed since the
+            // reader pressed Try again. Leave the original question in place.
+            if key != *self.key.borrow() || (needs_tab && tab.as_ref().is_none_or(|(_, url)| page_key(url) != key)) {
+                self.waiting.set(false);
+                return Err(FlowError::Host("Return to the original page to retry this question.".into()));
+            }
+            let text = self.retry_text().inspect_err(|_| self.waiting.set(false))?;
+            (text, retry_picture)
+        } else {
             if let Some((_, url)) = &tab {
                 in_line(&SAVES, self.switch(&page_key(url), &updates)).await;
             }
-        }
-        // Check the destination chat after following the tab. Leave both drafts in
-        // place on failure, and never clear text the reader has since changed.
-        let files = match files {
-            Some(files) => files,
-            None => {
+            let (text, files) = if let Question::Draft(text) = question {
                 let files = self.pictures.take().inspect_err(|_| self.waiting.set(false))?;
                 let submitted = text.clone();
                 HOST.with_borrow(|host| {
@@ -484,18 +493,21 @@ impl Gateway {
                         });
                     }
                 });
-                files
+                (text, files)
+            } else {
+                ("Summarize this document.".into(), Rc::default())
+            };
+            let id = format!("gateway-{}", self.next_id());
+            let shown = self.shown.borrow().len();
+            let with_pictures = !files.is_empty();
+            if with_pictures {
+                self.pictures.history.borrow_mut().push(pictures::Batch { shown, turn: None, files });
             }
+            show(&updates, &id, text.clone(), String::new());
+            self.shown.borrow_mut().push((text.clone(), String::new()));
+            self.shown_ids.borrow_mut().push(id);
+            (text, with_pictures)
         };
-        let id = format!("gateway-{}", self.next_id());
-        let shown = self.shown.borrow().len();
-        let with_pictures = !files.is_empty();
-        if with_pictures {
-            self.pictures.history.borrow_mut().push(pictures::Batch { shown, turn: None, files });
-        }
-        show(&updates, &id, text.clone(), String::new());
-        self.shown.borrow_mut().push((text.clone(), String::new()));
-        self.shown_ids.borrow_mut().push(id);
         updates.presentation.borrow_mut().error = None;
         updates.changed();
         let asked = if everywhere { self.search(&text, &updates).await } else { self.question(&text, tab).await };
@@ -512,27 +524,26 @@ impl Gateway {
         !self.streaming() && self.shown.borrow().last().is_some_and(|(_, answer)| answer.is_empty())
     }
 
-    /// Asks the unanswered question again, in its place.
-    pub(super) async fn retry(self: Rc<Self>, updates: Rc<Updates>) -> Result<(), FlowError> {
-        if !self.unanswered() {
-            return Ok(());
+    fn retry_text(&self) -> Result<String, FlowError> {
+        let shown = self.shown.borrow();
+        let Some((text, answer)) = shown.last() else {
+            return Err(FlowError::Host("The question is no longer here.".into()));
+        };
+        if !answer.is_empty() {
+            return Err(FlowError::Host("This question already has an answer.".into()));
         }
-        if self.pictures.history.borrow().last().is_some_and(|batch| {
-            batch.shown + 1 == self.shown.borrow().len() && batch.missing()
-        }) {
-            return Err(FlowError::Host("Attach the picture again to ask this question.".into()));
-        }
-        let Some((text, _)) = self.shown.borrow_mut().pop() else { return Ok(()) };
-        self.shown_ids.borrow_mut().pop();
-        let shown = self.shown.borrow().len();
-        let files = self.pictures.history.borrow_mut().pop_if(|batch| batch.shown == shown)
-            .map(|batch| batch.files).unwrap_or_default();
-        if !files.is_empty() { self.everywhere.set(false); }
+        if let Some(batch) = self.pictures.history.borrow().last().filter(|b| b.shown + 1 == shown.len())
+            && batch.missing()
         {
-            let shown = &mut updates.presentation.borrow_mut().messages.messages;
-            shown.truncate(shown.len().saturating_sub(2));
+            let message = if batch.unread() {
+                "Reopen this chat to load its pictures before trying again."
+            } else {
+                "Attach the picture again to ask this question."
+            };
+            return Err(FlowError::Host(message.into()));
         }
-        self.ask(text, Some(files), Rc::clone(&updates)).await
+        self.pictures.check_size(&[])?;
+        Ok(text.clone())
     }
 
     /// Sends `text` to the chosen route, with the page when the conversation starts or the tab
@@ -630,7 +641,7 @@ impl Gateway {
     ) -> Result<(), FlowError> {
         self.everywhere.set(false);
         *self.document.borrow_mut() = Some((name, markdown));
-        self.ask("Summarize this document.".into(), Some(Rc::default()), updates).await
+        self.ask(Question::Document, updates).await
     }
 
     pub(super) fn stop(&self) -> Result<(), FlowError> {

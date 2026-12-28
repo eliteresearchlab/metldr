@@ -184,13 +184,18 @@ impl Pictures {
         Ok(())
     }
 
+    pub fn check_size(&self, extra: &[Picture]) -> Result<(), FlowError> {
+        if self.used() + extra.iter().map(Picture::bytes).sum::<usize>() > STORED {
+            return Err(FlowError::Host(FULL.into()));
+        }
+        Ok(())
+    }
+
     pub fn take(&self) -> Result<Rc<Vec<Picture>>, FlowError> {
         if !self.draft.borrow().is_empty() {
             self.can_attach().map_err(|message| FlowError::Host(message.into()))?;
         }
-        if self.used() + self.draft.borrow().iter().map(Picture::bytes).sum::<usize>() > STORED {
-            return Err(FlowError::Host(FULL.into()));
-        }
+        self.check_size(&self.draft.borrow())?;
         Ok(Rc::new(self.draft.take()))
     }
 
@@ -377,6 +382,7 @@ mod tests {
         // The destination tab has less room than the one where the draft began.
         let previous = chat.history.borrow()[0].clone();
         chat.history.borrow_mut().push(previous);
+        assert!(chat.check_size(&[]).is_err());
         assert!(chat.take().is_err());
         assert_eq!(chat.draft.borrow().len(), PICTURES - 1);
     }
