@@ -66,6 +66,11 @@ fn sites(text: &str) -> Vec<String> {
         .collect()
 }
 
+pub(super) async fn stored() -> Result<Prefs, ()> {
+    let value = store::value(KEY).await.map_err(|_| ())?;
+    Ok(Prefs::from_stored(&gateway::json_of(&value).unwrap_or_default()))
+}
+
 /// Reads the stored settings into a form's inbox.
 pub(super) struct Loader(Rc<RefCell<Inbox>>);
 
@@ -73,9 +78,7 @@ impl Loader {
     pub(super) fn load(&self, wake: Option<::rune::Waker>) {
         let inbox = Rc::clone(&self.0);
         spawn_local(async move {
-            let prefs = store::value(KEY).await.map_err(|_| ()).map(|stored| {
-                Prefs::from_stored(&gateway::json_of(&stored).unwrap_or_default())
-            });
+            let prefs = stored().await;
             inbox.borrow_mut().prefs = Some(prefs);
             if let Some(wake) = &wake {
                 wake();

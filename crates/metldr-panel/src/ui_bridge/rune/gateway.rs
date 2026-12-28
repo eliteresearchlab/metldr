@@ -1892,6 +1892,15 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool, owner: 
     // A PDF tab shows the browser's viewer, so the file is read instead of the page.
     let pdf = crate::get(&observed, "pdf").is_ok_and(|pdf| pdf.is_truthy());
     let (text, described) = if pdf {
+        if about && !asked {
+            // PDFs have no article signals. Check whether a long enough PDF could
+            // qualify before fetching it. The worker checks the actual word count.
+            let prefs = summary_settings::stored().await.unwrap_or_default();
+            let page = json!({"url":url, "contentType":"application/pdf", "wordCount":prefs.min_prompt_words});
+            if metldr_core::decide::summary::classify(&page, &prefs, false).action != "auto" {
+                return Err(failure("Automatic summaries are off for this PDF."));
+            }
+        }
         let text = crate::flow::read_pdf(&JsValue::from_str(&url), owner).await?;
         if text.is_empty() {
             return Err(failure(crate::flow::SCANNED));

@@ -1452,16 +1452,14 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
                 state.session = Session::Connecting;
                 let opening = Rc::clone(&updates);
                 spawn_local(async move {
-                    *opening.gateway.borrow_mut() = Some(gateway::Gateway::open(&opening).await);
+                    let gateway = gateway::Gateway::open(&opening).await;
+                    let setup = gateway.is_none();
+                    *opening.gateway.borrow_mut() = Some(gateway);
                     opening.changed();
-                });
-                // While the routes are probed, the page's own key sentences, which need no model,
-                // so a reader without one sees something of the page at once.
-                let reading = Rc::clone(&updates);
-                spawn_local(async move {
-                    if let Some(found) = gateway::key_sentences().await {
-                        *reading.key_sentences.borrow_mut() = Some(found);
-                        reading.changed();
+                    // Only the setup screen uses the page's own key sentences.
+                    if setup && !opening.closed.get() && let Some(found) = gateway::key_sentences().await {
+                        *opening.key_sentences.borrow_mut() = Some(found);
+                        opening.changed();
                     }
                 });
             }
