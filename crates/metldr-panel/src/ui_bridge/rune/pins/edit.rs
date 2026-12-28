@@ -56,6 +56,11 @@ enum Destination {
 }
 
 impl Save {
+    pub(super) fn copy(doc: cells::Document, bytes: web_sys::Blob, picker: JsValue) -> Self {
+        let original = Original::Sheet { format: doc.format, snapshot: doc.blob };
+        Self { id: doc.id, selected: doc.selected, original, bytes, destination: Destination::Copy(picker) }
+    }
+
     pub(super) fn pdf(
         id: String, selected: JsValue, snapshot: web_sys::Blob, bytes: web_sys::Blob, destination: JsValue,
     ) -> Self {

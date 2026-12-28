@@ -7,7 +7,7 @@ pub(crate) mod save;
 
 pub(crate) const READ_ERROR: &str = "This file could not be read.";
 pub(crate) const PERMISSION: &str = "Allow read access to this file again before reading it.";
-const BINARY: &str = "Choose text, PDF, CSV, TSV, XLSX or ODS.";
+const BINARY: &str = "Choose text, DOCX, ODT, PDF, CSV, TSV, XLSX or ODS.";
 const LARGE: &str = "This file is too large for the prompt.";
 const EMPTY: &str = "This file is empty.";
 

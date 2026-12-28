@@ -1,5 +1,6 @@
 //! Read one named sheet and one inclusive, one-based rectangle. No files are extracted.
 pub(crate) mod copy;
+pub(crate) use copy::documents;
 use super::{MAX_INPUT, OVER, Output, Range};
 use serde::Serialize;
 use std::{
@@ -20,6 +21,7 @@ const LIMIT: &str = "workbook structure exceeds reader limits";
 const MAX_ROWS: usize = 1_048_576;
 const MAX_COLS: usize = 16_384;
 const XML_TEXT: usize = 128 << 10;
+const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const SHEET: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const PKG: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -323,6 +325,13 @@ impl Read for XmlInput<'_, '_> {
 
 fn symbol(ns: &str, local: &str) -> &'static str {
     let known: &[&'static str] = match ns {
+        WORD => return match local {
+            "p" => "w:p",
+            "r" => "w:r",
+            "t" => "w:t",
+            "instrText" => "w:instrText",
+            _ => "?",
+        },
         SHEET => &[
             "workbook",
             "workbookPr",
@@ -356,7 +365,7 @@ fn symbol(ns: &str, local: &str) -> &'static str {
             "table-cell",
             "covered-table-cell",
         ],
-        TEXT => &["p", "s", "tab", "line-break", "span", "a"],
+        TEXT => &["p", "s", "tab", "line-break", "span", "a", "sequence-decls"],
         _ => &[],
     };
     known.iter().copied().find(|&s| s == local).unwrap_or("?")

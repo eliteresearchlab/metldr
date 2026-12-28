@@ -193,7 +193,7 @@ impl Page {
             let save = rows::action(s, "pdf-save", "Save PDF", true, true, Cue::Press, |s, _| export(s, true));
             return col().key("pdf-print-preview").w_full().gap(d::EDGE)
                 .child(header(s, name))
-                .child(rows::hint(s, format!("Page {n} will be saved as an image. Open it in Chrome to print.")))
+                .child(rows::hint(s, format!("Page {n} will be saved as an image. Open it in Chrome to print. Choose a new name to avoid erasing an existing file.")))
                 .child(rows::actions(chrome, save))
                 .child(self.image());
         }
