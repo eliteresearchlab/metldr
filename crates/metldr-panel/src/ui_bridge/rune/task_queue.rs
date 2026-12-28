@@ -372,8 +372,8 @@ mod checks {
 
     const PAGE: &str = r#"{"approval_mode":"ask","sequence":2,"store":"0123456789abcdef0123456789abcdef","selection":{"store":"0123456789abcdef0123456789abcdef","conversation":"0123456789abcdef0123456789abcdef:100","epoch":"1"},"source":{"id":"0123456789abcdef0123456789abcdef:1","tab":4,"document":"doc-1","url":"http://127.0.0.1/article","title":"Page","text":"Text"},"runs":[],"native_correction":null,"pi_profile":null,"pi_sessions":[],"browser_route":null}"#;
 
-    fn run_id() -> RunId {
-        serde_json::from_value(json!("0123456789abcdef0123456789abcdef:1")).unwrap()
+    fn run_id(n: u32) -> RunId {
+        serde_json::from_value(json!(format!("0123456789abcdef0123456789abcdef:{n}"))).unwrap()
     }
 
     #[test]
@@ -396,7 +396,7 @@ mod checks {
 
     #[test]
     fn harness_destination_keeps_the_same_agent_and_workflow() {
-        let workflow = run_id();
+        let workflow = run_id(1);
         let route = RunRoute::Harness {
             harness: "codex".into(),
             workflow: workflow.clone(),
@@ -410,7 +410,7 @@ mod checks {
         assert!(!destination_matches(
             &route,
             None,
-            &Destination::ContinueCodex { workflow: run_id(), revision: 3 }
+            &Destination::ContinueCodex { workflow: run_id(2), revision: 3 }
         ));
         assert!(!destination_matches(&route, None, &Destination::Codex));
         assert!(destination_matches(&RunRoute::Fixture, Some(&Destination::Pi), &Destination::Pi));
