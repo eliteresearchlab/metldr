@@ -123,35 +123,9 @@ fn editor(state: &mut State) -> &mut Editor {
     state.projects.files.as_mut().unwrap().editor.as_mut().unwrap()
 }
 
-async fn bytes(blob: &Blob, start: u32, len: u32) -> Result<Uint8Array, JsValue> {
-    let part = blob.slice_with_i32_and_i32(start as i32, (start + len) as i32)?;
-    Ok(Uint8Array::new(&JsFuture::from(part.array_buffer()).await?))
-}
-
-async fn checksum(blob: &Blob, parts: Option<&Array>) -> Result<u32, JsValue> {
-    const CHUNK: u32 = 1 << 20;
-    if blob.size() > MAX_FILE as f64 { return Err(JsValue::NULL); }
-    let size = blob.size() as u32;
-    let mut crc = crc32fast::Hasher::new();
-    let mut buffer = vec![0; size.min(CHUNK) as usize];
-    for start in (0..size).step_by(CHUNK as usize) {
-        let len = (size - start).min(CHUNK);
-        let chunk = bytes(blob, start, len).await?;
-        if chunk.length() != len { return Err(JsValue::NULL); }
-        let slice = &mut buffer[..len as usize];
-        chunk.copy_to(slice);
-        crc.update(slice);
-        if let Some(parts) = parts {
-            let saved = Blob::new_with_u8_array_sequence(&Array::of1(&chunk))?;
-            parts.push(&saved);
-        }
-    }
-    Ok(crc.finalize())
-}
-
 async fn snapshot(blob: &Blob) -> Result<(Blob, u32), JsValue> {
     let parts = Array::new();
-    let crc = checksum(blob, Some(&parts)).await?;
+    let crc = store::checksum(blob, MAX_FILE, Some(&parts)).await?;
     Ok((Blob::new_with_blob_sequence(&parts)?, crc))
 }
 
@@ -203,7 +177,7 @@ fn remove(state: &mut State, _: &mut Tx) {
 async fn checked_body(id: &str, file: &File) -> Result<Blob, &'static str> {
     let body = blobs::read(id, &file.revision).await.map_err(|_| READ_ERROR)?;
     if body.size() != file.size as f64 { return Err(READ_ERROR); }
-    if checksum(&body, None).await.map_err(|_| READ_ERROR)? != file.crc { return Err(READ_ERROR); }
+    if store::checksum(&body, MAX_FILE, None).await.map_err(|_| READ_ERROR)? != file.crc { return Err(READ_ERROR); }
     Ok(body)
 }
 
@@ -211,7 +185,7 @@ async fn prepare(name: String, body: Blob, original: Option<String>) -> Result<E
     let mut e = Editor { original, ..Default::default() };
     e.path.replace_text(name);
     let limit = metldr_conversation::MAX_QUESTION_BYTES as u32;
-    let sample = bytes(&body, 0, limit).await?.to_vec();
+    let sample = store::blob_slice(&body, 0, limit).await?.to_vec();
     let kind = pictures::rune_picture_type(&sample);
     e.pdf = kind == "application/pdf";
     if kind.starts_with("image/") {
