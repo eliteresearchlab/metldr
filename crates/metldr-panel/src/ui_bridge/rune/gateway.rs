@@ -29,16 +29,17 @@ const KEPT_TURNS: usize = 24;
 const KEPT_SHOWN: usize = 50;
 
 /// The chat as saved: the page, what the model saw and what the reader saw.
-#[derive(Default, serde::Deserialize, serde::Serialize)]
+/// Reads own their data. Writes borrow the same fields until the snapshot is encoded.
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct Saved {
-    page: Option<String>,
-    turns: Vec<(String, String)>,
-    shown: Vec<(String, String)>,
+struct Saved<Text = String, Sections = metldr_core::page::Sections, Citations = Vec<Citation>> {
+    page: Option<Text>,
+    turns: Vec<(Text, Text)>,
+    shown: Vec<(Text, Text)>,
     /// The page's sections, numbered from one, for its citations.
-    sections: metldr_core::page::Sections,
+    sections: Sections,
     /// Each shown answer's citations: section number, its opening words and the page.
-    cited: Vec<Vec<Citation>>,
+    cited: Vec<Citations>,
 }
 
 /// One citation under an answer: the section number, its opening words and the page it is on.
@@ -730,8 +731,8 @@ impl Gateway {
     /// Saves the shown chat under its page.
     fn persist(&self) {
         let key = self.key.borrow().clone();
-        if !key.is_empty() {
-            spawn_local(save(key, self.saved()));
+        if !key.is_empty() && let Ok(raw) = self.saved() {
+            spawn_local(save(key, raw));
         }
     }
 
@@ -772,21 +773,21 @@ impl Gateway {
         updates.changed();
     }
 
-    fn saved(&self) -> Saved {
+    fn saved(&self) -> serde_json::Result<String> {
         let turns = self.turns.borrow();
-        let turns = kept(&turns).map(|(role, text)| ((*role).to_owned(), text.clone())).collect();
+        let turns = kept(&turns).map(|(role, text)| (*role, text.as_str())).collect();
         let (shown, ids) = (self.shown.borrow(), self.shown_ids.borrow());
         let start = shown.len().saturating_sub(KEPT_SHOWN);
         let citations = self.citations.borrow();
-        Saved {
-            page: self.page.borrow().clone(),
+        serde_json::to_string(&Saved {
+            page: self.page.borrow().as_deref(),
             turns,
-            shown: shown[start..].to_vec(),
-            sections: self.sections.borrow().clone(),
+            shown: shown[start..].iter().map(|(q, a)| (q.as_str(), a.as_str())).collect(),
+            sections: &*self.sections.borrow(),
             cited: ids[start..].iter()
-                .map(|id| citations.get(id).map_or_else(Vec::new, |rows| (**rows).clone()))
+                .map(|id| citations.get(id).map_or(&[][..], |rows| rows.as_slice()))
                 .collect(),
-        }
+        })
     }
 
     /// Brings back the saved chat: the model's turns and the reader's messages.
@@ -929,8 +930,7 @@ async fn load(key: &str) -> Option<Saved> {
 
 /// Saves page `key`'s chat in one write with the index, the page now most recent; past
 /// [`KEPT_CHATS`] the oldest chats are removed.
-async fn save(key: String, saved: Saved) {
-    let Ok(raw) = serde_json::to_string(&saved) else { return };
+async fn save(key: String, raw: String) {
     let (keys, gone) = reindex(&key, true);
     write(&[(&format!("{SAVED}{key}"), &raw), (INDEX, &keys)], &gone).await;
 }
