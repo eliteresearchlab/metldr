@@ -49,14 +49,21 @@ fn write(text: &str) -> Result<JsFuture, JsValue> {
     crate::promise(crate::call(&clipboard, "writeText", &[text.into()])?)
 }
 
-pub(super) fn button(tables: Tables<'_>, target: Target, p: &Palette) -> El {
-    let label = match target {
-        Target::Answer => "Copy answer",
-        Target::Code(_) => "Copy code",
-        Target::Chart(_) | Target::FencedChart(_) => "Copy chart",
-        _ => "Copy table",
-    };
-    let result = tables.feedback.filter(|(at, _)| *at == target).map(|(_, ok)| ok);
+/// Start the write during user activation. The caller only accepts updates for the same request.
+pub(super) fn submit(text: Option<&str>, respond: impl Fn(Option<bool>) + 'static) {
+    let pending = text.and_then(|text| write(text).ok());
+    spawn_local(async move {
+        let success = match pending {
+            Some(write) => write.await.is_ok(),
+            None => false,
+        };
+        respond(Some(success));
+        crate::pause(1800).await;
+        respond(None);
+    });
+}
+
+pub(super) fn control(label: &'static str, result: Option<bool>, p: &Palette) -> El {
     let name = match result {
         Some(false) => "Copy failed. Try again",
         Some(true) => "Copied",
@@ -70,9 +77,7 @@ pub(super) fn button(tables: Tables<'_>, target: Target, p: &Palette) -> El {
         .child(theme::chat::feedback_icon(idle, result.is_none()))
         .child(theme::chat::feedback_icon(success, result == Some(true)))
         .child(theme::chat::feedback_icon(failure, result == Some(false)));
-    let id = tables.id.to_owned();
-    let control = row()
-        .key(format!("copy-{target:?}:{id}"))
+    row()
         .size(theme::TARGET, theme::TARGET)
         .min_w(theme::TARGET)
         .center()
@@ -80,7 +85,19 @@ pub(super) fn button(tables: Tables<'_>, target: Target, p: &Palette) -> El {
         .press_scale(theme::PRESS_SCALE)
         .label(name)
         .live_region(LiveRegion::Polite)
-        .child(slot);
+        .child(slot)
+}
+
+pub(super) fn button(tables: Tables<'_>, target: Target, p: &Palette) -> El {
+    let label = match target {
+        Target::Answer => "Copy answer",
+        Target::Code(_) => "Copy code",
+        Target::Chart(_) | Target::FencedChart(_) => "Copy chart",
+        _ => "Copy table",
+    };
+    let result = tables.feedback.filter(|(at, _)| *at == target).map(|(_, ok)| ok);
+    let id = tables.id.to_owned();
+    let control = control(label, result, p).key(format!("copy-{target:?}:{id}"));
     metldr_ui::button::button(control, Default::default(), move |state: &mut State, _| {
         state.sound(crate::interaction_audio::Cue::Press);
         let Some(updates) = &state.updates else { return };
@@ -109,8 +126,6 @@ pub(super) fn button(tables: Tables<'_>, target: Target, p: &Palette) -> El {
             Target::Chart(token) => state.activities.chart_html(&id, token).map(Cow::Owned),
             _ => export::clipboard(state, &id, target).map(Cow::Owned),
         };
-        // Start the write during user activation. Only its promise needs to outlive this press.
-        let pending = payload.as_deref().and_then(|text| write(text).ok());
         let copy = Rc::new(Feedback {
             id: id.clone(),
             target,
@@ -120,24 +135,13 @@ pub(super) fn button(tables: Tables<'_>, target: Target, p: &Palette) -> El {
         let current = Rc::downgrade(&copy);
         updates.copy.replace(Some(copy));
         let updates = Rc::downgrade(updates);
-        spawn_local(async move {
-            let success = match pending {
-                Some(write) => write.await.is_ok(),
-                None => false,
-            };
+        submit(payload.as_deref(), move |result| {
             // Replacing the request drops its only strong handle, including during the reset delay.
-            if let (Some(copy), Some(updates)) = (current.upgrade(), updates.upgrade()) {
-                if updates.closed.get() { return; }
-                copy.done.set(Some(success));
-                updates.changed();
-            } else {
-                return;
-            }
-            crate::pause(1800).await;
-            if current.upgrade().is_some() && let Some(updates) = updates.upgrade() {
-                updates.copy.take();
-                updates.changed();
-            }
+            let (Some(copy), Some(updates)) = (current.upgrade(), updates.upgrade()) else { return };
+            if updates.closed.get() { return; }
+            copy.done.set(result);
+            if result.is_none() { updates.copy.take(); }
+            updates.changed();
         });
     })
 }

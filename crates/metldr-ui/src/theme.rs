@@ -561,7 +561,7 @@ pub const TARGET: f32 = 44.0;
 pub mod chat {
     use super::{Color, El, Palette, oklch};
 
-    /// The two glyphs share a fixed slot. Retarget from the current frame on a quick retry.
+    /// The glyphs share a fixed slot. Retarget from the current frame on a quick retry.
     pub fn feedback_icon(icon: El, visible: bool) -> El {
         let seconds = if visible { 0.16 } else { 0.10 };
         let motion = super::Anim::new(super::Curve::tween(seconds, super::EASE_LINK));
