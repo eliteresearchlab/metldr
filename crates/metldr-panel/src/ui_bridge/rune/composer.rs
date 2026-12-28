@@ -493,6 +493,36 @@ fn selection_chip(state: &State) -> Option<El> {
     Some(row().w_full().child(chip))
 }
 
+/// Says that the draft waits for the running answer; a press keeps it here instead.
+fn next_chip(state: &State) -> Option<El> {
+    let task = matches!(&state.next.as_ref()?.fence, super::NextFence::Task(_));
+    let p = palette(state);
+    let (said, label) = if task {
+        ("Sends after this task", "Sends after this task. Press to keep it here.")
+    } else {
+        ("Sends after this answer", "Sends after this answer. Press to keep it here.")
+    };
+    let chip = row()
+        .key("rune-next")
+        .center_y()
+        .min_h(TARGET)
+        .px(10.0)
+        .gap(6.0)
+        .radius(key_radius(p))
+        .fill(p.field)
+        .hover(p.hover)
+        .press(p.line_strong)
+        .press_scale(super::theme::PRESS_SCALE)
+        .label(label)
+        .child(state.preferences.typography().text(said).color(p.ink_2))
+        .child(::rune::el::icon(&super::conversations::CLOSE, 14.0).color(p.ink_2));
+    let chip = metldr_ui::button::button(chip, Default::default(), |state: &mut State, tx| {
+        state.cancel_next();
+        tx.focus("rune-composer-field");
+    });
+    Some(row().w_full().child(chip))
+}
+
 pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
     let correction = if running { super::corrections::control(state, cx) } else { None };
     prompt_box(state, cx, running, state.supports_task_tab(), correction)
@@ -559,6 +589,10 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         Key::Escape if state.menu.is_some() => {
             close(state, tx);
             state.source_engaged = false;
+            true
+        }
+        Key::Escape if state.next.is_some() => {
+            state.cancel_next();
             true
         }
         Key::Up | Key::Down if state.menu.is_none() && key.mods == Default::default() => state.recall(key.key == Key::Up),
@@ -639,6 +673,9 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         let key = if on { key.fill(p.ink) } else { key.hover(p.hover) };
         let key = if disabled { key.opacity(0.48) } else { key.press(p.press).press_scale(super::theme::PRESS_SCALE) };
         metldr_ui::toggle::toggle(key, metldr_ui::toggle::Props { disabled }, on, |state: &mut State, on, tx| {
+            if state.task_tab.enabled != on {
+                state.cancel_next();
+            }
             state.task_tab.enabled = on;
             state.sound(crate::interaction_audio::Cue::Latch(on));
             state.menu = None;
@@ -684,6 +721,22 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         if recording { p.red } else { p.ink_2 }, state)
         .hover(p.hover).press(p.press).press_scale(super::theme::PRESS_SCALE);
     let dictate = metldr_ui::button::button(dictate, Default::default(), super::dictation::press);
+    // With a question typed during an answer or task, this place sends it next; Stop keeps its own.
+    let dictate = if state.can_wait() && !state.dictation.active() {
+        let (key, label) = if state.gateway().is_some() {
+            ("rune-send-next", "Send after this answer")
+        } else {
+            ("rune-send-task", "Send after task")
+        };
+        button(key, label, &SEND, p.ink_2, state)
+            .hover(p.hover)
+            .press(p.press)
+            .press_scale(super::theme::PRESS_SCALE)
+            .on_press_tx(|state: &mut State, tx| state.send(tx))
+            .on_key(|state: &mut State, key, tx| enter(state, key, tx, State::send))
+    } else {
+        dictate
+    };
     // Six targets just fit at 320 px. Move only the outer hit edges into the frame padding.
     let edge = if correction.is_some() && task_tab {
         let width = cx.layout_size("rune-composer").map_or(0.0, |[w, _]| w);
@@ -747,6 +800,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         .children(state.gateway().map(|g| g.pictures.pending(state)).unwrap_or_default())
         .children(super::dictation::notice(state))
         .child(field)
+        .children(next_chip(state))
         .child(
             row()
                 .self_stretch()
@@ -936,6 +990,9 @@ fn menu(state: &State, running: bool) -> Option<El> {
                         rows.child(metldr_ui::menu::radio_item(mode_row, disabled, state.mode == mode, close, move |state: &mut State, _| {
                             if state.capture_disabled() || !supports_plan(&state.selection) {
                                 return;
+                            }
+                            if state.mode != mode {
+                                state.cancel_next();
                             }
                             state.mode = mode;
                             state.draft.focused = true;

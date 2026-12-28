@@ -372,8 +372,7 @@ impl State {
         }
     }
 
-    pub(super) fn collect_rows(&self) -> bool {
-        let text = self.draft.text.trim();
+    pub(super) fn collect_rows(&self, text: &str, fence: Option<gateway::FollowUp>) -> bool {
         let Some(names) = fields(text) else { return false };
         let Some(chat) = self.collection_chat() else { return false };
         let question = text.to_owned();
@@ -396,21 +395,43 @@ impl State {
             HOST.with_borrow(|host| {
                 let Some(host) = host else { return };
                 host.update(move |state, tx| {
-                    if state.draft.text.trim() != question || !state.can_send() || state.collection_chat().as_ref() != Some(&chat) {
+                    let current = match &fence {
+                        Some(fence) => {
+                            let rest = state.draft.text.strip_prefix(&question);
+                            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'))
+                                && state.gateway().is_some_and(|gateway| fence.completed(gateway))
+                        }
+                        None => state.draft.text.trim() == question,
+                    };
+                    if !current || !state.can_send() || state.collection_chat().as_ref() != Some(&chat) {
+                        if fence.is_some() {
+                            state.cancel_queued_sent(&question);
+                        }
                         return;
                     }
                     let (source, page) = match first {
                         Ok(Some(first)) => first,
                         // The reader sent no picture. One added since waits for its own Send.
                         Ok(None) if state.gateway().is_some_and(|g| !g.pictures.ids().is_empty()) => {
+                            if fence.is_some() {
+                                state.cancel_queued_sent(&question);
+                            }
                             return state.fail(FlowError::Host(pictures::CHANGED.into()));
                         }
-                        Ok(None) => return state.send_question(),
-                        Err(error) => return state.fail(error),
+                        Ok(None) => return state.send_question(fence.clone(), question.clone()),
+                        Err(error) => {
+                            if fence.is_some() {
+                                state.cancel_queued_sent(&question);
+                            }
+                            return state.fail(error);
+                        }
                     };
                     let Some(updates) = state.updates.clone() else { return };
                     let after = updates.presentation.borrow().messages.messages.len();
-                    state.clear_draft();
+                    match &fence {
+                        Some(_) => state.settle_sent(&question, true),
+                        None => state.clear_draft(),
+                    }
                     updates.start_rows(Collection {
                         chat, after, question, next: Some(source.clone()), source, visited: vec![], columns: vec![], rows: vec![],
                         reason: String::new(), running: None, choice: None, digest: None, pager: false, table: false,

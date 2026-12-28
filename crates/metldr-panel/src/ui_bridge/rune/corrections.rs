@@ -14,6 +14,16 @@ struct Submitted {
     request: String,
     text: String,
     draft_version: u64,
+    clear_from: Option<usize>,
+}
+
+fn correction_part(state: &State) -> Option<(&str, Option<usize>)> {
+    if let Some(queued) = &state.next
+        && matches!(&queued.fence, super::NextFence::Task(_))
+    {
+        return queued.unsent_part(&state.draft.text);
+    }
+    Some((state.draft.text.as_str(), None))
 }
 
 #[derive(Default)]
@@ -21,6 +31,12 @@ pub(super) struct Corrections {
     submitted: Option<Submitted>,
     #[cfg(target_arch = "wasm32")]
     activation: OnceCell<Option<Rc<SubmissionActivation>>>,
+}
+
+impl Corrections {
+    pub(super) fn pending(&self) -> bool {
+        self.submitted.is_some()
+    }
 }
 
 pub(super) fn sync(state: &mut State) {
@@ -46,7 +62,17 @@ pub(super) fn sync(state: &mut State) {
                 && state.draft.preedit.is_none()
                 && state.draft.text == submitted.text
             {
-                state.clear_draft();
+                if let Some(at) = submitted.clear_from {
+                    let queued = state.next.as_ref().is_some_and(|queued| {
+                        matches!(&queued.fence, super::NextFence::Task(_))
+                            && queued.matches(&state.draft.text)
+                    });
+                    let end = if queued { at } else { at - 1 };
+                    let keep = state.draft.text[..end].to_owned();
+                    state.replace_draft(keep);
+                } else {
+                    state.clear_draft();
+                }
             }
             state.corrections.submitted = None;
         }
@@ -80,7 +106,14 @@ pub(super) fn submit(
     let Some(updates) = state.updates.clone() else {
         return Ok(false);
     };
-    let (request, work) = core.rune_correction(run, draft_version, draft.to_owned(), tx)?;
+    let Some((part, clear_from)) = correction_part(state) else {
+        return Ok(false);
+    };
+    if !metldr_conversation::valid_question(part) {
+        return Ok(false);
+    }
+    let part = part.to_owned();
+    let (request, work) = core.rune_correction(run, draft_version, part, tx)?;
     if updates.presentation.borrow().error.as_deref() == Some(RETRY_MESSAGE) {
         updates.presentation.borrow_mut().error = None;
     }
@@ -89,6 +122,7 @@ pub(super) fn submit(
         request,
         text: draft.to_owned(),
         draft_version,
+        clear_from,
     });
     state.menu = None;
     spawn_local(async move {
@@ -106,10 +140,11 @@ pub(super) fn attach_field(field: El, state: &State) -> El {
     let (Some(run), true) = core.rune_correction_offer() else {
         return field;
     };
+    let available = correction_part(state).is_some_and(|(text, _)| metldr_conversation::valid_question(text));
     if state.corrections.submitted.is_some()
         || state.draft.preedit.is_some()
         || super::composer::source_menu_owns_enter(state)
-        || !metldr_conversation::valid_question(&state.draft.text)
+        || !available
     {
         return field;
     }
@@ -145,11 +180,12 @@ pub(super) fn focus(state: &State, _: &mut Tx) -> bool {
         return false;
     };
     let (run, available) = core.rune_correction_offer();
+    let text = correction_part(state).map(|(text, _)| text);
     if run.is_none()
         || !available
         || state.corrections.submitted.is_some()
         || state.draft.preedit.is_some()
-        || !metldr_conversation::valid_question(&state.draft.text)
+        || !text.is_some_and(metldr_conversation::valid_question)
     {
         return false;
     }
@@ -166,7 +202,7 @@ pub(super) fn control(state: &State, cx: &::rune::Cx<State>) -> Option<El> {
     let enabled = available
         && state.corrections.submitted.is_none()
         && state.draft.preedit.is_none()
-        && metldr_conversation::valid_question(&state.draft.text);
+        && correction_part(state).is_some_and(|(text, _)| metldr_conversation::valid_question(text));
     let typography = state.preferences.typography();
     let pill = super::composer::correction(state, cx, correction_key(&run, draft_version), enabled);
     if !enabled {

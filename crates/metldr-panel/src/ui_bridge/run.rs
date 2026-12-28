@@ -48,6 +48,15 @@ impl Core {
                 let source = view.source().cloned().ok_or(FlowError::NoSource)?;
                 let destination = composer::resolve(&view, &request.destination)
                     .map_err(FlowError::InvalidInput)?;
+                if let Some(check) = &request.queued
+                    && (view.selection != core.scope
+                        || core.page.settings_blocked()
+                        || core.page.navigating.get()
+                        || !core.flow().is_connected()
+                        || !check(&view, &core.flow(), &destination))
+                {
+                    return Ok(None);
+                }
                 let messages = vec![AgUiMessage::User {
                     id: request.message.clone(),
                     content: request.text.as_str().into(),
