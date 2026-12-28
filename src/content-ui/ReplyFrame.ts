@@ -13,7 +13,7 @@ export class ReplyFrame {
   private compose: ComposeView | null = null
   private thread: string | null = null
   private size: [number, number] = [392, 152]
-  private shown = false
+  private listening: AbortController | null = null
 
   init(sdk: InboxSDK): void {
     sdk.Compose.registerComposeViewHandler(view => this.attach(view))
@@ -38,9 +38,6 @@ export class ReplyFrame {
       }
       if (event.data.close) this.hide()
     })
-    window.addEventListener('resize', () => this.place())
-    window.addEventListener('scroll', () => this.place(), { passive: true, capture: true })
-    document.addEventListener('keydown', event => { if (event.key === 'Escape' && this.shown) this.hide() })
   }
 
   // A reply in a thread gets the button; a new email has no thread to answer.
@@ -57,13 +54,19 @@ export class ReplyFrame {
   }
 
   private toggle(view: ComposeView, thread: string): void {
-    if (this.shown && this.compose === view) return this.hide()
+    if (this.compose === view) return this.hide()
+    if (!this.listening) {
+      this.listening = new AbortController()
+      const { signal } = this.listening
+      window.addEventListener('resize', () => this.place(), { signal })
+      window.addEventListener('scroll', () => this.place(), { passive: true, capture: true, signal })
+      document.addEventListener('keydown', event => { if (event.key === 'Escape') this.hide() }, { signal })
+    }
     this.compose = view
     this.thread = thread
     const frame = this.ensureFrame()
     // A frame that already ran pulls the new thread; a new one pulls it as it starts.
     frame.contentWindow?.postMessage({ metldr: 'next' }, '*')
-    this.shown = true
     this.place()
     frame.style.visibility = 'visible'
   }
@@ -81,7 +84,9 @@ export class ReplyFrame {
   }
 
   hide(): void {
-    this.shown = false
+    this.listening?.abort()
+    this.listening = null
+    this.compose = null
     if (this.frame) this.frame.style.visibility = 'hidden'
   }
 
@@ -96,11 +101,9 @@ export class ReplyFrame {
 
   // Above the reply, at its right edge, inside the viewport.
   private place(): void {
-    if (!this.shown || !this.frame) return
-    const anchor = this.compose?.getElement().getBoundingClientRect()
+    if (!this.compose || !this.frame) return
+    const { right, top } = this.compose.getElement().getBoundingClientRect()
     const [width, height] = this.size
-    const right = anchor ? anchor.right : window.innerWidth - 24
-    const top = anchor ? anchor.top : window.innerHeight - 24
     const x = Math.min(Math.max(right - width + MARGIN, 10 - MARGIN), window.innerWidth - width + MARGIN - 10)
     const y = Math.max(top - height + MARGIN - 8, 10 - MARGIN)
     Object.assign(this.frame.style, { left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px` })
