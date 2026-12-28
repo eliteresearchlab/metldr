@@ -292,7 +292,6 @@ export function taskBridge(chat, background = false) {
   function stop() {
     const session = live;
     if (!session) return;
-    const unfinished = !session.opened;
     stopWatching(session);
     session.port?.disconnect();
     session.free?.();
@@ -300,7 +299,7 @@ export function taskBridge(chat, background = false) {
       const target = {tabId:session.tab, documentIds:[session.documentId]};
       chrome.scripting.executeScript({target, func:key => globalThis[key]?.clear(), args:[session.key]}).catch(() => {});
     }
-    if (unfinished) void discardTab(session);
+    if (session.created != null) void discardTab(session);
     live = null;
   }
   function report(session, event) {
@@ -389,10 +388,7 @@ export function taskBridge(chat, background = false) {
       if (chrome.runtime.lastError && session.port === port && session.teaching) fail(session, unavailable);
     });
   }
-  async function open(url) {
-    return chrome.tabs.create({url});
-  }
-  async function openForBackground(session) {
+  async function openForBackground(session, url) {
     const windows = await chrome.windows.getAll({windowTypes:["normal"]});
     if (!active(session)) return null;
     const windowId = windows.find(w => !w.incognito)?.id;
@@ -407,17 +403,20 @@ export function taskBridge(chat, background = false) {
     }
     if (!active(session)) return dropStart(session);
     watchDebugger(session);
-    try {
-      await chrome.debugger.attach({tabId:tab.id}, "1.3");
-      session.debugger = tab.id;
-      if (!active(session)) return dropStart(session);
-      await chrome.debugger.sendCommand({tabId:tab.id}, "Page.enable");
-      if (!active(session)) return dropStart(session);
-      return tab;
-    } catch (error) {
-      await dropStart(session);
-      throw error;
+    const target = {tabId:tab.id};
+    await chrome.debugger.attach(target, "1.3");
+    session.debugger = tab.id;
+    if (!active(session)) return dropStart(session);
+    await chrome.debugger.sendCommand(target, "Page.enable");
+    if (!active(session)) return dropStart(session);
+    const now = await chrome.tabs.get(tab.id);
+    if (!active(session)) return dropStart(session);
+    if (now.active || now.lastAccessed !== tab.lastAccessed || now.url !== "about:blank" || now.pendingUrl && now.pendingUrl !== "about:blank") {
+      session.takenOver = true;
+      settle(session, {error:"The background tab changed before the run started."});
+      return dropStart(session);
     }
+    return chrome.tabs.update(tab.id, {url});
   }
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function scan(session, command) {
@@ -481,47 +480,18 @@ export function taskBridge(chat, background = false) {
         let tab;
         if (background) {
           if (!command.newTab) return fail(session, "A scheduled run needs its own tab.", true);
-          let failed = false;
           try {
-            tab = await openForBackground(session);
-            if (tab && active(session)) {
-              const now = await chrome.tabs.get(tab.id).catch(() => null);
-              if (now?.active) {
-                session.takenOver = true;
-                settle(session, {error:"You opened its tab, so the run stopped.", lost:false});
-              }
-              if (active(session)) {
-                const moved = await chrome.tabs.update(tab.id, {url:command.url});
-                if (moved) tab = moved;
-              }
-            }
+            tab = await openForBackground(session, command.url);
           } catch {
-            tab = null;
-            failed = true;
-          }
-          if (live !== session) {
-            if (tab) await dropStart(session);
-            return;
-          }
-          if (!tab && !session.terminal) {
-            return fail(session, failed ? "Could not watch the page." : "No Chrome window was open.", true);
-          }
-          if (session.terminal && !session.terminal.asked) {
             await dropStart(session);
-            report(session, session.terminal);
-            return;
+            if (!session.terminal) return fail(session, "Could not watch the page.", true);
           }
-          if (!tab) return;
-          session.tab = tab.id;
-          session.lastAccessed = tab.lastAccessed;
-          session.opened = true;
-          session.created = null;
-          report(session, {opened:true, tab:{id:tab.id, lastAccessed:tab.lastAccessed}});
-          if (session.terminal) report(session, session.terminal);
-          return;
+          if (live !== session) return dropStart(session);
+          if (session.terminal && !session.terminal.asked) return report(session, session.terminal);
+        } else {
+          tab = command.newTab ? await chrome.tabs.create({url:command.url})
+            : await chrome.tabs.update(command.tab, {url:command.url});
         }
-        tab = command.newTab ? await open(command.url)
-          : await chrome.tabs.update(command.tab, {url:command.url});
         if (!tab) return fail(session, "No Chrome window was open.", true);
         session.tab = tab.id;
         session.lastAccessed = tab.lastAccessed;
