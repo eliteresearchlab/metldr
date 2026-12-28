@@ -112,6 +112,7 @@ enum Action {
     Confirm(String),
     Preview(String, std::rc::Weak<crate::flow::PdfRead>),
     Page(String, JsValue, pages::Request),
+    Print(String, JsValue, String),
     Cells(cells::Document, String, Option<String>, usize),
     Prepare(Box<edit::Draft>),
     Save(Box<edit::Save>),
@@ -122,6 +123,7 @@ enum Outcome {
     List(Vec<Pin>),
     Preview(Preview),
     Page(pages::Page),
+    Opened,
     Workbook(cells::Workbook),
     Prepared(edit::Review),
     Saved(String),
@@ -181,6 +183,14 @@ async fn perform(chat: Rc<Chat>, alive: std::sync::Weak<()>, version: u64, actio
         let page = request.render().await?;
         check_file(&chat, &id, &selected).await?;
         return Ok(Outcome::Page(page));
+    }
+    if let Action::Print(id, selected, url) = action {
+        check_file(&chat, &id, &selected).await?;
+        check().map_err(|_| changed)?;
+        let failed = "Chrome could not open this page.";
+        let tab = crate::open_tab(&url, true).and_then(crate::promise).map_err(|_| failed)?;
+        tab.await.map_err(|_| failed)?;
+        return Ok(Outcome::Opened);
     }
     if let Action::Cells(document, sheet, address, room) = action {
         let root = access(chat.clone(), document.id.clone()).await.map_err(|_| changed)?;
@@ -270,6 +280,7 @@ fn run(state: &mut State, action: Action) {
         Action::Preview(id, _) | Action::Confirm(id) | Action::Insert(id, _) => Some(format!("pin-read-{id}")),
         Action::Cells(..) => Some("sheet-range".into()),
         Action::Page(..) => Some("pdf-zoom".into()),
+        Action::Print(..) => Some("pdf-open".into()),
         Action::Prepare(_) => Some("sheet-review".into()),
         Action::Save(_) => Some("sheet-save".into()),
     };
@@ -288,6 +299,10 @@ fn run(state: &mut State, action: Action) {
                     let Some(panel) = s.pins.as_mut() else { return };
                     panel.busy = false;
                     match result {
+                        Err(e) if e.is_empty() && panel.viewer.is_some() => {
+                            tx.focus("pdf-save");
+                            return;
+                        }
                         Err(e) => {
                             panel.viewer = None;
                             if let Some(list) = refreshed { panel.pins = list; }
@@ -300,6 +315,7 @@ fn run(state: &mut State, action: Action) {
                         Ok(Outcome::Prepared(review)) => edit::ready(panel, review),
                         Ok(Outcome::Saved(name)) => {
                             panel.saved = Some(name);
+                            panel.viewer = None;
                             panel.workbook = None;
                             panel.preview = None;
                             tx.focus("pin-file");
@@ -309,9 +325,13 @@ fn run(state: &mut State, action: Action) {
                         Ok(Outcome::Preview(file)) => panel.preview = Some(file),
                         Ok(Outcome::Page(page)) => {
                             if let Some(pdf) = panel.viewer.as_mut() {
+                                tx.focus(if page.previewing() { "pdf-save" } else { "pdf-zoom" });
                                 pdf.page = Some(page);
-                                tx.focus("pdf-zoom");
                             }
+                            return;
+                        }
+                        Ok(Outcome::Opened) => {
+                            tx.focus("pdf-open");
                             return;
                         }
                         Ok(Outcome::Workbook(book)) => panel.workbook = Some(book),
@@ -448,6 +468,11 @@ pub(super) fn back(state: &mut State, tx: &mut Tx) {
             panel.error.clear();
             if editor.back() { tx.focus("cell-0"); }
             else { grid.editor = None; tx.focus("sheet-edit"); }
+            return;
+        }
+        if panel.viewer.as_mut().and_then(|v| v.page.as_mut()).is_some_and(pages::Page::leave_preview) {
+            panel.error.clear();
+            tx.focus("pdf-print");
             return;
         }
         if panel.viewer.take().is_some() {

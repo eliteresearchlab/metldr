@@ -2,7 +2,7 @@
 use super::{bytes, file, object};
 use crate::{await_call, call, string_property};
 use std::future::Future;
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use web_sys::Blob;
 
 const CHANGED: &str = "The file changed. Preview it again.";
@@ -17,13 +17,13 @@ pub(crate) fn choose(name: &str) -> Result<JsValue, JsValue> {
     call(&js_sys::global(), "showSaveFilePicker", &[options])
 }
 
-pub(crate) struct CopyTo {
+struct CopyTo {
     handle: JsValue,
-    pub name: String,
+    name: String,
 }
 
 impl CopyTo {
-    pub(crate) async fn new(handle: JsValue, original: &JsValue, ext: &str) -> Result<Self, String> {
+    async fn new(handle: JsValue, original: &JsValue, ext: &str) -> Result<Self, String> {
         let name = string_property(&handle, "name").map_err(|_| TARGET)?;
         if !name.rsplit_once('.').is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(ext)) {
             return Err(format!("Choose a new .{ext} file."));
@@ -35,27 +35,63 @@ impl CopyTo {
 
     async fn check(&self, original: &JsValue) -> Result<(), String> {
         let same = await_call(&self.handle, "isSameEntry", std::slice::from_ref(original)).await;
-        if same.ok() != Some(JsValue::FALSE) || file(&self.handle).await?.size() != 0.0 {
+        if same.ok() != Some(JsValue::FALSE)
+            || file(&self.handle).await?.size() != 0.0
+            || string_property(&self.handle, "name").as_deref() != Ok(self.name.as_str())
+        {
             return Err(TARGET.into());
         }
         Ok(())
     }
+}
+
+#[derive(Clone)]
+pub(crate) enum Original {
+    Sheet { format: String, snapshot: Blob },
+    Pdf(Blob),
+}
+
+impl Original {
+    // A page is generated from the preview. Compare File metadata without reading the PDF again.
+    pub(crate) async fn metadata_current(&self, source: &JsValue) -> bool {
+        let Self::Pdf(snapshot) = self else { return true };
+        let Ok(now) = file(source).await else { return false };
+        let Some(before) = snapshot.dyn_ref::<web_sys::File>() else { return false };
+        let Some(after) = now.dyn_ref::<web_sys::File>() else { return false };
+        snapshot.size() == now.size()
+            && before.name() == after.name()
+            && before.last_modified() == after.last_modified()
+    }
 
     pub(crate) async fn save<F: Future<Output = bool>>(
-        self, source: &JsValue, snapshot: &Blob, edited: &Blob, current: impl Fn() -> F,
+        &self, destination: JsValue, source: &JsValue, edited: &Blob, current: impl Fn() -> F,
     ) -> Result<String, String> {
+        let handle = crate::promise(destination).map_err(|_| super::READ_ERROR)?.await.map_err(|e| {
+            if string_property(&e, "name").as_deref() == Ok("AbortError") { String::new() }
+            else { "Could not choose a new file.".to_string() }
+        })?;
+        if !current().await { return Err("Access changed. Choose the file again.".into()); }
+        let ext = match self {
+            Self::Sheet { format, .. } => format.as_str(),
+            Self::Pdf(_) if edited.size() == 0.0 => return Err(DENIED.into()),
+            Self::Pdf(_) => "pdf",
+        };
+        let target = CopyTo::new(handle, source, ext).await?;
         if !current().await { return Err(CHANGED.into()); }
-        self.check(source).await?;
+        target.check(source).await?;
         let exclusive = object(&[("mode", "exclusive".into())]).map_err(|_| DENIED)?;
-        let stream = await_call(&self.handle, "createWritable", &[exclusive]).await.map_err(|_| DENIED)?;
+        let stream = await_call(&target.handle, "createWritable", &[exclusive]).await.map_err(|_| DENIED)?;
         let result = async {
-            self.check(source).await?;
+            target.check(source).await?;
             if !current().await { return Err(CHANGED.into()); }
             await_call(&stream, "write", &[edited.clone().into()]).await.map_err(|_| DENIED)?;
-            if !current().await || !same_bytes(snapshot, &file(source).await?).await {
+            if !current().await { return Err(CHANGED.into()); }
+            if let Self::Sheet { snapshot, .. } = self
+                && !self.verify(snapshot, &file(source).await?).await
+            {
                 return Err(CHANGED.to_owned());
             }
-            self.check(source).await?;
+            target.check(source).await?;
             if !current().await { return Err(CHANGED.into()); }
             await_call(&stream, "close", &[]).await.map_err(|_| DENIED)?;
             Ok(())
@@ -64,20 +100,28 @@ impl CopyTo {
             let _ = await_call(&stream, "abort", &[]).await;
             return Err(error);
         }
-        let saved = file(&self.handle).await.map_err(|_| VERIFY)?;
-        if !same_bytes(edited, &saved).await { return Err(VERIFY.into()); }
-        Ok(self.name)
+        let saved = file(&target.handle).await.map_err(|_| VERIFY)?;
+        if !self.verify(edited, &saved).await { return Err(VERIFY.into()); }
+        Ok(target.name)
     }
-}
 
-async fn same_bytes(a: &Blob, b: &Blob) -> bool {
-    if a.size() != b.size() || a.size() > super::super::sheets::MAX_INPUT as f64 { return false; }
-    const PART: usize = 1 << 20;
-    for start in (0..a.size() as usize).step_by(PART) {
-        let chunk = |blob: &Blob| blob.slice_with_f64_and_f64(start as f64, (start + PART) as f64);
-        let (Ok(x), Ok(y)) = (chunk(a), chunk(b)) else { return false };
-        let (Ok(x), Ok(y)) = (bytes(&x).await, bytes(&y).await) else { return false };
-        if x != y { return false; }
+    async fn verify(&self, expected: &Blob, actual: &Blob) -> bool {
+        if matches!(self, Self::Sheet { .. }) && expected.size() > super::super::sheets::MAX_INPUT as f64 {
+            return false;
+        }
+        let size = expected.size();
+        if size != actual.size() { return false; }
+        // The file can exceed wasm32's address space. Only a slice needs to fit in memory.
+        const PART: f64 = (1 << 20) as f64;
+        let mut start = 0.0;
+        while start < size {
+            let end = (start + PART).min(size);
+            let chunk = |blob: &Blob| blob.slice_with_f64_and_f64(start, end);
+            let (Ok(x), Ok(y)) = (chunk(expected), chunk(actual)) else { return false };
+            let (Ok(x), Ok(y)) = (bytes(&x).await, bytes(&y).await) else { return false };
+            if x.len() != (end - start) as usize || x != y { return false; }
+            start = end;
+        }
+        true
     }
-    true
 }

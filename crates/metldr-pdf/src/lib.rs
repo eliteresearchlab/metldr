@@ -2,6 +2,8 @@
 //! read by PDFium in the browser.
 
 #[cfg(target_arch = "wasm32")]
+mod page_export;
+#[cfg(target_arch = "wasm32")]
 mod read;
 #[cfg(target_arch = "wasm32")]
 mod wasi;

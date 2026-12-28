@@ -4,7 +4,7 @@ use js_sys::{Array, Function, Promise, Uint8Array};
 use std::{cell::{Cell, OnceCell}, rc::Weak};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Blob, Worker, WorkerOptions, WorkerType};
+use web_sys::{Blob, Url, Worker, WorkerOptions, WorkerType};
 
 const FAILED: &str = "Could not display this page. Preview the PDF again.";
 
@@ -37,6 +37,27 @@ pub(super) struct Page {
     zoom: bool,
     show_text: bool,
     text: String,
+    printable: bool,
+    preview: Option<Print>,
+}
+
+struct Print {
+    bytes: Blob,
+    url: OnceCell<String>,
+}
+
+impl Drop for Print {
+    fn drop(&mut self) {
+        if let Some(url) = self.url.get() { let _ = Url::revoke_object_url(url); }
+    }
+}
+
+impl Print {
+    fn url(&self) -> Result<String, JsValue> {
+        if let Some(url) = self.url.get() { return Ok(url.clone()); }
+        let url = Url::create_object_url_with_blob(&self.bytes)?;
+        Ok(self.url.get_or_init(|| url).clone())
+    }
 }
 
 #[derive(Clone)]
@@ -45,6 +66,7 @@ pub(super) struct Request {
     source: Blob,
     number: u32,
     zoom: bool,
+    print: bool,
 }
 
 impl Viewer {
@@ -52,17 +74,17 @@ impl Viewer {
         Self { source, session: Rc::default(), page: None }
     }
 
-    fn request(&mut self, number: u32, zoom: bool) -> Request {
+    fn request(&mut self, number: u32, zoom: bool, print: bool) -> Request {
         self.page = None;
-        Request { session: Rc::downgrade(&self.session), source: self.source.clone(), number, zoom }
+        Request { session: Rc::downgrade(&self.session), source: self.source.clone(), number, zoom, print }
     }
 }
 
 impl Request {
     pub async fn render(self) -> Result<Page, String> {
         let session = self.session.upgrade().ok_or(FAILED)?;
-        let edge = if self.zoom { 2560 } else { 1280 };
-        let command = Array::of2(&self.number.into(), &edge.into());
+        let edge = if self.zoom || self.print { 2560 } else { 1280 };
+        let command = Array::of3(&self.number.into(), &edge.into(), &self.print.into());
         // Start after permission checks so even a failed import reaches the handlers below.
         if session.worker.get().is_none() {
             let options = WorkerOptions::new();
@@ -89,12 +111,12 @@ impl Request {
     }
 
     fn decode(self, data: Array, edge: u32) -> Result<Page, String> {
-        // The worker sends total pages, page number, width, height, BGRA, text and the reading limit.
+        // Total, reading limit, page number, width, height, BGRA, text, print availability and optional copy.
         let number = |i| data.get(i).as_f64().unwrap_or_default() as u32;
-        let (total, width, height) = (number(0), number(2), number(3));
-        let count = total.min(number(6));
-        let bytes = data.get(4).dyn_into::<Uint8Array>().map_err(|_| FAILED)?;
-        if number(1) != self.number || count < self.number || width.min(height) == 0
+        let (total, width, height) = (number(0), number(3), number(4));
+        let count = total.min(number(1));
+        let bytes = data.get(5).dyn_into::<Uint8Array>().map_err(|_| FAILED)?;
+        if number(2) != self.number || count < self.number || width.min(height) == 0
             || width.max(height) > edge || bytes.length() != 4 * width * height {
             return Err(FAILED.into());
         }
@@ -102,31 +124,76 @@ impl Request {
         let mut rgba = bytes.to_vec();
         for pixel in rgba.chunks_exact_mut(4) { pixel.swap(0, 2); }
         pixels.set(width, height, rgba);
-        let text = data.get(5).as_string().unwrap_or_default();
-        Ok(Page { number: self.number, count, total, zoom: self.zoom, show_text: false, pixels, text })
+        let text = data.get(6).as_string().unwrap_or_default();
+        let printable = data.get(7).as_bool() == Some(true);
+        let preview = if self.print {
+            let bytes = data.get(8).dyn_into::<Blob>().map_err(|_| FAILED)?;
+            if !printable || bytes.size() == 0.0 || bytes.type_() != "application/pdf" { return Err(FAILED.into()); }
+            Some(Print { bytes, url: OnceCell::new() })
+        } else { None };
+        Ok(Page { number: self.number, count, total, zoom: self.zoom, show_text: false, pixels, text, printable, preview })
     }
 }
 
-fn open(state: &mut State, number: u32, zoom: bool) {
+fn open(state: &mut State, number: u32, zoom: bool, print: bool) {
     let Some(panel) = state.pins.as_mut().filter(|p| !p.busy) else { return };
     let Some(file) = panel.preview.as_mut() else { return };
     let Some(source) = file.pdf.as_ref() else { return };
     let pdf = panel.viewer.get_or_insert_with(|| Viewer::new(source.clone()));
-    let request = pdf.request(number, zoom);
+    let request = pdf.request(number, zoom, print);
     let action = Action::Page(file.id.clone(), file.selected.clone(), request);
     run(state, action);
 }
 
 pub(super) fn launch(s: &State) -> El {
-    rows::action(s, "pdf-view", "View pages", false, true, Cue::Press, |s, _| open(s, 1, false))
+    rows::action(s, "pdf-view", "View pages", false, true, Cue::Press, |s, _| open(s, 1, false, false))
+}
+
+fn export(s: &mut State, save: bool) {
+    let Some(panel) = s.pins.as_mut().filter(|p| !p.busy) else { return };
+    let Some(file) = &panel.preview else { return };
+    let Some(pdf) = &panel.viewer else { return };
+    let Some(page) = &pdf.page else { return };
+    let Some(print) = &page.preview else { return };
+    let id = file.id.clone();
+    let selected = file.selected.clone();
+    let action = if save {
+        let stem = file.name.rsplit_once('.').map_or(file.name.as_str(), |(base, _)| base);
+        let name = format!("{stem} page {}.pdf", page.number);
+        let Ok(destination) = files::save::choose(&name) else {
+            panel.error = "Chrome could not open the save dialog.".into();
+            return;
+        };
+        Action::Save(Box::new(edit::Save::pdf(id, selected, pdf.source.clone(), print.bytes.clone(), destination)))
+    } else {
+        let Ok(url) = print.url() else {
+            panel.error = "Chrome could not open this page.".into();
+            return;
+        };
+        Action::Print(id, selected, url)
+    };
+    run(s, action);
 }
 
 impl Page {
+    pub fn previewing(&self) -> bool { self.preview.is_some() }
+
+    pub fn leave_preview(&mut self) -> bool { self.preview.take().is_some() }
+
     pub fn view(&self, s: &State, name: &str) -> El {
         let t = s.preferences.typography();
         let (n, zoom) = (self.number, self.zoom);
+        if self.previewing() {
+            let chrome = rows::action(s, "pdf-open", "Open in Chrome", false, true, Cue::Press, |s, _| export(s, false));
+            let save = rows::action(s, "pdf-save", "Save PDF", true, true, Cue::Press, |s, _| export(s, true));
+            return col().key("pdf-print-preview").w_full().gap(d::EDGE)
+                .child(header(s, name))
+                .child(rows::hint(s, format!("Page {n} will be saved as an image. Open it in Chrome to print.")))
+                .child(rows::actions(chrome, save))
+                .child(self.image());
+        }
         let nav = |key, label, target| rows::action(s, key, label, false, target > 0 && target <= self.count,
-            Cue::Press, move |s, _| open(s, target, zoom));
+            Cue::Press, move |s, _| open(s, target, zoom, false));
         let pages = row().w_full().items_center().justify_between()
             .child(nav("pdf-prev", "Previous", n - 1))
             .child(t.text(format!("{n} of {}", self.count)).font(d::action(t)))
@@ -146,14 +213,15 @@ impl Page {
             return body.child(actions).child(t.text(&self.text).wrap_anywhere().selectable(true));
         }
         let size = if zoom { "Fit width" } else { "Zoom in" };
-        let zoom_button = rows::action(s, "pdf-zoom", size, false, true, Cue::Press, move |s, _| open(s, n, !zoom));
-        body = body.child(rows::actions(zoom_button, toggle).key("pdf-page-actions"));
+        let zoom_button = rows::action(s, "pdf-zoom", size, false, true, Cue::Press, move |s, _| open(s, n, !zoom, false));
+        let print = rows::action(s, "pdf-print", "Print preview", false, self.printable, Cue::Press, move |s, _| open(s, n, zoom, true));
+        body = body.child(rows::actions(zoom_button, toggle).key("pdf-page-actions").child(print));
         body.child(self.image())
     }
 
     fn image(&self) -> El {
         let image = row().pixels(&self.pixels).label(format!("Page {}", self.number));
-        if !self.zoom { return image.w_full(); }
+        if !self.zoom || self.previewing() { return image.w_full(); }
         let viewport = web_sys::window()
             .and_then(|window| window.inner_width().ok())
             .and_then(|width| width.as_f64())

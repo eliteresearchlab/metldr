@@ -99,6 +99,8 @@ pub async fn pdf_view(stream: ReadableStream, expected: f64, limit: u32, next: j
     let book = library.load_document_from_bytes(&bytes, None).map_err(|_| UNREADABLE)?;
     let pages = book.page_count();
     if pages < 1 { return Err(UNREADABLE.into()); }
+    // Keep protected documents inside the viewer.
+    let unprotected = book.security_handler_revision() == -1;
     let allowed = 1.0..=f64::from(pages).min(f64::from(limit));
     let mut last = JsValue::NULL;
     loop {
@@ -109,10 +111,14 @@ pub async fn pdf_view(stream: ReadableStream, expected: f64, limit: u32, next: j
         let request = request.dyn_into::<Array>()?;
         let number = request.get(0).as_f64().ok_or(UNREADABLE)?;
         let edge = request.get(1).as_f64().ok_or(UNREADABLE)?;
+        let print = request.get(2).as_bool().unwrap_or(false);
         if !allowed.contains(&number) || number.fract() != 0.0 || !(1.0..=4096.0).contains(&edge) {
             return Err(UNREADABLE.into());
         }
         let page = book.page(number as i32 - 1).map_err(|_| UNREADABLE)?;
+        let points = [page.width() * page.user_unit(), page.height() * page.user_unit()];
+        let printable = unprotected && points.iter().all(|p| (1.0..=14_400.0).contains(p));
+        if print && !printable { return Err(UNREADABLE.into()); }
         let dpi = preview_dpi(page.width(), page.height(), page.user_unit(), edge as f32)?;
         let frame = page.render(dpi).map_err(|_| UNREADABLE)?;
         let info = Array::of3(&number.into(), &frame.width().into(), &frame.height().into());
@@ -121,6 +127,16 @@ pub async fn pdf_view(stream: ReadableStream, expected: f64, limit: u32, next: j
         info.push(&Uint8Array::from(frame.buffer()));
         let text = page.text().map(|text| text.get_text(0, text.char_count())).unwrap_or_default();
         info.push(&text.into());
+        info.push(&printable.into());
+        if print {
+            let pdf = super::page_export::encode(frame.buffer(), frame.width() as u32, frame.height() as u32, points)
+                .ok_or(UNREADABLE)?;
+            let options = web_sys::BlobPropertyBag::new();
+            options.set_type("application/pdf");
+            let parts = Array::of1(&Uint8Array::from(pdf.as_slice()));
+            let copy = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options)?;
+            info.push(&copy);
+        }
         last = info.into();
     }
 }

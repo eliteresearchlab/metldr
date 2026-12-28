@@ -1,6 +1,6 @@
 //! Changes stay local. A reviewed edit can only create a separate copy.
 use super::*;
-use crate::pins::sheets::delimited::edit::formula_like;
+use crate::pins::{files::save::Original, sheets::delimited::edit::formula_like};
 use metldr_conversation::MAX_QUESTION_BYTES;
 
 pub(super) struct Editor {
@@ -41,25 +41,29 @@ impl Draft {
 
 #[derive(Clone)]
 pub(super) struct Save {
-    document: cells::Document,
+    id: String,
+    selected: JsValue,
+    original: Original,
     bytes: web_sys::Blob,
     destination: JsValue,
 }
 
 impl Save {
+    pub(super) fn pdf(
+        id: String, selected: JsValue, snapshot: web_sys::Blob, bytes: web_sys::Blob, destination: JsValue,
+    ) -> Self {
+        Self { id, selected, original: Original::Pdf(snapshot), bytes, destination }
+    }
+
     pub(super) async fn write(self, chat: Rc<Chat>, alive: std::sync::Weak<()>) -> Result<String, String> {
-        let doc = &self.document;
-        let handle = crate::promise(self.destination).map_err(|_| files::READ_ERROR)?.await.map_err(|e| {
-            if crate::string_property(&e, "name").as_deref() == Ok("AbortError") { String::new() }
-            else { "Could not choose a new file.".to_string() }
-        })?;
         let current = || async {
-            let Ok(root) = access(chat.clone(), doc.id.clone()).await else { return false };
-            doc.current(&root).await && alive.upgrade().is_some()
+            if alive.upgrade().is_none() { return false; }
+            let Ok(root) = access(chat.clone(), self.id.clone()).await else { return false };
+            files::current(&root, &self.selected).await
+                && self.original.metadata_current(&self.selected).await
+                && alive.upgrade().is_some()
         };
-        if !current().await { return Err("Access changed. Choose the file again.".into()); }
-        let target = files::save::CopyTo::new(handle, &doc.selected, &doc.format).await?;
-        target.save(&doc.selected, &doc.blob, &self.bytes, current).await
+        self.original.save(self.destination, &self.selected, &self.bytes, current).await
     }
 }
 
@@ -110,7 +114,9 @@ fn approve(s: &mut State, _: &mut Tx) {
         panel.error = "Chrome could not open the save dialog.".into();
         return;
     };
-    run(s, Action::Save(Box::new(Save { document, bytes, destination })));
+    let original = Original::Sheet { format: document.format, snapshot: document.blob };
+    let save = Save { id: document.id, selected: document.selected, original, bytes, destination };
+    run(s, Action::Save(Box::new(save)));
 }
 
 impl Editor {

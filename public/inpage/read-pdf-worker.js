@@ -5,13 +5,13 @@ const maxPages = 2000
 self.onmessage = async ({ data }) => {
   try {
     if (Array.isArray(data)) {
-      const [number, edge, file] = data
+      const [number, edge, print, file] = data
       await init()
       return await pdf_view(file.stream(), file.size, maxPages, (count, page) => {
-        if (!page) return [number, edge]
+        if (!page) return [number, edge, print]
         return new Promise(resolve => {
           self.onmessage = event => resolve(event.data)
-          self.postMessage([count, ...page, maxPages], [page[3].buffer])
+          self.postMessage([count, maxPages, ...page], [page[3].buffer])
         })
       })
     }
