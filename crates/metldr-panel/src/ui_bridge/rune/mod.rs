@@ -181,7 +181,7 @@ struct State {
     observation: Option<Rc<active::Active>>,
     draft: TextEdit,
     /// The draft goes out by itself when the running answer ends.
-    next: Option<gateway::FollowUp>,
+    next: Option<gateway::Queued>,
     dictation: dictation::Dictation,
     task_tab: crate::flow::task_tab::TaskTab,
     draft_version: u64,
@@ -309,7 +309,9 @@ impl State {
             .draft_version
             .checked_add(1)
             .expect("draft version exhausted");
-        self.next = None;
+        if self.next.as_ref().is_some_and(|queued| !queued.matches(&self.draft.text)) {
+            self.next = None;
+        }
         match &self.session {
             Session::Ready(core) => draft::changed((&core.scope.store, &core.scope.conversation), &self.draft.text),
             Session::Gateway(_) => draft::changed(draft::BROWSER, &self.draft.text),
@@ -370,6 +372,26 @@ impl State {
         self.draft.clear();
         self.draft_changed();
         self.task_tab = Default::default();
+    }
+
+    /// Removes the submitted prefix and its boundary newline, keeping any unsent suffix exactly.
+    pub(super) fn settle_sent(&mut self, submitted: &str, queued: Option<&gateway::Queued>) {
+        if let Some(queued) = queued {
+            if let Some(suffix) = queued.unsent(&self.draft.text).map(str::to_owned) {
+                if suffix.is_empty() {
+                    self.clear_draft();
+                } else {
+                    self.replace_draft(suffix);
+                }
+            }
+        } else if self.draft.text.trim() == submitted {
+            self.clear_draft();
+        }
+    }
+
+    /// Drops the confirmed boundary, leaving the whole visible draft in the prompt box.
+    pub(super) fn cancel_next(&mut self) {
+        self.next = None;
     }
 
     fn open_settings(&mut self, tx: &mut Tx) {
@@ -864,40 +886,83 @@ impl State {
         if self.dictation.active() { return; }
         // Only an old message can be left here; it goes with the question.
         self.dictation.cancel();
-        // `/usage` opens the token totals instead of asking the model.
-        if self.draft.text.trim() == "/usage" {
-            self.clear_draft();
-            return self.open_stats(tx);
-        }
         if self.can_wait() {
-            self.sound(crate::interaction_audio::Cue::Press);
-            self.next = self.gateway().and_then(|g| g.follow_up());
+            if let Some(queued) = &self.next {
+                if !queued.matches(&self.draft.text) {
+                    self.cancel_next();
+                    return;
+                }
+                let extended = match gateway::extend_question(
+                    queued.confirmed(),
+                    queued.unsent(&self.draft.text).unwrap_or(""),
+                ) {
+                    Ok(Some(extended)) => extended,
+                    Ok(None) => return,
+                    Err(()) => return self.fail(FlowError::Host("This prompt does not fit after what you wrote.".into())),
+                };
+                self.sound(crate::interaction_audio::Cue::Press);
+                if let Some(queued) = &mut self.next {
+                    queued.confirm(extended.clone());
+                }
+                self.replace_draft(format!("{extended}\n"));
+                return;
+            }
+            let submitted = match gateway::first_question(&self.draft.text) {
+                Ok(submitted) => submitted,
+                Err(()) => return self.fail(FlowError::Host("This prompt does not fit after what you wrote.".into())),
+            };
+            // `/usage` opens the token totals instead of asking the model.
+            if submitted == "/usage" {
+                self.clear_draft();
+                return self.open_stats(tx);
+            }
+            if let Some(follow) = self.gateway().and_then(|g| g.follow_up()) {
+                self.sound(crate::interaction_audio::Cue::Press);
+                self.next = Some(gateway::Queued::new(follow, submitted.clone()));
+                self.replace_draft(format!("{submitted}\n"));
+            }
             return;
         }
-        if let Some(follow) = &self.next && !self.gateway().is_some_and(|g| g.completed(follow)) {
-            self.next = None;
+        let queued = self.next.take();
+        if let Some(queued) = &queued
+            && !self.gateway().is_some_and(|g| queued.completed(g))
+        {
+            return;
+        }
+        let submitted = match &queued {
+            Some(queued) => match queued.submitted(&self.draft.text) {
+                Some(submitted) => submitted,
+                None => return,
+            },
+            None => self.draft.text.trim().to_owned(),
+        };
+        if submitted == "/usage" {
+            self.settle_sent(&submitted, queued.as_ref());
+            return self.open_stats(tx);
+        }
+        if submitted.is_empty() {
             return;
         }
         let with_pictures = self.gateway().is_some_and(|g| !g.pictures.draft.borrow().is_empty());
-        let ask = self.can_send() && (with_pictures || !self.collect_rows());
-        let next = self.next.take();
+        let can_send = self.can_send();
+        let collect = can_send && !with_pictures && self.collect_rows(&submitted, queued.as_ref());
+        let ask = can_send && !collect;
         if ask {
-            self.send_question(next);
+            self.send_question(queued, submitted);
         }
     }
 
-    fn send_question(&mut self, next: Option<gateway::FollowUp>) {
+    fn send_question(&mut self, queued: Option<gateway::Queued>, text: String) {
         let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else {
             return self.start_run(self.draft.text.clone(), false);
         };
         if gateway.everywhere() && !gateway.pictures.draft.borrow().is_empty() {
             return self.fail(FlowError::Host("Turn off Search everything to ask about pictures.".into()));
         }
-        let text = self.draft.text.trim().to_owned();
         self.sound(crate::interaction_audio::Cue::Pulse);
         let sent = gateway.pictures.ids();
         spawn_local(async move {
-            let asked = gateway.ask(gateway::Question::Draft(text, sent, next), Rc::clone(&updates)).await;
+            let asked = gateway.ask(gateway::Question::Draft(text, sent, queued), Rc::clone(&updates)).await;
             updates.finish(asked);
         });
     }
@@ -1000,8 +1065,8 @@ impl State {
         let Some(updates) = self.updates.clone() else {
             return;
         };
-        // The waiting question stays in the prompt box.
-        self.next = None;
+        // The waiting questions stay in the prompt box.
+        self.cancel_next();
         if updates.stop_rows() {
             tx.focus("collect-resume");
             return;
@@ -1278,8 +1343,8 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         && !updates.collecting()
         && let Some(url) = gateway.idle_pending()
     {
-        // The waiting question was for the chat of the page it was typed on.
-        if !gateway.shows(&url) { state.next = None; }
+        // The waiting questions were for the chat of the page they were typed on.
+        if !gateway.shows(&url) { state.cancel_next(); }
         let updates = Rc::clone(&updates);
         spawn_local(async move { gateway.follow(&url, &updates).await });
     }
@@ -1340,12 +1405,12 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     if !state.running() {
         state.observation = None;
-        // After a failed answer the question stays for the reader to decide.
+        // After a failed answer the questions stay for the reader to decide.
         if state.next.is_some() {
             if updates.presentation.borrow().error.is_none() && !state.dictation.active() {
                 state.send(tx);
             } else {
-                state.next = None;
+                state.cancel_next();
             }
         }
     }
@@ -1790,6 +1855,20 @@ mod followup_tests {
             assert_eq!(rt.state, expected);
         }
     }
+
+    #[test]
+    fn queued_prefix_edits_cancel_and_unsent_whitespace_survives_sending() {
+        let mut state = State::default();
+        state.replace_draft("one\nnext");
+        state.next = Some(gateway::test_queue("one"));
+        state.draft.replace_text("🦀");
+        state.draft_changed();
+        assert!(state.next.is_none());
+        state.replace_draft("one\n  unsent  \n");
+        let queued = gateway::test_queue("one");
+        state.settle_sent("one", Some(&queued));
+        assert_eq!(state.draft.text, "  unsent  \n");
+    }
 }
 
 fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
@@ -1824,6 +1903,9 @@ fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
     } else if key.key == ::rune::Key::Escape && state.menu.is_some() {
         state.menu = None;
         state.source_engaged = false;
+        true
+    } else if key.key == ::rune::Key::Escape && state.next.is_some() {
+        state.cancel_next();
         true
     } else {
         false

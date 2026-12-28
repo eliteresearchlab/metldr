@@ -3,6 +3,7 @@
 //! server or the reader's own key. Each page keeps its chat locally.
 
 use super::*;
+use std::sync::Arc;
 use crate::ag_ui::AgUiMessage;
 use crate::reading::PageText;
 use js_sys::Promise;
@@ -101,7 +102,7 @@ pub(super) struct RouteChoice {
 
 pub(super) enum Question {
     /// The text and the ids of the pictures attached when the reader pressed Send.
-    Draft(String, Vec<String>, Option<FollowUp>),
+    Draft(String, Vec<String>, Option<Queued>),
     Retry(u64),
     Document,
 }
@@ -113,6 +114,66 @@ pub(super) struct FollowUp {
     generation: u64,
     route: usize,
     pictures: Vec<String>,
+}
+
+/// The confirmed text of the visible draft, its answer and a visual boundary newline.
+#[derive(Clone)]
+pub(super) struct Queued {
+    confirmed: Arc<str>,
+    follow: FollowUp,
+}
+
+pub(super) fn first_question(text: &str) -> Result<String, ()> {
+    let text = text.trim();
+    (!text.is_empty() && text.len() <= metldr_conversation::MAX_QUESTION_BYTES)
+        .then(|| text.to_owned())
+        .ok_or(())
+}
+
+pub(super) fn extend_question(confirmed: &str, suffix: &str) -> Result<Option<String>, ()> {
+    let suffix = suffix.trim();
+    if suffix.is_empty() {
+        return Ok(None);
+    }
+    if confirmed.len() + 1 + suffix.len() > metldr_conversation::MAX_QUESTION_BYTES {
+        return Err(());
+    }
+    Ok(Some(format!("{confirmed}\n{suffix}")))
+}
+
+impl Queued {
+    pub(super) fn new(follow: FollowUp, confirmed: String) -> Self {
+        Self { confirmed: Arc::from(confirmed), follow }
+    }
+
+    pub(super) fn matches(&self, draft: &str) -> bool {
+        draft.strip_prefix(&*self.confirmed).is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'))
+    }
+
+    pub(super) fn confirmed(&self) -> &str {
+        &self.confirmed
+    }
+
+    pub(super) fn submitted(&self, draft: &str) -> Option<String> {
+        self.matches(draft).then(|| self.confirmed.to_string())
+    }
+
+    pub(super) fn unsent<'a>(&self, draft: &'a str) -> Option<&'a str> {
+        let rest = draft.strip_prefix(&*self.confirmed)?;
+        if rest.is_empty() {
+            Some("")
+        } else {
+            rest.strip_prefix('\n')
+        }
+    }
+
+    pub(super) fn confirm(&mut self, confirmed: String) {
+        self.confirmed = Arc::from(confirmed);
+    }
+
+    pub(super) fn completed(&self, gateway: &Gateway) -> bool {
+        gateway.completed(&self.follow)
+    }
 }
 
 pub(super) struct Gateway {
@@ -538,14 +599,14 @@ impl Gateway {
             (text, retry_picture)
         } else {
             if let Question::Draft(_, _, Some(next)) = &question {
-                if !self.completed(next) || (needs_tab && tab.as_ref().is_none_or(|(_, url)| !self.shows(url))) {
+                if !next.completed(&self) || (needs_tab && tab.as_ref().is_none_or(|(_, url)| !self.shows(url))) {
                     self.waiting.set(false);
                     return Ok(());
                 }
             } else if let Some((_, url)) = &tab {
                 in_line(&SAVES, self.switch(&page_key(url), &updates)).await;
             }
-            let (text, files) = if let Question::Draft(text, sent, _) = question {
+            let (text, files) = if let Question::Draft(text, sent, queued) = question {
                 if self.pictures.ids() != sent {
                     self.waiting.set(false);
                     return Err(FlowError::Host(pictures::CHANGED.into()));
@@ -554,9 +615,7 @@ impl Gateway {
                 let submitted = text.clone();
                 HOST.with_borrow(|host| {
                     if let Some(host) = host {
-                        host.update(move |state, _| {
-                            if state.draft.text.trim() == submitted { state.clear_draft(); }
-                        });
+                        host.update(move |state, _| state.settle_sent(&submitted, queued.as_ref()));
                     }
                 });
                 (text, files)
@@ -1507,6 +1566,11 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Resu
 }
 
 #[cfg(test)]
+pub(super) fn test_queue(confirmed: &str) -> Queued {
+    Queued::new(FollowUp { stream: 1, generation: 1, route: 0, pictures: Vec::new() }, confirmed.to_owned())
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn only_the_outgoing_question_gets_the_quoted_selection() {
@@ -1564,5 +1628,28 @@ mod tests {
         let mut settled = turns;
         settled.drain(super::omitted_middle(settled.len()));
         assert_eq!(settled, kept);
+    }
+
+    #[test]
+    fn queued_questions_extend_the_confirmed_prefix_and_stay_bounded() {
+        let follow = super::FollowUp { stream: 1, generation: 2, route: 0, pictures: Vec::new() };
+        let mut queued = super::Queued::new(follow, super::first_question("one").unwrap());
+        assert!(queued.matches("one\nmore"));
+        assert!(queued.matches("one"));
+        assert!(!queued.matches("ona"));
+        assert!(!queued.matches("🦀"));
+        assert_eq!(queued.submitted("one\nmore").as_deref(), Some("one"));
+        assert_eq!(queued.unsent("one\n  more  "), Some("  more  "));
+        let joined = super::extend_question("one", " two ").unwrap().unwrap();
+        assert_eq!(joined, "one\ntwo");
+        assert_eq!(super::extend_question("one", "   ").unwrap(), None);
+        queued.confirm(joined);
+        assert!(queued.matches("one\ntwo\n unsent "));
+        assert_eq!(queued.unsent("one\ntwo\n unsent "), Some(" unsent "));
+        assert!(!queued.matches("one\nthree"));
+        let huge = "x".repeat(metldr_conversation::MAX_QUESTION_BYTES + 1);
+        assert!(super::first_question(&huge).is_err());
+        assert!(super::extend_question("one", &huge).is_err());
+        assert!(super::extend_question(&huge[..metldr_conversation::MAX_QUESTION_BYTES], "x").is_err());
     }
 }

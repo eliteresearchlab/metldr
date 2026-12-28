@@ -513,7 +513,7 @@ fn next_chip(state: &State) -> Option<El> {
         .child(state.preferences.typography().text("Sends after this answer").color(p.ink_2))
         .child(::rune::el::icon(&super::conversations::CLOSE, 14.0).color(p.ink_2));
     let chip = metldr_ui::button::button(chip, Default::default(), |state: &mut State, tx| {
-        state.next = None;
+        state.cancel_next();
         tx.focus("rune-composer-field");
     });
     Some(row().w_full().child(chip))
@@ -588,7 +588,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
             true
         }
         Key::Escape if state.next.is_some() => {
-            state.next = None;
+            state.cancel_next();
             true
         }
         Key::Up | Key::Down if state.menu.is_none() && key.mods == Default::default() => state.recall(key.key == Key::Up),
@@ -715,7 +715,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         .hover(p.hover).press(p.press).press_scale(super::theme::PRESS_SCALE);
     let dictate = metldr_ui::button::button(dictate, Default::default(), super::dictation::press);
     // With a question typed during an answer, this place sends it next; Stop keeps its own.
-    let dictate = if state.can_wait() && state.next.is_none() && !state.dictation.active() {
+    let dictate = if state.can_wait() && !state.dictation.active() {
         button("rune-send-next", "Send after this answer", &SEND, p.ink_2, state)
             .hover(p.hover)
             .press(p.press)

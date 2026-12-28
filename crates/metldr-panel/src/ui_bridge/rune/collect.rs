@@ -345,11 +345,10 @@ impl State {
         }
     }
 
-    pub(super) fn collect_rows(&self) -> bool {
-        let text = self.draft.text.trim();
+    pub(super) fn collect_rows(&self, text: &str, queued: Option<&gateway::Queued>) -> bool {
         let Some(names) = fields(text) else { return false };
         let Some(chat) = self.collection_chat() else { return false };
-        let next = self.next.clone();
+        let queued = queued.cloned();
         let question = text.to_owned();
         spawn_local(async move {
             let first = async {
@@ -370,7 +369,14 @@ impl State {
             HOST.with_borrow(|host| {
                 let Some(host) = host else { return };
                 host.update(move |state, tx| {
-                    if state.draft.text.trim() != question || !state.can_send() || state.collection_chat().as_ref() != Some(&chat) {
+                    let current = match &queued {
+                        Some(queued) => {
+                            queued.matches(&state.draft.text)
+                                && state.gateway().is_some_and(|gateway| queued.completed(gateway))
+                        }
+                        None => state.draft.text.trim() == question,
+                    };
+                    if !current || !state.can_send() || state.collection_chat().as_ref() != Some(&chat) {
                         return;
                     }
                     let (source, page) = match first {
@@ -379,12 +385,15 @@ impl State {
                         Ok(None) if state.gateway().is_some_and(|g| !g.pictures.ids().is_empty()) => {
                             return state.fail(FlowError::Host(pictures::CHANGED.into()));
                         }
-                        Ok(None) => return state.send_question(next),
+                        Ok(None) => return state.send_question(queued.clone(), question.clone()),
                         Err(error) => return state.fail(error),
                     };
                     let Some(updates) = state.updates.clone() else { return };
                     let after = updates.presentation.borrow().messages.messages.len();
-                    state.clear_draft();
+                    match &queued {
+                        Some(queued) => state.settle_sent(&question, Some(queued)),
+                        None => state.clear_draft(),
+                    }
                     updates.start_rows(Collection {
                         chat, after, question, next: Some(source.clone()), source, visited: vec![], columns: vec![], rows: vec![],
                         reason: String::new(), running: None, digest: None, pager: false, table: false,
