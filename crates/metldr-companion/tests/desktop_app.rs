@@ -83,7 +83,7 @@ impl Panel {
     }
 
     /// Sends one command and returns the companion's answer to it.
-    fn command(&mut self, command: Value) -> Value {
+    fn reply(&mut self, command: Value) -> Value {
         self.next += 1;
         let request = format!("request-{}", self.next);
         send(&self.to, json!({"v":WIRE_VERSION,"request":request,"command":command}));
@@ -92,10 +92,15 @@ impl Panel {
             let left = end.saturating_duration_since(Instant::now());
             let reply = self.replies.recv_timeout(left).expect("the companion answers");
             if reply["request"] == request {
-                assert_ne!(reply["kind"], "error", "{reply}");
                 return reply;
             }
         }
+    }
+
+    fn command(&mut self, command: Value) -> Value {
+        let reply = self.reply(command);
+        assert_ne!(reply["kind"], "error", "{reply}");
+        reply
     }
 
     fn view(&mut self) -> Value {
@@ -313,35 +318,45 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     panel.app("app_connect");
     assert_eq!(panel.row()["state"], "connected");
 
-    // Detection alone stops a pending step. Replacing the settings cannot renew the loan.
-    app.refused("has not allowed");
-    panel.app("app_allow");
-    let run = panel.chat(lend)["run"].take();
-    assert!(!app.call("propose_task_plan", plan).0);
-    let revision = panel.view()["task_plan"]["revision"].take();
-    panel.chat(json!({"op":"plan_reply","run":run,"revision":revision,"approve":true}));
-    app.ask("tools/call", json!({"name":"navigate_page","arguments":step}));
-    let pending = |view: &Value| view["browser_actions"].as_array().is_some_and(|actions| {
-        actions.iter().any(|action| action["run"] == run && action["phase"] == "pending")
-    });
-    let end = Instant::now() + WAIT;
-    while !pending(&panel.view()) {
-        assert!(Instant::now() < end, "the step asks for approval");
-        std::thread::sleep(Duration::from_millis(20));
+    // Either detection or a stale Lend request stops the step. Restoring the file cannot renew it.
+    for stale_lend in [false, true] {
+        app.refused("has not allowed");
+        panel.app("app_allow");
+        let run = panel.chat(lend.clone())["run"].take();
+        assert!(!app.call("propose_task_plan", plan.clone()).0);
+        let revision = panel.view()["task_plan"]["revision"].take();
+        panel.chat(json!({"op":"plan_reply","run":run,"revision":revision,"approve":true}));
+        app.ask("tools/call", json!({"name":"navigate_page","arguments":step}));
+        let pending = |view: &Value| view["browser_actions"].as_array().is_some_and(|actions| {
+            actions.iter().any(|action| action["run"] == run && action["phase"] == "pending")
+        });
+        let end = Instant::now() + WAIT;
+        while !pending(&panel.view()) {
+            assert!(Instant::now() < end, "the step asks for approval");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let connected = fs::read(&settings).unwrap();
+        fs::write(&settings, "").unwrap();
+        let view = panel.view();
+        assert!(pending(&view));
+        fs::write(&settings, first).unwrap();
+        if stale_lend {
+            // A second press has a fresh request id but the old view. No refresh until the step ends.
+            let reply = panel.reply(json!({"op":"conversation","scope":view["selection"],"action":lend}));
+            assert_eq!(reply["kind"], "error");
+            assert_eq!(reply["message"], "this app is not allowed to use metldr");
+        } else {
+            assert_eq!(panel.row()["state"], "off");
+        }
+        let (failed, text) = app.told();
+        assert!(failed && text.contains("no longer lent"), "{text}");
+        panel.settle();
+        assert!(!pending(&panel.view()));
+        assert!(!panel.asked.lock().unwrap().iter().any(|name| name == "navigate"));
+        fs::write(&settings, connected).unwrap();
+        app.refused("not connected");
+        panel.app("app_connect");
     }
-    let connected = fs::read(&settings).unwrap();
-    fs::write(&settings, "").unwrap();
-    assert!(pending(&panel.view()));
-    fs::write(&settings, first).unwrap();
-    assert_eq!(panel.row()["state"], "off");
-    panel.settle();
-    assert!(!pending(&panel.view()));
-    let (failed, text) = app.told();
-    assert!(failed && text.contains("no longer lent"), "{text}");
-    assert!(!panel.asked.lock().unwrap().iter().any(|name| name == "navigate"));
-    fs::write(&settings, connected).unwrap();
-    app.refused("not connected");
-    panel.app("app_connect");
     app.refused("has not allowed");
     panel.app("app_allow");
     app.refused("No tab is lent");

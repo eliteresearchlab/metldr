@@ -68,7 +68,7 @@ struct Loan {
     run: String,
     calls: mpsc::Sender<Call>,
     busy: Arc<()>,
-    /// Detection runs while drawing a view. Stop the run before the owner handles another event.
+    /// Stop the run before the next event, even if access was lost while drawing a view.
     revoked: std::cell::Cell<bool>,
 }
 
@@ -239,6 +239,16 @@ impl Runtime {
 
     /// What is remembered of the connection of `app`. An entry taken out by hand takes access away.
     fn receipt(&self, app: &str) -> Option<(Receipt, Entry)> {
+        let connection = self.read_connection(app);
+        if let Some(loan) = self.loan.as_ref().filter(|loan| loan.app == app)
+            && connection.as_ref().is_none_or(|(r, _)| !r.allowed || r.key.is_empty() || r.profile != self.profile)
+        {
+            loan.revoked.set(true);
+        }
+        connection
+    }
+
+    fn read_connection(&self, app: &str) -> Option<(Receipt, Entry)> {
         let root = self.root.as_ref()?;
         let mut receipt = Receipt::load(root, app).ok()??;
         // An editor can leave the file blank while saving. Only a readable file proves removal.
@@ -259,13 +269,7 @@ impl Runtime {
     pub(super) fn state(&self, app: &metldr_harness::detect::AppInfo) -> Option<&'static str> {
         self.root.as_ref()?;
         Format::of(app.key)?;
-        let connection = self.receipt(app.key);
-        if let Some(loan) = self.loan.as_ref().filter(|loan| loan.app == app.key)
-            && connection.as_ref().is_none_or(|(r, _)| !r.allowed || r.key.is_empty() || r.profile != self.profile)
-        {
-            loan.revoked.set(true);
-        }
-        let Some((receipt, _)) = connection else {
+        let Some((receipt, _)) = self.receipt(app.key) else {
             return app.path.is_some().then_some("off");
         };
         Some(match &receipt {
