@@ -27,6 +27,8 @@ mod model;
 mod display;
 #[cfg(feature = "rune-ui")]
 mod preferences;
+#[cfg(feature = "rune-ui")]
+mod projects;
 mod reading;
 #[cfg(feature = "rune-ui")]
 mod run_display;

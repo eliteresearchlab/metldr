@@ -39,6 +39,7 @@ The extension keeps these in your browser:
 | What | How long |
 | --- | --- |
 | Settings, saved prompts, your notes, saved chats and downloaded dictionaries | Until you remove them or the extension. Page chats keep the 50 most recent. |
+| Project names, briefs and chat links | In this browser profile until you remove the project or extension. Removing a project keeps its chats. Browser chats saved to projects stay outside the 50 page limit. A brief goes to a model only when you put it in a prompt and send it. |
 | Taught tasks | The current steps and the version number last run, until you delete the task or remove the extension. |
 | Schedules | The task version and values you approved, its time and time zone or page title rule, and up to 20 run results, including the latest time you chose to skip. These stay until you delete the schedule or its task, or remove the extension. |
 | Collected rows, your request and the page addresses needed to continue | Until you clear the page chat, close the companion chat tab or collect new rows |

@@ -1,5 +1,6 @@
 //! A local answer. Each completed page and its next address are saved together.
 use super::*;
+use crate::projects::is_project_key;
 use metldr_conversation::MAX_TABLE_ROWS;
 use metldr_core::tables;
 use serde::{Deserialize, Serialize};
@@ -223,8 +224,9 @@ impl Collection {
 
     fn save(&self) -> Option<()> {
         let storage = draft::storage()?;
-        if self.rows.is_empty() && storage.get_item(KEY).ok()?.is_some() { return Some(()) }
-        storage.set_item(KEY, &serde_json::to_string(self).ok()?).ok()
+        let key = slot(&self.chat).ok()?;
+        if self.rows.is_empty() && storage.get_item(&key).ok()?.is_some() { return Some(()) }
+        storage.set_item(&key, &serde_json::to_string(self).ok()?).ok()
     }
 
     fn pause(&mut self) {
@@ -244,15 +246,51 @@ fn for_chat(saved: &str, chat: &str) -> Option<Collection> {
     serde_json::from_str::<Collection>(saved).ok().filter(|c| c.chat == chat)
 }
 
+/// Ordinary chats keep the original slot; each validated project key gets its own.
+fn slot(chat: &str) -> Result<std::borrow::Cow<'static, str>, JsValue> {
+    if !chat.starts_with("project:") { return Ok(KEY.into()); }
+    if !is_project_key(chat) { return Err(JsValue::NULL); }
+    Ok(format!("{KEY}:{chat}").into())
+}
+
 fn saved(chat: &str) -> Option<Collection> {
-    for_chat(&draft::storage()?.get_item(KEY).ok()??, chat)
+    let key = slot(chat).ok()?;
+    for_chat(&draft::storage()?.get_item(&key).ok()??, chat)
 }
 
 /// The rows go with their chat; another chat's rows stay.
 pub(super) fn forget(chat: &str) {
-    if saved(chat).is_some() && let Some(storage) = draft::storage() {
-        let _ = storage.remove_item(KEY);
+    if saved(chat).is_some() && let Some(storage) = draft::storage() && let Ok(key) = slot(chat) {
+        let _ = storage.remove_item(&key);
     }
+}
+
+/// Copies the matching source collection to the new project slot before the move commits,
+/// leaving the source in place. An existing target is never overwritten.
+pub(super) fn stage_rows(from: &str, to: &str) -> Result<(), JsValue> {
+    if !is_project_key(to) { return Err(JsValue::NULL); }
+    let storage = draft::storage().ok_or(JsValue::NULL)?;
+    let target = slot(to)?;
+    if storage.get_item(&target)?.is_some() { return Err(JsValue::NULL); }
+    let Some(raw) = storage.get_item(&slot(from)?)? else { return Ok(()) };
+    let Some(mut collection) = for_chat(&raw, from) else { return Ok(()) };
+    collection.chat = to.to_owned();
+    let encoded = serde_json::to_string(&collection).map_err(|_| JsValue::NULL)?;
+    storage.set_item(&target, &encoded)
+}
+
+/// An interrupted move can leave staged rows without a committed chat.
+pub(super) fn sweep_rows(live: &[String]) -> Result<(), JsValue> {
+    let storage = draft::storage().ok_or(JsValue::NULL)?;
+    let prefix = format!("{KEY}:");
+    for index in (0..storage.length()?).rev() {
+        let Some(name) = storage.key(index)? else { continue };
+        let Some(chat) = name.strip_prefix(&prefix) else { continue };
+        if is_project_key(chat) && !live.iter().any(|key| key == chat) {
+            storage.remove_item(&name)?;
+        }
+    }
+    Ok(())
 }
 
 impl Updates {

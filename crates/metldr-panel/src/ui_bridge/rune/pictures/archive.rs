@@ -42,6 +42,35 @@ fn parts(record: &str) -> Option<(usize, &str)> {
     Some((size.parse().ok()?, page))
 }
 
+/// Rename the reference and its bytes in one transaction. A retry after commit
+/// finds no source. Moving a chat never pushes other pictures out of the archive.
+pub(in super::super) async fn move_chat(from: &str, to: &str) -> Result<(), JsValue> {
+    let (tx, store) = open(IdbTransactionMode::Readwrite).await?;
+    let mut refs = references(&store).await?;
+    let Some(key) = refs.iter_mut().find(|k| parts(k).is_some_and(|(_, page)| page == from)) else {
+        return Ok(());
+    };
+    let old = JsValue::from_str(key);
+    let bytes = idb::done(&store.get(&old)?).await?;
+    if !js_sys::Array::is_array(&bytes) { return Err(JsValue::NULL); }
+    key.truncate(key.len() - from.len());
+    key.push_str(to);
+    let new = JsValue::from_str(key);
+    let index = serde_json::to_string(&refs).map_err(|_| JsValue::NULL)?;
+    let rename = || -> Result<(), JsValue> {
+        store.delete(&old)?;
+        store.add_with_key(&bytes, &new)?;
+        store.put_with_key(&index.into(), &REFERENCES.into())?;
+        Ok(())
+    };
+    if let Err(error) = rename() {
+        let _ = tx.abort();
+        return Err(error);
+    }
+    idb::finished(&tx).await?;
+    Ok(())
+}
+
 pub(in super::super) enum Change<'a> {
     /// Actual chat keys found in local storage under the writer lock.
     Sweep(&'a [String]),

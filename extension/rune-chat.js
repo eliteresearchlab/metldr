@@ -198,8 +198,8 @@ function documents(chat) {
     const refuse = reason => chat.rune_chat_picture("", "", "", reason);
     if (busy) return refuse("Wait for the pictures to finish loading.");
     if (files.length > 4) return refuse("Attach up to four pictures at a time.");
+    if (!chat.rune_picture_loading(true)) return;
     busy = true;
-    chat.rune_picture_loading(true);
     try {
       let room = chat.rune_picture_room(files.length);
       for (const [index, file] of files.entries()) {

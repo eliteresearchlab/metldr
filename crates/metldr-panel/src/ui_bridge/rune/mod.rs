@@ -35,6 +35,7 @@ mod pdf;
 mod pictures;
 mod preferences;
 mod prompts;
+mod projects;
 mod queue;
 mod replies;
 mod secrets;
@@ -222,6 +223,7 @@ struct State {
     /// The home reveal has drawn its hidden first frame and now eases in.
     welcome_revealed: bool,
     conversations: conversations::Conversations,
+    projects: projects::Projects,
     tabs: conversations::Tabs,
     focus_tab_after_titles: Option<String>,
     activities: Activities,
@@ -277,6 +279,7 @@ impl Default for State {
             destination: None, picker: None, confirm: None, setup_error: false,
             welcome_revealed: false,
             conversations: conversations::Conversations::default(),
+            projects: projects::Projects::default(),
             tabs: conversations::Tabs::default(),
             focus_tab_after_titles: None,
             activities: Activities::default(),
@@ -326,7 +329,7 @@ impl State {
         }
         match &self.session {
             Session::Ready(core) => draft::changed((&core.scope.store, &core.scope.conversation), &self.draft.text),
-            Session::Gateway(_) => draft::changed(draft::BROWSER, &self.draft.text),
+            Session::Gateway(g) => draft::changed(projects::draft_key(&g.key.borrow()), &self.draft.text),
             _ => {}
         }
     }
@@ -1378,9 +1381,8 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
                 state
                     .conversations
                     .set_older_cursor(updates.presentation.borrow_mut().older_cursor.take(), false);
-                if let Some(text) = draft.filter(|text| !text.is_empty()).or_else(|| draft::restore((&core.scope.store, &core.scope.conversation))) {
-                    state.replace_draft(text);
-                }
+                let restored = draft.filter(|text| !text.is_empty())
+                    .or_else(|| draft::restore((&core.scope.store, &core.scope.conversation)));
                 state.selection = core
                     .page
                     .execution_preference
@@ -1403,6 +1405,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
                     .map(|run| Rc::new(active::Active::new(Rc::clone(&core), run)));
                 updates.restore_rows(&collect::companion_key(&core.scope.store, &core.scope.conversation));
                 state.session = Session::Ready(core);
+                if let Some(text) = restored { state.replace_draft(text); }
                 if let Some(core) = state.core().cloned() {
                     state.conversations.refresh_titles(&core, &updates);
                 }
@@ -1466,7 +1469,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         Some(Some(gateway)) => {
             state.session = Session::Gateway(Rc::clone(&gateway));
             updates.presentation.borrow_mut().error = None;
-            if state.draft.text.is_empty() && let Some(text) = draft::restore(draft::BROWSER) {
+            if state.draft.text.is_empty() && let Some(text) = draft::restore(projects::draft_key(&gateway.key.borrow())) {
                 state.replace_draft(text);
             }
             // The page's summary, where the summary settings call for one.
@@ -1479,6 +1482,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         let running = state.running();
         match state.conversations.poll(&core, running, &mut state.tabs) {
             Some(conversations::Completion::Navigation(core)) => {
+                projects::arrived(state, &core, tx);
                 state.switch_core(core, &updates);
                 return true;
             }
@@ -1501,6 +1505,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             }
             None => {}
         }
+        projects::navigation_error(state);
         if updates.titles_dirty.get() && !state.conversations.busy && !state.running() {
             updates.titles_dirty.set(false);
             state.conversations.refresh_titles(&core, &updates);
@@ -2006,6 +2011,13 @@ fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if state.projects.open {
+        if key.key == ::rune::Key::Escape {
+            projects::close(state, tx);
+            return true;
+        }
+        return false;
+    }
     if key.key == ::rune::Key::Escape && state.conversations.is_open() {
         state.conversations.close(tx);
         true
@@ -2292,7 +2304,7 @@ fn screen(state: &State, title: &str, key: &str, body: El, close: fn(&mut State,
         .items_center()
         .justify_between()
         .child(typography.text(title).font(typography.font(16.0, 600.0)).role("heading"))
-        .child(conversations::button(palette, typography, "Close", format!("{key}-back"), true, close).label("Back to chat"));
+        .child(conversations::sheet_button(palette, typography, "Close", format!("{key}-back"), true, close).label("Back to chat"));
     // The scroll area is as wide as the card, so the wheel works beside the column too.
     let body = col().w_full().items_center().child(body.max_w(COLUMN)).grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false });
     col()
@@ -2418,7 +2430,8 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         _ => ("composer-dock", composer),
     };
     // A scroll area does not count its own bottom padding, so the space below the last message is here.
-    let body = col().w_full().max_w(COLUMN).pb(16.0).gap(32.0).children(head).child(thread);
+    let body = col().w_full().max_w(COLUMN).pb(16.0).gap(32.0)
+        .children(projects::context(state)).children(head).child(thread);
     // An empty chat starts from the top, not the centre: a row that arrives late lands under the
     // others and moves none of them.
     let scroll = col()
@@ -2501,7 +2514,7 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     let (composer, idle) = composer::view(state, cx, running);
     let everywhere = gateway.everywhere();
     let summarize = |state: &mut State, _: &mut Tx| state.summarize_page(true);
-    let mut tools = Vec::with_capacity(5);
+    let mut tools = Vec::with_capacity(6);
     let mut head = None;
     if empty {
         head = Some(col().w_full().gap(24.0).child(welcome(state, cx.is_reduced_motion(), false)).child(starters(p, [
@@ -2509,11 +2522,7 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
             conversations::entry_toggle(p, typography, "Search everything", "gateway-everywhere", &conversations::SEARCH, !p.crafted(), idle, everywhere, State::search_everywhere),
         ])));
     } else {
-        tools.push(conversations::tool(state, "New chat", "gateway-new-chat", &conversations::COMPOSE, idle, |state: &mut State, _| {
-            if let (Some(gateway), Some(updates)) = (state.gateway(), state.updates.as_ref()) {
-                gateway.clear(updates);
-            }
-        }));
+        tools.push(conversations::tool(state, "New chat", "gateway-new-chat", &conversations::COMPOSE, idle, projects::new_browser_chat));
         tools.push(conversations::tool(state, "Summarize page", "gateway-summarize", &conversations::SUMMARY, idle, summarize));
         tools.push(conversations::tool_toggle(state, "Search everything", "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere));
     }
@@ -2523,9 +2532,10 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     card(state, Vec::new(), page_body(state, Some(bar), Some(composer), head, thread)).children(theme::tooltip(state))
 }
 
-/// The bar's last two tools in both chats, which open a screen of their own.
-fn screens(state: &State) -> [El; 2] {
+/// Screens shared by both chat modes.
+fn screens(state: &State) -> [El; 3] {
     [
+        projects::tool(state),
         conversations::tool(state, "Stats", "stats-open", &conversations::STATS, true, |state: &mut State, tx| state.open_stats(tx)),
         conversations::tool(state, "Settings", "settings-open", &conversations::TUNE, true, |state: &mut State, tx| state.open_settings(tx)),
     ]
@@ -2571,6 +2581,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     pictures::input(state);
     if state.tasks.open() {
         return tasks::view(state);
+    }
+    if state.projects.open {
+        return projects::view(state);
     }
     if matches!(state.session, Session::Notice) {
         return card(state, Vec::new(), page_body(state, None, None, None, data_use::view(state)));
@@ -2972,7 +2985,7 @@ pub fn start_rune_chat(
                 }
                 if let Some(updates) = &runtime.state.updates {
                     runtime.state.answers.drawn(
-                        if runtime.state.tasks.open() || runtime.state.settings_open || runtime.state.conversations.is_open() {
+                        if runtime.state.tasks.open() || runtime.state.projects.open || runtime.state.settings_open || runtime.state.conversations.is_open() {
                             [0.0; 4]
                         } else {
                             runtime.state.thread_rect.get()

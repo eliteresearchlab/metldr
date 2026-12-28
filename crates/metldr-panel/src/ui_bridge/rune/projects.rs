@@ -1,0 +1,487 @@
+//! Projects link existing chats. Only an explicit edit of the prompt can share a brief.
+use super::*;
+use crate::projects::{Catalog, ChatLink, Project, is_project_key};
+use super::theme::ThemeCaret;
+
+const KEY: &str = "metldr.projects";
+const CHANGED: &str = "Projects changed in another panel. Reopen Projects to load the changes.";
+const SAVE_ERROR: &str = "Chrome could not save the project. Your changes are still here.";
+const FOLDER: ::rune::Icon = ::rune::Icon {
+    name: "metldr-projects",
+    view: 24.0,
+    body: r#"<path d="M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 9h20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>"#,
+};
+
+#[derive(Default)]
+pub(super) struct Projects {
+    pub(super) open: bool,
+    busy: bool,
+    loaded: bool,
+    catalog: Catalog,
+    raw: String,
+    selected: Option<String>,
+    editing: bool,
+    deleting: bool,
+    name: TextEdit,
+    brief: TextEdit,
+    error: String,
+    navigation: Option<crate::history::Change>,
+    generation: Option<u64>,
+}
+
+impl Projects {
+    fn selected(&self) -> Option<&Project> {
+        self.catalog.projects.get(self.selected.as_deref()?)
+    }
+
+    fn show(&mut self, id: Option<String>) {
+        self.selected = id;
+        self.editing = false;
+        self.deleting = false;
+        self.error.clear();
+    }
+
+    fn edit(&mut self, tx: &mut Tx) {
+        let project = self.selected();
+        let (name, brief) = project.map(|p| (p.name.clone(), p.brief.clone())).unwrap_or_default();
+        self.name.replace_text(name);
+        self.brief.replace_text(brief);
+        self.editing = true;
+        tx.focus("project-name");
+    }
+}
+
+pub(super) fn draft_key(key: &str) -> (&str, &str) {
+    if is_project_key(key) { ("browser", key) } else { draft::BROWSER }
+}
+
+fn in_browser_chat(state: &State) -> bool {
+    state.gateway().is_some_and(|g| is_project_key(&g.key.borrow()))
+}
+
+pub(super) fn new_browser_chat(state: &mut State, tx: &mut Tx) {
+    if !in_browser_chat(state) {
+        if let (Some(g), Some(u)) = (state.gateway(), state.updates.as_ref()) {
+            g.clear(u);
+        }
+        return;
+    }
+    let project = current(state).and_then(|link| state.projects.catalog.chat(&link)?.project.clone());
+    if project.is_none() {
+        open(state, tx);
+        return;
+    }
+    state.projects.show(project);
+    state.projects.open = true;
+    state.projects.generation = state.gateway().and_then(|g| g.generation());
+    add(state, false);
+}
+
+fn current(state: &State) -> Option<ChatLink> {
+    if let Some(core) = state.core() {
+        return Some(ChatLink::companion(&core.scope.store, &core.scope.conversation));
+    }
+    let key = state.gateway()?.key.borrow();
+    is_project_key(&key).then(|| ChatLink::gateway(key.as_str()))
+}
+
+fn idle(state: &State) -> bool {
+    if state.gateway().is_some_and(|g| g.pictures.loading.get()) { return false; }
+    state.next.is_none() && !state.running() && state.core().is_none_or(|core| {
+        !matches!(*core.owner.borrow(), Owner::Capturing | Owner::Navigating(_))
+            && !core.rune_has_native_requests() && core.rune_browser_action().is_none()
+    })
+}
+
+pub(super) fn tool(state: &State) -> El {
+    conversations::tool(state, "Projects", "projects-open", &FOLDER, idle(state), open)
+}
+
+/// Only a reference to the project belongs on the chat screen. Its brief stays out of history.
+pub(super) fn context(state: &State) -> Option<El> {
+    let catalog = &state.projects.catalog;
+    if catalog.chats.is_empty() { return None; }
+    let chat = catalog.chat(&current(state)?)?;
+    let project = catalog.projects.get(chat.project.as_ref()?)?;
+    let title = format!("{} · Chat {}", project.name, chat.number);
+    Some(conversations::chat_row(state.preferences.palette(), state.preferences.typography(),
+        &title, None, "project-context".into(), idle(state), open))
+}
+
+fn update(f: impl FnOnce(&mut State, &mut Tx) + Send + 'static) {
+    HOST.with(|host| {
+        if let Some(host) = host.borrow().as_ref() {
+            host.update(move |s, tx| {
+                s.projects.busy = false;
+                f(s, tx);
+            });
+        }
+    });
+}
+
+async fn stored() -> Result<String, JsValue> {
+    let value = store::value(KEY).await?;
+    if value.is_undefined() { return Ok(String::new()); }
+    value.as_string().filter(|s| !s.is_empty()).ok_or(JsValue::NULL)
+}
+
+async fn load() -> Result<(String, Catalog), &'static str> {
+    let raw = stored().await.map_err(|_| "Chrome could not read your projects.")?;
+    let invalid = "This version could not open your saved projects.";
+    if raw.is_empty() { return Ok((raw, Catalog::default())); }
+    let catalog: Catalog = serde_json::from_str(&raw).map_err(|_| invalid)?;
+    catalog.validate().map_err(|_| invalid)?;
+    Ok((raw, catalog))
+}
+
+pub(super) fn open(state: &mut State, tx: &mut Tx) {
+    if !idle(state) || state.projects.busy { return; }
+    state.dictation.cancel();
+    state.menu = None;
+    state.source_engaged = false;
+    let generation = state.gateway().and_then(|g| g.generation());
+    state.projects = Projects { open: true, busy: true, generation, ..Default::default() };
+    tx.focus("projects-back");
+    spawn_local(async {
+        let result = load().await;
+        update(move |s, tx| match result {
+            Ok((raw, catalog)) => {
+                let selected = current(s).and_then(|link| catalog.chat(&link)?.project.clone());
+                s.projects.catalog = catalog;
+                s.projects.loaded = true;
+                s.projects.raw = raw;
+                s.projects.show(selected);
+                tx.focus(if s.projects.selected.is_some() { "projects-list" } else { "project-new" });
+            }
+            Err(e) => s.projects.error = e.into(),
+        });
+    });
+}
+
+pub(super) fn close(state: &mut State, tx: &mut Tx) {
+    if !state.projects.busy {
+        state.projects.open = false;
+        tx.focus("projects-open");
+    }
+}
+
+fn finish(state: &mut State, tx: &mut Tx) {
+    state.projects.open = false;
+    tx.focus("rune-composer-field");
+}
+
+enum After {
+    Show(Option<String>),
+    Chat,
+    Start(String, bool),
+}
+
+fn save(state: &mut State, catalog: Catalog, after: After) {
+    let Ok(raw) = serde_json::to_string(&catalog) else {
+        state.projects.error = SAVE_ERROR.into();
+        return;
+    };
+    let previous = state.projects.raw.clone();
+    let gateway = state.gateway().cloned();
+    let updates = state.updates.clone();
+    state.projects.busy = true;
+    state.projects.error.clear();
+    spawn_local(async move {
+        let result = if let After::Start(key, take) = &after {
+            match (gateway, updates) {
+                (Some(g), Some(u)) => g.start_chat(key, *take, &u, (KEY, &previous, &raw)).await.map_err(|e| e.to_string()),
+                _ => Err("The chat is no longer open.".into()),
+            }
+        } else {
+            let next = JsValue::from_str(&raw);
+            let stored = gateway::locked(async move {
+                if stored().await? != previous { return Ok(false); }
+                store::keep(&[(KEY, next)]).await?;
+                Ok(true)
+            }).await;
+            match stored {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(CHANGED.into()),
+                Err(_) => Err(SAVE_ERROR.into()),
+            }
+        };
+        update(move |s, tx| {
+            if let Err(e) = result {
+                s.projects.error = e;
+                return;
+            }
+            s.projects.raw = raw;
+            s.projects.catalog = catalog;
+            match after {
+                After::Show(id) => {
+                    s.projects.show(id);
+                    tx.focus(if s.projects.selected.is_some() { "project-start" } else { "project-new" });
+                }
+                After::Chat => finish(s, tx),
+                After::Start(_, _) => browser_arrived(s, tx),
+            }
+        });
+    });
+}
+
+fn save_project(state: &mut State, _: &mut Tx) {
+    let p = &mut state.projects;
+    if p.busy || p.name.preedit.is_some() || p.brief.preedit.is_some() { return; }
+    let mut catalog = p.catalog.clone();
+    let name = p.name.text.trim();
+    let brief = p.brief.text.trim();
+    let Some(id) = p.selected.clone().or_else(|| identity().ok()) else {
+        p.error = "Could not create a project ID.".into();
+        return;
+    };
+    if let Err(error) = catalog.save(&id, p.selected.is_none(), name, brief) {
+        p.error = error.into();
+        return;
+    }
+    save(state, catalog, After::Show(Some(id)));
+}
+
+fn delete(state: &mut State, _: &mut Tx) {
+    let p = &state.projects;
+    let Some(id) = p.selected.as_deref().filter(|_| p.deleting && !p.busy) else { return };
+    let mut catalog = p.catalog.clone();
+    if let Err(error) = catalog.remove_project(id) {
+        state.projects.error = error.into();
+        return;
+    }
+    save(state, catalog, After::Show(None));
+}
+
+fn guard(state: &State) -> Result<(), &'static str> {
+    if !idle(state) || state.conversations.busy || state.projects.busy || state.draft.preedit.is_some() {
+        return Err("Wait for this chat to finish first.");
+    }
+    if let Some(g) = state.gateway() {
+        if g.generation() != state.projects.generation {
+            return Err("The page changed. Open Projects again.");
+        }
+        let attaching = g.pictures.loading.get() || !g.pictures.draft.borrow().is_empty();
+        if g.summarizing() || attaching || !state.draft.text.is_empty() {
+            return Err("Finish the current draft or page summary before switching chats.");
+        }
+    }
+    Ok(())
+}
+
+fn assign(state: &mut State, link: ChatLink, after: After) {
+    let Some(id) = state.projects.selected.as_deref() else { return };
+    let mut catalog = state.projects.catalog.clone();
+    if catalog.assign(link, id).is_err() {
+        state.projects.error = CHANGED.into();
+        return;
+    }
+    save(state, catalog, after);
+}
+
+fn add(state: &mut State, take: bool) {
+    if let Err(e) = guard(state) {
+        state.projects.error = e.into();
+        return;
+    }
+    if take && let Some(link) = current(state) {
+        return assign(state, link, After::Chat);
+    }
+    if state.core().is_some() {
+        return navigate(state, crate::history::Change::Create);
+    }
+    let Ok(id) = identity() else {
+        state.projects.error = "Could not create a chat ID.".into();
+        return;
+    };
+    let key = format!("project:{id}");
+    assign(state, ChatLink::gateway(&key), After::Start(key, take));
+}
+
+fn navigate(state: &mut State, change: crate::history::Change) {
+    state.projects.navigation = Some(change.clone());
+    continue_navigation(state, Some(change));
+}
+
+fn continue_navigation(state: &mut State, change: Option<crate::history::Change>) {
+    let (Some(core), Some(updates)) = (state.core().cloned(), state.updates.clone()) else { return };
+    state.projects.busy = true;
+    state.conversations.navigate(&core, &updates, change);
+    navigation_error(state);
+}
+
+pub(super) fn navigation_error(state: &mut State) {
+    if !state.conversations.busy && state.projects.busy && state.projects.navigation.is_some() {
+        state.projects.busy = false;
+        // A confirmed create may still need a refresh. Retry the original receipt.
+        if !state.core().is_some_and(|c| matches!(*c.owner.borrow(), Owner::Navigating(_))) {
+            state.projects.navigation = None;
+        }
+        state.projects.error = state.conversations.error.clone().unwrap_or_else(|| "Could not switch chats.".into());
+    }
+}
+
+/// A create has no conversation ID until the companion confirms the new scope.
+pub(super) fn arrived(state: &mut State, core: &Core, tx: &mut Tx) {
+    let Some(change) = state.projects.navigation.take() else { return };
+    state.projects.busy = false;
+    let scope = &core.scope;
+    if matches!(change, crate::history::Change::Create) {
+        assign(state, ChatLink::companion(&scope.store, &scope.conversation), After::Chat);
+    } else {
+        finish(state, tx);
+    }
+}
+
+fn browser_arrived(state: &mut State, tx: &mut Tx) {
+    let draft = state.gateway().and_then(|g| draft::restore(draft_key(&g.key.borrow())));
+    if let Some(text) = draft { state.replace_draft(text); }
+    finish(state, tx);
+}
+
+fn select(state: &mut State, link: Option<&ChatLink>, tx: &mut Tx) {
+    if let Err(e) = guard(state) {
+        state.projects.error = e.into();
+        return;
+    }
+    if link.is_some() && current(state).as_ref() == link { return finish(state, tx); }
+    if let Some(ChatLink::Companion { store, conversation }) = link {
+        if state.core().is_some_and(|c| &c.scope.store == store) {
+            navigate(state, crate::history::Change::Select { conversation: conversation.clone() });
+        } else {
+            state.projects.error = "Open this chat with its original companion.".into();
+        }
+        return;
+    }
+    let (Some(g), Some(u)) = (state.gateway().cloned(), state.updates.clone()) else {
+        state.projects.error = "Open this chat in browser mode.".into();
+        return;
+    };
+    let target = link.cloned();
+    state.projects.busy = true;
+    spawn_local(async move {
+        let result = if let Some(ChatLink::Gateway { key }) = target {
+            g.open_chat(&key, &u).await
+        } else {
+            g.leave_chat(&u).await
+        };
+        update(move |s, tx| match result {
+            Ok(()) => browser_arrived(s, tx),
+            Err(e) => s.projects.error = e.to_string(),
+        });
+    });
+}
+
+fn insert_brief(state: &mut State, tx: &mut Tx) {
+    if !idle(state) || state.projects.busy || state.draft.preedit.is_some() { return; }
+    if state.gateway().and_then(|g| g.generation()) != state.projects.generation {
+        state.projects.error = "The page changed. Open Projects again.".into();
+        return;
+    }
+    let Some(project) = state.projects.selected() else { return };
+    let member = current(state).and_then(|link| state.projects.catalog.chat(&link)?.project.as_ref());
+    if member != state.projects.selected.as_ref() { return; }
+    let (suffix, clipped) = crate::prompt_suffix(&state.draft.text, project.brief.clone());
+    if clipped {
+        state.projects.error = "Make room in the prompt for the full brief first.".into();
+        return;
+    }
+    let mut text = state.draft.text.clone();
+    text.push_str(&suffix);
+    state.replace_draft(text);
+    finish(state, tx);
+}
+
+fn field(state: &State, name: bool) -> El {
+    let (p, font) = (state.preferences.palette(), state.preferences.typography());
+    let (key, label, edit) = if name { ("project-name", "Project name", &state.projects.name) }
+        else { ("project-brief", "Brief", &state.projects.brief) };
+    let input = ::rune::el::text_input(edit, font.input()).key(key).w_full().min_h(if name { 44.0 } else { 110.0 })
+        .padding(10.0).fill(p.field).border(1.0, p.line_strong).radius(6.0)
+        .color(p.ink).caret(p.ink, p.selection).theme_caret(p)
+        .on_edit(move |s: &mut State| if name { &mut s.projects.name } else { &mut s.projects.brief });
+    let input = if name { input.single_line() } else { input };
+    metldr_ui::field::field(font.text(label), input, label, Default::default(), |line| font.text(line))
+}
+
+pub(super) fn view(state: &State) -> El {
+    let (p, font) = (state.preferences.palette(), state.preferences.typography());
+    let panel = &state.projects;
+    let enabled = !panel.busy;
+    let button = |title: &str, key: &str, action: fn(&mut State, &mut Tx)| {
+        conversations::sheet_button(p, font, title, key.into(), enabled, action)
+    };
+    let mut body = col().w_full().gap(12.0);
+    if !panel.error.is_empty() {
+        body = body.child(font.text(&panel.error).wrap().role("alert").color(p.red));
+    }
+    if panel.busy {
+        body = body.child(font.text("Opening projects…").role("status"));
+    } else if panel.navigation.is_some() {
+        body = body.child(button("Retry opening chat", "project-retry", |s, _| continue_navigation(s, None)));
+    } else if panel.editing {
+        body = body.child(field(state, true)).child(field(state, false))
+            .child(row().gap(8.0)
+                .child(button("Save project", "project-save", save_project))
+                .child(button("Cancel", "project-cancel", |s, tx| {
+                    s.projects.editing = false;
+                    s.projects.error.clear();
+                    tx.focus(if s.projects.selected.is_some() { "project-edit" } else { "project-new" });
+                })));
+    } else if panel.loaded {
+        let active = current(state);
+        if let Some(project) = panel.selected() {
+            let member = active.as_ref().and_then(|a| panel.catalog.chat(a)).and_then(|c| c.project.as_ref());
+            body = body.child(row().w_full().justify_between()
+                .child(button("All projects", "projects-list", |s, tx| { s.projects.show(None); tx.focus("project-new"); }))
+                .child(button("Edit project", "project-edit", |s, tx| s.projects.edit(tx))))
+                .child(font.text(&project.name).font(font.font(18.0, 600.0)).wrap().role("heading"));
+            if !project.brief.is_empty() {
+                body = body.child(font.text(&project.brief).wrap());
+                if member == panel.selected.as_ref() {
+                    body = body.child(button("Add brief to current prompt", "project-insert", insert_brief));
+                }
+            }
+            body = body.child(button("New chat in project", "project-start", |s, _| add(s, false)));
+            if member != panel.selected.as_ref() {
+                let label = if member.is_some() { "Move current chat here" } else { "Add current chat" };
+                body = body.child(button(label, "project-add", |s, _| add(s, true)));
+            }
+        } else {
+            body = body.child(button("New project", "project-new", |s, tx| s.projects.edit(tx)));
+            let mut projects: Vec<_> = panel.catalog.projects.iter().collect();
+            projects.sort_by_key(|(_, project)| project.name.as_str());
+            for (id, project) in projects {
+                let id = id.clone();
+                body = body.child(conversations::chat_row(p, font, &project.name, None, format!("project-{id}"), true, move |s, tx| {
+                    s.projects.show(Some(id.clone()));
+                    tx.focus("project-start");
+                }));
+            }
+        }
+        let mut chats: Vec<_> = panel.catalog.chats.iter().filter(|c| c.project == panel.selected).collect();
+        if !chats.is_empty() {
+            let heading = if panel.selected.is_some() { "Chats" } else { "Chats outside projects" };
+            body = body.child(font.text(heading).role("heading"));
+        }
+        chats.sort_unstable_by_key(|chat| chat.number);
+        for chat in chats {
+            let link = chat.link.clone();
+            let mut label = format!("Chat {}", chat.number);
+            if Some(&link) == active.as_ref() { label.push_str(" (current)"); }
+            let key = format!("project-chat-{}-{}", chat.project.as_deref().unwrap_or_default(), chat.number);
+            body = body.child(conversations::chat_row(p, font, &label, None, key, true, move |s, tx| select(s, Some(&link), tx)));
+        }
+        if in_browser_chat(state) {
+            body = body.child(button("Return to page chat", "project-leave", |s, tx| select(s, None, tx)));
+        }
+        if panel.deleting {
+            body = body.child(font.text("Delete this project and its brief? All chats will stay available.").wrap().role("alert"))
+                .child(row().gap(8.0)
+                    .child(button("Cancel", "project-keep", |s, tx| { s.projects.deleting = false; tx.focus("project-delete"); }))
+                    .child(button("Delete", "project-confirm", delete)));
+        } else if panel.selected.is_some() {
+            body = body.child(button("Delete project", "project-delete", |s, tx| { s.projects.deleting = true; tx.focus("project-keep"); }));
+        }
+    }
+    screen(state, "Projects", "projects", body, close)
+}
