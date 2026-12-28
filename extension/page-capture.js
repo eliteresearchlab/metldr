@@ -59,12 +59,13 @@ export function capturePage(find, about) {
     return { found: true };
   }
   // A PDF tab shows the browser's viewer, not the document; the chat reads the file instead.
-  if (document.contentType === "application/pdf") {
+  const pdf = document.contentType === "application/pdf";
+  if (pdf && !find?.collect) {
     return { title: document.title || decodeURIComponent(location.pathname.split("/").pop() ?? ""), pdf: true };
   }
   const BLOCK_LIMIT = 4000;
   const TEXT_LIMIT = 65536;
-  const SKIP = "script,style,noscript,template,svg,canvas,iframe,object,embed,video,audio,form,fieldset,label:has(input,textarea,select),input,textarea,select,button,nav,dialog,[hidden],[inert],[aria-hidden='true'],[role='navigation'],[role='banner'],[role='contentinfo'],[role='complementary'],[role='search'],[role='dialog'],[role='textbox']";
+  const SKIP = `script,style,noscript,template,svg,canvas,iframe,object,embed,video,audio,form,fieldset,label:has(input,textarea,select),input,textarea,select,${find?.collect ? "button:not(th button)" : "button"},nav,dialog,[hidden],[inert],[aria-hidden='true'],[role='navigation'],[role='banner'],[role='contentinfo'],[role='complementary'],[role='search'],[role='dialog'],[role='textbox']`;
   // The same without what a page may put on its real content by mistake.
   const NEVER = "script,style,noscript,template,svg,canvas,iframe,object,embed,video,audio,input,textarea,select,button,nav,[hidden],[role='navigation'],[role='search'],[role='textbox']";
   const CLUTTER = /(?:^|[\s_-])(share|sharing|social|comments?|related|promo|advert|advertisement|ads|sponsor(?:ed)?|cookie|consent|newsletter|subscribe|sidebar|breadcrumbs?|recommended|recommendations?|subscription|toc|popup|modal|pagination|skip-link)(?:$|[\s_-])/i;
@@ -99,8 +100,9 @@ export function capturePage(find, about) {
     return size < 1200 && linked * 3 < size && aside.closest("article,main") !== null;
   };
   let detached = false;
+  const detachedSkip = SKIP.replace("form,fieldset,", "") + ",[contenteditable]";
   const skipped = (element) => {
-    if (detached) return !!element.closest(SKIP + ",[contenteditable]") || element.style.display === "none" || element.style.visibility === "hidden";
+    if (detached) return !!element.closest(detachedSkip);
     if (element.matches(lenient ? NEVER : SKIP) || element.isContentEditable) return true;
     // A site header or footer is chrome; a header that holds the page's h1 is its title.
     if (element.tagName === "FOOTER" && !element.closest("article")) return true;
@@ -233,7 +235,7 @@ export function capturePage(find, about) {
         ? !skipped(cell)
         : cell.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
       // Invisible cells that still occupy space leave a blank column.
-      if (!visible && (detached || !cell.checkVisibility())) continue;
+      if (!visible && (detached ? cell.hidden : !cell.checkVisibility())) continue;
       covered();
       const end = index + (cell.rowSpan || Infinity);
       for (let wide = 0; wide < cell.colSpan && line.length < 100; wide++) {
@@ -261,30 +263,65 @@ export function capturePage(find, about) {
   if (find?.collect) {
     // A pager supplies an address, never a command. Never follow a redirect or insert fetched
     // content into a live document. A template also keeps images and frames from loading.
-    const { url, fields, limit, bytes, source } = find.collect;
-    if (location.href !== source || new URL(url).origin !== location.origin) return null;
-    if (fields.length > 12 || fields.some(f => f.length > 200)) return { full: true, columns: [], rows: [], next: "", instead: "" };
+    const { url, fields, limit, bytes, source, pager, from = source } = find.collect;
+    const path = p => p.replace(/\/$/, "").replace(/\/(?:(?:page|p)[/_:-]?)?\d+$/i, "")
+      .replace(/[-_]?\d+(?=\.\w+$)/, "").replace(/\d+$/, "#");
+    const allowed = target => target && /^https?:$/.test(target.protocol) && target.origin === location.origin
+      && !target.username && !target.password && target.href.length <= 2048;
+    const current = URL.parse(url);
+    if (location.href !== source || !allowed(current) || (!pager && path(current.pathname) !== path(URL.parse(from)?.pathname ?? ""))) return null;
+    const empty = { columns: [], rows: [], table: false, full: false, next: "", instead: "" };
+    if (pdf) return { ...empty, instead: "pdf" };
+    if (fields.length > 12 || fields.some(f => f.length > 200)) return { ...empty, full: true };
     const next = root => {
-      let link = root.querySelector("link[rel~=next][href],a[rel~=next][href]");
-      for (const pager of root.querySelectorAll("nav,[role=navigation],.pagination,.pager,[aria-label*='pagination' i]")) {
-        if (link) break;
-        const links = Array.from(pager.querySelectorAll("a[href]:not([aria-disabled=true],.disabled,[download])"));
-        link = links.find(a => /^(?:next(?: page)?\s*[›»>→]?|[›»>→])$/i.test(clean(a.getAttribute("aria-label") || a.textContent)));
+      const usable = a => !a.closest("[aria-disabled=true],.disabled,[download],[hidden]");
+      const loose = a => usable(a) && !a.closest(":not(body):is(article,[role=article],[role=comment],[class*='comment' i],[id*='comment' i],[rel~=ugc])");
+      const named = a => /^(?:(?:go to )?next(?: page)?\s*[›»>→]?|[›»>→])$/i.test(clean(a.getAttribute("aria-label") || a.textContent));
+      let target, best = 0, conflict = false;
+      const consider = (a, rank) => {
+        if (rank < best) return;
+        const address = URL.parse(a.getAttribute("href"), url);
+        if (address) address.hash = "";
+        if (rank > best) {
+          target = address;
+          best = rank;
+          conflict = false;
+        } else if (target?.href !== address?.href) conflict = true;
+      };
+      for (const pager of root.querySelectorAll("nav,[role=navigation],.pagination,.pager,.nav-links,[aria-label*='pagination' i]")) {
+        const links = Array.from(pager.querySelectorAll("a[href]")).filter(usable);
         const current = pager.querySelector("[aria-current=page],.active,.current,strong,b")
           ?? links.find(a => URL.parse(a.getAttribute("href"), url)?.href === url)
           ?? pager.querySelector("span:not(a span)");
         const number = Number(current?.textContent);
-        if (!link && Number.isInteger(number) && number > 0) link = links.find(a => Number(a.textContent) === number + 1);
+        const explicit = pager.matches(".pagination,.pager,[aria-label*='pagination' i]");
+        for (const a of links) {
+          const numbered = Number.isInteger(number) && number > 0 && Number(a.textContent) === number + 1;
+          const related = a.relList.contains("next");
+          if (numbered || named(a)) consider(a, 2 + (explicit ? 2 : 0) + (numbered || related ? 1 : 0));
+          else if (related) consider(a, 1);
+        }
       }
-      if (!link || link.closest("[aria-disabled=true],.disabled,[download]")) return "";
-      const target = URL.parse(link.getAttribute("href"), url);
-      if (!target || target.origin !== location.origin) return null;
-      if (target.username || target.password || target.href.length > 2048) return null;
-      target.hash = "";
-      return target.href;
+      const pager = best > 1;
+      if (!pager) {
+        for (const a of root.querySelectorAll("link[rel~=next][href],a[href]")) {
+          if ((a.relList.contains("next") || named(a)) && loose(a)) consider(a, 1);
+        }
+      }
+      if (!best || conflict) return { next: "" };
+      if (!allowed(target)) return { next: null };
+      if (!pager && path(target.pathname) !== path(current.pathname)) return { next: "", off_path: true };
+      return { next: target.href, pager };
     };
+    const collectionRoot = root => root.querySelector("main,[role=main]") ?? root;
     const extract = (root, code) => {
       const text = cell => cell ? clean(inline(cell)) : "";
+      // Include the unrequested columns too. Keep only the checksum of their text.
+      let digest = 2166136261;
+      const include = value => {
+        digest = Math.imul(digest ^ value.length, 16777619);
+        for (let i = 0; i < value.length; i++) digest = Math.imul(digest ^ value.charCodeAt(i), 16777619);
+      };
       let columns = fields, rows = [], length = 0, full = false;
       const add = row => {
         if (!row.some(Boolean)) return;
@@ -292,7 +329,7 @@ export function capturePage(find, about) {
         if (rows.length >= limit || length > bytes) full = true;
         else rows.push(row);
       };
-      const main = root.querySelector("main,[role=main]") ?? root;
+      const main = collectionRoot(root);
       const requested = fields.map(name => name.toLowerCase());
       let best = 0, chosen;
       for (const table of main.querySelectorAll("table")) {
@@ -300,51 +337,69 @@ export function capturePage(find, about) {
         const head = table.rows[0];
         const labels = placed(head, [], 1).map(text);
         const header = head.closest("thead") || head.querySelector("th,[role=columnheader]")
-          || labels.some(label => requested.includes(label.toLowerCase()));
+          || detached && labels.some(label => requested.includes(label.toLowerCase()));
         const names = labels.map((label, i) => header && label || `Column ${i + 1}`);
-        const keys = names.map(name => name.toLowerCase());
-        const indices = fields.length ? requested.map(key => keys.indexOf(key)) : names.map((_, i) => i);
+        const keys = (detached ? names : labels).map(name => name.toLowerCase());
+        const indices = fields.length ? requested.map(key => {
+          const i = keys.indexOf(key);
+          if (i >= 0) keys[i] = null;
+          return i;
+        }) : names.map((_, i) => i);
         const score = indices.filter(i => i >= 0).length;
-        if (score > best) { best = score; chosen = { table, names, indices, header }; }
+        if (!detached && fields.length && (!header || score < fields.length)) continue;
+        if (score > best) { best = score; chosen = { table, names, indices, header, labels }; }
       }
       if (chosen) {
         const { table, names, indices, header } = chosen;
+        if (header) chosen.labels.forEach(include);
         columns = indices.map((i, n) => names[i] || fields[n]);
-        if (columns.length > 12 || columns.some(name => name.length > 200)) return { full: true, columns: [], rows, next: "", instead: "" };
+        if (columns.length > 12 || columns.some(name => name.length > 200)) return { ...empty, full: true };
         let group, spans;
         for (const row of table.rows) {
           if (full) break;
           if ((header && row === table.rows[0]) || row.closest("thead,tfoot") || skipped(row)) continue;
           if (group !== row.parentNode) { group = row.parentNode; spans = []; }
-          const cells = placed(row, spans, row.rowIndex);
-          add(indices.map(i => text(cells[i])));
+          const cells = placed(row, spans, row.rowIndex).map(text);
+          digest = Math.imul(digest ^ cells.length, 16777619);
+          cells.forEach(include);
+          add(indices.map(i => cells[i] ?? ""));
         }
       } else {
+        const instead = replacement(root, code, 0);
+        if (instead || find.collect.table) return { ...empty, instead };
         if (!fields.length) columns = ["Item"];
+        const matched = new Set();
         for (const item of main.querySelectorAll("li,article,[role=listitem]")) {
           if (full) break;
           if (item.closest("nav,[role=navigation],.pager,.pagination,li li") || skipped(item)) continue;
-          if (!fields.length || fields.length === 1 && fields[0].toLowerCase() === "item") add([text(item)]);
-          else {
-            const parts = item.querySelectorAll("[itemprop],[data-label],[class],h1,h2,h3,h4,a");
+          const value = text(item);
+          include(value);
+          if (!fields.length || fields.length === 1 && requested[0] === "item") {
+            matched.add("item");
+            add([value]);
+          } else {
+            const parts = item.querySelectorAll("[itemprop],[data-label]");
             add(requested.map(key => {
               for (const part of parts) {
-                if ([part.getAttribute("itemprop"), part.getAttribute("data-label"), ...part.classList].some(n => n?.toLowerCase() === key) && !skipped(part)) return text(part);
+                if ([part.getAttribute("itemprop"), part.getAttribute("data-label")].some(n => n?.toLowerCase() === key) && !skipped(part)) {
+                  matched.add(key);
+                  return text(part);
+                }
               }
-              const name = key === "name" && item.querySelector("h1,h2,h3,h4,a");
-              return name && !skipped(name) ? text(name) : "";
+              return "";
             }));
           }
         }
+        if (!matched.size || (!detached && requested.some(key => !matched.has(key)))) return empty;
       }
       const instead = rows.length ? (code >= 400 ? String(code) : "") : replacement(root, code, 0);
-      return { columns, rows, full, next: next(root), instead };
+      return { columns, rows, table: !!chosen, digest: digest >>> 0, full, ...next(root), instead };
     };
     if (url === source) return extract(document, status);
     return (async () => {
       const response = await fetch(url, { mode: "same-origin", redirect: "error", signal: AbortSignal.timeout(10000) });
       if (!response.body || !response.headers.get("Content-Type")?.startsWith("text/html")) {
-        return response.ok ? null : { columns: [], rows: [], next: "", full: false, instead: String(response.status) };
+        return response.ok ? null : { ...empty, instead: String(response.status) };
       }
       let html = "", bytes = 0;
       const decoder = new TextDecoder();
@@ -354,6 +409,53 @@ export function capturePage(find, about) {
       }
       const template = document.createElement("template");
       template.innerHTML = html + decoder.decode();
+      // Fetched pages have no computed styles. Learn each class combination once per position.
+      const position = node => [node.closest("th,td")?.cellIndex ?? "list", node.parentElement?.tagName ?? "BODY", node.tagName].join("/");
+      const hidden = new Map();
+      const visible = new Set();
+      const combination = (key, names) => key + ":" + names.sort().join(" ");
+      const check = { checkOpacity: true, checkVisibilityCSS: true };
+      const items = ":is(table,li,article,[role=listitem])";
+      const classes = `${items}[class],${items} [class],[class]:has(${items})`;
+      for (const node of collectionRoot(document).querySelectorAll(classes)) {
+        const key = position(node);
+        if (node.checkVisibility(check) || getComputedStyle(node).display === "contents") {
+          visible.add(combination(key, [...node.classList]));
+          for (const name of node.classList) visible.add(key + "/" + name);
+        } else if (node.parentElement?.checkVisibility(check) && !node.hidden && !node.style.display && !node.style.visibility && !node.style.opacity) {
+          const names = [...node.classList];
+          hidden.set(combination(key, names), { key, names, collapsed: getComputedStyle(node).display === "none" });
+        }
+      }
+      // Classes can be visible separately and hidden only when combined. Look rules up by their rarest class.
+      const uses = new Map(), rules = new Map();
+      for (const { key, names } of hidden.values()) {
+        for (const name of names) uses.set(key + "/" + name, (uses.get(key + "/" + name) ?? 0) + 1);
+      }
+      for (const { key, names, collapsed } of hidden.values()) {
+        const unique = names.filter(name => !visible.has(key + "/" + name));
+        // Classes that all show elsewhere say nothing about other combinations.
+        if (!unique.length) continue;
+        const rarest = key + "/" + unique.reduce((a, b) => uses.get(key + "/" + b) < uses.get(key + "/" + a) ? b : a);
+        if (!rules.has(rarest)) rules.set(rarest, []);
+        rules.get(rarest).push({ names: unique, collapsed });
+      }
+      const learned = node => {
+        const key = position(node), names = [...node.classList];
+        const signature = combination(key, names);
+        if (visible.has(signature)) return;
+        if (hidden.has(signature)) return hidden.get(signature);
+        for (const name of names) {
+          const rule = rules.get(key + "/" + name)?.find(r => r.names.every(n => node.classList.contains(n)));
+          if (rule) return rule;
+        }
+      };
+      // Mark the inert copy so a lookup that jumps straight to a row or field also checks its parents.
+      for (const node of template.content.querySelectorAll(hidden.size ? "[class],[style]" : "[style]")) {
+        const rule = node.classList.length ? learned(node) : undefined;
+        if (rule?.collapsed || node.style?.display === "none") node.setAttribute("hidden", "");
+        else if (rule || node.style?.visibility === "hidden" || node.style?.opacity === "0") node.setAttribute("aria-hidden", "true");
+      }
       detached = true;
       return extract(template.content, response.status);
     })();

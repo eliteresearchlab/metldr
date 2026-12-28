@@ -3,7 +3,6 @@ use super::*;
 use metldr_conversation::MAX_TABLE_ROWS;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashSet;
 
 const MAX_ROWS: usize = 5_000;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -21,7 +20,7 @@ fn fields(question: &str) -> Option<Vec<String>> {
     if !matches!(preposition, "from" | "across" | "on" | "over") {
         return None;
     }
-    if matches!(names, "rows" | "all rows" | "the rows" | "the table" | "items") {
+    if matches!(names, "rows" | "all rows" | "the rows" | "table" | "the table" | "items" | "all items") {
         return Some(vec![]);
     }
     let names = names.replace(" and ", ",").replace(" & ", ",");
@@ -34,9 +33,35 @@ fn fields(question: &str) -> Option<Vec<String>> {
 struct Page {
     columns: Vec<String>,
     rows: Vec<Vec<String>>,
+    digest: Option<u32>,
+    table: bool,
+    #[serde(default)]
+    pager: bool,
+    #[serde(default)]
+    off_path: bool,
     instead: String,
     full: bool,
     next: Option<String>,
+}
+
+impl Page {
+    fn collect_locally(&self, names: &[String]) -> bool {
+        // Only a confirmed mismatch of named fields goes back to ordinary chat.
+        self.full || names.is_empty()
+            || self.columns.iter().map(|s| s.to_lowercase()).eq(names.iter().map(String::as_str))
+    }
+}
+
+fn pdf(url: &str) -> bool {
+    url.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase().ends_with(".pdf")
+}
+
+async fn read_page(tab: f64, mut collect: serde_json::Value) -> Option<Page> {
+    collect["limit"] = MAX_ROWS.into();
+    collect["bytes"] = MAX_BYTES.into();
+    let args = json!([{"collect":collect}]);
+    let (_, result) = gateway::inject(tab, args).await.ok()?;
+    serde_json::from_str(&js_sys::JSON::stringify(&result).ok()?.as_string()?).ok()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,6 +76,11 @@ pub(super) struct Collection {
     next: Option<String>,
     pub(super) columns: Vec<String>,
     pub(super) rows: Vec<Vec<String>>,
+    digest: Option<u32>,
+    #[serde(default)]
+    pager: bool,
+    #[serde(default)]
+    table: bool,
     reason: String,
 }
 
@@ -69,24 +99,26 @@ impl Collection {
             self.reason = reason;
             return;
         }
-        let before = self.rows.len();
+        if !page.full && page.digest.is_some() && page.digest == self.digest && self.rows.ends_with(&page.rows) {
+            self.reason = "This page repeats the previous page.".into();
+            self.next = None;
+            return;
+        }
+        let missing = page.columns.is_empty();
+        self.digest = page.digest;
+        self.pager = page.pager;
+        self.table |= page.table;
         if self.columns.is_empty() {
             self.columns = page.columns;
         }
         let mut bytes = self.bytes();
-        let mut seen: HashSet<_> = self.rows.iter().collect();
-        let mut fresh = Vec::new();
-        for row in &page.rows {
-            if !seen.insert(row) {
-                continue;
-            }
+        for row in page.rows {
             bytes += row.iter().map(String::len).sum::<usize>();
-            if bytes > MAX_BYTES || before + fresh.len() == MAX_ROWS {
+            if bytes > MAX_BYTES || self.rows.len() == MAX_ROWS {
                 break;
             }
-            fresh.push(row.clone());
+            self.rows.push(row);
         }
-        self.rows.extend(fresh);
         let Some(mut url) = self.next.take() else { return };
         if let Some(fragment) = url.find('#') {
             url.truncate(fragment);
@@ -96,9 +128,10 @@ impl Collection {
             _ if self.rows.len() == MAX_ROWS => "Reached the limit of 5,000 rows.".into(),
             _ if bytes > MAX_BYTES => "Reached the 2 MB text limit.".into(),
             _ if page.full => "Reached the table size limit.".into(),
-            _ if self.rows.len() == before => "This page had no new rows.".into(),
+            _ if missing => "No matching rows were found on this page.".into(),
+            _ if page.off_path => "The next link leads to another part of this site.".into(),
             None => "The next link leaves this site or is invalid.".into(),
-            Some(next) if next.is_empty() => "Reached the last page.".into(),
+            Some(next) if next.is_empty() => "No next page link was found.".into(),
             Some(next) if self.visited.contains(&next) => "The next link returns to a page already read.".into(),
             _ if self.visited.len() >= MAX_PAGES => format!("Reached the limit of {MAX_PAGES} pages."),
             Some(next) => {
@@ -137,7 +170,9 @@ impl Collection {
     }
 
     fn save(&self) -> Option<()> {
-        draft::storage()?.set_item(KEY, &serde_json::to_string(self).ok()?).ok()
+        let storage = draft::storage()?;
+        if self.rows.is_empty() && storage.get_item(KEY).ok()?.is_some() { return Some(()) }
+        storage.set_item(KEY, &serde_json::to_string(self).ok()?).ok()
     }
 
     fn pause(&mut self) {
@@ -148,18 +183,29 @@ impl Collection {
     }
 }
 
-impl Updates {
-    pub(super) fn restore_rows(&self, chat: &str) {
-        let raw = draft::storage().and_then(|s| s.get_item(KEY).ok().flatten());
-        let saved = raw.and_then(|s| serde_json::from_str::<Collection>(&s).ok())
-            .filter(|c| c.chat == chat && c.valid());
-        self.collection.replace(saved.map(|mut c| { c.pause(); c }));
-    }
+pub(super) fn companion_key(store: &str, conversation: &str) -> String {
+    format!("{store}:{conversation}")
+}
 
-    pub(super) fn forget_rows(&self) {
-        if self.collection.take().is_some() && let Some(storage) = draft::storage() {
-            let _ = storage.remove_item(KEY);
-        }
+fn for_chat(saved: &str, chat: &str) -> Option<Collection> {
+    serde_json::from_str::<Collection>(saved).ok().filter(|c| c.chat == chat)
+}
+
+fn saved(chat: &str) -> Option<Collection> {
+    for_chat(&draft::storage()?.get_item(KEY).ok()??, chat)
+}
+
+/// The rows go with their chat; another chat's rows stay.
+pub(super) fn forget(chat: &str) {
+    if saved(chat).is_some() && let Some(storage) = draft::storage() {
+        let _ = storage.remove_item(KEY);
+    }
+}
+
+impl Updates {
+    /// Shows the rows of `chat`. Rows of another chat stay saved for the reader's return.
+    pub(super) fn restore_rows(&self, chat: &str) {
+        self.collection.replace(saved(chat).filter(Collection::valid).map(|mut c| { c.pause(); c }));
     }
 
     pub(super) fn collecting(&self) -> bool {
@@ -169,15 +215,25 @@ impl Updates {
     pub(super) fn stop_rows(&self) -> bool {
         let mut slot = self.collection.borrow_mut();
         let Some(c) = slot.as_mut().filter(|c| c.running.is_some()) else { return false };
-        c.pause();
+        self.pause_rows(c);
         self.changed();
         true
     }
 
-    fn start_rows(self: &Rc<Self>, mut collection: Collection) {
+    fn pause_rows(&self, c: &mut Collection) {
+        c.pause();
+        if c.rows.is_empty() && let Some(mut previous) = saved(&c.chat).filter(|s| !s.rows.is_empty() && s.valid()) {
+            self.presentation.borrow_mut().error = Some(c.report());
+            previous.pause();
+            *c = previous;
+        }
+    }
+
+    fn start_rows(self: &Rc<Self>, mut collection: Collection, mut first: Option<Page>) {
         let token = Rc::new(());
         collection.running = Some(token.clone());
         collection.reason.clear();
+        let source = collection.source.clone();
         self.collection.replace(Some(collection));
         self.presentation.borrow_mut().error = None;
         self.changed();
@@ -185,57 +241,41 @@ impl Updates {
         spawn_local(async move {
             let current = || !updates.closed.get() && updates.collection.borrow().as_ref()
                 .and_then(|c| c.running.as_ref()).is_some_and(|r| Rc::ptr_eq(r, &token));
-            let tab = gateway::active_tab().await;
-            if !current() { return }
-            let Ok((tab, source)) = tab else {
-                if let Some(c) = updates.collection.borrow_mut().as_mut() {
-                    c.reason = "Select the list or table page.".into();
-                    c.pause();
-                }
-                return updates.changed();
-            };
-            {
-                let mut slot = updates.collection.borrow_mut();
-                let Some(c) = slot.as_mut() else { return };
-                if c.source.is_empty() {
-                    c.source = source.clone();
-                    c.next = Some(source.clone());
-                }
-                if c.source != source || (c.chat.starts_with("http") && c.chat != gateway::page_key(&source)) {
-                    c.reason = "Return to the original page to continue.".into();
-                    c.pause();
-                    return updates.changed();
-                }
-            }
             while current() {
-                let (url, names) = {
-                    let slot = updates.collection.borrow();
-                    let Some(c) = slot.as_ref() else { return };
-                    let names = if c.columns.is_empty() { fields(&c.question).unwrap_or_default() } else { c.columns.clone() };
-                    let Some(url) = c.next.clone() else { return };
-                    (url, names)
+                let read = if let Some(page) = first.take() {
+                    Ok(page)
+                } else {
+                    let (url, request) = {
+                        let slot = updates.collection.borrow();
+                        let Some(c) = slot.as_ref() else { return };
+                        let Some(url) = c.next.clone() else { return };
+                        let request = json!({"source":source,"url":url,"fields":c.columns,"table":c.table,
+                            "pager":c.pager,"from":c.visited.last().unwrap_or(&source)});
+                        (url, request)
+                    };
+                    let failed = "The page could not load. Check site access and try again.";
+                    if let Ok((tab, active)) = gateway::active_tab().await && active == source {
+                        if crate::flow::check_access(&url, false).await.is_ok() && current() {
+                            read_page(tab, request).await.ok_or(failed)
+                        } else { Err(failed) }
+                    } else {
+                        Err("Return to the original page to continue.")
+                    }
                 };
-                let read = async {
-                    crate::flow::check_access(&url, url == source).await.ok()?;
-                    if !current() { return None }
-                    let args = json!([{"collect":{"source":source,"url":url,"fields":names,"limit":MAX_ROWS,"bytes":MAX_BYTES}}]);
-                    let (_, result) = gateway::inject(tab, args).await.ok()?;
-                    serde_json::from_str::<Page>(&js_sys::JSON::stringify(&result).ok()?.as_string()?).ok()
-                }.await;
                 if !current() { return }
                 {
                     let mut slot = updates.collection.borrow_mut();
                     let Some(c) = slot.as_mut() else { return };
                     match read {
-                        Some(page) => c.accept(page),
-                        None => c.reason = "The page could not load. Check site access and try again.".into(),
+                        Ok(page) => c.accept(page),
+                        Err(reason) => c.reason = reason.into(),
                     }
                     if c.save().is_none() {
                         c.reason = "Could not save progress. Save the table before closing the panel.".into();
                     }
                     updates.changed();
                     if !c.reason.is_empty() {
-                        c.pause();
+                        updates.pause_rows(c);
                         return;
                     }
                 }
@@ -253,40 +293,73 @@ impl State {
             return;
         }
         spawn_local(async move {
-            if let Ok((_, url)) = gateway::active_tab().await {
-                let path = url.split(['?', '#']).next().unwrap_or_default();
-                if crate::flow::validate_url(&url).is_ok() && !path.to_ascii_lowercase().ends_with(".pdf") {
-                    updates.web_page.set(true);
-                    updates.changed();
-                }
+            if let Ok((_, url)) = gateway::active_tab().await
+                && !pdf(&url) && crate::flow::validate_url(&url).is_ok()
+            {
+                updates.web_page.set(true);
+                updates.changed();
             }
         });
     }
 
-    pub(super) fn collect_rows(&mut self, tx: &mut Tx) -> bool {
-        let Some(updates) = self.updates.clone() else { return false };
+    fn collection_chat(&self) -> Option<String> {
+        match &self.session {
+            Session::Gateway(g) if g.uses_page() => Some(g.key.borrow().clone()),
+            Session::Ready(core) => Some(companion_key(&core.scope.store, &core.scope.conversation)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn collect_rows(&self) -> bool {
         let text = self.draft.text.trim();
-        if fields(text).is_none() { return false }
+        let Some(names) = fields(text) else { return false };
+        let Some(chat) = self.collection_chat() else { return false };
         let question = text.to_owned();
-        let chat = match &self.session {
-            Session::Gateway(g) => g.key.borrow().clone(),
-            Session::Ready(core) => format!("{}:{}", core.scope.store, core.scope.conversation),
-            _ => return false,
-        };
-        let after = updates.presentation.borrow().messages.messages.len();
-        self.clear_draft();
-        updates.start_rows(Collection {
-            chat, after, question, source: String::new(), visited: vec![], next: None, columns: vec![], rows: vec![],
-            reason: String::new(), running: None,
+        spawn_local(async move {
+            let first = async {
+                let (tab, url) = gateway::active_tab().await?;
+                if chat.starts_with("http") && chat != gateway::page_key(&url) {
+                    return Err(FlowError::Host("Return to the original page to collect rows.".into()));
+                }
+                if pdf(&url) { return Ok(None) }
+                crate::flow::check_access(&url, true).await?;
+                let page = read_page(tab, json!({"source":url,"url":url,"fields":names})).await
+                    .ok_or_else(|| FlowError::Host("Could not read the table. Check site access and try again.".into()))?;
+                if page.instead == "pdf" { return Ok(None) }
+                if let Some(reason) = crate::reading::Capture::missing_reason(&page.instead) {
+                    return Err(FlowError::Host(reason));
+                }
+                Ok(page.collect_locally(&names).then_some((url, page)))
+            }.await;
+            HOST.with_borrow(|host| {
+                let Some(host) = host else { return };
+                host.update(move |state, tx| {
+                    if state.draft.text.trim() != question || !state.can_send() || state.collection_chat().as_ref() != Some(&chat) {
+                        return;
+                    }
+                    let (source, page) = match first {
+                        Ok(Some(first)) => first,
+                        Ok(None) => return state.send_question(),
+                        Err(error) => return state.fail(error),
+                    };
+                    let Some(updates) = state.updates.clone() else { return };
+                    let after = updates.presentation.borrow().messages.messages.len();
+                    state.clear_draft();
+                    updates.start_rows(Collection {
+                        chat, after, question, next: Some(source.clone()), source, visited: vec![], columns: vec![], rows: vec![],
+                        reason: String::new(), running: None, digest: None, pager: false, table: false,
+                    }, Some(page));
+                    tx.focus("collect-stop");
+                });
+            });
         });
-        tx.focus("collect-stop");
         true
     }
 
     fn resume_rows(&mut self, tx: &mut Tx) {
-        if self.running() { return }
+        if self.running() || self.collection_chat().is_none() { return }
         if let Some(updates) = &self.updates && let Some(collection) = updates.collection.take() {
-            updates.start_rows(collection);
+            updates.start_rows(collection, None);
             tx.focus("collect-stop");
         }
     }
@@ -306,7 +379,7 @@ impl Collection {
         let status = t.text(self.report()).color(p.ink).wrap_anywhere().role("status");
         let mut body = col().w_full().gap(8.0).child(question).child(status);
         if self.running.is_none() {
-            if self.next.is_some() || self.source.is_empty() {
+            if self.next.is_some() && state.collection_chat().is_some() {
                 let resume = conversations::sheet_button(p, t, "Continue", "collect-resume".into(), !state.running(), State::resume_rows);
                 body = body.child(row().child(resume));
             }
@@ -332,17 +405,28 @@ mod tests {
         Collection {
             question: "collect ID and price from every page".into(), source: "one".into(),
             next: Some("one".into()), chat: "chat".into(), after: 0, visited: vec![],
-            columns: vec![], rows: vec![], reason: String::new(), running: None,
+            columns: vec![], rows: vec![], reason: String::new(), running: None, digest: None, pager: false, table: false,
         }
     }
 
     fn page(id: &str, next: &str) -> Page {
-        Page { columns: vec!["ID".into(), "Price".into()], rows: vec![vec![id.into(), String::new()]],
-            instead: String::new(), full: false, next: Some(next.into()) }
+        Page { table: true, columns: vec!["ID".into(), "Price".into()], rows: vec![vec![id.into(), String::new()]],
+            digest: id.parse().ok(), pager: false, off_path: false, instead: String::new(), full: false, next: Some(next.into()) }
     }
 
     #[test]
-    fn resume_counts_exact_rows_once_and_keeps_identifiers() {
+    fn companion_rows_belong_to_one_chat_in_one_store() {
+        let mut c = start();
+        c.chat = companion_key("one", "chat");
+        c.accept(page("001", "two"));
+        let saved = serde_json::to_string(&c).unwrap();
+        assert!(for_chat(&saved, &companion_key("two", "chat")).is_none());
+        assert!(for_chat(&saved, &companion_key("one", "other")).is_none());
+        assert_eq!(for_chat(&saved, &companion_key("one", "chat")).unwrap().rows, c.rows);
+    }
+
+    #[test]
+    fn resume_keeps_identifiers_and_overlapping_rows() {
         let mut saved = start();
         assert_eq!(fields(&saved.question).unwrap(), ["id", "price"]);
         assert!(fields("how do I collect rows on every page?").is_none());
@@ -353,8 +437,8 @@ mod tests {
         let mut second = page("1", "one");
         second.rows.push(vec!["001".into(), String::new()]);
         restored.accept(second);
-        assert_eq!(restored.rows.len(), 2);
-        assert!(restored.report().contains("Price is missing in rows 1, 2."));
+        assert_eq!(restored.rows.len(), 3);
+        assert!(restored.report().contains("Price is missing in rows 1, 2, 3."));
         assert!(restored.reason.contains("already read"));
         assert!(restored.next.is_none());
     }
@@ -372,6 +456,57 @@ mod tests {
     }
 
     #[test]
+    fn repeated_prices_are_rows_until_the_whole_page_repeats() {
+        let mut saved = start();
+        for (prices, digest, next) in [("5559", 1, "two"), ("9595", 2, "three"), ("9595", 3, "four"), ("9595", 3, "five")] {
+            let mut p = page("", next);
+            p.digest = Some(digest);
+            p.rows = prices.chars().map(|n| vec![String::new(), n.to_string()]).collect();
+            saved.accept(p);
+        }
+        assert_eq!(saved.rows.iter().map(|row| row[1].as_str()).collect::<String>(), "555995959595");
+        assert!(saved.next.is_none() && saved.reason.contains("repeats"));
+    }
+
+    #[test]
+    fn collect_only_matching_fields_on_web_pages() {
+        let mut p = page("001", "two");
+        assert!(p.collect_locally(&fields(&start().question).unwrap()));
+        p.rows.clear();
+        assert!(p.collect_locally(&fields(&start().question).unwrap()));
+        for q in ["extract the dates from every page", "Extract the main arguments from all pages", "collect ID and cost from every page"] {
+            assert!(!p.collect_locally(&fields(q).unwrap()));
+        }
+        assert!(pdf("https://example.org/report.PDF?q=1#page=3"));
+        let mut saved = start();
+        saved.accept(p);
+        assert_eq!(saved.next.as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn a_blank_list_field_can_continue_but_a_size_limit_stays_local() {
+        let mut p = page("", "two");
+        p.table = false;
+        p.columns = vec!["Price".into()];
+        p.rows.clear();
+        let mut saved = start();
+        assert!(p.collect_locally(&["price".into()]));
+        saved.accept(p);
+        assert_eq!(saved.next.as_deref(), Some("two"));
+        let limit = Page { full: true, table: false, columns: vec![], rows: vec![], ..page("", "") };
+        assert!(limit.collect_locally(&[]));
+        assert!(limit.collect_locally(&["price".into()]));
+        let missing = Page { full: false, ..limit };
+        assert!(missing.collect_locally(&[]));
+        assert!(!missing.collect_locally(&["price".into()]));
+        let mut saved = start();
+        saved.accept(page("001", "two"));
+        saved.accept(missing);
+        assert_eq!(saved.rows[0][0], "001");
+        assert!(saved.reason.contains("No matching rows"));
+    }
+
+    #[test]
     fn retry_only_an_unread_page() {
         let mut saved = start();
         saved.accept(page("001", "two"));
@@ -381,10 +516,13 @@ mod tests {
             assert_eq!(saved.rows.len(), 1);
         }
         saved.accept(page("001", "three"));
-        assert!(saved.reason.contains("no new rows"));
+        assert!(saved.reason.contains("repeats"));
         assert!(saved.next.is_none());
         let mut last = start();
         last.accept(page("001", ""));
-        assert!(last.reason.contains("last page"));
+        assert!(last.reason.contains("No next page link"));
+        let mut refused = start();
+        refused.accept(Page { off_path: true, ..page("001", "") });
+        assert!(refused.next.is_none() && refused.reason.contains("another part"));
     }
 }
