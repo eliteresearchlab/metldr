@@ -917,8 +917,9 @@ impl Gateway {
         let (shown, ids) = (self.shown.borrow(), self.shown_ids.borrow());
         let start = shown.len().saturating_sub(KEPT_SHOWN);
         let citations = self.citations.borrow();
+        let (page, sections) = (self.page.borrow(), self.sections.borrow());
         let chat = Saved {
-            page: self.page.borrow().as_deref(),
+            page: page.as_deref(),
             turns,
             shown: shown[start..].iter().map(|(q, a)| (q.as_str(), a.as_str())).collect(),
             pictures: self.pictures.history.borrow().iter().cloned().map(|mut b| {
@@ -926,7 +927,7 @@ impl Gateway {
                 b.turn = b.kept_turn(&omitted);
                 b
             }).collect(),
-            sections: &*self.sections.borrow(),
+            sections: &*sections,
             cited: ids[start..].iter()
                 .map(|id| citations.get(id).map_or(&[][..], |rows| rows.as_slice()))
                 .collect(),
