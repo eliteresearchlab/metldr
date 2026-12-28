@@ -237,6 +237,7 @@ export function capturePage(find, about) {
       // Invisible cells that still occupy space leave a blank column.
       if (!visible && (detached ? cell.hidden : !cell.checkVisibility())) continue;
       covered();
+      if (find?.collect && line.length + cell.colSpan > 100) return null;
       const end = index + (cell.rowSpan || Infinity);
       for (let wide = 0; wide < cell.colSpan && line.length < 100; wide++) {
         spans[line.length] = end;
@@ -322,10 +323,13 @@ export function capturePage(find, about) {
         digest = Math.imul(digest ^ value.length, 16777619);
         for (let i = 0; i < value.length; i++) digest = Math.imul(digest ^ value.charCodeAt(i), 16777619);
       };
+      const encoder = new TextEncoder();
+      const byteLength = s => s.length > bytes ? s.length : encoder.encode(s).length;
+      const clip = (s, n) => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, "").toWellFormed();
       let columns = fields, rows = [], length = 0, full = false;
       const add = row => {
         if (!row.some(Boolean)) return;
-        for (const value of row) length += value.length;
+        for (const value of row) length += byteLength(value);
         if (rows.length >= limit || length > bytes) full = true;
         else rows.push(row);
       };
@@ -342,14 +346,15 @@ export function capturePage(find, about) {
         for (const row of table.rows) {
           index++;
           if (ends[index]) for (const cell of ends[index]) cell.rowSpan = nRows - cell.row;
-          if (skipped(row)) continue;
-          if (nRows > limit || slots >= (limit + 1) * 12) { full = true; break; }
           if (group !== row.parentNode) {
             group = row.parentNode;
             spans = [];
             end = index + group.rows.length;
           }
+          if (skipped(row)) continue;
+          if (nRows > limit || slots >= (limit + 1) * 12) { full = true; break; }
           const line = placed(row, spans, index);
+          if (!line) { full = true; break; }
           nCols = Math.max(nCols, line.length);
           slots += line.length || 1;
           const inThead = group.tagName === "THEAD", inTfoot = group.tagName === "TFOOT";
@@ -357,8 +362,10 @@ export function capturePage(find, about) {
           const start = cells.length;
           for (const [col, cell] of line.entries()) {
             if (cell === null) continue;
-            const value = text(cell);
-            if ((remaining -= value.length) < 0) { full = true; break; }
+            const value = text(cell).toWellFormed();
+            const size = byteLength(value);
+            if (size > remaining) { full = true; break; }
+            remaining -= size;
             const style = { inThead, inTfoot };
             if (cell) {
               style.th = cell.matches("th,[role=columnheader]");
@@ -367,7 +374,8 @@ export function capturePage(find, about) {
                 const css = getComputedStyle(cell);
                 style.bold = Number(css.fontWeight) >= 600 || !!cell.querySelector("b:only-child,strong:only-child");
                 style.italic = css.fontStyle === "italic";
-                style.indent = (parseFloat(css.paddingLeft) + parseFloat(css.textIndent)) / parseFloat(css.fontSize) || 0;
+                const indent = (parseFloat(css.paddingLeft) + parseFloat(css.textIndent)) / parseFloat(css.fontSize);
+                if (Number.isFinite(indent)) style.indent = indent;
                 style.align = { right: "r", center: "c", left: "l" }[css.textAlign];
                 style.shaded = background || shaded(css);
               }
@@ -384,10 +392,13 @@ export function capturePage(find, about) {
           const attrs = {};
           for (const key of ["id", "class", "role", "border"]) {
             const attr = table.getAttribute(key);
-            if (attr) attrs[key] = attr.slice(0, 256);
+            if (attr) attrs[key] = clip(attr, 256);
           }
-          const caption = table.caption && !skipped(table.caption) ? text(table.caption).slice(0, 200) : null;
-          grids.push({ cells, nRows, nCols, attrs, caption });
+          const caption = table.caption && !skipped(table.caption) ? clip(text(table.caption), 200) : null;
+          for (const value of Object.values(attrs)) remaining -= byteLength(value);
+          if (caption) remaining -= byteLength(caption);
+          if (remaining < 0) { full = true; break; }
+          grids.push({ cells, nRows, nCols, attrs, caption, full });
         }
         if (full) break;
       }
@@ -436,7 +447,11 @@ export function capturePage(find, about) {
       const template = document.createElement("template");
       template.innerHTML = html + decoder.decode();
       // Fetched pages have no computed styles. Learn each class combination once per position.
-      const position = node => [node.closest("th,td")?.cellIndex ?? "list", node.parentElement?.tagName ?? "BODY", node.tagName].join("/");
+      const position = node => {
+        const parent = node.parentElement;
+        const place = node.closest("th,td")?.cellIndex ?? parent?.closest("[class]:not(body,html,main)")?.className ?? "list";
+        return [place, parent?.tagName ?? "BODY", node.tagName].join("/");
+      };
       const hidden = new Map();
       const visible = new Set();
       const combination = (key, names) => key + ":" + names.sort().join(" ");
@@ -469,7 +484,10 @@ export function capturePage(find, about) {
       const learned = node => {
         const key = position(node), names = [...node.classList];
         const signature = combination(key, names);
-        if (visible.has(signature)) return;
+        if (visible.has(signature)) {
+          if (hidden.has(signature) && node.matches("table,:has(table)")) return "uncertain";
+          return;
+        }
         if (hidden.has(signature)) return hidden.get(signature);
         for (const name of names) {
           const rule = rules.get(key + "/" + name)?.find(r => r.names.every(n => node.classList.contains(n)));
@@ -479,6 +497,7 @@ export function capturePage(find, about) {
       // Mark the inert copy so a lookup that jumps straight to a row or field also checks its parents.
       for (const node of template.content.querySelectorAll(hidden.size ? "[class],[style]" : "[style]")) {
         const rule = node.classList.length ? learned(node) : undefined;
+        if (rule === "uncertain") return { ...empty, instead: "visibility" };
         if (rule?.collapsed || node.style?.display === "none") node.setAttribute("hidden", "");
         else if (rule || node.style?.visibility === "hidden" || node.style?.opacity === "0") node.setAttribute("aria-hidden", "true");
       }

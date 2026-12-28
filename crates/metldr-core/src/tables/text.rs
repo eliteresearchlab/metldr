@@ -21,7 +21,9 @@
 // SOFTWARE.
 
 #[rustfmt::skip]
-const INTL_TOTAL: &[&str] = &[
+const TOTAL: &[&str] = &[
+    "total", "totals", "subtotal", "sub-total", "sub total", "subtotals", "sub-totals", "sub totals",
+    "grand total", "career total", "overall total", "sum",
     "ara toplam", "celkem", "celkový součet", "delsumma", "endsumme", "genel toplam", "gesamt",
     "gesamtbetrag", "gesamtsumme", "i alt", "insgesamt", "kaikki yhteensä", "ogółem", "razem", "soma",
     "somme", "sous-total", "sous-totaux", "součet", "subtotaal", "suma", "suma total", "summa", "summe",
@@ -47,7 +49,10 @@ const INTL_AVERAGE: &[&str] = &[
     "в среднем", "середнє", "среднее", "ממוצע", "المتوسط", "متوسط", "औसत",
 ];
 #[rustfmt::skip]
-const INTL_NOTE: &[&str] = &[
+const NOTE: &[&str] = &[
+    "note", "notes", "source", "sources", "footnote", "n.b.", "nb:", "data:", "figure in", "figures in",
+    "all figures", "amount in", "amounts in", "unaudited", "see note", "in thousands", "in millions",
+    "in billions",
     "anmerkung", "anmerkungen", "anmärkning", "açıklama", "bronnen", "erläuterung", "fuente", "fuentes",
     "fussnote", "fußnote", "huomautus", "kaynak", "kaynaklar", "källa", "källor", "lähde", "lähteet",
     "observaciones", "observación", "opmerking", "poznámka", "poznámky", "quelle", "quellen", "uwaga",
@@ -367,27 +372,11 @@ pub(super) fn total(s: &str) -> bool {
     let mut words = s.split_whitespace();
     let first = words.next().unwrap_or_default();
     let short = words.nth(1).is_none();
-    starts(
-        s,
-        &[
-            "total",
-            "totals",
-            "subtotal",
-            "sub-total",
-            "sub total",
-            "subtotals",
-            "sub-totals",
-            "sub totals",
-            "grand total",
-            "career total",
-            "overall total",
-            "sum",
-        ],
-    ) || matches!(s.split_whitespace().next_back(), Some("total" | "totals"))
+    starts(s, TOTAL)
+        || matches!(s.split_whitespace().next_back(), Some("total" | "totals"))
         || s == "both sexes"
         || s.starts_with("all ") && short
         || short && (matches!(first, "average" | "mean" | "median") || INTL_AVERAGE.contains(&first))
-        || starts(s, INTL_TOTAL)
         || INTL_TOTAL_END.iter().any(|w| s.strip_suffix(w).is_some_and(|l| !l.ends_with(char::is_alphanumeric)))
         || matches!(s, "計" | "计" | "계" | "ensemble")
         || CJK_TOTAL.iter().chain(["平均", "평균"].iter()).any(|w| s.starts_with(w) || s.ends_with(w))
@@ -400,33 +389,11 @@ pub(super) fn narrative(t: &str) -> bool {
     n >= 8 || t.encode_utf16().count() > 60 || n >= 4 && t.ends_with(['.', '!', '?'])
 }
 pub(super) fn note(s: &str) -> bool {
-    starts(
-        s,
-        &[
-            "note",
-            "notes",
-            "source",
-            "sources",
-            "footnote",
-            "n.b.",
-            "nb:",
-            "data:",
-            "figure in",
-            "figures in",
-            "all figures",
-            "amount in",
-            "amounts in",
-            "unaudited",
-            "see note",
-            "in thousands",
-            "in millions",
-            "in billions",
-        ],
-    ) || s.starts_with(['*', '†', '‡', '※'])
+    starts(s, NOTE)
+        || s.starts_with(['*', '†', '‡', '※'])
         || s.starts_with("(in ")
         || s.starts_with('[') && s.contains(']')
         || s.trim_start_matches('(').get(1..).is_some_and(|r| r.starts_with(") "))
-        || starts(s, INTL_NOTE)
         || INTL_NOTE_COLON
             .iter()
             .any(|w| s.strip_prefix(w).is_some_and(|r| r.is_empty() || r.trim_start().starts_with([':', '：'])))
@@ -440,146 +407,54 @@ pub(super) fn units(s: &str) -> bool {
         .chain(CJK_UNIT.iter())
         .any(|w| s.contains(w))
 }
+#[rustfmt::skip]
+const SUBTOTAL: &[&str] = &[
+    "gross profit", "gross margin", "operating income", "operating loss", "operating profit",
+    "income before", "loss before", "earnings before", "from operations", "net income", "net loss",
+    "net earnings", "net cash", "net increase", "net decrease", "net revenue", "net sales", "net assets",
+    "end of period", "end of year", "end of the period", "end of the year",
+];
 pub(super) fn subtotal(s: &str) -> bool {
-    [
-        "gross profit",
-        "gross margin",
-        "operating income",
-        "operating loss",
-        "operating profit",
-        "income before",
-        "loss before",
-        "earnings before",
-        "from operations",
-        "net income",
-        "net loss",
-        "net earnings",
-        "net cash",
-        "net increase",
-        "net decrease",
-        "net revenue",
-        "net sales",
-        "net assets",
-        "end of period",
-        "end of year",
-        "end of the period",
-        "end of the year",
-    ]
-    .iter()
-    .any(|w| s.contains(w))
-        || s.split(|c: char| !c.is_alphanumeric()).any(|w| w == "total")
+    SUBTOTAL.iter().any(|w| s.contains(w)) || s.split(|c: char| !c.is_alphanumeric()).any(|w| w == "total")
 }
+#[rustfmt::skip]
+const ELECTION: &[&str] = &[
+    "invalid", "blank", "null", "spoilt", "turnout", "turn-out", "registered voters",
+    "registered electors", "eligible voters", "electorate", "votes cast", "absentee", "absentees",
+    "abstention", "abstentions", "majority",
+];
 pub(super) fn election(s: &str) -> bool {
-    starts(
-        s,
-        &[
-            "invalid",
-            "blank",
-            "null",
-            "spoilt",
-            "turnout",
-            "turn-out",
-            "registered voters",
-            "registered electors",
-            "eligible voters",
-            "electorate",
-            "votes cast",
-            "absentee",
-            "absentees",
-            "abstention",
-            "abstentions",
-            "majority",
-        ],
-    ) || starts(s, &["valid", "spoiled", "rejected", "void"]) && (s.contains("vote") || s.contains("ballot"))
+    starts(s, ELECTION)
+        || starts(s, &["valid", "spoiled", "rejected", "void"]) && (s.contains("vote") || s.contains("ballot"))
 }
+#[rustfmt::skip]
+const CAPTION: &[&str] = &[
+    "table", "tab.", "figure", "fig.", "exhibit", "schedule", "chart", "appendix", "tabelle", "tableau",
+    "tabla", "tabella", "tabel", "tabell", "taulukko", "tabulka", "таблица", "tablo", "表", "図", "图", "표",
+    "그림",
+];
 pub(super) fn caption(s: &str) -> bool {
-    starts(
-        s,
-        &[
-            "table",
-            "tab.",
-            "figure",
-            "fig.",
-            "exhibit",
-            "schedule",
-            "chart",
-            "appendix",
-            "tabelle",
-            "tableau",
-            "tabla",
-            "tabella",
-            "tabel",
-            "tabell",
-            "taulukko",
-            "tabulka",
-            "таблица",
-            "tablo",
-            "表",
-            "図",
-            "图",
-            "표",
-            "그림",
-        ],
-    ) && s.split_whitespace().nth(1).is_some_and(|x| {
-        let id = x.split(['.', ':', '-', '–', '—']).next().unwrap_or_default();
-        id.starts_with(|c: char| c.is_ascii_digit())
-            || !id.is_empty() && id.chars().all(|c| "ivxlc".contains(c))
-            || id.len() == 1 && x.len() > 1 && id.starts_with(|c: char| c.is_ascii_alphabetic())
-    })
+    starts(s, CAPTION)
+        && s.split_whitespace().nth(1).is_some_and(|x| {
+            let id = x.split(['.', ':', '-', '–', '—']).next().unwrap_or_default();
+            id.starts_with(|c: char| c.is_ascii_digit())
+                || !id.is_empty() && id.chars().all(|c| "ivxlc".contains(c))
+                || id.len() == 1 && x.len() > 1 && id.starts_with(|c: char| c.is_ascii_alphabetic())
+        })
 }
+#[rustfmt::skip]
+const JOIN_WORDS: &[&str] = &[
+    "a", "an", "and", "as", "at", "by", "das", "de", "del", "der", "des", "di", "die", "du", "e", "en",
+    "et", "excluding", "for", "from", "für", "het", "i", "in", "including", "la", "le", "na", "och",
+    "of", "og", "on", "or", "per", "than", "the", "to", "und", "van", "von", "w", "with", "y", "z", "в",
+    "и", "на",
+];
 pub(super) fn join(above: &str, s: &str) -> bool {
     s.starts_with(char::is_lowercase)
         || s.strip_prefix('(').is_some_and(|t| t.starts_with(char::is_alphabetic))
         || above.ends_with([',', ';', '(', '[', '-', '–', '—', '/', '&'])
         || above.matches('(').count() > above.matches(')').count()
-        || matches!(
-            lower(above.split_whitespace().next_back().unwrap_or_default()).as_ref(),
-            "and"
-                | "or"
-                | "of"
-                | "the"
-                | "to"
-                | "for"
-                | "in"
-                | "with"
-                | "a"
-                | "an"
-                | "by"
-                | "on"
-                | "at"
-                | "from"
-                | "per"
-                | "as"
-                | "than"
-                | "including"
-                | "excluding"
-                | "de"
-                | "la"
-                | "le"
-                | "des"
-                | "du"
-                | "et"
-                | "und"
-                | "der"
-                | "die"
-                | "das"
-                | "von"
-                | "für"
-                | "del"
-                | "y"
-                | "e"
-                | "di"
-                | "en"
-                | "van"
-                | "het"
-                | "och"
-                | "og"
-                | "i"
-                | "w"
-                | "z"
-                | "na"
-                | "и"
-                | "в"
-                | "на"
-        )
+        || JOIN_WORDS
+            .binary_search(&lower(above.split_whitespace().next_back().unwrap_or_default()).as_ref())
+            .is_ok()
 }

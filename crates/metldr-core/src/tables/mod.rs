@@ -82,6 +82,8 @@ pub struct Grid {
     n_cols: usize,
     cells: Vec<Cell>,
     #[serde(default)]
+    full: bool,
+    #[serde(default)]
     caption: Option<String>,
     #[serde(default)]
     attrs: Attrs,
@@ -135,28 +137,45 @@ struct Matrix<'a> {
     slots: Vec<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CollectError {
+    Mismatch,
+    Rejected,
+    Limit,
+    Ambiguous,
+}
+
+use CollectError::*;
+
 impl Grid {
-    fn expand(&self) -> Option<Matrix<'_>> {
+    fn expand(&self) -> Result<Matrix<'_>, CollectError> {
         let (n, w) = (self.n_rows, self.n_cols);
-        if !(1..=MAX_ROWS + 1).contains(&n) || !(1..=MAX_COLS).contains(&w) || self.cells.len() > n * w {
-            return None;
+        if n > MAX_ROWS + 1 || w > MAX_COLS {
+            return Err(Limit);
+        }
+        if n == 0 || w == 0 || self.cells.len() > n * w {
+            return Err(Rejected);
         }
         let mut slots = vec![usize::MAX; n * w];
         let mut values = Vec::with_capacity(self.cells.len());
         let mut remaining = MAX_BYTES;
+        let a = &self.attrs;
+        for s in [&a.class, &a.id, &a.role, &a.dir, &a.border].into_iter().chain(&self.caption) {
+            remaining = remaining.checked_sub(s.len()).ok_or(Limit)?;
+        }
         for c in &self.cells {
-            let right = c.col.checked_add(c.col_span)?;
-            let bottom = c.row.checked_add(c.row_span)?.min(n);
+            let right = c.col.checked_add(c.col_span).ok_or(Rejected)?;
+            let bottom = c.row.checked_add(c.row_span).ok_or(Rejected)?.min(n);
             if right > w || bottom <= c.row || c.col_span == 0 {
-                return None;
+                return Err(Rejected);
             }
             // HTML cells arrive in reading order. A visual RTL grid needs to be mirrored first.
             let col = if self.attrs.dir == "rtl" { w - right } else { c.col };
-            remaining = remaining.checked_sub(c.text.len())?;
+            remaining = remaining.checked_sub(c.text.len()).ok_or(Limit)?;
             for r in c.row..bottom {
                 for slot in &mut slots[r * w + col..r * w + col + c.col_span] {
                     if *slot != usize::MAX {
-                        return None;
+                        return Err(Rejected);
                     }
                     *slot = values.len();
                 }
@@ -164,7 +183,7 @@ impl Grid {
             let (kind, number) = text::classify(&c.text);
             values.push(Value { cell: c, col, kind, number });
         }
-        Some(Matrix { grid: self, slots, values })
+        Ok(Matrix { grid: self, slots, values })
     }
 }
 impl<'a> Matrix<'a> {
@@ -222,12 +241,12 @@ impl Matrix<'_> {
         hash
     }
 
-    fn read(&self, fields: &[&str], continuing: bool) -> Option<(Collected, usize)> {
+    fn read(&self, fields: &[&str], continuing: bool) -> Result<(Collected, usize), CollectError> {
         let g = self.grid;
         if matches!(g.attrs.role.as_str(), "presentation" | "none")
             || g.attrs.class.split_whitespace().any(|s| matches!(s, "layout" | "navbox" | "navigation" | "menu"))
         {
-            return None;
+            return Err(Rejected);
         }
         let header = (0..g.n_cols).filter_map(|k| self.origin(0, k)).any(|c| {
             c.style.in_thead
@@ -243,18 +262,26 @@ impl Matrix<'_> {
             !c.style.in_thead && !c.style.in_tfoot && c.col_span == 1 && c.kind != Kind::Symbol
         });
         let numbered = !header && self.own(0).any(|c| c.number.is_some());
+        let repeated = |r| {
+            r != 0
+                && header
+                && self.own(r).all(|c| c.style.th)
+                && self.own(r).map(|c| (c.col, &c.text)).eq(self.own(0).map(|c| (c.col, &c.text)))
+        };
         let mut table = if plain && (header || numbered) {
             // A calendar can have a complete header. A single named column is also
             // a valid list, even when all its values happen to be numbers.
-            if g.n_cols > 1 && model::get()?.kind.class(&self.table_features().0) == 1 {
-                return None;
+            if g.n_cols > 1 && model::get().ok_or(Rejected)?.kind.class(&self.table_features().0) == 1 {
+                return Err(Rejected);
             }
-            let w = self.width(0);
+            let w = g.n_cols;
             let mut records = Vec::with_capacity(g.n_rows - 1);
             for r in usize::from(header)..g.n_rows {
-                let cells = (0..w)
-                    .map(|k| Cow::Borrowed(self.origin(r, k).map_or("", |c| c.cell.text.as_str())))
-                    .collect();
+                if repeated(r) {
+                    continue;
+                }
+                let cells =
+                    (0..w).map(|k| Cow::Borrowed(self.get(r, k).map_or("", |c| c.cell.text.as_str()))).collect();
                 records.push(Record { path: Vec::new(), cells, total: false })
             }
             let columns = (0..w)
@@ -268,13 +295,17 @@ impl Matrix<'_> {
                 .collect();
             Table { columns, records }
         } else {
-            let mut roles = self.predict()?;
+            let mut roles = self.predict().ok_or(Rejected)?;
             if roles.layout {
-                return None;
+                return Err(Rejected);
             }
             for (r, role) in roles.rows.iter_mut().enumerate() {
                 let mut own = self.own(r);
                 let Some(first) = own.next() else { continue };
+                if repeated(r) {
+                    *role = Row::Spacer;
+                    continue;
+                }
                 if first.style.in_tfoot
                     && first.col_span < g.n_cols
                     && (*role == Row::Note || first.number.is_some() || own.any(|c| c.number.is_some()))
@@ -299,46 +330,57 @@ impl Matrix<'_> {
         }
         let mut names: Vec<_> = table.columns.iter().map(|p| p.join(" > ")).collect();
         if names.is_empty() {
-            return None;
+            return Err(Rejected);
         }
-        let keys: Vec<_> = names.iter().map(|s| s.to_lowercase()).collect();
+        let mut keys: Vec<_> = names.iter().map(|s| s.to_lowercase()).collect();
         for (i, name) in names.iter_mut().enumerate() {
             if name.is_empty() {
-                *name = format!("Column {}", i + 1)
+                *name = format!("Column {}", i + 1);
+                if continuing {
+                    keys[i] = name.to_lowercase();
+                }
             }
         }
-        let mut used = vec![false; names.len()];
         let mut result = Collected::default();
         let mut indices = Vec::new();
         if fields.is_empty() {
             indices.extend((0..names.len()).map(Some));
             result.columns = names;
         } else {
-            for field in fields {
-                let key = text::lower(field);
-                let exact = keys.iter().enumerate().position(|(i, k)| {
-                    !used[i] && (k.as_str() == key.as_ref() || continuing && text::lower(&names[i]) == key)
-                });
-                let index = exact.or_else(|| {
-                    let mut matches =
-                        keys.iter().enumerate().filter(|(_, s)| s.rsplit(" > ").next() == Some(&key));
-                    let (i, _) = matches.next()?;
-                    (!used[i] && matches.next().is_none()).then_some(i)
-                });
+            let requested: Vec<_> = fields.iter().map(|s| text::lower(s)).collect();
+            for (n, key) in requested.iter().enumerate() {
+                let exact = keys.iter().any(|s| s.as_str() == key.as_ref());
+                let mut matches = keys
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| {
+                        if exact {
+                            s.as_str() == key.as_ref()
+                        } else {
+                            s.rsplit(" > ").next() == Some(key.as_ref())
+                        }
+                    })
+                    .map(|(i, _)| i);
+                let count = matches.clone().count();
+                if count > 0 && count != requested.iter().filter(|k| *k == key).count() {
+                    return Err(Ambiguous);
+                }
+                let index = matches.find(|&i| !indices.contains(&Some(i)));
                 if let Some(i) = index {
-                    used[i] = true;
                     result.columns.push(names[i].clone());
+                } else if count != 0 {
+                    return Err(Ambiguous);
                 } else if continuing {
-                    result.columns.push(field.to_string())
+                    result.columns.push(fields[n].to_string())
                 } else {
-                    return None;
+                    return Err(Mismatch);
                 }
                 indices.push(index);
             }
         }
         let matched = indices.iter().flatten().count();
         if matched == 0 {
-            return None;
+            return Err(Mismatch);
         }
         if result.columns.len() > 12 || result.columns.iter().any(|c| c.encode_utf16().count() > 200) {
             result.columns.clear();
@@ -347,6 +389,14 @@ impl Matrix<'_> {
             result.digest = self.digest(header);
             let mut budget = MAX_BYTES;
             for record in table.records {
+                if record.total && !fields.is_empty() {
+                    let label = record.cells.iter().position(|s| text::total(&text::lower(s))).or_else(|| {
+                        record.cells.iter().position(|s| !s.is_empty() && s.contains(char::is_alphabetic))
+                    });
+                    if !label.is_some_and(|i| indices.contains(&Some(i + usize::from(section)))) {
+                        continue;
+                    }
+                }
                 let mut row = Vec::with_capacity(indices.len());
                 for &i in &indices {
                     let s = match i {
@@ -369,24 +419,27 @@ impl Matrix<'_> {
                 }
             }
         }
-        Some((result, matched))
+        result.full |= g.full;
+        Ok((result, matched))
     }
 }
 
-/// Prefer a matching data table with more records. Break ties in document order.
-pub fn collect(grids: &[Grid], fields: &[&str], continuing: bool) -> Option<Collected> {
+/// Prefer the first data table matching the most requested fields.
+pub fn collect(grids: &[Grid], fields: &[&str], continuing: bool) -> Result<Collected, CollectError> {
     if fields.len() > 12 || fields.iter().any(|f| f.encode_utf16().count() > 200) {
-        return Some(Collected { full: true, ..Collected::default() });
+        return Err(Limit);
     }
-    let mut best = None;
-    let mut score = None;
+    let mut best = Err(Mismatch);
+    let mut score = 0;
     for grid in grids {
-        if let Some((page, matched)) = grid.expand().and_then(|m| m.read(fields, continuing)) {
-            let rank = (if fields.is_empty() { 0 } else { matched }, page.rows.len());
-            if score.is_none_or(|s| rank > s) {
-                best = Some(page);
-                score = Some(rank)
+        match grid.expand().and_then(|m| m.read(fields, continuing)) {
+            Ok((page, matched)) if matched >= fields.len() => return Ok(page),
+            Ok((page, matched)) if matched > score => {
+                best = Ok(page);
+                score = matched;
             }
+            Ok(_) => {}
+            Err(issue) => best = best.map_err(|previous| previous.max(issue)),
         }
     }
     best
@@ -401,6 +454,7 @@ mod tests {
             n_rows: rows.len(),
             n_cols: 0,
             cells: vec![],
+            full: false,
             caption: None,
             attrs: Attrs::default(),
             depth: 0,
@@ -446,7 +500,7 @@ mod tests {
             c.style.in_thead = true;
             c.style.th = true;
         }
-        assert!(collect(std::slice::from_ref(&g), &["team"], false).is_none());
+        assert!(matches!(collect(std::slice::from_ref(&g), &["team"], false), Err(Ambiguous)));
         let page = collect(&[g], &["away > team", "goals"], false).unwrap();
         assert_eq!(page.columns, ["Away > Team", "Away > Goals"]);
         assert_eq!(page.rows, [["B", "4"], ["D", "6"]]);
@@ -456,6 +510,6 @@ mod tests {
     fn rejects_invalid_spans_before_expansion() {
         let mut g = grid(&[&["Name", "Price"]]);
         g.cells[1].col_span = usize::MAX;
-        assert!(g.expand().is_none());
+        assert!(matches!(g.expand(), Err(Rejected)));
     }
 }

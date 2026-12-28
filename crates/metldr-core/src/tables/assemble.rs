@@ -86,7 +86,8 @@ impl<'a> Matrix<'a> {
                     real |= !sym && !marker(t);
                 }
             }
-            if cols[k] == Col::Spacer && real {
+            // Unlike Tablextract, keep a named empty measure so a currency sign cannot cross it.
+            if cols[k] == Col::Spacer && (real || header && first.is_none()) {
                 cols[k] = if !cols.contains(&Col::Stub)
                     && cols[..k].iter().all(|&c| c == Col::Spacer)
                     && first.is_some_and(|t| matches!(t, Kind::Text | Kind::Year | Kind::Date))
@@ -247,9 +248,9 @@ impl<'a> Matrix<'a> {
         text
     }
 
-    pub(super) fn assemble(&self, roles: &Roles) -> Option<Table<'a>> {
+    pub(super) fn assemble(&self, roles: &Roles) -> Result<Table<'a>, CollectError> {
         if roles.layout {
-            return None;
+            return Err(Rejected);
         }
         let rows = &roles.rows;
         let cols = self.repaired(roles);
@@ -260,7 +261,8 @@ impl<'a> Matrix<'a> {
         let mut remaining = MAX_BYTES;
         for (c, value) in self.values.iter().zip(&text) {
             let rows = c.row_span.min(self.grid.n_rows - c.row);
-            remaining = remaining.checked_sub(value.len().checked_mul(rows * c.col_span)?)?;
+            remaining =
+                remaining.checked_sub(value.len().checked_mul(rows * c.col_span).ok_or(Limit)?).ok_or(Limit)?;
         }
         let at = |r: usize, k: usize| text.get(self.slots[r * w + k]).cloned().unwrap_or_default();
         let first_body = rows.iter().position(|r| r.body() || *r == Section).unwrap_or(rows.len());
@@ -276,7 +278,7 @@ impl<'a> Matrix<'a> {
         }
         let out: Vec<_> = (0..w).filter(|&k| cols[k] != Col::Spacer).collect();
         if out.is_empty() {
-            return None;
+            return Err(Rejected);
         }
         let stub: Vec<_> = out.iter().copied().filter(|&k| cols[k] == Col::Stub).collect();
         let header = |k: usize| {
@@ -353,7 +355,7 @@ impl<'a> Matrix<'a> {
             }
             let mut path = Vec::with_capacity(stack.len());
             for (_, s) in &stack {
-                budget = budget.checked_sub(s.len() + std::mem::size_of::<Cow<str>>())?;
+                budget = budget.checked_sub(s.len() + std::mem::size_of::<Cow<str>>()).ok_or(Limit)?;
                 path.push(s.clone())
             }
             body.push((r, path));
@@ -404,7 +406,7 @@ impl<'a> Matrix<'a> {
                     records.push(Record { path: header(k), cells, total: false })
                 }
             }
-            return Some(Table { columns, records });
+            return Ok(Table { columns, records });
         }
         let mut columns: Vec<_> = out.iter().copied().map(header).collect();
         let keys: Vec<_> = columns.iter().map(|c| c.join(" > ").to_lowercase()).collect();
@@ -445,17 +447,17 @@ impl<'a> Matrix<'a> {
                 let cells: Vec<_> = block.iter().map(|&k| value(*r, k, false)).collect();
                 if cells.iter().any(|s| !s.is_empty()) {
                     if records.len() >= MAX_ROWS {
-                        return None;
+                        return Err(Limit);
                     }
                     if period < out.len() {
                         for s in path {
-                            budget = budget.checked_sub(s.len() + 1)?
+                            budget = budget.checked_sub(s.len() + 1).ok_or(Limit)?
                         }
                     }
                     records.push(Record { path: path.clone(), cells, total: rows[*r] == Total })
                 }
             }
         }
-        Some(Table { columns, records })
+        Ok(Table { columns, records })
     }
 }
