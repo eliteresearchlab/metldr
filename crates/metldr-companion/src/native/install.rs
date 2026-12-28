@@ -73,6 +73,8 @@ fn browser_hosts() -> Result<Vec<(&'static str, PathBuf)>> {
             ("Chrome", "google-chrome"),
             ("Chromium", "chromium"),
             ("Brave", "BraveSoftware/Brave-Browser"),
+            #[cfg(target_os = "linux")]
+            ("Brave Origin", "BraveSoftware/Brave-Origin"),
             ("Edge", "microsoft-edge"),
         ]
     };
