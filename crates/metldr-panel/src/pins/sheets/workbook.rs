@@ -58,10 +58,10 @@ impl Grid {
     // Intersect row and column runs before iterating, including ODS empty padding.
     fn put(&mut self, first: (usize, usize), last: (usize, usize), mut cell: Value) -> Result<()> {
         let start = self.range.start;
-        let end = self.range.end;
+        let end = (last.0.min(self.range.end.row), last.1.min(self.range.end.col));
         let bytes = cell.value.len() + cell.serial.as_ref().map_or(0, String::len);
-        for r in first.0.max(start.row)..=last.0.min(end.row) {
-            for c in first.1.max(start.col)..=last.1.min(end.col) {
+        for r in first.0.max(start.row)..=end.0 {
+            for c in first.1.max(start.col)..=end.1 {
                 // A repeated ODS formula can contain relative references. Only the first
                 // coordinate owns its literal expression, just as for an XLSX shared group.
                 if (r, c) != first && cell.formula.take().is_some() {
@@ -69,7 +69,12 @@ impl Grid {
                 }
                 let cost = bytes + cell.formula.as_ref().map_or(0, String::len);
                 self.room = self.room.checked_sub(cost).ok_or(OVER)?;
-                self.rows[r - start.row][c - start.col] = Some(cell.clone());
+                let slot = &mut self.rows[r - start.row][c - start.col];
+                if (r, c) == end {
+                    *slot = Some(cell);
+                    return Ok(());
+                }
+                *slot = Some(cell.clone());
             }
         }
         Ok(())
@@ -524,6 +529,40 @@ fn date_formats(book: &mut Book<'_>, part: Option<&str>) -> Result<Vec<Option<Da
     Ok(styles)
 }
 
+fn xlsx_kind(attrs: &[OwnedAttribute]) -> Result<&'static str> {
+    match attr(attrs, "", "t").unwrap_or("n") {
+        "s" => Ok("shared"),
+        "str" => Ok("text"),
+        "inlineStr" => Ok("inline"),
+        "n" => Ok("number"),
+        "b" => Ok("boolean"),
+        "d" => Ok("date"),
+        "e" => Ok("error"),
+        _ => Err(BAD),
+    }
+}
+
+fn xlsx_value(mut cell: Value, has_value: bool, format: Option<DateFormat>, epoch_1904: bool) -> Result<Option<Value>> {
+    if cell.formula.as_deref().is_some_and(|s| s.trim().is_empty()) {
+        return Err(BAD);
+    }
+    if !has_value || (cell.value.is_empty() && cell.kind == "number") {
+        // Preserve formulas without a cached result. A styled empty number is a blank cell.
+        if cell.formula.is_none() && cell.shared_from.is_none() {
+            return if cell.kind == "number" { Ok(None) } else { Err(BAD) };
+        }
+        cell.kind = "blank";
+    }
+    if cell.kind == "inline" {
+        cell.kind = "text";
+    }
+    validate(&cell)?;
+    if cell.kind == "number" && let Some(format) = format {
+        format.apply(&mut cell, epoch_1904)?;
+    }
+    Ok(Some(cell))
+}
+
 fn xlsx(book: &mut Book<'_>, names: &mut Names, selection: Option<(&str, &mut Grid)>) -> Result<()> {
     let mut root = false;
     book.xml("_rels/.rels", |path, event| {
@@ -649,16 +688,7 @@ fn xlsx(book: &mut Book<'_>, names: &mut Names, selection: Option<(&str, &mut Gr
                 }
                 col = next;
                 if grid.intersects((row, col), (row, col)) {
-                    let kind = match attr(a, "", "t").unwrap_or("n") {
-                        "s" => "shared",
-                        "str" => "text",
-                        "inlineStr" => "inline",
-                        "n" => "number",
-                        "b" => "boolean",
-                        "d" => "date",
-                        "e" => "error",
-                        _ => return Err(BAD),
-                    };
+                    let kind = xlsx_kind(a)?;
                     let style = attr(a, "", "s").map(number).transpose()?.unwrap_or(0);
                     format = if style == 0 && formats.is_empty() { None } else { *formats.get(style).ok_or(BAD)? };
                     cell = Some(Value { kind, ..Value::default() });
@@ -666,29 +696,10 @@ fn xlsx(book: &mut Book<'_>, names: &mut Names, selection: Option<(&str, &mut Gr
                 }
             }
             (["worksheet", "sheetData", "row", "c"], Event::EndElement { .. }) => {
-                if let Some(mut v) = cell.take() {
-                    if v.formula.as_deref().is_some_and(|s| s.trim().is_empty()) {
-                        return Err(BAD);
-                    }
-                    if !has_value || (v.value.is_empty() && v.kind == "number") {
-                        if v.formula.is_none() && v.shared_from.is_none() {
-                            if v.kind != "number" {
-                                return Err(BAD);
-                            }
-                            return Ok(());
-                        }
-                        v.kind = "blank";
-                    }
-                    if v.kind == "inline" {
-                        v.kind = "text";
-                    }
-                    validate(&v)?;
-                    if v.kind == "number"
-                        && let Some(f) = format
-                    {
-                        f.apply(&mut v, epoch.unwrap_or(false))?;
-                    }
-                    grid.put((row, col), (row, col), v)?;
+                if let Some(raw) = cell.take()
+                    && let Some(value) = xlsx_value(raw, has_value, format, epoch.unwrap_or(false))?
+                {
+                    grid.put((row, col), (row, col), value)?;
                 }
             }
             (["worksheet", "sheetData", .., "row" | "c"], Event::StartElement { .. }) => return Err(BAD),
@@ -703,32 +714,29 @@ fn xlsx(book: &mut Book<'_>, names: &mut Names, selection: Option<(&str, &mut Gr
                 if cell.as_ref().is_some_and(|v| v.formula.is_some() || v.shared_from.is_some()) {
                     return Err(BAD);
                 }
-                match kind {
-                    "normal" if area.is_none() => cell.as_mut().ok_or(BAD)?.formula = Some(String::new()),
-                    "shared" => {
+                match (kind, area) {
+                    ("normal", None) => cell.as_mut().ok_or(BAD)?.formula = Some(String::new()),
+                    ("shared", Some(area)) => {
                         let id = number(attr(a, "", "si").ok_or(BAD)?)?;
-                        if let Some(area) = area {
-                            if (area.start.row, area.start.col) != (row, col)
-                                || area.end.row > MAX_ROWS
-                                || area.end.col > MAX_COLS
-                                || groups.len() >= 4096
-                                || groups.insert(id, area).is_some()
-                            {
-                                return Err(BAD);
-                            }
-                            needs_expression = true;
-                            if let Some(v) = &mut cell {
-                                v.formula = Some(String::new());
-                            }
-                        } else {
-                            // A follower has no formula of its own. Don't disclose an unselected
-                            // master's text or present its unshifted references as this cell's.
-                            let group = groups.get(&id).ok_or(BAD)?;
-                            if row > group.end.row || !(group.start.col..=group.end.col).contains(&col) {
-                                return Err(BAD);
-                            }
-                            cell.as_mut().ok_or(BAD)?.shared_from = Some([group.start.row, group.start.col]);
+                        if (area.start.row, area.start.col) != (row, col)
+                            || area.end.row > MAX_ROWS || area.end.col > MAX_COLS
+                            || groups.len() >= 4096 || groups.insert(id, area).is_some()
+                        {
+                            return Err(BAD);
                         }
+                        needs_expression = true;
+                        if let Some(v) = &mut cell {
+                            v.formula = Some(String::new());
+                        }
+                    }
+                    ("shared", None) => {
+                        // Never disclose an unselected formula or reuse its unshifted references.
+                        let id = number(attr(a, "", "si").ok_or(BAD)?)?;
+                        let group = groups.get(&id).ok_or(BAD)?;
+                        if row > group.end.row || !(group.start.col..=group.end.col).contains(&col) {
+                            return Err(BAD);
+                        }
+                        cell.as_mut().ok_or(BAD)?.shared_from = Some([group.start.row, group.start.col]);
                     }
                     _ => return Err("unsupported formula range"),
                 }
