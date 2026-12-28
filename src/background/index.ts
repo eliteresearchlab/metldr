@@ -111,7 +111,7 @@ type StoredRun = { due?: unknown; outcome?: unknown };
 type StoredTitle = { pending?: { at?: unknown; version?: unknown } | null };
 type StoredSchedule = { task?: { name?: unknown }; title?: StoredTitle | null; runs?: StoredRun[] | null };
 const noticeWanted = new Map<string, string | null>();
-let notificationsOn = false;
+let notificationsOn: boolean | undefined;
 let flushingNotices = false;
 
 function scheduleList(value: unknown): StoredSchedule[] | null {
@@ -156,20 +156,10 @@ async function notificationsAllowed(): Promise<boolean> {
   }
 }
 
-async function notificationsEnabled(): Promise<boolean> {
-  return notificationsOn && await notificationsAllowed();
-}
-
-async function refreshNotificationPermission(): Promise<void> {
-  let optedIn = false;
-  try {
-    optedIn = (await chrome.storage.local.get(SCHEDULE_NOTIFICATIONS))[SCHEDULE_NOTIFICATIONS] === true;
-  } catch {}
-  notificationsOn = optedIn && await notificationsAllowed();
-  if (optedIn && !notificationsOn) {
-    try { await chrome.storage.local.set({ [SCHEDULE_NOTIFICATIONS]: false }); } catch {}
-  }
-}
+// A result can wake the worker before its first storage read completes.
+const noticePreference = chrome.storage.local.get(SCHEDULE_NOTIFICATIONS).then(saved => {
+  notificationsOn ??= saved[SCHEDULE_NOTIFICATIONS] === true;
+}, () => { notificationsOn ??= false; });
 
 async function schedulePanelVisible(): Promise<boolean> {
   try {
@@ -197,6 +187,7 @@ async function flushNotices(): Promise<void> {
   if (flushingNotices) return;
   flushingNotices = true;
   try {
+    await noticePreference;
     while (noticeWanted.size) {
       const batch = [...noticeWanted];
       noticeWanted.clear();
@@ -206,7 +197,7 @@ async function flushNotices(): Promise<void> {
           await clearNotice(id);
           continue;
         }
-        if (!await notificationsEnabled() || !chrome.notifications) {
+        if (!notificationsOn || !await notificationsAllowed() || !chrome.notifications) {
           await clearNotice(id);
           continue;
         }
@@ -215,7 +206,7 @@ async function flushNotices(): Promise<void> {
           await clearNotice(id);
           continue;
         }
-        if (noticeWanted.has(name)) continue;
+        if (!notificationsOn || noticeWanted.has(name)) continue;
         registerNotificationClick();
         await chrome.notifications.create(id, {
           type: 'basic',
@@ -231,7 +222,7 @@ async function flushNotices(): Promise<void> {
 }
 
 function scheduleNotices(oldValue: unknown, newValue: unknown): void {
-  if (!notificationsOn) return;
+  if (notificationsOn === false) return;
   const previous = scheduleList(oldValue);
   const next = scheduleList(newValue);
   if (!previous || !next) return;
@@ -245,10 +236,9 @@ function scheduleNotices(oldValue: unknown, newValue: unknown): void {
     }
     const oldPending = old.title?.pending;
     const pending = schedule.title?.pending;
-    // schedule.rs keeps the newest result at the front; compare only that one.
-    const oldFirst = old.runs?.[0];
+    // Trimming history can uncover an earlier result. Never announce it again.
     const first = schedule.runs?.[0];
-    const result = first && (!oldFirst || first.due !== oldFirst.due || first.outcome !== oldFirst.outcome);
+    const result = first && !old.runs?.some(run => run.due === first.due && run.outcome === first.outcome);
     const pendingNew = pending && (!oldPending || pending.at !== oldPending.at || pending.version !== oldPending.version);
     if (!pendingNew && !result && !(oldPending && !pending)) continue;
     noticeWanted.set(name, pending ? 'pending' : result ? String(first?.outcome ?? '') : null);
@@ -266,7 +256,6 @@ chrome.storage.local.onChanged.addListener(changes => {
     notificationsOn = setting.newValue === true;
     if (notificationsOn) {
       registerNotificationClick();
-      void refreshNotificationPermission();
     } else {
       noticeWanted.clear();
       void clearScheduleNotifications();
@@ -356,13 +345,9 @@ function registerNotificationClick(): void {
   });
 }
 registerNotificationClick();
-void refreshNotificationPermission().then(() => {
-  if (notificationsOn) registerNotificationClick();
-});
 chrome.permissions.onAdded.addListener(added => {
   if (!added.permissions?.includes('notifications')) return;
   registerNotificationClick();
-  void refreshNotificationPermission();
 });
 chrome.permissions.onRemoved.addListener(removed => {
   if (!removed.permissions?.includes('notifications')) return;
@@ -440,6 +425,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.type === 'SCHEDULE_VISIBILITY_QUERY') return false;
   if (message?.type === 'SCHEDULE_NOTIFY_OFF') {
     if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('chat.html')) return false;
+    notificationsOn = false;
+    noticeWanted.clear();
     void (async () => {
       await clearScheduleNotifications();
       await chrome.permissions.remove({ permissions: ['notifications'] }).catch(() => false);
