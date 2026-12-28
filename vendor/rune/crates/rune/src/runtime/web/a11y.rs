@@ -35,10 +35,10 @@ impl A11yMirror {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct A11yItem {
+pub(crate) struct A11yItem<'a> {
     pub kind: A11yKind,
-    pub path: String,
-    pub parent: Option<String>,
+    pub path: &'a str,
+    pub parent: Option<&'a str>,
     /// `[x, y, w, h]` in viewport points (CSS pixels).
     pub rect: [f32; 4],
     pub font_size: f32,
@@ -195,7 +195,7 @@ impl A11yKind {
     }
 }
 
-impl A11yItem {
+impl A11yItem<'_> {
     /// The bridge's key for the item's element, hashed: its tag and path, so a path that is
     /// both a box and a control keeps two elements.
     fn key_hash(&self) -> u64 {
@@ -376,7 +376,7 @@ impl<'a> Obj<'a> {
 }
 
 /// The mirror's items as one JSON array.
-fn items_json(items: &[A11yItem]) -> String {
+fn items_json(items: &[A11yItem<'_>]) -> String {
     let mut out = Vec::with_capacity(items.len() * 128);
     out.push(b'[');
     for (i, item) in items.iter().enumerate() {
@@ -584,8 +584,8 @@ impl RuntimeCore {
         items_json(&self.web_a11y_items())
     }
 
-    pub(crate) fn web_a11y_items(&self) -> Vec<A11yItem> {
-        let mut out: Vec<A11yItem> = Vec::new();
+    pub(crate) fn web_a11y_items(&self) -> Vec<A11yItem<'_>> {
+        let mut out: Vec<A11yItem<'_>> = Vec::new();
         let mut last_flow_parent: Option<usize> = None;
         let mut groups: Vec<Option<usize>> = vec![None; self.nodes.len()];
         let ends = self.subtree_ends();
@@ -673,11 +673,11 @@ impl RuntimeCore {
                 groups[i] = None;
             }
             if let Some(kind) = group {
-                let parent = parent_group.map(|index| out[index].path.clone());
+                let parent = parent_group.map(|index| out[index].path);
                 groups[i] = Some(out.len());
                 out.push(A11yItem {
                     kind,
-                    path: n.path.clone(),
+                    path: &n.path,
                     parent,
                     rect,
                     font_size: 0.0,
@@ -689,7 +689,7 @@ impl RuntimeCore {
             }
             let content_parent = groups[i]
                 .filter(|&index| out[index].kind.holds_content())
-                .map(|index| out[index].path.clone());
+                .map(|index| out[index].path);
             if let Some(input) = n.input.as_deref() {
                 if rect[2] > 0.0 && rect[3] > 0.0 {
                     let more = n.a11y.more.as_deref();
@@ -719,8 +719,8 @@ impl RuntimeCore {
                                 InputValue::Plain(input.edit.text.clone())
                             },
                         })),
-                        path: n.path.clone(),
-                        parent: content_parent.clone(),
+                        path: &n.path,
+                        parent: content_parent,
                         rect,
                         font_size: n.text.as_deref().map_or(14.0, |t| round1(t.style.size)),
                         text: String::new(),
@@ -743,8 +743,8 @@ impl RuntimeCore {
                         max: range.map_or(100.0, |r| r.max),
                         text: more.and_then(|m| m.value.clone()),
                     })),
-                    path: n.path.clone(),
-                    parent: content_parent.clone(),
+                    path: &n.path,
+                    parent: content_parent,
                     rect,
                     font_size: 0.0,
                     text: n.label.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| self.descendant_label(i, end)),
@@ -784,8 +784,8 @@ impl RuntimeCore {
                             busy: n.a11y.more.as_deref().is_some_and(|m| m.busy),
                             popup: n.a11y.has_popup,
                         })),
-                        path: n.path.clone(),
-                        parent: content_parent.clone(),
+                        path: &n.path,
+                        parent: content_parent,
                         rect,
                         font_size: 0.0,
                         text: label,
@@ -885,8 +885,8 @@ impl RuntimeCore {
                             "alert" => A11yKind::Alert,
                             _ => A11yKind::Text,
                         },
-                        path: n.path.clone(),
-                        parent: content_parent.clone(),
+                        path: &n.path,
+                        parent: content_parent,
                         rect,
                         font_size: round1(spec.style.size),
                         text: plain,
@@ -900,8 +900,8 @@ impl RuntimeCore {
             {
                 out.push(A11yItem {
                     kind: A11yKind::Heading(n.a11y.level.unwrap_or(2).clamp(1, 6)),
-                    path: n.path.clone(),
-                    parent: content_parent.clone(),
+                    path: &n.path,
+                    parent: content_parent,
                     rect,
                     font_size: 16.0,
                     text: lbl,
@@ -1323,8 +1323,8 @@ mod tests {
             (Some("button"), Some("Show details"), Some(false))
         );
 
-        let btn_path = items[2].path.clone();
-        let link_path = items[1].path.clone();
+        let btn_path = items[2].path.to_owned();
+        let link_path = items[1].path.to_owned();
         assert!(rt.web_a11y_action(&json!({"kind": "a11y_press", "path": btn_path})));
         rt.frame(0.0);
         assert!(rt.state.0);
@@ -1388,7 +1388,8 @@ mod tests {
                 }
             );
         }
-        assert!(!rt.web_a11y_action(&json!({"kind":"a11y_press", "path":table.path})));
+        let press = json!({"kind":"a11y_press", "path":table.path});
+        assert!(!rt.web_a11y_action(&press));
     }
 
     #[test]
