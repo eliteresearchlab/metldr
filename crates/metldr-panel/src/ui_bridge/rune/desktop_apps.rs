@@ -94,7 +94,7 @@ pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
     let app = asking(&view.agent_settings.apps);
     let page = view.source.as_ref().map(|source| &source.id);
     let card = app.map(|app| format!("{}:{:?}:{page:?}", app.app, app.state)).unwrap_or_default();
-    state.app_card.draw(card, secrets::now_ms());
+    state.app_card.draw(card, cards::now_ms());
     let app = app?;
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
     let source = view.source.as_ref();

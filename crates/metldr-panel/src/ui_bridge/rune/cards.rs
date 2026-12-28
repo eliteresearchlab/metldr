@@ -87,6 +87,19 @@ pub(super) fn pill(p: &Palette, typography: Typography, label: impl Into<String>
     pill.role("button").focusable(enabled).disabled(!enabled).opacity(if enabled { 1.0 } else { 0.5 }).label(label)
 }
 
+/// Elapsed time for press guards, independent of changes to the wall clock.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn now_ms() -> f64 {
+    web_sys::window().and_then(|window| window.performance()).map_or(0.0, |clock| clock.now())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn now_ms() -> f64 {
+    use std::{sync::OnceLock, time::Instant};
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1_000.0
+}
+
 /// The card whose main button is under the pointer, and since when.
 #[derive(Clone, Default)]
 pub(super) struct Shown(std::rc::Rc<std::cell::RefCell<(String, f64)>>);
@@ -109,7 +122,7 @@ impl Shown {
 
     /// Whether an answer comes too soon to count. A no always counts.
     pub(super) fn early(&self, approve: bool) -> bool {
-        approve && !self.settled(secrets::now_ms())
+        approve && !self.settled(now_ms())
     }
 }
 

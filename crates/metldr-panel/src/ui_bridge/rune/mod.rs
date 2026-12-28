@@ -1537,7 +1537,7 @@ mod followup_tests {
         let mut rt = Runtime::new(Steps::default(), both, (640.0, 900.0), Env::default());
         let mut press = |key: &str, since: f64| {
             rt.frame(0.0);
-            rt.state.shown.draw(format!("{key} {since}"), secrets::now_ms() - since);
+            rt.state.shown.draw(format!("{key} {since}"), cards::now_ms() - since);
             let [x, y, w, h] = rt.elements().into_iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
             rt.pointer_down(x + w / 2.0, y + h / 2.0);
             rt.pointer_up(x + w / 2.0, y + h / 2.0);
@@ -2453,7 +2453,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         return card(state, Vec::new(), page_body(state, None, None, None, thread));
     };
     let connection = connection::UiConnectionSnapshot::read(core);
-    state.step_card.draw(waiting_step(&core.page.view.borrow()), secrets::now_ms());
+    state.step_card.draw(waiting_step(&core.page.view.borrow()), cards::now_ms());
     if let Some(plan) = core.page.view.borrow().task_plan.as_ref() {
         let enabled = core.ensure_current().is_ok()
             && core.flow().is_connected()

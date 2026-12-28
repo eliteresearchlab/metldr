@@ -43,7 +43,7 @@ pub(super) fn pending(row: &browser_actions::UiBrowserAction) -> bool {
         && matches!(row.action.intent, BrowserActionIntent::EnterSecret { .. })
 }
 
-pub(super) fn now_ms() -> f64 {
+fn now_ms() -> f64 {
     #[cfg(target_arch = "wasm32")]
     {
         js_sys::Date::now()
