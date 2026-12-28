@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,9 +13,39 @@ const outputs = [
   'crates/metldr-panel/pkg/metldr_panel.js',
   'crates/metldr-panel/pkg/metldr_panel.d.ts',
   'crates/metldr-panel/pkg/metldr_panel_bg.wasm',
+  'target/wasm/metldr-panel-rune/pkg/metldr_panel.js',
+  'target/wasm/metldr-panel-rune/pkg/metldr_panel.d.ts',
+  'target/wasm/metldr-panel-rune/pkg/metldr_panel_bg.wasm',
 ];
 
-const crates = ['metldr-answer-codec', 'metldr-conversation', 'metldr-history-pages', 'metldr-panel', 'metldr-core'];
+let localCrates;
+function crates() {
+  if (localCrates) return localCrates;
+  const metadata = JSON.parse(execFileSync('cargo', [
+    'metadata', '--format-version', '1', '--locked', '--all-features',
+    '--filter-platform', 'wasm32-unknown-unknown', '--manifest-path', join(root, 'crates/Cargo.toml'),
+  ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
+  const packages = new Map(metadata.packages.map(pkg => [pkg.id, pkg]));
+  const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node]));
+  const found = new Set();
+  const pending = ['metldr-panel', 'metldr-answer-codec'].map(name => {
+    const pkg = metadata.packages.find(candidate => candidate.name === name);
+    if (!pkg) throw new Error(`Missing local crate: ${name}`);
+    return pkg.id;
+  });
+  while (pending.length) {
+    const id = pending.pop();
+    if (found.has(id)) continue;
+    found.add(id);
+    for (const dependency of nodes.get(id)?.dependencies ?? []) pending.push(dependency);
+  }
+  localCrates = [...found]
+    .map(id => packages.get(id))
+    .filter(pkg => pkg?.source == null)
+    .map(pkg => relative(root, dirname(pkg.manifest_path)))
+    .sort();
+  return localCrates;
+}
 
 function sourceFiles(path, directories = false) {
   const absolute = join(root, path);
@@ -27,8 +58,7 @@ function sourceFiles(path, directories = false) {
 }
 
 function inputFiles() {
-  return ['rust-toolchain.toml', 'crates/Cargo.toml', 'crates/Cargo.lock', ...crates.flatMap(name => {
-    const base = join('crates', name);
+  return ['rust-toolchain.toml', 'crates/Cargo.toml', 'crates/Cargo.lock', ...crates().flatMap(base => {
     const build = join(base, 'build.rs');
     return [join(base, 'Cargo.toml'),
       ...(existsSync(join(root, build)) ? [build] : []),
@@ -51,6 +81,18 @@ export function hashFile(path, hash = createHash('sha256')) {
   }
 }
 
+const digests = new Map();
+function fileDigest(path) {
+  const absolute = join(root, path);
+  const stat = statSync(absolute, { bigint: true });
+  const key = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  const cached = digests.get(absolute);
+  if (cached?.key === key) return cached.digest;
+  const digest = hashFile(absolute).digest('hex');
+  digests.set(absolute, { key, digest });
+  return digest;
+}
+
 function hashFiles(files) {
   const hash = createHash('sha256');
   for (const path of [...files].sort()) {
@@ -58,7 +100,7 @@ function hashFiles(files) {
     if (!existsSync(absolute)) throw new Error(`Missing answer codec input/output: ${path}`);
     hash.update(relative(root, absolute));
     hash.update('\0');
-    hashFile(absolute, hash);
+    hash.update(fileDigest(path));
     hash.update('\0');
   }
   return hash.digest('hex');
@@ -71,8 +113,7 @@ export function sourceDigest() {
 export function watchPaths() {
   return {
     watchFiles: [...inputFiles(), ...outputs, relative(root, receiptPath)].map(path => join(root, path)),
-    watchDirs: crates.flatMap(name => {
-      const base = join('crates', name);
+    watchDirs: crates().flatMap(base => {
       return [base, ...['src', 'assets'].flatMap(dir => {
         const source = join(base, dir);
         return existsSync(join(root, source)) ? [source, ...sourceFiles(source, true)] : [];
