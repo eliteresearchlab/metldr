@@ -85,8 +85,36 @@ fn private_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The private folder for connected apps, beside the saved chats of an installed companion.
+pub(crate) fn apps_root() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let config = Installation::read(&executable).ok()?;
+    Some(config.state_root.join("apps"))
+}
+
+/// Makes `path` when it is missing and requires that only this user can open it.
+pub(crate) fn private_folder(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error.into()),
+            _ => {}
+        }
+    }
+    private_directory(path)
+}
+
 impl Installation {
     fn load(executable: &Path, actual: &str) -> Result<Self> {
+        let config = Self::read(executable)?;
+        if config.extension_origin != actual || !super::config::valid_extension_origin(actual) {
+            return Err("extension origin not authorized by installed configuration".into());
+        }
+        Ok(config)
+    }
+
+    fn read(executable: &Path) -> Result<Self> {
         let path = executable.with_file_name("metldr-companion.json");
         let metadata = fs::symlink_metadata(&path)?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
@@ -94,11 +122,8 @@ impl Installation {
         }
         let config: Self = serde_json::from_slice(&super::config::read_bounded(&path)?)
             .map_err(|_| "invalid installed companion configuration")?;
-        if config.schema != 1
-            || config.extension_origin != actual
-            || !super::config::valid_extension_origin(actual)
-        {
-            return Err("extension origin not authorized by installed configuration".into());
+        if config.schema != 1 {
+            return Err("invalid installed companion configuration".into());
         }
         private_directory(&config.state_root)?;
         Ok(Self {

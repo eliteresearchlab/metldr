@@ -4,6 +4,12 @@
 pub(super) use metldr_ui::theme::*;
 use ::rune::{Color, El, SpringPair, Transition, Vec2, oklch, row};
 
+/// Neutral backing for transparent pixels that a JPEG cannot represent.
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn rune_picture_paper() -> String {
+    "white".into()
+}
+
 /// Gives an icon-only control keyed `key` the tooltip `text`, which also names it.
 pub(super) fn tip(el: El, key: &'static str, text: &'static str, state: &super::State) -> El {
     metldr_ui::tooltip::trigger(

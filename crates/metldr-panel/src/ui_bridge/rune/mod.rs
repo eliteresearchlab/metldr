@@ -14,6 +14,7 @@ mod composer;
 mod conversations;
 mod corrections;
 mod data_use;
+mod desktop_apps;
 mod dictation;
 mod draft;
 use metldr_ui::fonts;
@@ -30,6 +31,7 @@ mod notes;
 mod pi_replies;
 mod page_tools;
 mod pdf;
+mod pictures;
 mod preferences;
 mod prompts;
 mod replies;
@@ -212,6 +214,10 @@ struct State {
     activities: Activities,
     browser_receipts_open: bool,
     secret: secrets::SecretEntry,
+    app_card: cards::Shown,
+    app_rows: RefCell<std::collections::BTreeMap<String, cards::Shown>>,
+    /// The plan or browser step that waits for an answer.
+    step_card: cards::Shown,
     answers: answers::Answers,
     thread_rect: ::rune::Live<[f32; 4]>,
     proposed_followup: Option<answers::Followup>,
@@ -261,6 +267,9 @@ impl Default for State {
             activities: Activities::default(),
             browser_receipts_open: false,
             secret: secrets::SecretEntry::default(),
+            app_card: Default::default(),
+            app_rows: Default::default(),
+            step_card: Default::default(),
             answers: answers::Answers::default(),
             thread_rect: ::rune::Live::new([0.0; 4]),
             proposed_followup: None,
@@ -551,8 +560,9 @@ impl State {
     }
 
     /// Opens the file picker for a PDF to make the chat's source.
-    fn pick_document(&mut self, _: &mut Tx) {
+    fn pick_document(&mut self, tx: &mut Tx) {
         self.menu = None;
+        tx.focus("rune-composer-field");
         self.sound(crate::interaction_audio::Cue::Press);
         if !crate::flow::pick_document() {
             self.fail(FlowError::Host("The file picker could not open.".into()));
@@ -701,7 +711,7 @@ impl State {
     }
 
     fn can_start_with(&self, running: bool, enabled: impl FnOnce(&Core) -> bool) -> bool {
-        !running && (self.gateway().is_some() || self.core().is_some_and(|core| {
+        !running && (self.gateway().is_some_and(|g| g.pictures.ready()) || self.core().is_some_and(|core| {
             core.page.controls_ready()
                 && !core.page.settings_blocked()
                 && core.page.flow.borrow().is_connected()
@@ -723,7 +733,7 @@ impl State {
         }
     }
 
-    fn decide_browser_action(&self, decision: browser_actions::DecisionKey, tx: &mut Tx) {
+    fn decide_browser_action(&mut self, decision: browser_actions::DecisionKey, tx: &mut Tx) {
         let Some(core) = self.core().cloned() else {
             return;
         };
@@ -850,27 +860,34 @@ impl State {
             self.clear_draft();
             return self.open_stats(tx);
         }
-        if !self.can_send() || self.collect_rows(tx) {
-            return;
+        let with_pictures = self.gateway().is_some_and(|g| !g.pictures.draft.borrow().is_empty());
+        if self.can_send() && (with_pictures || !self.collect_rows()) {
+            self.send_question();
         }
+    }
+
+    fn send_question(&mut self) {
         let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else {
             return self.start_run(self.draft.text.clone(), false);
         };
+        if gateway.everywhere() && !gateway.pictures.draft.borrow().is_empty() {
+            return self.fail(FlowError::Host("Turn off Search everything to ask about pictures.".into()));
+        }
         let text = self.draft.text.trim().to_owned();
-        self.clear_draft();
         self.sound(crate::interaction_audio::Cue::Pulse);
+        let sent = gateway.pictures.ids();
         spawn_local(async move {
-            let asked = gateway.ask(text, Rc::clone(&updates)).await;
+            let asked = gateway.ask(gateway::Question::Draft(text, sent), Rc::clone(&updates)).await;
             updates.finish(asked);
         });
     }
 
     /// Without the companion: asks the unanswered question again.
-    fn ask_again(&mut self) {
+    fn ask_again(&mut self, generation: u64) {
         let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else { return };
         self.sound(crate::interaction_audio::Cue::Pulse);
         spawn_local(async move {
-            let asked = gateway.retry(Rc::clone(&updates)).await;
+            let asked = gateway.ask(gateway::Question::Retry(generation), Rc::clone(&updates)).await;
             updates.finish(asked);
         });
     }
@@ -883,6 +900,16 @@ impl State {
     }
 
     fn start_run(&mut self, text: String, summary: bool) {
+        self.start_run_at(self.selection.clone(), text, summary, !summary);
+    }
+
+    /// Lends the chat's page to a desktop app that asked for it; the draft stays.
+    fn lend_tab(&mut self, app: &str, label: &str) {
+        self.start_run_at(format!("app:{app}"), format!("Lend this tab to {label}"), false, false);
+    }
+
+    /// Starts a run at `destination`; `drafted` says its text came from the composer.
+    fn start_run_at(&mut self, destination: String, text: String, summary: bool, drafted: bool) {
         let Some(core) = self.core().cloned() else {
             return;
         };
@@ -894,9 +921,9 @@ impl State {
                 thread: core.scope.conversation.clone(),
                 id: identity()?,
                 message: identity()?,
-                destination: self.selection.clone(),
+                destination,
                 text: UserText::try_from(text.as_str())?,
-                task_tab: if !summary && self.supports_task_tab() {
+                task_tab: if drafted && self.supports_task_tab() {
                     self.task_tab.take_address(&text)
                 } else {
                     None
@@ -911,7 +938,7 @@ impl State {
             let events = Rc::clone(&updates);
             core.run(request, move |event| {
                 // A sent draft leaves the composer once its run starts; a summary never took it.
-                if !summary && matches!(event, Event::RunStarted { .. }) {
+                if drafted && matches!(event, Event::RunStarted { .. }) {
                     events.presentation.borrow_mut().accepted_draft = Some(text.clone());
                 }
                 events.event(event)
@@ -1143,7 +1170,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         match connected {
             Ok(core) => {
                 if let Some(closing) = state.tabs.closing() {
-                    draft::remove(&core.scope.store, closing);
+                    draft::close_chat(&core.scope.store, closing);
                 }
                 let (draft, focus_tab) = state.tabs.arrive(&core.scope.conversation);
                 state.conversations.update_titles(&mut state.tabs);
@@ -1173,7 +1200,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
                     .iter()
                     .find(|run| !run.status.is_terminal())
                     .map(|run| Rc::new(active::Active::new(Rc::clone(&core), run)));
-                updates.restore_rows(&format!("{}:{}", core.scope.store, core.scope.conversation));
+                updates.restore_rows(&collect::companion_key(&core.scope.store, &core.scope.conversation));
                 state.session = Session::Ready(core);
                 if let Some(core) = state.core().cloned() {
                     state.conversations.refresh_titles(&core, &updates);
@@ -1397,6 +1424,7 @@ mod followup_tests {
             cards::plan(
                 &sample_plan(crate::model::PlanState::Declined),
                 true,
+                &cards::Shown::default(),
                 &preferences::Palette::for_theme("light"),
                 preferences::Typography::new(1.0, &preferences::Palette::for_theme("light")),
                 State::decide_plan,
@@ -1425,6 +1453,7 @@ mod followup_tests {
         cards::plan(
             plan,
             true,
+            &cards::Shown::default(),
             &preferences::Palette::for_theme("light"),
             preferences::Typography::new(1.0, &preferences::Palette::for_theme("light")),
             State::decide_plan,
@@ -1465,6 +1494,7 @@ mod followup_tests {
 
     #[derive(Default)]
     struct PlanTest {
+        shown: cards::Shown,
         pending: RefCell<Option<(RunId, u32)>>,
         replies: Vec<serde_json::Value>,
     }
@@ -1475,6 +1505,7 @@ mod followup_tests {
         cards::plan(
             &plan,
             enabled,
+            &state.shown,
             &preferences::Palette::for_theme("light"),
             preferences::Typography::new(1.0, &preferences::Palette::for_theme("light")),
             |state: &mut PlanTest, plan, approve, _| {
@@ -1487,6 +1518,51 @@ mod followup_tests {
     }
 
     #[test]
+    fn a_yes_counts_only_once_its_card_has_been_there_for_half_a_second() {
+        #[derive(Default)]
+        struct Steps {
+            shown: cards::Shown,
+            answers: Vec<(&'static str, bool)>,
+        }
+        fn step() -> browser_actions::UiBrowserAction {
+            let action = browser_actions::pending_action();
+            let display = crate::browser_action_display::display(&action);
+            browser_actions::UiBrowserAction { action, display, approve: true, decline: true }
+        }
+        fn both(state: &Steps, _: &mut Cx<Steps>) -> El {
+            let p = preferences::Palette::for_theme("light");
+            let t = preferences::Typography::new(1.0, &p);
+            let plan = sample_plan(crate::model::PlanState::Proposed);
+            col()
+                .w_full()
+                .child(cards::plan(&plan, true, &state.shown, &p, t, |state: &mut Steps, _, approve, _| {
+                    state.answers.push(("plan", approve))
+                }))
+                .child(cards::action(&step(), &state.shown, &p, t, |state: &mut Steps, decision, _| {
+                    state.answers.push(("step", decision.approve))
+                }))
+        }
+        let plan = sample_plan(crate::model::PlanState::Proposed);
+        let action = step().action;
+        let key = |approve| browser_actions::DecisionKey { id: action.id.clone(), revision: action.revision, approve }.element_key();
+        let mut rt = Runtime::new(Steps::default(), both, (640.0, 900.0), Env::default());
+        let mut press = |key: &str, since: f64| {
+            rt.frame(0.0);
+            rt.state.shown.draw(format!("{key} {since}"), cards::now_ms() - since);
+            let [x, y, w, h] = rt.elements().into_iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
+            rt.pointer_down(x + w / 2.0, y + h / 2.0);
+            rt.pointer_up(x + w / 2.0, y + h / 2.0);
+            rt.frame(0.0);
+            std::mem::take(&mut rt.state.answers)
+        };
+        for (card, yes, no) in [("plan", plan_key(&plan, true), plan_key(&plan, false)), ("step", key(true), key(false))] {
+            assert!(press(&yes, 0.0).is_empty(), "{card}");
+            assert_eq!(press(&no, 0.0), [(card, false)]);
+            assert_eq!(press(&yes, 500.0), [(card, true)]);
+        }
+    }
+
+    #[test]
     fn enter_approves_the_displayed_revision_once() {
         let mut rt = Runtime::new(
             PlanTest::default(),
@@ -1494,6 +1570,7 @@ mod followup_tests {
             (640.0, 300.0),
             Env::default(),
         );
+        rt.state.shown.draw("plan".into(), cards::now_ms() - 500.0);
         rt.set_tab_visits_controls(true);
         rt.frame(0.0);
         rt.key(KeyEvent {
@@ -1721,6 +1798,13 @@ fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+/// Names the plan and the browser step that wait for an answer; a new one is a new card.
+fn waiting_step(view: &crate::model::PageView) -> String {
+    let plan = view.task_plan.as_ref().filter(|plan| plan.state == crate::model::PlanState::Proposed);
+    let step = view.browser_actions.iter().find(|action| action.phase == crate::model::BrowserActionPhase::Pending);
+    format!("{:?}:{:?}", plan.map(|plan| (&plan.run, plan.revision)), step.map(|action| &action.id))
+}
+
 fn plan_key(plan: &crate::model::TaskPlanView, approve: bool) -> String {
     format!(
         "plan:{}:{}:{}",
@@ -1750,6 +1834,7 @@ enum Destination {
     OpenRouter,
     Providers,
     Agents,
+    Apps,
     Provider(usize),
     Agent(usize),
 }
@@ -1773,6 +1858,7 @@ impl Destination {
             Self::OpenRouter => "OpenRouter",
             Self::Providers => "Providers",
             Self::Agents => "Agents",
+            Self::Apps => "Desktop apps",
             Self::Provider(i) => crate::model::Protocol::KEYED[i].label(),
             Self::Agent(i) => crate::model::AgentKind::ALL[i].label(),
         }
@@ -1788,6 +1874,7 @@ impl Destination {
             Self::OpenRouter => "settings-openrouter",
             Self::Providers => "settings-section-providers",
             Self::Agents => "settings-section-agents",
+            Self::Apps => "settings-desktop-apps",
             Self::Provider(i) => return format!("settings-provider-{i}"),
             Self::Agent(i) => return format!("settings-agent-{i}"),
         }.into()
@@ -1795,6 +1882,7 @@ impl Destination {
 
     fn row(self, s: &State, selected: Option<Self>, value: &str) -> El {
         rows::value(s, self.key(), self.title(), value, selected == Some(self), move |s, tx| {
+            s.app_rows.get_mut().clear();
             s.setup_error = false;
             s.settings.clear_keys();
             if self == Self::Tasks {
@@ -1809,6 +1897,7 @@ impl Destination {
                 Self::Notes => tx.focus("notes-text"),
                 Self::Providers => tx.focus(Self::Provider(0).key()),
                 Self::Agents => tx.focus(Self::Agent(0).key()),
+                Self::Apps => desktop_apps::focus(s, tx),
                 Self::OpenRouter if matches!(s.openrouter, OpenRouter::Connected) => tx.focus("openrouter-paste"),
                 _ => tx.focus("openrouter-connect"),
             }
@@ -1864,6 +1953,7 @@ fn settings_index(s: &State, selected: Option<Destination>, popup: &mut Option<E
             let n = view.agent_settings.agents.iter().filter(|a| a.profile.is_some()).count();
             chat.push(Providers.row(s, selected, &format!("{ready} ready")));
             chat.push(Agents.row(s, selected, &format!("{n} profile{}", if n == 1 { "" } else { "s" })));
+            chat.extend(desktop_apps::index(s, selected, &view.agent_settings.apps));
         }
         Session::Gateway(_) | Session::Failed => {
             let connected = matches!(s.openrouter, self::OpenRouter::Connected);
@@ -1934,7 +2024,8 @@ fn settings_view(s: &State, cx: &mut Cx<State>) -> El {
             Prompts => s.page_tools.prompts.view(s),
             Notes => s.page_tools.notes.view(s),
             OpenRouter => openrouter_controls(s),
-            _ => s.settings.view(s, page, wide, &mut popup),
+            Apps => desktop_apps::page(s),
+            _ => s.settings.view(s, page, &mut popup),
         };
         let pane = settings_pane(s, title, body, wide, false, !wide || page != page.parent() || editor.is_some());
         root = root.child(if wide { pane.grow(1.0).max_w(d::DETAIL) } else { pane.max_w(d::SINGLE) });
@@ -2075,9 +2166,10 @@ fn bar(state: &State, status: &str, lamp: ::rune::Color, problem: Option<&str>, 
 /// The chat under its card's header: `bar`, then `head` and the thread scrolling in one centred
 /// 720 px column, then `composer`.
 fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<El>, thread: El) -> El {
-    let composer = match &state.updates {
-        Some(updates) if composer.is_some() && updates.collecting() => Some(collect::stop(state)),
-        _ => composer,
+    // Each has its own key, so the prompt box comes back in its place instead of sliding from Stop.
+    let (dock, composer) = match &state.updates {
+        Some(updates) if composer.is_some() && updates.collecting() => ("collect-dock", Some(collect::stop(state).max_w(COLUMN))),
+        _ => ("composer-dock", composer),
     };
     // A scroll area does not count its own bottom padding, so the space below the last message is here.
     let body = col().w_full().max_w(COLUMN).pb(16.0).gap(32.0).children(head).child(thread);
@@ -2100,7 +2192,7 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         .min_h(0.0)
         .children(bar.map(|bar| col().w_full().px(16.0).py(6.0).items_center().child(bar.max_w(COLUMN))))
         .child(scroll)
-        .children(composer.map(|composer| col().w_full().px(16.0).pb(24.0).center_y().child(composer)))
+        .children(composer.map(|composer| col().key(dock).w_full().px(16.0).pb(24.0).center_y().child(composer)))
 }
 
 /// The reader's own message: inset from the left, further on a `wide` panel, and wrapped inside it.
@@ -2227,6 +2319,7 @@ fn setup_view(state: &State) -> El {
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
+    pictures::input(state);
     if state.tasks.open() {
         return tasks::view(state);
     }
@@ -2283,6 +2376,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     markdown::view(content, typography, palette, tables)
                 };
                 let message = if user {
+                    let body = match state.gateway() {
+                        Some(g) => g.pictures.question(state, index / 2, body),
+                        None => body,
+                    };
                     asked(body, palette, state.thread_rect.get()[2] >= 640.0).transition(theme::rise())
                 } else {
                     col().w_full().child(body)
@@ -2337,8 +2434,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         if running && presentation.messages.waiting() {
             thread = thread.child(typography.text("Working").key("working").role("status"));
         }
-        if state.gateway().is_some_and(|gateway| gateway.unanswered()) {
-            let again = |state: &mut State, _: &mut Tx| state.ask_again();
+        if let Some(generation) = state.gateway().filter(|g| g.unanswered()).and_then(|g| g.generation()) {
+            let again = move |state: &mut State, _: &mut Tx| state.ask_again(generation);
             thread = thread.child(row().child(conversations::button(palette, typography, "Try again", "gateway-retry".into(), true, again)));
         }
     }
@@ -2375,6 +2472,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         return card(state, Vec::new(), page_body(state, None, None, None, thread));
     };
     let connection = connection::UiConnectionSnapshot::read(core);
+    state.step_card.draw(waiting_step(&core.page.view.borrow()), cards::now_ms());
     if let Some(plan) = core.page.view.borrow().task_plan.as_ref() {
         let enabled = core.ensure_current().is_ok()
             && core.flow().is_connected()
@@ -2383,11 +2481,14 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         thread = thread.child(cards::plan(
             plan,
             enabled,
+            &state.step_card,
             palette,
             typography,
             State::decide_plan,
         ));
     }
+    let answers = core.ensure_current().is_ok() && core.flow().is_connected();
+    thread = thread.children(desktop_apps::ask(state, &core.page.view.borrow(), answers));
     // Layout follows whether the chat has messages, so it does not jump when history finishes
     // loading; the welcome holds its space and only its reveal waits for the load.
     let empty = state
@@ -2429,7 +2530,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         thread = thread.child(if secrets::pending(action) {
             secrets::card(action, state, typography)
         } else {
-            cards::action(action, palette, typography)
+            cards::action(action, &state.step_card, palette, typography, State::decide_browser_action)
         });
     }
     let receipts = actions.iter().filter(|action| action.display.receipt);
@@ -2448,7 +2549,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         if state.browser_receipts_open
             && let Some(panel) = collapsible::panel(
                 col().w_full().gap(16.0)
-                    .children(receipts.map(|action| cards::action(action, palette, typography))),
+                    .children(receipts.map(|action| cards::action(action, &state.step_card, palette, typography, State::decide_browser_action))),
                 "browser-receipts",
                 "browser-receipts-toggle",
                 Default::default(),

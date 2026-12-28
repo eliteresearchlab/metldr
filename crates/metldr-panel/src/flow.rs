@@ -43,6 +43,15 @@ pub(crate) fn approval_mode(mode: crate::model::ApprovalMode) -> Value {
     json!({"op":"set_approval_mode", "mode":mode})
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AppChange {
+    Connect,
+    Disconnect,
+    Allow,
+    /// Not now.
+    Dismiss,
+}
+
 pub(crate) enum PageTextPrompt {
     Summary,
     Answer(UserText),
@@ -406,6 +415,29 @@ impl FlowClient {
                 "Expected the refreshed agent settings view.".into(),
             )),
         }
+    }
+
+    /// Connects or disconnects a desktop app, or answers its request.
+    pub(crate) async fn app_change(&self, change: AppChange, app: &str) -> Result<PageView> {
+        let op = match change {
+            AppChange::Connect => "app_connect",
+            AppChange::Disconnect => "app_disconnect",
+            AppChange::Allow => "app_allow",
+            AppChange::Dismiss => "app_dismiss",
+        };
+        match self.request(json!({"op":op,"app":app}), ReplyKind::Page).await? {
+            Reply::Page(view) => Ok(view),
+            _ => Err(FlowError::Protocol("Expected the updated agent settings view.".into())),
+        }
+    }
+
+    pub(crate) async fn app_lend(
+        &self,
+        scope: metldr_history_pages::Scope,
+        source: SourceId,
+        app: &str,
+    ) -> Result<RunId> {
+        self.start(scope, json!({"op":"app_lend","app":app,"source":source})).await
     }
 
     // Start the permission request synchronously while the button still has user activation.

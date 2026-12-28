@@ -132,6 +132,12 @@ impl Http {
     /// Posts `body`, at most `bound` bytes, and returns the response stream once the endpoint
     /// answered 200 with `text/event-stream`.
     pub async fn events(&self, body: Vec<u8>, bound: usize, stop: &AtomicBool) -> Result<Events> {
+        self.open_events(body, bound, stop, false).await
+    }
+
+    pub(crate) async fn open_events(
+        &self, body: Vec<u8>, bound: usize, stop: &AtomicBool, pictures: bool,
+    ) -> Result<Events> {
         let provider = self.provider;
         stopped(provider, stop)?;
         if body.len() > bound {
@@ -142,8 +148,15 @@ impl Http {
             .await
             .map_err(|why| format!("{provider} {why}"))?
             .map_err(|_| format!("{provider} transport failed"))?;
-        if response.status() != 200 {
-            return Err(refusal(provider, response.status()));
+        let status = response.status();
+        if pictures && matches!(status, 400 | 415 | 422) {
+            let mut events = Events { provider, quiet_ms: self.quiet_ms.min(3000), response };
+            let body = events.read(stop, 8192).await.unwrap_or_default();
+            let detail = picture_error(&body).unwrap_or_else(|| refusal(provider, status));
+            return Err(format!("{detail}. The picture may be the cause."));
+        }
+        if status != 200 {
+            return Err(refusal(provider, status));
         }
         if response
             .content_type()
@@ -171,9 +184,29 @@ impl Http {
             return Err(refusal(provider, response.status()));
         }
         let quiet_ms = self.quiet_ms;
-        let mut events = Events { provider, quiet_ms, response };
+        Events { provider, quiet_ms, response }.read(stop, bound).await
+    }
+}
+
+/// Only a short service message can accompany an input refusal. Never show the raw body.
+fn picture_error(body: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let text = value["error"]["message"].as_str()
+        .or_else(|| value["error"].as_str())
+        .or_else(|| value["message"].as_str())?.trim().trim_end_matches('.');
+    if text.is_empty() || text.len() > 240 || text.contains("data:") || text.contains("/9j/")
+        || text.chars().any(char::is_control) || text.split_whitespace().any(|word| word.len() > 64)
+    {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+impl Events {
+    async fn read(&mut self, stop: &AtomicBool, bound: usize) -> Result<Vec<u8>> {
+        let provider = self.provider;
         let mut out = Vec::new();
-        while let Some(chunk) = events.chunk(stop).await? {
+        while let Some(chunk) = self.chunk(stop).await? {
             let chunk = chunk.as_ref();
             if out.len() + chunk.len() > bound {
                 return Err(format!("{provider} answer exceeds bound"));

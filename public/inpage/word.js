@@ -8,7 +8,7 @@ let asked = 0
 
 async function fonts() {
   const manifest = await (await fetch('/chat/fonts/manifest.json')).json()
-  const read = async name => new Uint8Array(await (await fetch(`/chat/fonts/${name}`)).arrayBuffer())
+  const read = async name => (await fetch(`/chat/fonts/${name}`)).arrayBuffer()
   return Promise.all(manifest.fonts.map(read))
 }
 

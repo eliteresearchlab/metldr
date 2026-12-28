@@ -281,6 +281,28 @@ pub(crate) struct DesktopAppView {
     pub(crate) label: String,
     pub(crate) config: Option<String>,
     pub(crate) local_config: bool,
+    /// Where its connection stands; absent when metldr cannot connect it here.
+    #[serde(default)]
+    pub(crate) state: Option<AppState>,
+    /// Whether it asks to be let in, or for a tab once it is.
+    #[serde(default)]
+    pub(crate) asking: bool,
+    /// Why the last change to its settings was refused.
+    #[serde(default)]
+    pub(crate) notice: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AppState {
+    Off,
+    /// Connected, and not yet allowed by the reader.
+    Connected,
+    Allowed,
+    /// Connected by another browser profile.
+    Elsewhere,
+    /// Access is taken away, but its settings could not be put back.
+    Revoked,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -822,6 +844,11 @@ pub(crate) enum RunRoute {
         #[serde(default)]
         provider: Option<String>,
     },
+    /// A tab lent to a desktop app.
+    App {
+        app: String,
+        label: String,
+    },
 }
 
 impl RunRoute {
@@ -840,7 +867,7 @@ impl RunRoute {
             | Self::HttpsGoogleInteractions { model, .. }
             | Self::Text { model, .. } => model,
             Self::Harness { harness, model, .. } => model.as_deref().unwrap_or(harness),
-            Self::LegacyUnspecified | Self::Fixture => "",
+            Self::LegacyUnspecified | Self::Fixture | Self::App { .. } => "",
         }
     }
 }

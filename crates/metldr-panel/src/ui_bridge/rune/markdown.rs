@@ -318,7 +318,9 @@ fn grid(
         let word = if *right { None } else { Some(0.0) };
         let cells = rows.iter().enumerate().filter_map(|(at, row)| Some((at, row.get(n)?)));
         cells.fold((0.0, 1.0), |(least, whole): (f32, f32), (at, cell)| {
-            (least.max(measure(at, cell, word)), whole.max(measure(at, cell, None)))
+            let minimum = measure(at, cell, word);
+            let width = if *right { minimum } else { measure(at, cell, None) };
+            (least.max(minimum), whole.max(width))
         })
     }).map(|(least, whole)| (least.min(140.0) + 17.0, whole.min(220.0))).collect();
     // A few long words scale down to fit the narrowest panel; more than that scrolls.
@@ -336,7 +338,9 @@ fn grid(
         }
         for (n, cell) in cells.into_iter().enumerate() {
             let (width, weight) = columns.get(n).copied().unwrap_or((0.0, 1.0));
-            let whole = measure(at, &cell, None) + 17.0 <= width;
+            // The weight cap exceeds every minimum width, so a column that fits
+            // its weight and padding fits every cell without another measurement.
+            let whole = weight + 17.0 <= width || measure(at, &cell, None) + 17.0 <= width;
             let text = text(cell, font(at), typography, palette);
             let text = if whole { text } else { text.wrap_anywhere() };
             let role = if at == 0 { "columnheader" } else { "cell" };

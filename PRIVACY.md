@@ -17,13 +17,14 @@ Each route sends content only to the destination listed for it.
 | Chrome built-in AI and the bundled local models | Your computer |
 | Dictation | Chrome uses a speech pack on this device. You can choose to download the pack from Chrome. metldr never uses Chrome’s cloud recognition. If on-device speech is unavailable, metldr asks before each recording. You can use your saved extension key for OpenAI (api.openai.com) or Groq (api.groq.com), or a local transcription server on your computer. The service receives the audio and language when you stop. Its data policy applies. |
 | Local model servers | The server on your computer: Ollama at 127.0.0.1:11434, LM Studio at 127.0.0.1:1234, llama.cpp at 127.0.0.1:8080, or the local address you set. Ollama can also offer cloud models, so check the model you select. |
-| Your own API key in the extension | The service the key belongs to: OpenAI (api.openai.com), Anthropic (api.anthropic.com), Google (generativelanguage.googleapis.com), OpenRouter (openrouter.ai), Groq (api.groq.com), DeepSeek (api.deepseek.com), Mistral (api.mistral.ai), Together (api.together.ai), xAI (api.x.ai), or the OpenAI compatible endpoint you set. It receives your question, the notes you saved for answers, the page content you ask about and the conversation so far. If you choose Connect OpenRouter, metldr opens openrouter.ai for your approval and exchanges a single-use code for your key. |
+| Your own API key in the extension | The service the key belongs to: OpenAI (api.openai.com), Anthropic (api.anthropic.com), Google (generativelanguage.googleapis.com), OpenRouter (openrouter.ai), Groq (api.groq.com), DeepSeek (api.deepseek.com), Mistral (api.mistral.ai), Together (api.together.ai), xAI (api.x.ai), or the OpenAI compatible endpoint you set. It receives your question, the pictures you attach, the notes you saved for answers, the page content you ask about and the conversation so far. If you choose Connect OpenRouter, metldr opens openrouter.ai for your approval and exchanges a single-use code for your key. |
 | Provider connections in the companion (Messages, Responses, Google Interactions, Chat Completions) | The endpoint you configure. It receives task instructions, page content, browser observations and relevant prior answers. |
 | A decision connection in the companion (TypeSafe) | When you set one up, each step where the browser agent looks for a control sends the step's goal, its last three actions and the names of up to 40 shortlisted controls on the page to the endpoint you set (api.typesafe.ai by default), which orders them. Without one, the ordering runs on your computer. |
 | Installed agents (Codex, Claude Code, OpenCode, Pi) | The agent on your computer, which sends what it needs to the account and model you configured for it |
+| Connected desktop apps (Claude Desktop, Codex app, OpenCode, Cursor) | Only after you choose Connect for the app, allow its first use and lend it a tab. The app then reads that tab and the pages it opens there, and sends what it needs to the account and model you configured for it. The loan ends when you press Stop, a few seconds after you close the last side panel, or after five minutes without use. |
 | Start task in a new tab | When you turn this on for a browser task, metldr opens the first web address in your request, or https://www.google.com/ if there is none. Your request is not added to that address. |
 | Reading a page | When the page you ask about links to its own markdown copy on the same site over https, the extension fetches that copy from the site, without cookies, instead of reading the page's layout. No address on your computer or local network is fetched. |
-| Collecting rows | When you ask metldr to collect rows, the extension opens the next pages from the current page on the same site, using your cookies for that site. It reads up to 50 pages in total and sends nothing to a model for this request. |
+| Collecting rows | When the requested fields match a table or list, metldr reads up to 50 pages on the same site using your cookies. It sends nothing to a model during collection. If the fields do not match, metldr treats the request as a regular chat question. |
 | Reading a PDF | On a tab that shows a PDF, the PDF tools and the chat fetch that PDF from its address, with your cookies for that site as the browser's viewer does, and read it inside the extension. A PDF on your computer is read only from a file you choose. |
 | Dictionary lookups | The word you double click is looked up in the dictionaries you downloaded, then at api.dictionaryapi.dev, then by your preferred model with the sentence around it. Dictionary data files come from media.githubusercontent.com. |
 | Search and language models | Once, on first use, the extension downloads its search model (8 MB, WhiteHades/blink-8M-int8) and its language detector (5 MB, WhiteHades/py3langid-compact) from huggingface.co, each at a fixed revision checked by its SHA-256. Nothing about you or your pages is sent; searches and detection run on your device. |
@@ -39,6 +40,8 @@ The extension keeps these in your browser:
 | --- | --- |
 | Settings, saved prompts, your notes, saved chats and downloaded dictionaries | Until you remove them or the extension. Page chats keep the 50 most recent. |
 | Taught tasks | The current steps and the version number last run, until you delete the task or remove the extension. |
+| Collected rows, your request and the page addresses needed to continue | Until you clear the page chat, close the companion chat tab or collect new rows |
+| Pictures in page chats | The file name and a reference stay with the question in Chrome’s local extension storage. The resized picture and preview stay in the extension’s IndexedDB until you delete the chat, the question leaves the saved history or the extension is removed. Pictures are limited to 4 MiB per chat and 64 MiB in total. At the total limit, metldr removes pictures from the oldest chats first and keeps their text. |
 | Page summaries | 7 days |
 | Email summaries and suggested replies | 30 days |
 | The text of pages you summarized, with its search index | 60 days |
@@ -50,11 +53,15 @@ Chrome asks for microphone access when you set up dictation. You can revoke it i
 
 When you choose Teach a task, metldr watches the selected tab until you stop, leave the tab or close the panel. You review the steps before saving. Saved steps include the starting address, sites, control names and values you keep. Saving an edit replaces the previous steps. Choose Ask each time to remove a saved value. When you run the task, metldr enters the values on the recorded sites. The task itself stays in this browser.
 
+When you paste, drop or choose a picture, metldr resizes it on this device and removes camera and location metadata. When you send the question, the model you choose receives the picture without its file name. Earlier pictures can go to the selected model again with later questions while they fit in the conversation.
+
 An unsent question stays on this device until you send or clear it.
 
 The companion saves conversations, results and recovery records on your computer. Installed agents can keep their own sessions and files.
 
 API keys you add in the extension are encrypted with a key that cannot leave this browser profile, and only the encrypted form is saved, locally and never synced. Keys you add in the companion stay in its credential store, outside page scripts. Installed agents keep their own authentication.
+
+Connect adds one entry named `metldr` to the desktop app's own settings file. While the app is connected, the companion keeps a copy of that file as it was, a private key for the app and a local socket in its data folder, which only your user account can open. The key is not written to the app's settings. Disconnect deletes all three and puts the settings back; if the app changed the file in the meantime, it removes only the `metldr` entry.
 
 Clearing the extension's cache or browser data does not remove companion records or agent files. Remove those separately using their storage locations and tools. The companion keeps its data in `~/.local/share/metldr`, or in `$XDG_DATA_HOME/metldr` when that is set.
 

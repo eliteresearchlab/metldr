@@ -1,6 +1,7 @@
 import { watchChat } from './scripts/build-chat.mjs'
+import { transformSync } from 'esbuild'
 import { defineConfig, normalizePath, type Plugin } from 'vite'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 
@@ -64,17 +65,17 @@ const chatDevelopment = (): Plugin => ({
   },
 })
 
-const copyInboxSDKPlugin = () => ({
-  name: 'copy-inboxsdk-pageworld',
-  writeBundle() {
-    if (!isContentBuild) {
-      const src = resolve('node_modules/@inboxsdk/core/pageWorld.js')
-      const dest = resolve('dist/pageWorld.js')
-      if (existsSync(src)) {
-        copyFileSync(src, dest)
-        console.log('copied pageWorld.js to dist/')
-      }
-    }
+// Gmail injects this as a standalone classic script, outside the module graph.
+const inboxSDKPageWorld = (): Plugin => ({
+  name: 'inboxsdk-page-world',
+  generateBundle() {
+    const script = readFileSync(resolve('node_modules/@inboxsdk/core/pageWorld.js'), 'utf8')
+    // Marks the plain licence comments of bundled packages, so minifying keeps them all.
+    const marked = script
+      .replace(/^(?:\/\/.*\n)+/gm, lines => /copyright/i.test(lines) ? lines.replace(/^\/\//gm, '//!') : lines)
+      .replace(/^\/\*(?!!)(?=(?:(?!\*\/)[^])*?copyright)/gim, '/*!')
+    const { code } = transformSync(marked, { minify: true, legalComments: 'inline' })
+    this.emitFile({ type: 'asset', fileName: 'pageWorld.js', source: code })
   }
 })
 
@@ -123,7 +124,7 @@ export default defineConfig({
     watch: { ignored: privateFiles },
     fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', ...privateFiles] },
   },
-  plugins: isContentBuild ? [quietInboxSDK()] : [rustWelcome(), chatDevelopment(), copyInboxSDKPlugin(), copyBrowseScripts()],
+  plugins: isContentBuild ? [quietInboxSDK()] : [rustWelcome(), chatDevelopment(), inboxSDKPageWorld(), copyBrowseScripts()],
   resolve: {
     alias: {
       '@': resolve(__dirname, './src')

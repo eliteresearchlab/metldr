@@ -324,14 +324,14 @@ pub fn parse_line(line: &[u8], session: &str) -> Result<Option<Event>> {
         }
         return Ok(Some(Event::Text(text.into_owned())));
     }
-    let value: Value = serde_json::from_slice(line)?;
+    let mut value: Value = serde_json::from_slice(line)?;
     if value["session_id"].as_str().is_some_and(|id| id != session) {
         return Err(invalid("Claude Code answered for another session"));
     }
     let event = match (value["type"].as_str(), value["subtype"].as_str()) {
-        (Some("stream_event"), _) => Event::Partial(value["event"].clone()),
-        (Some("assistant"), _) => Event::Assistant(value["message"].clone()),
-        (Some("user"), _) => Event::ToolResult(value["message"].clone()),
+        (Some("stream_event"), _) => Event::Partial(value["event"].take()),
+        (Some("assistant"), _) => Event::Assistant(value["message"].take()),
+        (Some("user"), _) => Event::ToolResult(value["message"].take()),
         (Some("result"), subtype) => {
             let is_error = value["is_error"]
                 .as_bool()

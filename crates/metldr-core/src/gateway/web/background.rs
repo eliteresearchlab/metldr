@@ -67,23 +67,7 @@ async fn cache_ready() -> Result<(), String> {
     Ok(())
 }
 
-/// Runs each task after the previous one in the same queue.
-pub(super) async fn in_line<T>(
-    queue: &'static std::thread::LocalKey<RefCell<Option<js_sys::Promise>>>,
-    task: impl std::future::Future<Output = T>,
-) -> T {
-    let done: Rc<RefCell<Option<js_sys::Function>>> = Rc::default();
-    let ours = js_sys::Promise::new(&mut |resolve, _| *done.borrow_mut() = Some(resolve));
-    let before = queue.with_borrow_mut(|tail| tail.replace(ours));
-    if let Some(before) = before {
-        let _ = JsFuture::from(before).await;
-    }
-    let result = task.await;
-    if let Some(resolve) = done.borrow_mut().take() {
-        let _ = resolve.call0(&JsValue::NULL);
-    }
-    result
-}
+pub(super) use idb::in_line;
 
 /// The answer to one message, or `None` when the worker's script handles that type.
 #[wasm_bindgen]
@@ -255,9 +239,9 @@ async fn summarize(tab: i32, mut msg: Value) -> Value {
     };
     let gate = summary_gate::summary_gate(&page, manual).await;
     match gate.action {
-        "skip" => return json!({"success": false, "skip": true, "reason": gate.reason}),
+        "auto" => {}
         "prompt" => return json!({"success": false, "prompt": true, "reason": gate.reason}),
-        _ => {}
+        _ => return json!({"success": false, "skip": true, "reason": gate.reason}),
     }
     if let Err(error) = cache_ready().await {
         return json!({"success": false, "error": error});

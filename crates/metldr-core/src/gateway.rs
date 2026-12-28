@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 pub mod web;
+#[cfg(feature = "idb")]
+pub mod idb;
 
 #[cfg(any(test, feature = "sign-in", all(target_arch = "wasm32", feature = "web")))]
 mod sign_in;
@@ -344,6 +346,7 @@ pub enum Request {
         #[serde(default)]
         quick: bool,
     },
+    Pictures { id: u64, route: String, model: Option<String> },
     Dictation { id: u64 },
     Transcribe {
         id: u64,
@@ -391,6 +394,8 @@ pub enum Request {
 pub struct Message {
     pub role: Role,
     pub content: String,
+    #[serde(default)]
+    pub pictures: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -402,12 +407,17 @@ pub enum Role {
 
 /// Longest system text plus conversation the gateway sends on.
 pub const MAX_INPUT: usize = 120_000;
+/// A separate budget for base64 JPEGs across the whole request, newest question first.
+pub const PICTURE_BYTES: usize = 2 << 20;
+pub const PICTURES: usize = 4;
+pub const PICTURE_LIMIT: &str = "Use up to four pictures totaling 2 MiB after resizing.";
 pub const MAX_MODELS: usize = 200;
 
 impl Request {
     pub fn id(&self) -> u64 {
         match self {
             Self::Detect { id, .. }
+            | Self::Pictures { id, .. }
             | Self::Dictation { id }
             | Self::Transcribe { id, .. }
             | Self::Connect { id, .. }
@@ -420,7 +430,27 @@ impl Request {
     }
 }
 
-/// Accepts at most 64 turns that end with the user's, within `MAX_INPUT` bytes in all.
+/// A text-only route can continue a conversation that used pictures on another route.
+pub fn send_pictures(messages: &[Message], supported: Option<bool>, model: &str) -> Result<bool, String> {
+    if supported == Some(false) {
+        if messages.last().is_some_and(|m| !m.pictures.is_empty()) {
+            return Err(format!("{model} cannot read pictures, so choose another model."));
+        }
+        return Ok(false);
+    }
+    Ok(messages.iter().any(|m| !m.pictures.is_empty()))
+}
+
+#[test]
+fn a_text_only_model_can_answer_after_a_picture() {
+    let mut messages = vec![Message { role: Role::User, content: "What?".into(), pictures: vec!["/9j/".into()] }];
+    assert!(send_pictures(&messages, Some(false), "test").unwrap_err().contains("test"));
+    messages.push(Message { role: Role::User, content: "And the page?".into(), pictures: vec![] });
+    assert_eq!(send_pictures(&messages, Some(false), "test"), Ok(false));
+    assert_eq!(send_pictures(&messages, None, "test"), Ok(true));
+}
+
+/// Up to 64 turns ending with the reader's, within the text and picture budgets.
 pub fn check_conversation(system: &str, messages: &[Message]) -> Result<(), &'static str> {
     let size = messages
         .iter()
@@ -430,6 +460,21 @@ pub fn check_conversation(system: &str, messages: &[Message]) -> Result<(), &'st
         || messages.last().is_some_and(|m| m.role != Role::User)
     {
         return Err("A conversation needs one to 64 turns and must end with yours.");
+    }
+    let mut remaining = (PICTURES, PICTURE_BYTES);
+    for message in messages {
+        for data in &message.pictures {
+            if message.role != Role::User || remaining.0 == 0 || data.len() > remaining.1 {
+                return Err(PICTURE_LIMIT);
+            }
+            if !data.starts_with("/9j/") || !data.len().is_multiple_of(4)
+                || !data.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            {
+                return Err("The picture could not be read.");
+            }
+            remaining.0 -= 1;
+            remaining.1 -= data.len();
+        }
     }
     if size > MAX_INPUT {
         return Err("This conversation is too long to send.");
@@ -443,6 +488,10 @@ pub fn model_names(body: &[u8]) -> Vec<String> {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
         return Vec::new();
     };
+    listed_names(&value)
+}
+
+fn listed_names(value: &serde_json::Value) -> Vec<String> {
     let listed = value["data"]
         .as_array()
         .map(|items| (items, "id"))
@@ -547,10 +596,22 @@ mod tests {
         };
         assert!(check_conversation(&system, &messages).is_ok());
         let ends_with_reply = [Message {
+            pictures: Vec::new(),
             role: Role::Assistant,
             content: "Hi".into(),
         }];
         assert!(check_conversation("", &ends_with_reply).is_err());
+    }
+
+    #[test]
+    fn picture_budget_counts_the_whole_conversation() {
+        let user = |pictures| Message { role: Role::User, content: "what?".into(), pictures };
+        let full = "/9j/".repeat(PICTURE_BYTES / 4);
+        assert!(check_conversation("", &[user(vec![full.clone()])]).is_ok());
+        let one = || user(vec!["/9j/".into()]);
+        assert!(check_conversation("", &[one(), user(vec![full])]).is_err());
+        assert!(check_conversation("", &[one(), one(), one(), one(), one()]).is_err());
+        assert!(check_conversation("", &[user(vec!["<svg".into()])]).is_err());
     }
 
     #[test]

@@ -63,6 +63,7 @@ async fn model(word: &str, language: &str, context: &Context) -> Option<Lookup> 
     let target = target(None, None).await.ok()?;
     let route = target.route.id;
     let messages = [Message {
+        pictures: Vec::new(),
         role: Role::User,
         content: word::prompt(word, language, context),
     }];

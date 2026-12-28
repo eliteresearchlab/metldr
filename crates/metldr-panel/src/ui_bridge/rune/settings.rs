@@ -515,7 +515,7 @@ fn saved_key(row: Option<&ProviderConnectionView>, draft: &ProviderDraft) -> boo
 }
 
 impl Settings {
-    pub(super) fn view(&self, s: &State, page: Destination, wide: bool, popup: &mut Option<El>) -> El {
+    pub(super) fn view(&self, s: &State, page: Destination, popup: &mut Option<El>) -> El {
         let Some(core) = s.core() else { return rows::status(s, "Refresh to reconnect, or reload the panel.", true); };
         let session = &core.page;
         let connected = session.flow.borrow().is_connected();
@@ -559,23 +559,8 @@ impl Settings {
                     None => item,
                 }
             }))).child(refresh()),
-            Target::Agents => {
-                out = out.child(rows::list(s, (0..self.agents.len()).map(|i|
-                    Target::Agent(i).row(s, None, agent(i).map_or("Loading…", |r| r.state.label()))))).child(refresh());
-                if !agents.apps.is_empty() {
-                    let apps = rows::list(s, agents.apps.iter().map(|app| {
-                        let status = match (&app.config, app.local_config) {
-                            (Some(path), _) => format!("Config at {path}"),
-                            (None, true) => "Not found".into(),
-                            (None, false) => "Add metldr in the app’s settings.".into(),
-                        };
-                        let t = s.preferences.typography();
-                        col().w_full().py(d::PAD).child(t.text(&app.label).font(d::label(t)).wrap_anywhere()).child(rows::hint(s, status))
-                    }));
-                    out = out.child(rows::group(s, "Desktop apps", if wide { 3 } else { 2 }, apps).key("settings-desktop-apps"));
-                }
-                out
-            }
+            Target::Agents => out.child(rows::list(s, (0..self.agents.len()).map(|i|
+                Target::Agent(i).row(s, None, agent(i).map_or("Loading…", |r| r.state.label()))))).child(refresh()),
             Target::Provider(i) => out.child(self.provider(s, i, provider(i), enabled, popup)),
             Target::Agent(i) => out.child(self.agent(s, i, agent(i), enabled)),
             _ => unreachable!(),

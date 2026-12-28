@@ -30,7 +30,7 @@ async function load(url) {
 
 async function loadFile(name) {
   const response = await load(`/chat/fonts/${name}`);
-  return new Uint8Array(await response.arrayBuffer());
+  return response.arrayBuffer();
 }
 
 const loadFiles = names => Promise.all(names.map(loadFile));
@@ -97,21 +97,105 @@ async function attach(file, chat) {
 // The PDF a tab shows, for the chat about it.
 const readTabPdf = async url => (await pdfReader()).readPdfAt(url);
 
-// The file picker the chat opens from its sources menu, and PDFs dropped on the chat.
+// Decode one still frame from a byte-checked raster. Drawing into a new canvas discards
+// camera and location metadata. The small RGBA preview is ready for Rune even after a reload.
+async function picture(file, type, chat, budget) {
+  if (file.size > 16 * 1024 * 1024) throw "Choose a picture no larger than 16 MiB.";
+  const url = URL.createObjectURL(file.slice(0, file.size, type));
+  const image = new Image();
+  try {
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = reject;
+      image.src = url;
+    });
+    const { naturalWidth: w, naturalHeight: h } = image;
+    if (w * h > 32_000_000) throw "Choose a picture with at most 32 million pixels.";
+    const scale = Math.min(1, 1568 / Math.max(w, h));
+    const width = Math.max(1, Math.round(w * scale));
+    const height = Math.max(1, Math.round(h * scale));
+    const frame = await createImageBitmap(image, { resizeWidth: width, resizeHeight: height, resizeQuality: "high" });
+    try {
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      // Try a smaller JPEG at the original resolution before losing fine detail.
+      for (let factor = 1; factor >= 0.125; factor /= 2) {
+        canvas.width = Math.max(1, Math.round(width * factor));
+        canvas.height = Math.max(1, Math.round(height * factor));
+        ctx.fillStyle = chat.rune_picture_paper();
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        for (const quality of [0.88, 0.71, 0.5]) {
+          const jpeg = canvas.toDataURL("image/jpeg", quality).split(",")[1];
+          if (jpeg.length > budget) continue;
+          const thumb = new OffscreenCanvas(32, 32).getContext("2d");
+          const ratio = 32 / Math.max(width, height);
+          const x = width * ratio, y = height * ratio;
+          thumb.drawImage(canvas, (32 - x) / 2, (32 - y) / 2, x, y);
+          const rgba = thumb.getImageData(0, 0, 32, 32).data;
+          chat.rune_chat_picture(file.name || "Screenshot", jpeg, new Uint8Array(rgba.buffer).toBase64());
+          return jpeg.length;
+        }
+      }
+      throw "There is no room for this picture, so remove one or start a new chat.";
+    } finally {
+      frame.close();
+    }
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 function documents(chat) {
-  const picker = { type: "file", accept: "application/pdf,.pdf", hidden: true };
+  const picker = { type: "file", accept: "application/pdf,.pdf,image/png,image/jpeg,image/webp,image/gif", multiple: true, hidden: true };
   const input = Object.assign(document.createElement("input"), picker);
+  let busy = false;
+  async function read(files, paste = false) {
+    if (!files.length) return;
+    const refuse = reason => chat.rune_chat_picture("", "", "", reason);
+    if (busy) return refuse("Wait for the pictures to finish loading.");
+    if (files.length > 4) return refuse("Attach up to four pictures at a time.");
+    busy = true;
+    chat.rune_picture_loading(true);
+    try {
+      let room = chat.rune_picture_room(files.length);
+      for (const [index, file] of files.entries()) {
+        const type = chat.rune_picture_type(new Uint8Array(await file.slice(0, 12).arrayBuffer()));
+        const pdf = type === "application/pdf" || (!type && (file.type === "application/pdf" || /\.pdf$/i.test(file.name)));
+        if (!paste && pdf) {
+          if (files.length !== 1) return refuse("Choose one PDF by itself.");
+          await attach(file, chat);
+        } else if (type.startsWith("image/")) {
+          const remaining = files.length - index;
+          room -= await picture(file, type, chat, Math.floor(room / remaining));
+        } else {
+          refuse("Choose a PNG, JPEG, WebP or GIF picture.");
+        }
+      }
+    } catch (error) {
+      refuse(typeof error === "string" ? error : "The picture could not be read.");
+    } finally {
+      busy = false;
+      chat.rune_picture_loading(false);
+    }
+  }
   input.addEventListener("change", () => {
-    attach(input.files[0], chat);
+    read([...input.files]);
     input.value = "";
   });
   document.body.append(input);
   window.addEventListener("dragover", event => event.preventDefault());
   window.addEventListener("drop", event => {
     event.preventDefault();
-    const isPdf = file => file.type === "application/pdf" || file.name.endsWith(".pdf");
-    attach([...event.dataTransfer.files].find(isPdf), chat);
+    read([...event.dataTransfer.files]);
   });
+  // Spreadsheet cells often include a PNG copy. Leave the whole paste to Rune when there is text.
+  window.addEventListener("paste", event => {
+    const data = event.clipboardData;
+    if (!data?.files.length || event.target !== document.activeElement ||
+        !(event.target instanceof HTMLTextAreaElement) || !chat.rune_picture_paste(!!data.getData("text/plain"))) return;
+    read([...data.files], true);
+  }, true);
   return () => input.click();
 }
 

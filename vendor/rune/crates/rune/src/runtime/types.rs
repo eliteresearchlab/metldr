@@ -145,6 +145,13 @@ impl std::ops::Deref for Node {
 
 impl Node {
     #[inline]
+    pub(super) fn face_rect(&self, rect: [f32; 4], scale: f32) -> [f32; 4] {
+        if !self.vis.paint_inside_padding { return rect; }
+        let [l, t, r, b] = self.inset.map(|v| v * scale);
+        [rect[0] + l, rect[1] + t, rect[2] - r, rect[3] - b]
+    }
+
+    #[inline]
     pub(super) fn cold_mut(&mut self) -> &mut NodeCold {
         &mut self.cold
     }

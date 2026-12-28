@@ -54,7 +54,7 @@ pub trait Wire: Sized {
     }
     /// The first request of a browser conversation, with the tools.
     fn browse(model: &str, context: String) -> Value;
-    /// A request for text alone.
+    /// A request for an answer without tools.
     fn text(model: &str, tokens: u32, system: &str, turns: &[Turn<'_>]) -> Value;
     /// Adds the answer to call `id`.
     fn answer(history: &mut Vec<Value>, id: &str, output: String);
@@ -157,8 +157,9 @@ impl<W: Wire> Client<W> {
             return Err("text conversation has no turns or too many".into());
         }
         self.http.set_timeout(self.timeout_secs.unwrap_or(bounds.secs));
+        let pictures = turns.iter().flat_map(|t| t.pictures).map(String::len).sum::<usize>();
         let request = W::text(&self.model, bounds.tokens, system, turns);
-        let reply = self.send(&request, bounds, stop, &mut emit).await?;
+        let reply = self.send(&request, pictures, bounds, stop, &mut emit).await?;
         if !reply.calls.is_empty() {
             return Err(format!("{} text request returned a tool call", W::NAME).into());
         }
@@ -171,12 +172,13 @@ impl<W: Wire> Client<W> {
     async fn send(
         &self,
         request: &Value,
+        pictures: usize,
         bounds: Bounds,
         stop: &AtomicBool,
         mut emit: impl FnMut(TextEvent) -> Result<()>,
     ) -> Result<Reply> {
         let body = serde_json::to_vec(request)?;
-        let events = self.http.events(body, REQUEST_MAX, stop).await?;
+        let events = self.http.open_events(body, REQUEST_MAX + pictures, stop, pictures > 0).await?;
         let mut wire = W::new(bounds);
         events
             .frames(
@@ -221,7 +223,7 @@ impl<W: Wire> Conversation<W> {
     ) -> Result<Option<Invocation>> {
         let calls = match std::mem::replace(&mut self.phase, Phase::Closed) {
             Phase::Ready => {
-                let reply = self.client.send(&self.request, W::STEP, stop, emit).await?;
+                let reply = self.client.send(&self.request, 0, W::STEP, stop, emit).await?;
                 self.usage = reply.usage;
                 if reply.calls.is_empty() {
                     return Ok(None);

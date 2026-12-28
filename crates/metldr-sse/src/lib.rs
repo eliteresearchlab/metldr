@@ -7,7 +7,7 @@ pub use client::{Client, Conversation, Reply, Result, TIMEOUT_SECS, Wire};
 
 type Framed<T> = std::result::Result<T, String>;
 
-/// One turn of a plain text conversation sent to a provider.
+/// One turn of a conversation sent to a provider.
 #[derive(Clone, Copy, Debug)]
 pub struct Turn<'a> {
     pub assistant: bool,
@@ -15,11 +15,13 @@ pub struct Turn<'a> {
     /// Bytes at the start of `text` that a later request repeats, such as the page under a
     /// question; a provider that saves prompts on request saves up to here. 0 for none.
     pub shared: usize,
+    /// Inline JPEGs, in base64, in the order the reader attached them.
+    pub pictures: &'a [String],
 }
 
 impl<'a> Turn<'a> {
     pub fn user(text: &'a str) -> Self {
-        Self { assistant: false, text, shared: 0 }
+        Self { assistant: false, text, shared: 0, pictures: &[] }
     }
 
     /// The part a later request repeats, when there is one, and the rest.
@@ -166,6 +168,7 @@ impl Sse {
                     if self.data.len().saturating_add(value.len() + 1) > self.bound {
                         return Err(format!("{} SSE event exceeds bound", self.provider));
                     }
+                    self.data.reserve(value.len() + 1);
                     self.data.push_str(value);
                     self.data.push('\n');
                 }

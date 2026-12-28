@@ -132,16 +132,25 @@ impl Wire for Responses {
                 false => ("user", "input_text"),
             };
             let (shared, rest) = turn.parts();
-            let content = match shared.filter(|_| saves_on_request(model)) {
+            let mut content = match shared.filter(|_| saves_on_request(model)) {
                 Some(shared) => json!([
                     {"type":kind,"text":shared,"prompt_cache_breakpoint":{"mode":"explicit"}},
                     {"type":kind,"text":rest}]),
                 None => json!([{"type":kind,"text":turn.text}]),
             };
-            input.push(json!({"role":role,"content":content}));
+            for data in turn.pictures {
+                content.as_array_mut().unwrap().push(json!({
+                    "type":"input_image","image_url":format!("data:image/jpeg;base64,{data}")
+                }));
+            }
+            let mut message = json!({"role":role});
+            message["content"] = content;
+            input.push(message);
         }
-        json!({"model":model,"instructions":system,"input":input,
-            "stream":true,"store":false,"truncation":"disabled","max_output_tokens":tokens})
+        let mut request = json!({"model":model,"instructions":system,
+            "stream":true,"store":false,"truncation":"disabled","max_output_tokens":tokens});
+        request["input"] = Value::Array(input);
+        request
     }
 
     fn answer(history: &mut Vec<Value>, id: &str, output: String) {

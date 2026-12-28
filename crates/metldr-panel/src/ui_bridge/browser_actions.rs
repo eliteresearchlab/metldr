@@ -276,6 +276,38 @@ impl Core {
 }
 
 #[cfg(test)]
+pub(super) fn pending_action() -> BrowserActionView {
+    let id = serde_json::from_value(serde_json::json!("0123456789abcdef0123456789abcdef:2"))
+        .unwrap();
+    let run = serde_json::from_value(serde_json::json!("0123456789abcdef0123456789abcdef:1"))
+        .unwrap();
+    BrowserActionView {
+        id,
+        revision: 1,
+        run,
+        tab: 1,
+        document: "document".into(),
+        url: "https://example.test/".into(),
+        intent: BrowserActionIntent::Act {
+            tool: "fill".into(),
+            args: serde_json::json!({"ref":"e1","value":"Alex"}),
+            elements: vec![crate::model::BrowserElement {
+                reference: "e1".into(),
+                role: "textbox".into(),
+                name: "Name".into(),
+                frame_origin: None,
+                option_labels: vec![],
+            }],
+        },
+        phase: BrowserActionPhase::Pending,
+        outcome: None,
+        reason: None,
+        result: None,
+        target_current: false,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -301,37 +333,6 @@ mod tests {
         };
         assert_ne!(approve.element_key(), decline.element_key());
         assert_ne!(approve.element_key(), newer.element_key());
-    }
-
-    fn pending_action() -> BrowserActionView {
-        let id = serde_json::from_value(serde_json::json!("0123456789abcdef0123456789abcdef:2"))
-            .unwrap();
-        let run = serde_json::from_value(serde_json::json!("0123456789abcdef0123456789abcdef:1"))
-            .unwrap();
-        BrowserActionView {
-            id,
-            revision: 1,
-            run,
-            tab: 1,
-            document: "document".into(),
-            url: "https://example.test/".into(),
-            intent: BrowserActionIntent::Act {
-                tool: "fill".into(),
-                args: serde_json::json!({"ref":"e1","value":"Alex"}),
-                elements: vec![crate::model::BrowserElement {
-                    reference: "e1".into(),
-                    role: "textbox".into(),
-                    name: "Name".into(),
-                    frame_origin: None,
-                    option_labels: vec![],
-                }],
-            },
-            phase: BrowserActionPhase::Pending,
-            outcome: None,
-            reason: None,
-            result: None,
-            target_current: false,
-        }
     }
 
     #[test]

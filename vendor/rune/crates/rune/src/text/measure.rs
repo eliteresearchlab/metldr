@@ -211,10 +211,12 @@ pub(super) fn with_text<R>(f: impl FnOnce(&mut TextSystem) -> R) -> R {
                     m.generation = font_epoch();
                 }
                 _ => {
-                    let text = match &wanted {
-                        Some((_, fonts, (sans, mono))) => TextSystem::new(fonts, (sans, mono)),
-                        None => TextSystem::default(),
+                    // Measuring shapes text but never packs glyphs into a texture.
+                    let (fonts, families) = match &wanted {
+                        Some((_, fonts, (sans, mono))) => (fonts.as_slice(), (sans.as_str(), mono.as_str())),
+                        None => (&[][..], ("Inter", "Inter")),
                     };
+                    let text = TextSystem::with_atlas(fonts, families, super::Atlas::empty());
                     // Building a text system notes its fonts, so read the generation it settled on.
                     let fonts_generation = with_state(|f| f.as_ref().map(|f| f.fonts_generation)).unwrap_or(0);
                     *m = Some(Measurer { generation: font_epoch(), fonts_generation, text, calls: 0 });

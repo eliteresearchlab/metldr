@@ -69,9 +69,14 @@ pub fn group(word: &str) -> u32 {
 
 /// The record of `word` in its group's `json`, where each line is a record that starts with its word.
 pub fn find(json: &[u8], word: &str) -> Option<Value> {
-    let start = format!("{{\"word\":{},", Value::from(word));
-    let line = json.split(|&b| b == b'\n').find(|line| line.starts_with(start.as_bytes()))?;
-    serde_json::from_slice(line).ok()
+    let prefix = format!("\n{{\"word\":{},", Value::from(word));
+    let line = if json.starts_with(&prefix.as_bytes()[1..]) {
+        json
+    } else {
+        &json[memchr::memmem::find(json, prefix.as_bytes())? + 1..]
+    };
+    let end = memchr::memchr(b'\n', line).unwrap_or(line.len());
+    serde_json::from_slice(&line[..end]).ok()
 }
 
 #[derive(Deserialize)]

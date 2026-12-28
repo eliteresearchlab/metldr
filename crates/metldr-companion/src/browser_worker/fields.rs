@@ -32,7 +32,7 @@ impl std::error::Error for Refusal {}
 
 fn owner_error(error: String) -> Box<dyn std::error::Error + Send + Sync> {
     match error.as_str() {
-        "task plan declined" | "call propose_task_plan first" => Box::new(Refusal(error)),
+        "task plan declined" | "call propose_task_plan first" | browser_owner::WITHDRAWN => Box::new(Refusal(error)),
         _ => error.into(),
     }
 }
@@ -46,11 +46,16 @@ pub(crate) struct Tools {
     stop: Arc<AtomicBool>,
     completed: BTreeMap<String, (Call, Arc<Value>)>,
     release_unknown: bool,
+    /// Steps a desktop app took back before the reader answered.
+    withdrawn: usize,
 }
 
 impl Tools {
     fn attached(&self) -> Result<&Engine> {
         Ok(self.engine.as_ref().ok_or("browser is not attached")?)
+    }
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
     }
     pub(crate) fn new(
         client: Client,
@@ -66,6 +71,7 @@ impl Tools {
             stop,
             completed: BTreeMap::new(),
             release_unknown: false,
+            withdrawn: 0,
         }
     }
 
@@ -89,7 +95,7 @@ impl Tools {
             }
             return Err("model reused a tool identity with changed arguments".into());
         }
-        if self.completed.len() == super::MAX_TOOL_CALLS {
+        if self.completed.len() + self.withdrawn >= super::MAX_TOOL_CALLS {
             return Err("browser task step limit reached".into());
         }
         if matches!(&call, Call::Navigate { destination } if crate::model::protected_page(destination))
@@ -234,7 +240,7 @@ impl Tools {
     }
 
     async fn perform(
-        &self,
+        &mut self,
         proposal: Proposal,
         stop: &AtomicBool,
         budget: Option<&browser_owner::Budget>,
@@ -246,8 +252,22 @@ impl Tools {
         Ok(serde_json::to_value(outcome)?)
     }
 
-    /// Asks for approval, then carries out exactly what was approved, once.
+    /// Carries out one step. One taken back counts too, or an app could show cards without end.
     async fn settle(
+        &mut self,
+        proposal: Proposal,
+        stop: &AtomicBool,
+        budget: Option<&browser_owner::Budget>,
+    ) -> Result<Outcome> {
+        let result = self.carry_out(proposal, stop, budget).await;
+        if result.as_ref().is_err_and(|error| error.to_string() == browser_owner::WITHDRAWN) {
+            self.withdrawn += 1;
+        }
+        result
+    }
+
+    /// Asks for approval, then carries out exactly what was approved, once.
+    async fn carry_out(
         &self,
         proposal: Proposal,
         stop: &AtomicBool,
@@ -479,6 +499,42 @@ mod failed_attach_check {
                 .is_err()
         );
         assert!(rx.try_recv().is_err(), "Stop allowed browser I/O");
+    }
+
+    #[tokio::test]
+    async fn steps_an_app_takes_back_use_up_the_task() {
+        let (tx, rx) = mpsc::sync_channel::<FlowEvent>(8);
+        let client = Client { run: "run".into(), tx };
+        let (_notices, events) = tokio::sync::mpsc::channel(1);
+        let go = AtomicBool::new(false);
+        let mut tools = Tools::new(client, Target::from(&source()), events, Arc::default());
+        let owner = std::thread::spawn(move || {
+            while let Ok(FlowEvent::Browser(browser_owner::Event::Proposed { ack, .. })) = rx.recv() {
+                let _ = ack.send(Err(browser_owner::WITHDRAWN.into()));
+            }
+        });
+        for step in 0..super::super::MAX_TOOL_CALLS {
+            let proposal = Proposal {
+                run: "run".into(),
+                tool_use_id: format!("step-{step}"),
+                binding: crate::browser_action::Binding {
+                    tab: 7,
+                    document: "document".into(),
+                    target: "target".into(),
+                    frame: "root".into(),
+                    session: "session".into(),
+                    unique_context: "world".into(),
+                    grant_revision: 1,
+                },
+                url: source().url,
+                intent: Intent::Navigate { destination: source().url },
+            };
+            assert!(tools.settle(proposal, &go, None).await.unwrap_err().is::<Refusal>());
+        }
+        let error = tools.dispatch("next", Call::Status, &go, None).await.unwrap_err();
+        assert!(!error.is::<Refusal>() && error.to_string().contains("step limit"), "{error}");
+        drop(tools);
+        owner.join().unwrap();
     }
 
     #[tokio::test]

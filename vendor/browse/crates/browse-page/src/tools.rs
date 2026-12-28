@@ -55,7 +55,8 @@ impl Tool for PageTool {
     }
 }
 
-static TOOLS: &[PageTool] = &[
+fn registry() -> &'static [PageTool] {
+    static TOOLS: &[PageTool] = &[
         PageTool { name: "navigate", description: NAVIGATE, schema: navigate_schema, handler: |c, a| Box::pin(navigate(c, a)) },
         PageTool { name: "snapshot", description: SNAPSHOT, schema: snapshot_schema, handler: |c, a| Box::pin(snapshot_tool(c, a)) },
         PageTool { name: "click", description: CLICK, schema: click_schema, handler: |c, a| Box::pin(click(c, a)) },
@@ -72,14 +73,17 @@ static TOOLS: &[PageTool] = &[
         PageTool { name: "upload", description: UPLOAD, schema: upload_schema, handler: |c, a| Box::pin(upload(c, a)) },
         PageTool { name: "emulate", description: EMULATE, schema: emulate_schema, handler: |c, a| Box::pin(emulate(c, a)) },
         PageTool { name: "webmcp", description: WEBMCP, schema: webmcp_schema, handler: |c, a| Box::pin(webmcp(c, a)) },
-];
-
-pub fn tools() -> Vec<Arc<dyn Tool>> {
-    TOOLS.iter().cloned().map(|tool| Arc::new(tool) as Arc<dyn Tool>).collect()
+    ];
+    TOOLS
 }
 
+/// Dispatch by name without constructing descriptions and schemas.
 pub fn tool(name: &str) -> Option<&'static dyn Tool> {
-    TOOLS.iter().find(|tool| tool.name == name).map(|tool| tool as &dyn Tool)
+    registry().iter().find(|tool| tool.name == name).map(|tool| tool as &dyn Tool)
+}
+
+pub fn tools() -> Vec<Arc<dyn Tool>> {
+    registry().iter().map(|tool| Arc::new(tool.clone()) as Arc<dyn Tool>).collect()
 }
 
 // Shared argument handling.

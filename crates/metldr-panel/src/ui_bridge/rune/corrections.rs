@@ -158,7 +158,7 @@ pub(super) fn focus(state: &State, _: &mut Tx) -> bool {
 }
 
 /// Present next to Stop when an active run exposes the correction target.
-pub(super) fn control(state: &State) -> Option<El> {
+pub(super) fn control(state: &State, cx: &::rune::Cx<State>) -> Option<El> {
     let core = state.core()?.clone();
     let (run, available) = core.rune_correction_offer();
     let run = run?;
@@ -168,7 +168,7 @@ pub(super) fn control(state: &State) -> Option<El> {
         && state.draft.preedit.is_none()
         && metldr_conversation::valid_question(&state.draft.text);
     let typography = state.preferences.typography();
-    let pill = cards::pill(state.preferences.palette(), typography, "Send correction", correction_key(&run, draft_version), enabled, true);
+    let pill = super::composer::correction(state, cx, correction_key(&run, draft_version), enabled);
     if !enabled {
         return Some(pill);
     }

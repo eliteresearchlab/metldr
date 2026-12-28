@@ -91,11 +91,19 @@ impl Wire for Interactions {
             .iter()
             .map(|turn| {
                 let kind = if turn.assistant { "model_output" } else { "user_input" };
-                json!({"type":kind,"content":[{"type":"text","text":turn.text}]})
+                let mut content = vec![json!({"type":"text","text":turn.text})];
+                for data in turn.pictures {
+                    content.push(json!({"type":"image","mime_type":"image/jpeg","data":data}));
+                }
+                let mut step = json!({"type":kind});
+                step["content"] = Value::Array(content);
+                step
             })
             .collect();
-        json!({"model":model,"system_instruction":system,"input":input,
-            "stream":true,"store":false,"generation_config":{"max_output_tokens":tokens}})
+        let mut request = json!({"model":model,"system_instruction":system,
+            "stream":true,"store":false,"generation_config":{"max_output_tokens":tokens}});
+        request["input"] = Value::Array(input);
+        request
     }
 
     fn answer(history: &mut Vec<Value>, id: &str, output: String) {
