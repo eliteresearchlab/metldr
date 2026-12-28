@@ -370,18 +370,26 @@ fn save_soon(store: &Rc<Store>) {
     });
 }
 
-/// The hash kept for `source` while its chunks last, and how many of its chunks are stored.
-async fn kept_hash(db: &web_sys::IdbDatabase, source: &Source) -> Option<(Value, usize)> {
-    let names = js_sys::Array::of2(&PAGES.into(), &HASHES.into());
-    let tx = db.transaction_with_str_sequence(&names).ok()?;
-    let hashes = tx.object_store(HASHES).ok()?;
-    let hash = hashes.get(&source.id.as_str().into()).ok()?;
-    let hash = from_js(&idb::done(&hash).await.ok()?);
-    let prefix = format!("rag:{}:{}:chunk", source.kind, source.id);
-    let chunks = keys_between(&format!("{prefix}:"), &format!("{prefix};"))?;
-    let chunks = idb::done(&tx.object_store(PAGES).ok()?.count_with_key(&chunks).ok()?).await.ok()?;
+/// The saved hash and, for a chunked source, the number of stored chunks.
+async fn kept_hash(db: &web_sys::IdbDatabase, id: &str, chunk_kind: Option<&str>) -> Option<(Value, usize)> {
+    let tx = if chunk_kind.is_some() {
+        let names = js_sys::Array::of2(&PAGES.into(), &HASHES.into());
+        db.transaction_with_str_sequence(&names).ok()?
+    } else {
+        db.transaction_with_str(HASHES).ok()?
+    };
+    let request = tx.object_store(HASHES).ok()?.get(&id.into()).ok()?;
+    let hash = from_js(&idb::done(&request).await.ok()?);
+    let count = if let Some(kind) = chunk_kind {
+        let prefix = format!("rag:{kind}:{id}:chunk");
+        let chunks = keys_between(&format!("{prefix}:"), &format!("{prefix};"))?;
+        let request = tx.object_store(PAGES).ok()?.count_with_key(&chunks).ok()?;
+        idb::done(&request).await.ok()?.as_f64()? as usize
+    } else {
+        0
+    };
     let hash = if expired(&hash, Some(CHUNK_KEEP_MS)) { Value::Null } else { hash };
-    Some((hash, chunks.as_f64()? as usize))
+    Some((hash, count))
 }
 
 /// Stores `entries` as all of source `id` with its content `hash`, deleting the chunk ids in
@@ -438,7 +446,7 @@ fn entry(id: String, source: &Source, content: &str, meta: Value) -> Value {
 async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result<(), Error> {
     let id = &source.id;
     let hash = fingerprint(text);
-    let (known, before) = kept_hash(db, source).await.unwrap_or_default();
+    let (known, before) = kept_hash(db, id, Some(source.kind)).await.unwrap_or_default();
     let whole = known["chunkCount"].as_u64().unwrap_or(0).max(1) as usize;
     if known["contentHash"] == *hash && before >= whole {
         return Ok(());
@@ -503,7 +511,7 @@ pub(super) async fn search_index_summary(text: String, mut source: Source) -> Re
         "title": format!("Summary: {title}"), "isSummary": true});
     let mut done = Ok(());
     let hash = fingerprint(&text);
-    if kept_hash(&db, &source).await.is_none_or(|(kept, _)| kept["contentHash"] != *hash) {
+    if kept_hash(&db, id, None).await.is_none_or(|(kept, _)| kept["contentHash"] != *hash) {
         let summary = entry(format!("{}:{id}", source.kind), &source, &text, meta);
         done = keep(&db, id, &hash, &[summary], &[]).await;
     }
