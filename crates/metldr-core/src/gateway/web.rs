@@ -717,10 +717,20 @@ async fn reply(
     cancel: &StreamCancel,
     emit: &mut dyn FnMut(&str),
 ) -> Result<(String, Value), Error> {
+    // A trimmed history can open with a reply; providers such as Anthropic refuse that.
+    let messages = &messages[messages
+        .iter()
+        .position(|m| m.role == Role::User)
+        .unwrap_or(0)..];
+    cancel.check()?;
+    if target.route.protocol == Protocol::ChromeAi {
+        let text = chrome_ai(system, messages, schema, cancel, emit).await?;
+        return Ok((text, Value::Null));
+    }
     let stop = &cancel.stopped;
     let stated;
     let system = match schema {
-        Some(schema) if target.route.protocol != Protocol::ChromeAi => {
+        Some(schema) => {
             stated = format!(
                 "{system}\n\nRespond with only JSON that matches this JSON schema:\n{schema}"
             );
@@ -728,18 +738,6 @@ async fn reply(
         }
         _ => system,
     };
-    // A trimmed history can open with a reply; providers such as Anthropic refuse that.
-    let messages = &messages[messages
-        .iter()
-        .position(|m| m.role == Role::User)
-        .unwrap_or(0)..];
-    if cancel.is_stopped() {
-        return Err("stopped".into());
-    }
-    if target.route.protocol == Protocol::ChromeAi {
-        let text = chrome_ai(system, messages, schema, cancel, emit).await?;
-        return Ok((text, Value::Null));
-    }
     let supported = if messages.iter().any(|m| !m.pictures.is_empty()) {
         pictures::supported(&target, stop).await
     } else {
@@ -787,21 +785,21 @@ async fn reply(
         Protocol::SystemOne => return Err("A decision route cannot answer.".into()),
         Protocol::ChromeAi => unreachable!("handled before preparing network turns"),
         Protocol::ChatCompletions => {
-            Some(provider_reply::<Chat>(&url, &model, key, system, &turns, stop, &mut on_event).await?)
+            provider_reply::<Chat>(&url, &model, key, system, &turns, stop, &mut on_event).await
         }
         Protocol::Messages => {
-            Some(provider_reply::<Messages>(&url, &model, key, system, &turns, stop, &mut on_event).await?)
+            provider_reply::<Messages>(&url, &model, key, system, &turns, stop, &mut on_event).await
         }
         Protocol::Responses => {
-            Some(provider_reply::<Responses>(&url, &model, key, system, &turns, stop, &mut on_event).await?)
+            provider_reply::<Responses>(&url, &model, key, system, &turns, stop, &mut on_event).await
         }
-        Protocol::GoogleInteractions => Some(
-            provider_reply::<Interactions>(&url, &model, key, system, &turns, stop, &mut on_event).await?,
-        ),
-    };
+        Protocol::GoogleInteractions => {
+            provider_reply::<Interactions>(&url, &model, key, system, &turns, stop, &mut on_event).await
+        }
+    }?;
     drop(on_event);
     // Every count, cached and written prompt tokens too, so the stats can price the answer.
-    Ok((text, usage.map_or(Value::Null, |usage| json!(usage))))
+    Ok((text, json!(usage)))
 }
 
 /// Streams the provider's reply to `turns`.
@@ -854,9 +852,7 @@ async fn chrome_ai(
             return Err(CHROME_NOT_READY.into());
         }
     }
-    if cancel.is_stopped() {
-        return Err("stopped".into());
-    }
+    cancel.check()?;
     js_sys::Reflect::set(&options, &"signal".into(), &signal).map_err(err)?;
     let prompts = js_sys::Array::of1(&to_js(&json!({"role":"system","content":system})));
     for message in earlier {
@@ -878,9 +874,7 @@ async fn chrome_ai(
     .await
     .map_err(|_| "Chrome's built-in AI could not start.")?;
     let result = async {
-        if cancel.is_stopped() {
-            return Err("stopped".to_string());
-        }
+        cancel.check()?;
         let stream: js_sys::Function = get(&session, "promptStreaming").unchecked_into();
         let options =
             to_js(&schema.map_or(json!({}), |schema| json!({"responseConstraint": schema})));
@@ -895,9 +889,7 @@ async fn chrome_ai(
             let read = JsFuture::from(reader.read())
                 .await
                 .map_err(|_| "Chrome's built-in AI stopped answering.")?;
-            if cancel.is_stopped() {
-                return Err("stopped".to_string());
-            }
+            cancel.check()?;
             if get(&read, "done").is_truthy() {
                 return Ok(text);
             }
@@ -928,6 +920,10 @@ impl StreamCancel {
         if let Some(abort) = self.abort.get() {
             abort.abort();
         }
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if self.is_stopped() { Err("stopped".into()) } else { Ok(()) }
     }
 
     fn is_stopped(&self) -> bool {
@@ -1087,7 +1083,7 @@ async fn test(route: &str, model: Option<String>) -> Result<Value, Error> {
 async fn stream(
     connection: u32,
     id: u64,
-    cancel: Rc<StreamCancel>,
+    stop: Rc<StreamCancel>,
     route: Option<String>,
     model: Option<String>,
     system: String,
@@ -1098,10 +1094,10 @@ async fn stream(
     let pending = Rc::new(RefCell::new(String::new()));
     let flush = {
         let pending = pending.clone();
-        let cancel = cancel.clone();
+        let stop = stop.clone();
         move || {
             let text = std::mem::take(&mut *pending.borrow_mut());
-            if !text.is_empty() && !cancel.is_stopped() {
+            if !text.is_empty() && !stop.is_stopped() {
                 send(connection, json!({"id": id, "type": "delta", "text": text}));
             }
         }
@@ -1110,18 +1106,14 @@ async fn stream(
     let mut used = String::new();
     let mut remote = false;
     let result = async {
-        if cancel.is_stopped() {
-            return Err("stopped".to_string());
-        }
+        stop.check()?;
         let system = crate::page::with_notes(&system, &notes().await);
-        if cancel.is_stopped() {
-            return Err("stopped".into());
-        }
+        stop.check()?;
         super::check_conversation(&system, &messages).map_err(str::to_owned)?;
         let target = target(route.as_deref(), model).await?;
         used.clone_from(&target.model);
         remote = target.route.kind != Kind::Local && target.base.starts_with("https://");
-        reply(target, &system, &messages, None, &cancel, &mut |delta| {
+        reply(target, &system, &messages, None, &stop, &mut |delta| {
             let first = pending.borrow().is_empty();
             pending.borrow_mut().push_str(delta);
             if first {
@@ -1134,20 +1126,18 @@ async fn stream(
     .await;
     flush();
     CONNECTIONS.with_borrow_mut(|all| all.get_mut(&connection).map(|c| c.streams.remove(&id)));
-    if !cancel.is_stopped()
-        && let Ok((_, usage)) = &result
-    {
-        // Counted off the answer's path: the done message never waits on the store.
-        let (usage, ms) = (usage.clone(), js_sys::Date::now() - started);
-        spawn_local(async move { stats::record_chat(&usage, ms, &used, remote).await });
+    if stop.is_stopped() {
+        return send(connection, json!({"id": id, "type": "error", "message": "stopped"}));
     }
-    let end = if cancel.is_stopped() {
-        json!({"id": id, "type": "error", "message": "stopped"})
-    } else {
-        match result {
-            Ok((text, usage)) => json!({"id": id, "type": "done", "text": text, "usage": usage}),
-            Err(message) => json!({"id": id, "type": "error", "message": message}),
+    let end = match result {
+        Ok((text, usage)) => {
+            // Recording the answer must not delay delivery.
+            let ms = js_sys::Date::now() - started;
+            let done = json!({"id": id, "type": "done", "text": text, "usage": usage});
+            spawn_local(async move { stats::record_chat(&usage, ms, &used, remote).await });
+            done
         }
+        Err(message) => json!({"id": id, "type": "error", "message": message}),
     };
     send(connection, end);
 }
