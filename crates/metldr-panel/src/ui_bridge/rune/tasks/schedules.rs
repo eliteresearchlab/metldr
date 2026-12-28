@@ -95,11 +95,11 @@ impl Tasks {
         self.form.time.replace_text(&schedule::clock(plan.minute));
         self.form.until.replace_text(&plan.until.map(schedule::iso).unwrap_or_default());
         self.form.title.replace_text("");
-        self.form.title_saved = old.as_ref().and_then(|old| old.title.as_ref().map(|title| title.digest.clone()));
-        self.form.mode = old.as_ref().and_then(|old| old.title.as_ref().map(|title| title.mode)).unwrap_or_default();
+        let title = old.as_ref().filter(|s| s.task == self.run.task).and_then(|s| s.title.as_ref());
+        self.form.title_saved = title.map(|title| title.digest.clone());
+        self.form.mode = title.map(|title| title.mode).unwrap_or_default();
         self.form.auto_minutes.replace_text(
-            &old.as_ref()
-                .and_then(|old| old.title.as_ref())
+            &title
                 .and_then(|title| title.interval)
                 .map(|minutes| minutes.to_string())
                 .unwrap_or_default(),
@@ -165,7 +165,7 @@ impl Tasks {
                                 &mut self.error,
                                 tx,
                                 "plan-title-interval",
-                                "Enter a positive whole number of minutes without overflow.",
+                                "Enter a positive whole number of minutes.",
                             );
                         };
                         Some(minutes)
@@ -301,17 +301,20 @@ impl Tasks {
     }
 }
 
-/// Show paused schedules in chat, including those that need fresh consent.
+/// One notice takes the reader to schedules that need attention.
 pub(in super::super) fn notice(state: &State) -> Option<El> {
     let t = &state.tasks;
-    let halted = |at: &usize| {
-        t.schedule_of(*at).is_some_and(|s| s.paused.is_some() || s.ended(&t.list))
-    };
-    let mut halted = (0..t.list.len()).filter(halted);
-    let (at, more) = (halted.next()?, halted.count());
+    let mut notices = (0..t.list.len()).filter_map(|at| {
+        let s = t.schedule_of(at)?;
+        let paused = s.paused.is_some() || s.ended(&t.list);
+        (paused || s.title.as_ref()?.pending.is_some()).then_some((at, paused))
+    });
+    let (at, paused) = notices.next()?;
+    let more = notices.count();
     let words = match more {
+        0 if !paused => format!("{} is waiting for your approval.", t.list[at].current.name),
         0 => format!("The schedule for {} is paused.", t.list[at].current.name),
-        _ => format!("{} schedules are paused.", more + 1),
+        _ => format!("{} schedules need your attention.", more + 1),
     };
     let v = View { p: state.preferences.palette(), font: state.preferences.typography() };
     let row = row()
@@ -379,8 +382,31 @@ impl View<'_> {
         })
     }
 
-    pub(super) fn plan(self, t: &Tasks) -> El {
+    fn option(self, label: &'static str, on: bool, select: impl Fn(&mut Form) + 'static) -> El {
         let p = self.p;
+        let dot = ::rune::el()
+            .size(16.0, 16.0)
+            .radius(8.0)
+            .border(if on { 5.0 } else { 1.0 }, if on { p.accent } else { p.ink_2 });
+        let choice = row()
+            .w_full()
+            .min_h(metldr_ui::theme::settings::TARGET)
+            .items_center()
+            .gap(12.0)
+            .radius(6.0)
+            .key(format!("plan-{label}"))
+            .label(label)
+            .hover(p.hover)
+            .press(p.press)
+            .child(dot)
+            .child(self.text(label));
+        metldr_ui::choice::radio(choice, false, on, move |s: &mut State, _| {
+            select(&mut s.tasks.form);
+            s.tasks.error.clear();
+        })
+    }
+
+    pub(super) fn plan(self, t: &Tasks) -> El {
         let mut out = col().w_full().gap(16.0);
         if let Some(why) = schedule::barred(&t.run.task) {
             return out.child(self.text(why));
@@ -391,55 +417,11 @@ impl View<'_> {
             (TriggerKind::Title, "When the page title changes"),
         ]
         .into_iter()
-        .map(|(kind, label)| {
-            let on = t.form.trigger == kind;
-            let dot = ::rune::el()
-                .size(16.0, 16.0)
-                .radius(8.0)
-                .border(if on { 5.0 } else { 1.0 }, if on { p.accent } else { p.ink_2 });
-            let key = if kind == TriggerKind::Time { "plan-trigger-time" } else { "plan-trigger-title" };
-            let row = row()
-                .w_full()
-                .min_h(44.0)
-                .items_center()
-                .gap(12.0)
-                .radius(6.0)
-                .key(key)
-                .label(label)
-                .hover(p.hover)
-                .press(p.press)
-                .child(dot)
-                .child(self.text(label));
-            metldr_ui::choice::radio(row, false, on, move |s: &mut State, _| {
-                s.tasks.form.trigger = kind;
-                s.tasks.error.clear();
-            })
-        });
+        .map(|(kind, label)| self.option(label, t.form.trigger == kind, move |form| form.trigger = kind));
         out = out.child(trigger_group.children(triggers));
         if t.form.trigger == TriggerKind::Time {
-            let radios = REPEATS.into_iter().map(|(repeat, label)| {
-                let on = t.form.repeat == repeat;
-                let dot = ::rune::el()
-                    .size(16.0, 16.0)
-                    .radius(8.0)
-                    .border(if on { 5.0 } else { 1.0 }, if on { p.accent } else { p.ink_2 });
-                let row = row()
-                    .w_full()
-                    .min_h(44.0)
-                    .items_center()
-                    .gap(12.0)
-                    .radius(6.0)
-                    .key(format!("plan-{label}"))
-                    .label(label)
-                    .hover(p.hover)
-                    .press(p.press)
-                    .child(dot)
-                    .child(self.text(label));
-                metldr_ui::choice::radio(row, false, on, move |s: &mut State, _| {
-                    s.tasks.form.repeat = repeat;
-                    s.tasks.error.clear();
-                })
-            });
+            let radios = REPEATS.into_iter()
+                .map(|(repeat, label)| self.option(label, t.form.repeat == repeat, move |form| form.repeat = repeat));
             let once = t.form.repeat == Repeat::Once;
             let time = format!("Time in {}", t.draft.plan.zone.replace('_', " "));
             let group = metldr_ui::choice::radio_group(col().w_full().key("plan-repeat"), "Repeat", Default::default());
@@ -463,30 +445,7 @@ impl View<'_> {
                 (TitleMode::Automatic, "Automatic"),
             ]
             .into_iter()
-            .map(|(mode, label)| {
-                let on = t.form.mode == mode;
-                let dot = ::rune::el()
-                    .size(16.0, 16.0)
-                    .radius(8.0)
-                    .border(if on { 5.0 } else { 1.0 }, if on { p.accent } else { p.ink_2 });
-                let key = if mode == TitleMode::Ask { "plan-title-ask" } else { "plan-title-automatic" };
-                let row = row()
-                    .w_full()
-                    .min_h(44.0)
-                    .items_center()
-                    .gap(12.0)
-                    .radius(6.0)
-                    .key(key)
-                    .label(label)
-                    .hover(p.hover)
-                    .press(p.press)
-                    .child(dot)
-                    .child(self.text(label));
-                metldr_ui::choice::radio(row, false, on, move |s: &mut State, _| {
-                    s.tasks.form.mode = mode;
-                    s.tasks.error.clear();
-                })
-            });
+            .map(|(mode, label)| self.option(label, t.form.mode == mode, move |form| form.mode = mode));
             out = out.child(mode_group.children(modes));
             if t.form.mode == TitleMode::Automatic {
                 out = out
@@ -512,7 +471,12 @@ impl View<'_> {
             let mut out = col().w_full().gap(8.0)
                 .child(self.text("When the page title changes").font(self.font.font(17.0, 600.0)))
                 .child(self.text(format!("Only on {}", sites.join(", "))))
-                .child(self.note(format!("Runs only when {} has the exact title you entered.", task.url)));
+                .child(self.note(format!("Watch for an exact title match at {}", task.url)))
+                .child(self.note(if t.form.title.text.is_empty() {
+                    "Keep the previously approved title.".to_owned()
+                } else {
+                    format!("Match “{}”", t.form.title.text)
+                }));
             match title.mode {
                 TitleMode::Ask => out = out.child(self.note("Asks you before running it each time the title matches.")),
                 TitleMode::Automatic => {
