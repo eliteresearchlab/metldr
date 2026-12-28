@@ -111,8 +111,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     openPanel(sender.tab.id, respond);
     return true;
   }
-  // A message without a type belongs to another listener (the browser tools' banner).
-  if (typeof message?.type !== 'string') return false;
+  // The banner and InboxSDK handle their own messages without the worker module.
+  if (typeof message?.type !== 'string' || message.type === 'inboxsdk__injectPageWorld') return false;
   // A type the core does not know answers nothing, as before, so its sender never waits.
   loadWorker().then(() => background_message(message, sender)).then(
     answer => respond(answer),
