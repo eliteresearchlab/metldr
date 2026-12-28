@@ -159,9 +159,6 @@ fn fresh_result(previous: &[Schedule], next: &[Schedule]) -> Option<(String, Out
     for schedule in next {
         let Some(old) = previous.iter().find(|old| old.task.name == schedule.task.name) else { continue };
         let Some(run) = schedule.runs.first() else { continue };
-        if old.runs.first().is_some_and(|first| first.due == run.due && first.outcome == run.outcome) {
-            continue;
-        }
         if old.runs.iter().any(|old| old.due == run.due && old.outcome == run.outcome) {
             continue;
         }
@@ -229,6 +226,14 @@ impl Tasks {
         self.at = Some(at);
         self.run.task = self.list[at].current.clone();
         if self.scheduled().is_none() { self.plan(tx) } else { tx.focus("task-close") }
+    }
+
+    fn open_schedule_for(&mut self, name: &str, tx: &mut Tx) {
+        if let Some(at) = self.list.iter().position(|saved| saved.current.name == name)
+            && self.schedule_of(at).is_some()
+        {
+            self.open_schedule(at, tx);
+        }
     }
 
     pub(super) fn set_notifications(&mut self, on: bool) {
@@ -500,70 +505,74 @@ pub(in super::super) fn notice(state: &State) -> Option<El> {
     let mut notices = (0..t.list.len()).filter_map(|at| {
         let s = t.schedule_of(at)?;
         let paused = s.paused.is_some() || s.ended(&t.list);
-        (paused || s.title.as_ref()?.pending.is_some()).then_some((at, paused))
+        (paused || s.title.as_ref()?.pending.is_some()).then(|| (t.list[at].current.name.as_str(), paused))
     });
     let v = View { p: state.preferences.palette(), font: state.preferences.typography() };
-    if let Some((at, paused)) = notices.next() {
+    if let Some((name, paused)) = notices.next() {
+        let name = name.to_owned();
         let more = notices.count();
         let words = match more {
-            0 if !paused => format!("{} is waiting for your approval.", t.list[at].current.name),
-            0 => format!("The schedule for {} is paused.", t.list[at].current.name),
+            0 if !paused => format!("{name} is waiting for your approval."),
+            0 => format!("The schedule for {name} is paused."),
             _ => format!("{} schedules need your attention.", more + 1),
         };
-        let line = row()
-            .w_full()
-            .min_h(44.0)
-            .items_center()
-            .gap(8.0)
-            .radius(6.0)
-            .key("schedule-notice")
-            .label(words.clone())
-            .hover(v.p.hover)
-            .press(v.p.press)
-            .child(v.text(words).grow(1.0))
-            .child(v.chevron());
-        return Some(metldr_ui::button::button(line, Default::default(), move |s: &mut State, tx| {
-            s.sound(crate::interaction_audio::Cue::Press);
-            s.dictation.cancel();
-            if more == 0 { s.tasks.open_schedule(at, tx) } else { s.tasks.choose("", tx) }
-        }));
+        let action = move |s: &mut State, tx: &mut Tx| {
+            if more == 0 { s.tasks.open_schedule_for(&name, tx); } else { s.tasks.choose("", tx); }
+        };
+        return Some(v.notice_button(words, None, action));
     }
     let result = t.notifications.result.as_ref()?;
     let at = t.list.iter().position(|saved| saved.current.name == result.name)?;
     t.schedule_of(at)?;
     let words = result_words(&result.name, result.outcome);
     let name = result.name.clone();
-    let line = row()
-        .w_full()
-        .min_h(44.0)
-        .items_center()
-        .gap(8.0)
-        .radius(6.0)
-        .key("schedule-notice")
-        .label(words.clone())
-        .hover(v.p.hover)
-        .press(v.p.press)
-        .child(v.text(words).grow(1.0))
-        .child(v.chevron());
-    let open = metldr_ui::button::button(line, Default::default(), move |s: &mut State, tx| {
-        s.sound(crate::interaction_audio::Cue::Press);
-        s.dictation.cancel();
-        let Some(at) = s.tasks.list.iter().position(|saved| saved.current.name == name) else { return };
-        if s.tasks.schedule_of(at).is_none() {
-            s.tasks.notifications.result = None;
-            return;
-        }
-        s.tasks.notifications.result = None;
-        s.tasks.open_schedule(at, tx);
-    });
-    let dismiss = v.button("schedule-notice-dismiss", "Dismiss", move |s: &mut State, tx| {
+    let dismiss = v.button("schedule-notice-dismiss", "Dismiss", |s: &mut State, tx| {
         s.tasks.notifications.result = None;
         tx.focus("rune-composer-field");
     });
-    Some(row().w_full().gap(4.0).items_center().child(open.grow(1.0)).child(dismiss))
+    let action = move |s: &mut State, tx: &mut Tx| {
+        s.tasks.notifications.result = None;
+        s.tasks.open_schedule_for(&name, tx);
+    };
+    Some(v.notice_button(words, Some(dismiss), action))
 }
 
 impl View<'_> {
+    fn notice_button(
+        self,
+        words: String,
+        dismiss: Option<El>,
+        action: impl Fn(&mut State, &mut Tx) + 'static,
+    ) -> El {
+        let line = row()
+            .w_full()
+            .min_w(0.0)
+            .min_h(44.0)
+            .items_center()
+            .gap(8.0)
+            .radius(6.0)
+            .key("schedule-notice")
+            .label(words.clone())
+            .hover(self.p.hover)
+            .press(self.p.press)
+            .child(self.text(words).wrap_anywhere().grow(1.0).min_w(0.0))
+            .child(self.chevron());
+        let open = metldr_ui::button::button(line, Default::default(), move |s: &mut State, tx| {
+            s.sound(crate::interaction_audio::Cue::Press);
+            s.dictation.cancel();
+            action(s, tx);
+        });
+        match dismiss {
+            Some(dismiss) => row()
+                .w_full()
+                .gap(4.0)
+                .items_center()
+                .child(open.grow(1.0).min_w(0.0))
+                .child(dismiss),
+            None => open,
+        }
+    }
+
     fn chevron(self) -> El {
         ::rune::el::icon(&composer::CHEVRON, 14.0).icon_rotation(-std::f32::consts::FRAC_PI_2).color(self.p.ink_2)
     }
