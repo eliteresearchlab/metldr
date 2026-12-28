@@ -2145,16 +2145,16 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
 /// written in full under them, never cut short.
 fn bar(state: &State, status: &str, lamp: ::rune::Color, problem: Option<&str>, tools: Vec<El>) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
-    // On a flat theme the last icon, not its 32 px target, lines up with the text below.
-    let (gap, edge) = if p.crafted() { (6.0, 0.0) } else { (2.0, -8.0) };
-    let room = tools.len() as f32 * (32.0 + gap) + edge + 8.0;
+    // Align the last icon with the text below. Padding around its face is pressable.
+    let edge = if p.crafted() { -6.0 } else { -14.0 };
+    let room = tools.len() as f32 * theme::TARGET + edge + 8.0;
     // The tools end a layer as wide as the bar, over the room the status leaves them: the layer
     // never moves, so a tool that appears does not slide in across the ones already there.
-    let tools = row().absolute(-edge, 0.0).w_full().h(32.0).gap(gap).justify_end().children(tools);
+    let tools = row().absolute(-edge, 0.0).w_full().h(theme::TARGET).justify_end().children(tools);
     let tools = metldr_ui::toolbar::toolbar(tools, "Chat actions", Default::default());
     let line = row()
         .w_full()
-        .h(32.0)
+        .h(theme::TARGET)
         .pr(room)
         .items_center()
         .child(col().grow(1.0).min_w(0.0).child(readout(state, status, lamp)))
@@ -2190,7 +2190,7 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .children(bar.map(|bar| col().w_full().px(16.0).py(6.0).items_center().child(bar.max_w(COLUMN))))
+        .children(bar.map(|bar| col().w_full().px(16.0).items_center().child(bar.max_w(COLUMN))))
         .child(scroll)
         .children(composer.map(|composer| col().key(dock).w_full().px(16.0).pb(24.0).center_y().child(composer)))
 }
