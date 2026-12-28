@@ -214,10 +214,7 @@ impl Page {
 
     /// Runs Browse's tool `name` on the attached tab and returns its text.
     pub(super) async fn tool(&self, name: &str, mut args: Value) -> crate::Result<String> {
-        let tool = browse_page::tools()
-            .into_iter()
-            .find(|tool| tool.spec().name == name)
-            .ok_or("the browser tool is missing")?;
+        let tool = browse_page::tool(name).ok_or("the browser tool is missing")?;
         args["tab"] = json!(self.tab);
         let output = tool
             .call(self.context.clone(), args)
