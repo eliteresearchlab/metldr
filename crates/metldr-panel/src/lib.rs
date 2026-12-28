@@ -30,8 +30,14 @@ mod preferences;
 mod reading;
 #[cfg(feature = "rune-ui")]
 mod run_display;
+#[cfg(any(feature = "rune-ui", feature = "worker", test))]
+#[allow(dead_code)] // The panel plans and shows; the worker claims and finishes.
+mod schedule;
 mod site;
-#[cfg(feature = "rune-ui")]
+#[cfg(any(feature = "rune-ui", feature = "worker", test))]
+mod store;
+#[cfg(any(feature = "rune-ui", feature = "worker", test))]
+#[cfg_attr(not(feature = "rune-ui"), allow(dead_code))]
 mod taught;
 #[cfg(feature = "rune-ui")]
 mod ui_bridge;

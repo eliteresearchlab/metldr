@@ -12,6 +12,7 @@ use crate::{
 
 mod profile;
 mod readiness;
+mod schedules;
 
 const HOST: &str = "io.metldr.first_flow";
 
@@ -74,6 +75,7 @@ impl Loan {
 
 #[wasm_bindgen]
 pub fn stop_all_runs() {
+    schedules::stop(None);
     if let Err(error) = request_stop_all() {
         stop_report(
             &format!("Stop could not reach the companion: {}", js_message(&error)),
