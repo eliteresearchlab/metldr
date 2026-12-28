@@ -516,70 +516,83 @@ fn listed_names(value: &serde_json::Value) -> Vec<String> {
 const INVALID_ADDRESS: &str = "Use an https address, or http://localhost or http://127.0.0.1.";
 const LOCAL_ADDRESS: &str = "Local model servers must use http://localhost, http://127.0.0.1 or an https loopback address.";
 
-/// The scheme and host of `base`: lower-cased host, trailing dot kept for the HTTP check;
-/// missing hosts, userinfo, backslashes and malformed authorities refused.
-fn host_of(base: &str) -> Option<(String, String)> {
+/// Borrow both parts, keeping the trailing dot for the HTTP policy.
+fn host_of(base: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = base.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = rest.split(['/', '?', '#']).next()?;
     // Browsers read a backslash as a slash, so the host would end earlier than it looks.
-    if rest.contains('\\') || authority.contains('@') { return None; }
+    if rest.contains('\\') || authority.contains('@') {
+        return None;
+    }
     let host = host_name(authority);
-    let port = &authority[host.len()..];
-    let port_ok = port.is_empty()
-        || port.strip_prefix(':').is_some_and(|port| {
-            !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port > 0)
-        });
-    if !port_ok { return None; }
-    let host = if host.starts_with('[') {
-        host.strip_prefix('[')?.strip_suffix(']')?.parse::<std::net::Ipv6Addr>().ok()?;
-        host.to_ascii_lowercase()
-    } else {
-        if host.contains(['[', ']']) { return None; }
-        host.to_ascii_lowercase()
-    };
-    let bare = host.strip_suffix('.').unwrap_or(&host);
+    if let Some(port) = authority[host.len()..].strip_prefix(':') {
+        if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().ok()? == 0 {
+            return None;
+        }
+    } else if host.len() != authority.len() {
+        return None;
+    }
+    if let Some(literal) = host.strip_prefix('[') {
+        literal.strip_suffix(']')?.parse::<std::net::Ipv6Addr>().ok()?;
+    } else if host.contains(['[', ']']) {
+        return None;
+    }
+    let bare = host.strip_suffix('.').unwrap_or(host);
     if bare.is_empty() || bare.starts_with('.') || bare.ends_with('.') || bare.contains("..") {
         return None;
     }
-    Some((scheme.to_ascii_lowercase(), host))
+    Some((scheme, host))
 }
 
 fn is_loopback(host: &str) -> bool {
     let host = host.strip_suffix('.').unwrap_or(host);
-    host == "localhost" || host.strip_suffix(".localhost").is_some_and(|name| !name.is_empty())
-        || host == "[::1]" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+    let last = host.rsplit('.').next().unwrap_or(host);
+    last.eq_ignore_ascii_case("localhost")
+        || host == "[::1]"
+        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-fn http_loopback(host: &str) -> bool { host == "localhost" || host == "127.0.0.1" }
-
-/// The base address of a custom OpenAI compatible endpoint: https anywhere, or http on this
-/// machine, with any trailing `/chat/completions` or slash removed.
-pub fn custom_base(endpoint: &str) -> Result<String, &'static str> {
+/// Normalise and check the address before allocating the saved base.
+fn checked_base(endpoint: &str, local: bool) -> Option<&str> {
     let base = endpoint.trim().trim_end_matches('/');
     let base = base.strip_suffix("/chat/completions").unwrap_or(base).trim_end_matches('/');
-    let (scheme, host) = host_of(base).ok_or(INVALID_ADDRESS)?;
-    let allowed = scheme == "https" || scheme == "http" && http_loopback(&host);
-    if !allowed || base.is_empty() || base.len() > 1000 || base.contains(['?', '#'])
-        || base.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(INVALID_ADDRESS);
+    if base.len() > 1000 || base.contains(['?', '#']) || base.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
     }
-    Ok(base.to_owned())
+    let (scheme, host) = host_of(base)?;
+    let allowed = if scheme.eq_ignore_ascii_case("https") {
+        !local || is_loopback(host)
+    } else {
+        scheme.eq_ignore_ascii_case("http") && (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1")
+    };
+    allowed.then_some(base)
 }
 
-/// The base a route reads or uses; a saved address is normalised and checked on every read.
+pub fn custom_base(endpoint: &str) -> Result<String, &'static str> {
+    checked_base(endpoint, false).map(str::to_owned).ok_or(INVALID_ADDRESS)
+}
+
+/// A saved address is checked on every read.
 pub fn route_base(route: &Route, saved: Option<&str>) -> Result<String, &'static str> {
-    if route.kind == Kind::Builtin { return Ok(String::new()); }
-    let endpoint = saved.unwrap_or(route.base);
-    if endpoint.is_empty() { return Err("Add the address of your endpoint."); }
-    if route.kind == Kind::Local {
-        let base = custom_base(endpoint).map_err(|_| LOCAL_ADDRESS)?;
-        let (_, host) = host_of(&base).ok_or(LOCAL_ADDRESS)?;
-        return if is_loopback(&host) { Ok(base) } else { Err(LOCAL_ADDRESS) };
+    if route.kind == Kind::Builtin {
+        return Ok(String::new());
     }
-    if route.id == "chat" { custom_base(endpoint) } else { Ok(route.base.to_owned()) }
+    let endpoint = saved.unwrap_or(route.base);
+    if endpoint.is_empty() {
+        return Err("Add the address of your endpoint.");
+    }
+    if route.kind == Kind::Local {
+        checked_base(endpoint, true).map(str::to_owned).ok_or(LOCAL_ADDRESS)
+    } else if route.id == "chat" {
+        custom_base(endpoint)
+    } else {
+        Ok(route.base.to_owned())
+    }
 }
 
-pub fn loopback_base(base: &str) -> bool { host_of(base).is_some_and(|(_, host)| is_loopback(&host)) }
+pub fn loopback_base(base: &str) -> bool {
+    host_of(base).is_some_and(|(_, host)| is_loopback(host))
+}
 
 /// The host at the start of an address without its scheme; an IPv6 one keeps its brackets.
 fn host_name(rest: &str) -> &str {
@@ -594,8 +607,8 @@ fn host_name(rest: &str) -> &str {
 pub fn destination(route: &Route, base: &str) -> String {
     if route.kind == Kind::Builtin { return "on this device".into(); }
     match host_of(base) {
-        Some((_, host)) if is_loopback(&host) => "on this device".into(),
-        Some((_, host)) => host.strip_suffix('.').unwrap_or(&host).to_owned(),
+        Some((_, host)) if is_loopback(host) => "on this device".into(),
+        Some((_, host)) => host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase(),
         None => "the endpoint you set".into(),
     }
 }
