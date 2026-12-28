@@ -912,9 +912,14 @@ pub(super) fn download(filename: &str, kind: &str, text: &str) -> Result<(), JsV
     args.push(&parts);
     args.push(&options);
     let blob = js_sys::Reflect::construct(&blob, &args)?;
+    download_blob(filename, &blob)
+}
+
+pub(super) fn download_blob(filename: &str, blob: &JsValue) -> Result<(), JsValue> {
+    let global = js_sys::global();
     let url_api = js_sys::Reflect::get(&global, &"URL".into())?;
     let url = method(&url_api, "createObjectURL")?
-        .call1(&url_api, &blob)?
+        .call1(&url_api, blob)?
         .as_string()
         .ok_or_else(|| crate::err("File URL unavailable."))?;
     let document = web_sys::window()

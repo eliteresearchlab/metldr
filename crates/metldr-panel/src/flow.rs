@@ -95,6 +95,29 @@ pub(crate) fn pick_document() -> bool {
     PICK.with(|slot| slot.borrow().as_ref().is_some_and(|pick| pick.call0(&JsValue::NULL).is_ok()))
 }
 
+/// Converts a project picture through the existing pick callback: a 160 square RGBA preview,
+/// or the ordinary chat `{data, preview}` JPEG pair when `attach` is true.
+#[cfg(feature = "rune-ui")]
+pub(crate) async fn project_picture(
+    blob: &web_sys::Blob,
+    kind: &str,
+    attach: bool,
+) -> std::result::Result<JsValue, JsValue> {
+    if !matches!(kind, "image/png" | "image/jpeg" | "image/webp" | "image/gif") {
+        return Err(JsValue::from_str("Choose a PNG, JPEG, WebP or GIF picture."));
+    }
+    let pick = PICK
+        .with(|slot| slot.borrow().clone())
+        .ok_or_else(|| JsValue::from_str("The chat bridge is unavailable."))?;
+    let pending = pick.call3(
+        &JsValue::NULL,
+        blob.as_ref(),
+        &JsValue::from_str(kind),
+        &JsValue::from_bool(attach),
+    )?;
+    crate::promise(pending)?.await
+}
+
 /// The page capture script, for capturing without the companion.
 #[cfg(feature = "rune-ui")]
 pub(crate) fn capture_function() -> Option<Function> {

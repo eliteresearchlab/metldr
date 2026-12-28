@@ -333,26 +333,25 @@ pub fn rune_picture_loading(loading: bool) -> bool {
     true
 }
 
+pub(super) fn attach(state: &State, name: String, data: String, preview: String) -> Result<(), &'static str> {
+    let gateway = state.gateway().ok_or("Photos and files are unavailable.")?;
+    let id = identity().map_err(|_| "The picture could not be attached.")?;
+    gateway.pictures.add(Picture { id, name, data, preview, unread: false, pixels: Default::default() })?;
+    if gateway.pictures.draft.borrow().len() == 1 { gateway.check_pictures(); }
+    Ok(())
+}
+
 #[wasm_bindgen]
 pub fn rune_chat_picture(name: String, data: String, preview: String, error: Option<String>) {
     HOST.with_borrow(|host| {
         if let Some(host) = host {
             host.update(move |state, tx| {
-                let Some(gateway) = state.gateway() else {
-                    return state.fail(FlowError::Host("Photos and files are unavailable.".into()));
-                };
                 tx.focus("rune-composer-field");
                 if let Some(error) = error {
                     return state.fail(FlowError::Host(error));
                 }
-                let Ok(id) = identity() else {
-                    return state.fail(FlowError::Host("The picture could not be attached.".into()));
-                };
-                let file = Picture { id, name, data, preview, unread: false, pixels: Default::default() };
-                if let Err(reason) = gateway.pictures.add(file) {
+                if let Err(reason) = attach(state, name, data, preview) {
                     state.fail(FlowError::Host(reason.into()));
-                } else if gateway.pictures.draft.borrow().len() == 1 {
-                    gateway.check_pictures();
                 }
             });
         }

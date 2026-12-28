@@ -2,6 +2,7 @@
 use super::*;
 use crate::projects::{Catalog, ChatLink, Project, is_project_key};
 use super::theme::ThemeCaret;
+mod files;
 
 const KEY: &str = "metldr.projects";
 const CHANGED: &str = "Projects changed in another panel. Reopen Projects to load the changes.";
@@ -22,6 +23,7 @@ pub(super) struct Projects {
     selected: Option<String>,
     editing: bool,
     deleting: bool,
+    files: Option<files::View>,
     name: TextEdit,
     brief: TextEdit,
     error: String,
@@ -38,6 +40,7 @@ impl Projects {
         self.selected = id;
         self.editing = false;
         self.deleting = false;
+        self.files = None;
         self.error.clear();
     }
 
@@ -144,6 +147,9 @@ pub(super) fn open(state: &mut State, tx: &mut Tx) {
     tx.focus("projects-back");
     spawn_local(async {
         let result = load().await;
+        if result.as_ref().is_ok_and(|(raw, _)| !raw.is_empty()) {
+            spawn_local(files::recover());
+        }
         update(move |s, tx| match result {
             Ok((raw, catalog)) => {
                 let selected = current(s).and_then(|link| catalog.chat(&link)?.project.clone());
@@ -159,24 +165,34 @@ pub(super) fn open(state: &mut State, tx: &mut Tx) {
 }
 
 pub(super) fn close(state: &mut State, tx: &mut Tx) {
-    if !state.projects.busy {
-        state.projects.open = false;
-        tx.focus("projects-open");
-    }
+    if state.projects.busy || files::confirm_discard(state, tx, close_now) { return; }
+    close_now(state, tx);
+}
+
+fn close_now(state: &mut State, tx: &mut Tx) {
+    state.projects.files = None;
+    state.projects.open = false;
+    tx.focus("projects-open");
 }
 
 fn finish(state: &mut State, tx: &mut Tx) {
+    state.projects.files = None;
     state.projects.open = false;
     tx.focus("rune-composer-field");
 }
 
 enum After {
     Show(Option<String>),
+    Files,
     Chat,
     Start(String, bool),
 }
 
 fn save(state: &mut State, catalog: Catalog, after: After) {
+    commit(state, catalog, after, None)
+}
+
+fn commit(state: &mut State, catalog: Catalog, after: After, staged: Option<files::Upload>) {
     let Ok(raw) = serde_json::to_string(&catalog) else {
         state.projects.error = SAVE_ERROR.into();
         return;
@@ -193,17 +209,8 @@ fn save(state: &mut State, catalog: Catalog, after: After) {
                 _ => Err("The chat is no longer open.".into()),
             }
         } else {
-            let next = JsValue::from_str(&raw);
-            let stored = gateway::locked(async move {
-                if stored().await? != previous { return Ok(false); }
-                store::keep(&[(KEY, next)]).await?;
-                Ok(true)
-            }).await;
-            match stored {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(CHANGED.into()),
-                Err(_) => Err(SAVE_ERROR.into()),
-            }
+            let sweep = matches!(after, After::Files | After::Show(None));
+            files::publish(previous, &raw, &catalog, staged, sweep).await
         };
         update(move |s, tx| {
             if let Err(e) = result {
@@ -213,6 +220,7 @@ fn save(state: &mut State, catalog: Catalog, after: After) {
             s.projects.raw = raw;
             s.projects.catalog = catalog;
             match after {
+                After::Files => files::open(s, tx),
                 After::Show(id) => {
                     s.projects.show(id);
                     tx.focus(if s.projects.selected.is_some() { "project-start" } else { "project-new" });
@@ -371,24 +379,67 @@ fn select(state: &mut State, link: Option<&ChatLink>, tx: &mut Tx) {
     });
 }
 
-fn insert_brief(state: &mut State, tx: &mut Tx) {
-    if !idle(state) || state.projects.busy || state.draft.preedit.is_some() { return; }
-    if state.gateway().and_then(|g| g.generation()) != state.projects.generation {
-        state.projects.error = "The page changed. Open Projects again.".into();
-        return;
-    }
+fn insert_brief(state: &mut State, _: &mut Tx) {
     let Some(project) = state.projects.selected() else { return };
-    let member = current(state).and_then(|link| state.projects.catalog.chat(&link)?.project.as_ref());
-    if member != state.projects.selected.as_ref() { return; }
-    let (suffix, clipped) = crate::prompt_suffix(&state.draft.text, project.brief.clone());
+    insert(state, project.brief.clone());
+}
+
+fn insert(state: &mut State, content: String) {
+    if !idle(state) || state.projects.busy || state.draft.preedit.is_some() || !files::member(state) { return; }
+    let (suffix, clipped) = crate::prompt_suffix(&state.draft.text, content);
     if clipped {
-        state.projects.error = "Make room in the prompt for the full brief first.".into();
+        state.projects.error = "This text won’t fit. Shorten it or make room in the prompt.".into();
         return;
     }
-    let mut text = state.draft.text.clone();
-    text.push_str(&suffix);
-    state.replace_draft(text);
-    finish(state, tx);
+    edit_prompt(state, async move {
+        move |s: &mut State, tx: &mut Tx| {
+            let mut text = s.draft.text.clone();
+            text.push_str(&suffix);
+            s.replace_draft(text);
+            finish(s, tx);
+        }
+    });
+}
+
+// Prepare pictures before taking the writer lock. Hold it from the catalog read until
+// Rune applies the edit, so another panel cannot revoke membership in between.
+fn edit_prompt<F>(state: &mut State, prepare: impl Future<Output = F> + 'static)
+where F: FnOnce(&mut State, &mut Tx) + Send + 'static {
+    let target = current(state);
+    let previous = state.projects.raw.clone();
+    let version = state.draft_version;
+    state.projects.busy = true;
+    state.projects.error.clear();
+    spawn_local(async move {
+        let edit = prepare.await;
+        let result = gateway::locked(async move {
+            if stored().await? != previous { return Ok(false); }
+            // A hidden panel may stop drawing. Expire the queued edit as well as the lock.
+            let signal = crate::call(&crate::get(&js_sys::global(), "AbortSignal")?, "timeout", &[10_000.into()])?;
+            let mut callbacks = None;
+            let applied = js_sys::Promise::new(&mut |done, reject| callbacks = Some((done, reject)));
+            let (done, reject) = callbacks.ok_or(JsValue::NULL)?;
+            if !js_sys::Reflect::set(&signal, &"onabort".into(), &reject)? { return Err(JsValue::NULL); }
+            update(move |s, tx| {
+                if crate::get(&signal, "aborted").ok() != Some(JsValue::FALSE) { return; }
+                if current(s) != target || !files::member(s) || !idle(s) || s.draft_version != version
+                    || s.draft.preedit.is_some() || s.gateway().and_then(|g| g.generation()) != s.projects.generation {
+                    s.projects.error = "The chat or project changed. Open Projects again.".into();
+                } else {
+                    edit(s, tx);
+                }
+                let _ = done.call0(&JsValue::NULL);
+            });
+            wasm_bindgen_futures::JsFuture::from(applied).await?;
+            Ok(true)
+        }).await;
+        let message = match result {
+            Ok(true) => return,
+            Ok(false) => CHANGED,
+            Err(_) => "Could not verify the project. Try again.",
+        };
+        update(move |s, _| s.projects.error = message.into());
+    });
 }
 
 fn field(state: &State, name: bool) -> El {
@@ -415,7 +466,9 @@ pub(super) fn view(state: &State) -> El {
         body = body.child(font.text(&panel.error).wrap().role("alert").color(p.red));
     }
     if panel.busy {
-        body = body.child(font.text("Opening projects…").role("status"));
+        body = body.child(font.text("Working…").role("status"));
+    } else if let Some(files) = &panel.files {
+        body = body.child(files.view(state));
     } else if panel.navigation.is_some() {
         body = body.child(button("Retry opening chat", "project-retry", |s, _| continue_navigation(s, None)));
     } else if panel.editing {
@@ -434,7 +487,7 @@ pub(super) fn view(state: &State) -> El {
             body = body.child(row().w_full().justify_between()
                 .child(button("All projects", "projects-list", |s, tx| { s.projects.show(None); tx.focus("project-new"); }))
                 .child(button("Edit project", "project-edit", |s, tx| s.projects.edit(tx))))
-                .child(font.text(&project.name).font(font.font(18.0, 600.0)).wrap().role("heading"));
+                .child(font.text(&project.name).font(font.font(18.0, 600.0)).wrap_anywhere().role("heading"));
             if !project.brief.is_empty() {
                 body = body.child(font.text(&project.brief).wrap());
                 if member == panel.selected.as_ref() {
@@ -442,6 +495,7 @@ pub(super) fn view(state: &State) -> El {
                 }
             }
             body = body.child(button("New chat in project", "project-start", |s, _| add(s, false)));
+            body = body.child(button("Project files", "project-files", files::open));
             if member != panel.selected.as_ref() {
                 let label = if member.is_some() { "Move current chat here" } else { "Add current chat" };
                 body = body.child(button(label, "project-add", |s, _| add(s, true)));
@@ -475,7 +529,13 @@ pub(super) fn view(state: &State) -> El {
             body = body.child(button("Return to page chat", "project-leave", |s, tx| select(s, None, tx)));
         }
         if panel.deleting {
-            body = body.child(font.text("Delete this project and its brief? All chats will stay available.").wrap().role("alert"))
+            let message = if panel.selected().is_some_and(|p| !p.files.is_empty()) {
+                body = body.child(button("Download all files as ZIP", "project-backup", files::export_all));
+                "Delete this project, its brief and files? Check your download first. All chats will stay available."
+            } else {
+                "Delete this project and its brief? All chats will stay available."
+            };
+            body = body.child(font.text(message).wrap().role("alert"))
                 .child(row().gap(8.0)
                     .child(button("Cancel", "project-keep", |s, tx| { s.projects.deleting = false; tx.focus("project-delete"); }))
                     .child(button("Delete", "project-confirm", delete)));

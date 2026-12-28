@@ -142,7 +142,7 @@ const readTabPdf = async url => (await pdfReader()).readPdfAt(url);
 
 // Decode one still frame from a byte-checked raster. Drawing into a new canvas discards
 // camera and location metadata. The small RGBA preview is ready for Rune even after a reload.
-async function picture(file, type, chat, budget) {
+async function raster(file, type, edge) {
   if (file.size > 16 * 1024 * 1024) throw "Choose a picture no larger than 16 MiB.";
   const url = URL.createObjectURL(file.slice(0, file.size, type));
   const image = new Image();
@@ -154,38 +154,46 @@ async function picture(file, type, chat, budget) {
     });
     const { naturalWidth: w, naturalHeight: h } = image;
     if (w * h > 32_000_000) throw "Choose a picture with at most 32 million pixels.";
-    const scale = Math.min(1, 1568 / Math.max(w, h));
+    const scale = Math.min(1, edge / Math.max(w, h));
     const width = Math.max(1, Math.round(w * scale));
     const height = Math.max(1, Math.round(h * scale));
     const frame = await createImageBitmap(image, { resizeWidth: width, resizeHeight: height, resizeQuality: "high" });
-    try {
-      const canvas = document.createElement("canvas");
-      const ctx = canvas.getContext("2d");
-      // Try a smaller JPEG at the original resolution before losing fine detail.
-      for (let factor = 1; factor >= 0.125; factor /= 2) {
-        canvas.width = Math.max(1, Math.round(width * factor));
-        canvas.height = Math.max(1, Math.round(height * factor));
-        ctx.fillStyle = chat.rune_picture_paper();
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
-        for (const quality of [0.88, 0.71, 0.5]) {
-          const jpeg = canvas.toDataURL("image/jpeg", quality).split(",")[1];
-          if (jpeg.length > budget) continue;
-          const thumb = new OffscreenCanvas(32, 32).getContext("2d");
-          const ratio = 32 / Math.max(width, height);
-          const x = width * ratio, y = height * ratio;
-          thumb.drawImage(canvas, (32 - x) / 2, (32 - y) / 2, x, y);
-          const rgba = thumb.getImageData(0, 0, 32, 32).data;
-          chat.rune_chat_picture(file.name || "Screenshot", jpeg, new Uint8Array(rgba.buffer).toBase64());
-          return jpeg.length;
-        }
-      }
-      throw "There is no room for this picture, so remove one or start a new chat.";
-    } finally {
-      frame.close();
-    }
+    return { frame, width, height };
   } finally {
     URL.revokeObjectURL(url);
+  }
+}
+
+function thumbnail(image, edge) {
+  const ctx = new OffscreenCanvas(edge, edge).getContext("2d");
+  const ratio = edge / Math.max(image.width, image.height);
+  const w = image.width * ratio, h = image.height * ratio;
+  ctx.drawImage(image, (edge - w) / 2, (edge - h) / 2, w, h);
+  return new Uint8Array(ctx.getImageData(0, 0, edge, edge).data.buffer);
+}
+
+async function picture(file, type, chat, budget) {
+  const { frame, width, height } = await raster(file, type, budget === undefined ? 160 : 1568);
+  try {
+    if (budget === undefined) return thumbnail(frame, 160);
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    // Try a smaller JPEG at the original resolution before losing fine detail.
+    for (let factor = 1; factor >= 0.125; factor /= 2) {
+      canvas.width = Math.max(1, Math.round(width * factor));
+      canvas.height = Math.max(1, Math.round(height * factor));
+      ctx.fillStyle = chat.rune_picture_paper();
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+      for (const quality of [0.88, 0.71, 0.5]) {
+        const jpeg = canvas.toDataURL("image/jpeg", quality).split(",")[1];
+        if (jpeg.length > budget) continue;
+        return { data: jpeg, preview: thumbnail(canvas, 32).toBase64() };
+      }
+    }
+    throw "There is no room for this picture, so remove one or start a new chat.";
+  } finally {
+    frame.close();
   }
 }
 
@@ -210,7 +218,9 @@ function documents(chat) {
           await attach(file, chat);
         } else if (type.startsWith("image/")) {
           const remaining = files.length - index;
-          room -= await picture(file, type, chat, Math.floor(room / remaining));
+          const result = await picture(file, type, chat, Math.floor(room / remaining));
+          chat.rune_chat_picture(file.name || "Screenshot", result.data, result.preview);
+          room -= result.data.length;
         } else {
           refuse("Choose a PNG, JPEG, WebP or GIF picture.");
         }
@@ -239,7 +249,9 @@ function documents(chat) {
         !(event.target instanceof HTMLTextAreaElement) || !chat.rune_picture_paste(!!data.getData("text/plain"))) return;
     read([...data.files], true);
   }, true);
-  return () => input.click();
+  return (blob, kind, attach) => blob
+    ? picture(blob, kind, chat, attach ? chat.rune_picture_room(1) : undefined)
+    : input.click();
 }
 
 // The renderer's glue and the interface fonts load while the graphics check runs, instead of
