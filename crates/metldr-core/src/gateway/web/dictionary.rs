@@ -219,7 +219,7 @@ async fn fill(db: &IdbDatabase, code: &'static str) -> Result<(), Error> {
 /// Puts letter file number `letter` in one transaction as `{word: [group, letter], json}`, a
 /// group of words to a record; answers how many words it stored.
 async fn store(db: &IdbDatabase, code: &str, letter: usize, body: &[u8]) -> Result<u32, Error> {
-    let Some((groups, count)) = dictionary::records(body) else { return Ok(0) };
+    let (groups, count) = dictionary::letter_records(body)?;
     let tx = db
         .transaction_with_str_and_mode(code, IdbTransactionMode::Readwrite)
         .map_err(err)?;

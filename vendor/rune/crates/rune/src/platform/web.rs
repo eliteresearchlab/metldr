@@ -1,7 +1,7 @@
 //! Single-threaded browser shell. GPU initialization yields to the browser; winit owns
 //! demand-driven rAF and its device-pixel-content-box ResizeObserver (with DPR fallback).
 use std::{cell::RefCell, rc::Rc, sync::{Arc, atomic::Ordering}, time::Duration};
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, closure::Closure};
 use winit::{application::ApplicationHandler, event::WindowEvent, event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys, WindowExtWebSys}, window::{Window, WindowId}};
 use crate::{App, Runtime, Env, render::{Gpu, Renderer}, time::Instant};
@@ -32,7 +32,34 @@ pub fn open_url_same_tab(url: &str) -> Result<(), String> {
 }
 
 #[derive(Clone, Copy)]
-enum Wake { Ready, App }
+enum Wake { Ready, App, DeviceLost(crate::compose::DeviceKey), ContextLost, ContextRestored }
+
+/// Tells the event loop when the browser takes a WebGL2 context away and gives it back.
+struct ContextWatch { canvas: web_sys::HtmlCanvasElement, listeners: [(&'static str, Closure<dyn FnMut(web_sys::Event)>); 2] }
+
+impl ContextWatch {
+    fn new(canvas: web_sys::HtmlCanvasElement, proxy: &EventLoopProxy<Wake>) -> Self {
+        let listeners = [("webglcontextlost", Wake::ContextLost), ("webglcontextrestored", Wake::ContextRestored)].map(|(name, wake)| {
+            let proxy = proxy.clone();
+            let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+                // Without this the browser never restores the context.
+                event.prevent_default();
+                let _ = proxy.send_event(wake);
+            });
+            let _ = canvas.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref());
+            (name, listener)
+        });
+        Self { canvas, listeners }
+    }
+}
+
+impl Drop for ContextWatch {
+    fn drop(&mut self) {
+        for (name, listener) in &self.listeners {
+            let _ = self.canvas.remove_event_listener_with_callback(name, listener.as_ref().unchecked_ref());
+        }
+    }
+}
 
 pub(crate) fn run<S: 'static>(app: App<S>) -> Result<(), String> {
     if !app.overlays.is_empty() || !app.windows.is_empty() {
@@ -78,11 +105,22 @@ struct Browser<S: 'static> {
     running: Rc<RefCell<Option<Running<S>>>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Recovery {
+    Drawing,
+    Lost(Instant),
+    Acquiring(Instant),
+}
+
 struct Running<S: 'static> {
     gpu: Gpu,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
+    recovery: Recovery,
+    retries: Vec<Instant>,
+    /// Present when the canvas draws through WebGL2.
+    context: Option<ContextWatch>,
     rt: Runtime<S>,
     shared: Arc<crate::app::Shared<S>>,
     clock: crate::frame::clock::FrameClock,
@@ -118,7 +156,7 @@ impl<S: 'static> Running<S> {
         if self.config.width != width || self.config.height != height {
             self.config.width = width;
             self.config.height = height;
-            self.surface.configure(&self.gpu.device, &self.config);
+            if self.recovery == Recovery::Drawing { self.surface.configure(&self.gpu.device, &self.config); }
         }
         self.rt.set_viewport((width as f32 / scale, height as f32 / scale), scale);
     }
@@ -197,7 +235,26 @@ async fn try_backend(canvas: &web_sys::HtmlCanvasElement, backends: wgpu::Backen
     Ok((Gpu { instance, adapter, device, queue }, surface))
 }
 
+/// Set for the rest of the page's session once WebGPU kept losing its device.
+#[cfg(feature = "webgl")]
+const WEBGL_ONLY: &str = "rune-webgl";
+
+/// Loads the page again to draw with WebGL2, once: a canvas cannot change its kind of context.
+#[cfg(feature = "webgl")]
+fn reload_with_webgl() -> bool {
+    let Some(page) = web_sys::window() else { return false };
+    let Ok(Some(session)) = page.session_storage() else { return false };
+    matches!(session.get_item(WEBGL_ONLY), Ok(None))
+        && session.set_item(WEBGL_ONLY, "1").is_ok()
+        && page.location().reload().is_ok()
+}
+#[cfg(not(feature = "webgl"))]
+fn reload_with_webgl() -> bool { false }
+
 async fn gpu(canvas: web_sys::HtmlCanvasElement, features: wgpu::Features) -> Result<(Gpu, wgpu::Surface<'static>), String> {
+    #[cfg(feature = "webgl")]
+    if web_sys::window().and_then(|page| page.session_storage().ok()?).is_some_and(|session| matches!(session.get_item(WEBGL_ONLY), Ok(Some(_))))
+        && let Ok(pair) = try_backend(&canvas, wgpu::Backends::GL, features, true).await { return Ok(pair); }
     match try_backend(&canvas, wgpu::Backends::BROWSER_WEBGPU, features, false).await {
         Ok(pair) => Ok(pair),
         #[cfg(feature = "webgl")]
@@ -210,6 +267,47 @@ async fn gpu(canvas: web_sys::HtmlCanvasElement, features: wgpu::Features) -> Re
 }
 
 impl<S: 'static> Browser<S> {
+    fn acquire(&self, canvas: web_sys::HtmlCanvasElement, features: wgpu::Features, webgl: bool) {
+        let pending = Rc::downgrade(&self.pending);
+        let proxy = self.proxy.clone();
+        let starting = self.app.is_some();
+        wasm_bindgen_futures::spawn_local(async move {
+            // The canvas keeps its first kind of context, so a recovery cannot change backend.
+            let result = if starting { gpu(canvas, features).await }
+                else { try_backend(&canvas, if webgl { wgpu::Backends::GL } else { wgpu::Backends::BROWSER_WEBGPU }, features, webgl).await };
+            // Another loss or a closed window retires the slot for this request.
+            let Some(pending) = pending.upgrade() else {
+                if let Ok((gpu, _)) = result { gpu.device.destroy(); }
+                return;
+            };
+            *pending.borrow_mut() = Some(result);
+            if proxy.send_event(Wake::Ready).is_err()
+                && let Some(Ok((gpu, _))) = pending.borrow_mut().take() { gpu.device.destroy(); }
+        });
+    }
+
+    fn watch(&self, gpu: &Gpu, renderer: &Renderer) {
+        if gpu.adapter.get_info().backend != wgpu::Backend::BrowserWebGpu { return; }
+        let key = renderer.device_key();
+        let proxy = self.proxy.clone();
+        gpu.device.set_device_lost_callback(move |_, _| { let _ = proxy.send_event(Wake::DeviceLost(key)); });
+    }
+
+    fn recover(&self, event_loop: &ActiveEventLoop, window: &Window, r: &mut Running<S>, reason: &str) {
+        let now = Instant::now();
+        r.retries.retain(|&t| now.duration_since(t) < Duration::from_secs(300));
+        r.recovery = Recovery::Acquiring(now);
+        if r.retries.len() >= 3 {
+            if r.context.is_none() && reload_with_webgl() { return; }
+            error(reason, window.canvas().as_ref(), self.embedded);
+            self.end(event_loop);
+            return;
+        }
+        r.retries.push(now);
+        let features = r.compositor.as_ref().map_or(wgpu::Features::empty(), |c| c.features());
+        self.acquire(window.canvas().unwrap(), features, r.context.is_some());
+    }
+
     fn end(&self, event_loop: &ActiveEventLoop) {
         self.shared.quitting.store(true, Ordering::Release);
         event_loop.exit();
@@ -274,25 +372,54 @@ impl<S: 'static> ApplicationHandler<Wake> for Browser<S> {
             }
         }
         let features = app.compositor.as_ref().map_or(wgpu::Features::empty(), |c| c.features());
-        let pending = self.pending.clone();
-        let proxy = self.proxy.clone();
         self.window = Some(window);
-        wasm_bindgen_futures::spawn_local(async move {
-            let result = gpu(canvas, features).await;
-            // A loop that has closed was quit while the GPU started.
-            if proxy.send_event(Wake::Ready).is_err() {
-                if let Ok((gpu, _)) = result { gpu.device.destroy(); }
-                return;
-            }
-            *pending.borrow_mut() = Some(result);
-        });
+        self.acquire(canvas, features, false);
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Wake) {
         if self.shared.quitting.load(Ordering::Acquire) { self.end(event_loop); return; }
         let Some(window) = self.window.as_ref() else { return };
+        if let Wake::DeviceLost(_) | Wake::ContextLost | Wake::ContextRestored = event {
+            if let Some(r) = &mut *self.running.borrow_mut() {
+                match event {
+                    Wake::DeviceLost(key) if r.recovery == Recovery::Drawing && key == r.renderer.device_key() =>
+                        self.recover(event_loop, window, r, "WebGPU device lost repeatedly"),
+                    // Nothing can be drawn or made until the browser restores the context.
+                    Wake::ContextLost if !matches!(r.recovery, Recovery::Lost(_)) => {
+                        if let Some(Ok((gpu, _))) = self.pending.borrow_mut().take() { gpu.device.destroy(); }
+                        self.pending = Rc::default();
+                        r.recovery = Recovery::Lost(Instant::now());
+                    }
+                    Wake::ContextRestored if matches!(r.recovery, Recovery::Lost(_)) =>
+                        self.recover(event_loop, window, r, "WebGL2 context lost repeatedly"),
+                    _ => {}
+                }
+            }
+            return;
+        }
         if matches!(event, Wake::Ready) {
             let Some(result) = self.pending.borrow_mut().take() else { return };
+            if let Some(r) = &mut *self.running.borrow_mut() {
+                let (gpu, surface) = match result {
+                    Ok(pair) => pair,
+                    Err(e) => { self.recover(event_loop, window, r, &e); return; }
+                };
+                let mut renderer = Renderer::new(&gpu.device, r.renderer.format());
+                renderer.set_srgb_blend(r.renderer.srgb_blend());
+                self.watch(&gpu, &renderer);
+                r.gpu.device.destroy();
+                r.gpu = gpu;
+                r.surface = surface;
+                r.renderer = renderer;
+                r.resize_surface(window, window.inner_size(), window.scale_factor() as f32);
+                r.surface.configure(&r.gpu.device, &r.config);
+                r.recovery = Recovery::Drawing;
+                r.rt.text.atlas.invalidate();
+                r.rt.images.invalidate();
+                r.rt.invalidate();
+                window.request_redraw();
+                return;
+            }
             let (gpu, surface) = match result {
                 Ok(gpu) => gpu,
                 Err(e) => {
@@ -379,9 +506,13 @@ impl<S: 'static> ApplicationHandler<Wake> for Browser<S> {
             surface.configure(&gpu.device, &config);
             let mut renderer = Renderer::new(&gpu.device, wanted);
             renderer.set_srgb_blend(srgb_blend);
+            self.watch(&gpu, &renderer);
+            let context = (gpu.adapter.get_info().backend == wgpu::Backend::Gl)
+                .then(|| ContextWatch::new(window.canvas().unwrap(), &self.proxy));
             let cursor = crate::cursor::os::OsCursor::new(event_loop);
             let input = input::Bridge::new(&window.canvas().unwrap(), Rc::downgrade(&self.running), window.clone(), self.embedded, fit_height);
             *self.running.borrow_mut() = Some(Running { gpu, surface, config, renderer, rt, shared, input, clipboard,
+                recovery: Recovery::Drawing, retries: Vec::new(), context,
                 clock: crate::frame::clock::FrameClock::new(now), compositor, suspended: false, embedded: self.embedded,
                 cursor, _menus: menus, shortcuts, on_frame_drawn });
         }
@@ -418,7 +549,7 @@ impl<S: 'static> ApplicationHandler<Wake> for Browser<S> {
                 window.request_redraw();
             }
             WindowEvent::ThemeChanged(theme) => { r.rt.set_system_dark(theme == winit::window::Theme::Dark); window.request_redraw(); }
-            WindowEvent::RedrawRequested if !r.suspended => {
+            WindowEvent::RedrawRequested if !r.suspended && r.recovery == Recovery::Drawing => {
                 r.apply_relay_wheel();
                 let now = Instant::now();
                 let (animating, dt) = r.clock.advance(&mut r.rt, now, r.compositor.as_ref().is_some_and(|c| c.animating()));
@@ -444,7 +575,7 @@ impl<S: 'static> ApplicationHandler<Wake> for Browser<S> {
                 }
                 let frame = match r.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-                    _ => { error("WebGPU canvas acquisition failed", window.canvas().as_ref(), r.embedded); self.end(event_loop); return; }
+                    _ => { self.recover(event_loop, window, r, "WebGPU canvas acquisition failed"); return; }
                 };
                 let target = frame.texture.create_view(&wgpu::TextureViewDescriptor {
                     format: Some(r.renderer.format()), ..Default::default()
@@ -480,6 +611,16 @@ impl<S: 'static> ApplicationHandler<Wake> for Browser<S> {
         crate::cursor::os::make_pending(event_loop);
         let Ok(running) = self.running.try_borrow() else { return };
         let Some(r) = &*running else { return };
+        if let Recovery::Lost(since) | Recovery::Acquiring(since) = r.recovery {
+            let deadline = since + Duration::from_secs(30);
+            if Instant::now() < deadline {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            } else {
+                error("Graphics could not restart. Reload the page to try again.", self.window.as_ref().and_then(|w| w.canvas()).as_ref(), self.embedded);
+                self.end(event_loop);
+            }
+            return;
+        }
         event_loop.set_control_flow(match r.rt.wake_deadline() {
             Some(deadline) if deadline <= r.rt.wall_start.unwrap().elapsed().as_secs_f64() => {
                 if let Some(window) = &self.window { window.request_redraw(); }

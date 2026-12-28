@@ -1,16 +1,9 @@
 use metldr_conversation::{GeneratedAnswer, GeneratedUpdate};
 
-use crate::{Binding, GuestProgram, HostMessage, decode_host, decode_initialize, encode_program};
-
-fn binding() -> Binding {
-    Binding::new(
-        "0123456789abcdef0123456789abcdef".into(),
-        "thread".into(),
-        "run".into(),
-        "answer".into(),
-    )
-    .unwrap()
-}
+use crate::{
+    GuestProgram, HostMessage, decode_host, decode_initialize, encode_program,
+    protocol::binding,
+};
 
 fn answer() -> GeneratedAnswer {
     let mut answer = GeneratedAnswer::default();

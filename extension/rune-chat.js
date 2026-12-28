@@ -130,7 +130,7 @@ async function attach(file, chat) {
   if (!file) return;
   try {
     const { readPdf } = await pdfReader();
-    chat.rune_chat_attach(file.name, await readPdf(new Uint8Array(await file.arrayBuffer())));
+    chat.rune_chat_attach(file.name, await readPdf(file));
   } catch (error) {
     chat.rune_chat_attach(file.name, "", `${file.name} could not be read as a PDF.`);
     console.error("metldr could not read a PDF", error);

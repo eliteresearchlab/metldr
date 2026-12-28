@@ -70,7 +70,7 @@ async fn answer(system: &str, prompt: String, schema: &Value) -> Result<(Value, 
     let system = &crate::page::with_notes(system, &notes().await);
     let messages = [Message { pictures: Vec::new(), role: Role::User, content: prompt }];
     crate::gateway::check_conversation(system, &messages).map_err(str::to_owned)?;
-    let stop = AtomicBool::new(false);
+    let stop = StreamCancel::default();
     let (text, _) = reply(target, system, &messages, Some(schema), &stop, &mut |_| {}).await?;
     let parsed = email::parse_json(&text).ok_or("The model did not answer with JSON.")?;
     Ok((parsed, model))

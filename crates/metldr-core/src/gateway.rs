@@ -288,8 +288,7 @@ impl Route {
             "openai" if base == self.base => Some("gpt-transcribe"),
             "groq" if base == self.base => Some("whisper-large-v3-turbo"),
             _ if self.kind == Kind::Local => {
-                let rest = base.strip_prefix("http://").or_else(|| base.strip_prefix("https://"))?;
-                if !LOOPBACK.contains(&host_name(rest)) || custom_base(base).ok()? != base {
+                if route_base(self, Some(base)).ok()? != base {
                     return None;
                 }
                 models.into_iter().find(|m| m.len() <= 128 && m.bytes().all(|b| b.is_ascii_graphic())
@@ -514,31 +513,86 @@ fn listed_names(value: &serde_json::Value) -> Vec<String> {
     names
 }
 
-/// The base address of a custom OpenAI compatible endpoint: https anywhere, or http on this
-/// machine, with any trailing `/chat/completions` or slash removed.
-pub fn custom_base(endpoint: &str) -> Result<String, &'static str> {
-    const INVALID: &str = "Use an https address, or http on this computer.";
-    let endpoint = endpoint.trim();
-    let base = endpoint
-        .strip_suffix("/chat/completions")
-        .unwrap_or(endpoint)
-        .trim_end_matches('/');
-    let (scheme, rest) = base.split_once("://").ok_or(INVALID)?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let loopback = LOOPBACK.contains(&host_name(rest));
-    let allowed = scheme == "https" || (scheme == "http" && loopback);
-    if !allowed
-        || host.is_empty()
-        || host.contains('@')
-        || base.len() > 1000
-        || base.contains(['?', '#', ' '])
-    {
-        return Err(INVALID);
+const INVALID_ADDRESS: &str = "Use an https address, or http://localhost or http://127.0.0.1.";
+const LOCAL_ADDRESS: &str = "Local model servers must use http://localhost, http://127.0.0.1 or an https loopback address.";
+
+/// Borrow both parts, keeping the trailing dot for the HTTP policy.
+fn host_of(base: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = base.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    // Browsers read a backslash as a slash, so the host would end earlier than it looks.
+    if rest.contains('\\') || authority.contains('@') {
+        return None;
     }
-    Ok(base.to_owned())
+    let host = host_name(authority);
+    if let Some(port) = authority[host.len()..].strip_prefix(':') {
+        if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().ok()? == 0 {
+            return None;
+        }
+    } else if host.len() != authority.len() {
+        return None;
+    }
+    if let Some(literal) = host.strip_prefix('[') {
+        literal.strip_suffix(']')?.parse::<std::net::Ipv6Addr>().ok()?;
+    } else if host.contains(['[', ']']) {
+        return None;
+    }
+    let bare = host.strip_suffix('.').unwrap_or(host);
+    if bare.is_empty() || bare.starts_with('.') || bare.ends_with('.') || bare.contains("..") {
+        return None;
+    }
+    Some((scheme, host))
 }
 
-const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+fn is_loopback(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let last = host.rsplit('.').next().unwrap_or(host);
+    last.eq_ignore_ascii_case("localhost")
+        || host == "[::1]"
+        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Normalise and check the address before allocating the saved base.
+fn checked_base(endpoint: &str, local: bool) -> Option<&str> {
+    let base = endpoint.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/chat/completions").unwrap_or(base).trim_end_matches('/');
+    if base.len() > 1000 || base.contains(['?', '#']) || base.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (scheme, host) = host_of(base)?;
+    let allowed = if scheme.eq_ignore_ascii_case("https") {
+        !local || is_loopback(host)
+    } else {
+        scheme.eq_ignore_ascii_case("http") && (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1")
+    };
+    allowed.then_some(base)
+}
+
+pub fn custom_base(endpoint: &str) -> Result<String, &'static str> {
+    checked_base(endpoint, false).map(str::to_owned).ok_or(INVALID_ADDRESS)
+}
+
+/// A saved address is checked on every read.
+pub fn route_base(route: &Route, saved: Option<&str>) -> Result<String, &'static str> {
+    if route.kind == Kind::Builtin {
+        return Ok(String::new());
+    }
+    let endpoint = saved.unwrap_or(route.base);
+    if endpoint.is_empty() {
+        return Err("Add the address of your endpoint.");
+    }
+    if route.kind == Kind::Local {
+        checked_base(endpoint, true).map(str::to_owned).ok_or(LOCAL_ADDRESS)
+    } else if route.id == "chat" {
+        custom_base(endpoint)
+    } else {
+        Ok(route.base.to_owned())
+    }
+}
+
+pub fn loopback_base(base: &str) -> bool {
+    host_of(base).is_some_and(|(_, host)| is_loopback(host))
+}
 
 /// The host at the start of an address without its scheme; an IPv6 one keeps its brackets.
 fn host_name(rest: &str) -> &str {
@@ -551,12 +605,11 @@ fn host_name(rest: &str) -> &str {
 
 /// The host a route sends text to, as shown beside its key.
 pub fn destination(route: &Route, base: &str) -> String {
-    let rest = base.split_once("://").map_or(base, |(_, rest)| rest);
-    match host_name(rest) {
-        _ if route.kind != Kind::Key => "on this device".into(),
-        host if LOOPBACK.contains(&host) => "on this device".into(),
-        "" => "the endpoint you set".into(),
-        host => host.to_owned(),
+    if route.kind == Kind::Builtin { return "on this device".into(); }
+    match host_of(base) {
+        Some((_, host)) if is_loopback(host) => "on this device".into(),
+        Some((_, host)) => host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase(),
+        None => "the endpoint you set".into(),
     }
 }
 
@@ -625,34 +678,108 @@ mod tests {
     }
 
     #[test]
-    fn custom_endpoints_need_https_or_this_computer() {
-        assert_eq!(
-            custom_base("https://api.example.com/v1/chat/completions").unwrap(),
-            "https://api.example.com/v1"
-        );
-        assert_eq!(
-            custom_base("http://localhost:9000/v1/").unwrap(),
-            "http://localhost:9000/v1"
-        );
-        assert!(custom_base("http://192.168.1.4:8080/v1").is_err());
-        assert!(custom_base("https://user@host/v1").is_err());
+    fn custom_routes_accept_https_or_loopback_http() {
         let chat = route("chat").unwrap();
-        assert_eq!(
-            destination(chat, "https://api.example.com:8443/v1"),
-            "api.example.com"
-        );
-        assert_eq!(
-            destination(route("ollama").unwrap(), ROUTES[1].base),
-            "on this device"
-        );
-        assert_eq!(
-            destination(chat, "http://127.0.0.1:9000/v1"),
-            "on this device"
-        );
-        assert_eq!(destination(chat, ""), "the endpoint you set");
-        assert_eq!(custom_base("http://[::1]/v1").unwrap(), "http://[::1]/v1");
-        assert!(custom_base("http://localhost.example.com/v1").is_err());
-        assert_eq!(destination(chat, "http://[::1]:9000/v1"), "on this device");
-        assert_eq!(destination(chat, "https://[2001:db8::1]/v1"), "[2001:db8::1]");
+        for (endpoint, base) in [
+            ("https://example.com/v1/chat/completions/", "https://example.com/v1"),
+            ("https://example.com/v1/chat/completions///", "https://example.com/v1"),
+            ("https://api.example.com/v1", "https://api.example.com/v1"),
+            ("https://[::1]/v1", "https://[::1]/v1"),
+            ("https://lab.localhost/v1", "https://lab.localhost/v1"),
+            ("https://127.4.5.6/v1", "https://127.4.5.6/v1"),
+            ("https://localhost.:9000/v1", "https://localhost.:9000/v1"),
+            ("http://localhost:9000/v1/", "http://localhost:9000/v1"),
+            ("http://LOCALHOST:9000/v1", "http://LOCALHOST:9000/v1"),
+            ("http://127.0.0.1:9000/v1", "http://127.0.0.1:9000/v1"),
+        ] {
+            assert_eq!(route_base(chat, Some(endpoint)).unwrap(), base, "{endpoint}");
+        }
+        for (endpoint, http_loopback) in [
+            ("http://localhost.evil.com/v1", false),
+            ("http://127.0.0.1@evil.com/v1", false),
+            ("https://127.0.0.1@evil.com/v1", false),
+            ("http://127.0.0.1.evil.com/v1", false),
+            ("http://192.168.1.4:8080/v1", false),
+            ("http://127.1/v1", false),
+            ("http://2130706433/v1", false),
+            ("http://localhost:80@example.org/v1", false),
+            ("http://evil.com\\.localhost/v1", false),
+            ("http://localhost.:9000/v1", false),
+            ("http://lab.localhost/v1", false),
+            ("http://127.4.5.6/v1", false),
+            ("https:///v1", false),
+            ("https://:443/v1", false),
+            ("https://example.com:bad/v1", false),
+            ("https://example.com:0/v1", false),
+            ("https://[::1/v1", false),
+            ("https://[::1]x/v1", false),
+            ("https://.example.com/v1", false),
+            ("https://example..com/v1", false),
+            ("http://[::1]/v1", true),
+        ] {
+            let error = route_base(chat, Some(endpoint)).unwrap_err();
+            if http_loopback {
+                assert!(error.contains("http://localhost") && error.contains("http://127.0.0.1"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn local_routes_accept_only_loopback() {
+        let ollama = route("ollama").unwrap();
+        for (endpoint, base) in [
+            ("http://127.0.0.1:11434/v1/", "http://127.0.0.1:11434/v1"),
+            ("http://localhost:1234/v1", "http://localhost:1234/v1"),
+            ("https://[::1]:9000/v1", "https://[::1]:9000/v1"),
+            ("https://lab.localhost/v1", "https://lab.localhost/v1"),
+            ("https://127.4.5.6/v1", "https://127.4.5.6/v1"),
+            ("https://localhost.:9000/v1", "https://localhost.:9000/v1"),
+        ] {
+            assert_eq!(route_base(ollama, Some(endpoint)).unwrap(), base, "{endpoint}");
+        }
+        for (endpoint, http_loopback) in [
+            ("https://remote.example/v1", false),
+            ("http://remote.example/v1", false),
+            ("https://localhost.evil.com/v1", false),
+            ("http://127.0.0.1@evil.com/v1", false),
+            ("http://127.1/v1", false),
+            ("http://2130706433/v1", false),
+            ("http://lab.localhost/v1", false),
+            ("http://127.4.5.6/v1", false),
+            ("http://localhost.:9000/v1", false),
+            ("https:///v1", false),
+            ("https://:443/v1", false),
+            ("https://[::1/v1", false),
+            ("https://example.com:bad/v1", false),
+            ("http://[::1]:9000/v1", true),
+        ] {
+            let error = route_base(ollama, Some(endpoint)).unwrap_err();
+            if http_loopback {
+                assert!(error.contains("http://localhost") && error.contains("http://127.0.0.1"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn destinations_name_the_effective_host() {
+        for (id, base, want) in [
+            ("chrome-ai", "", "on this device"),
+            ("ollama", "http://127.0.0.1:11434/v1", "on this device"),
+            ("ollama", "https://remote.example/v1", "remote.example"),
+            ("chat", "http://localhost:9000/v1", "on this device"),
+            ("chat", "http://127.0.0.1:9000/v1", "on this device"),
+            ("chat", "https://[::1]:9000/v1", "on this device"),
+            ("chat", "http://localhost.evil.com/v1", "localhost.evil.com"),
+            ("chat", "https://LOCALHOST./v1", "on this device"),
+            ("chat", "https://api.example.com:8443/v1", "api.example.com"),
+            ("chat", "https://[2001:db8::1]/v1", "[2001:db8::1]"),
+            ("chat", "https://127.1/v1", "127.1"),
+            ("chat", "https://2130706433/v1", "2130706433"),
+            ("chat", "https://localhost.:9000/v1", "on this device"),
+            ("chat", "https:///v1", "the endpoint you set"),
+            ("chat", "", "the endpoint you set"),
+        ] {
+            assert_eq!(destination(route(id).unwrap(), base), want, "{id} {base}");
+        }
     }
 }
