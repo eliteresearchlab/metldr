@@ -40,7 +40,7 @@ The extension keeps these in your browser:
 | --- | --- |
 | Settings, saved prompts, your notes, saved chats and downloaded dictionaries | Until you remove them or the extension. Page chats keep the 50 most recent. |
 | Taught tasks | The current steps and the version number last run, until you delete the task or remove the extension. |
-| Schedules | The task version you allowed, the values you gave for it, its time and time zone, and its last 20 runs with their result, until you delete the schedule or its task, or remove the extension. |
+| Schedules | The task version you allowed, the values you gave for it, its time and time zone, and up to 20 run results, including the latest time you chose to skip, until you delete the schedule or its task, or remove the extension. |
 | Collected rows, your request and the page addresses needed to continue | Until you clear the page chat, close the companion chat tab or collect new rows |
 | Pictures in page chats | The file name and a reference stay with the question in Chrome’s local extension storage. The resized picture and preview stay in the extension’s IndexedDB until you delete the chat, the question leaves the saved history or the extension is removed. Pictures are limited to 4 MiB per chat and 64 MiB in total. At the total limit, metldr removes pictures from the oldest chats first and keeps their text. |
 | Page summaries | 7 days |
