@@ -170,7 +170,7 @@
       const remembered = this.refElements?.get(id)?.deref()
       // A replacement option or a different owning list needs a fresh ref, even with the same id.
       if (role === "option" && (!remembered?.isConnected ||
-          this.optionLists?.get(remembered)?.deref() !== remembered.closest('[role="listbox"]'))) return "none"
+          (this.optionLists?.get(remembered)?.deref() ?? null) !== remembered.closest('[role="listbox"]'))) return "none"
       if (remembered && remembered.isConnected) {
         if (role == null) return remembered
         if (naming.roleFor(remembered) !== role || (name != null && naming.identityNameFor(remembered, role) !== name)) return "none"
