@@ -370,29 +370,25 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
             if live(&new.task.name) || old_at.is_some_and(|at| list[at].running.is_some()) {
                 return Err("It is running now. Stop it first.".into());
             }
-            let previous = old_at.map(|at| &list[at]);
-            let forget = op == "save"
-                && previous.is_some_and(|old| old.plan != new.plan || old.task.version != new.task.version);
+            if let Some(at) = old_at {
+                let old = &list[at];
+                new.runs.clone_from(&old.runs);
+                if op == "save" && (old.plan != new.plan || old.task.version != new.task.version) {
+                    new.forget_skips();
+                }
+            }
             // Undo keeps a finished Once schedule finished, even if the clock moved back.
             new.running = None;
             if op == "save" || new.next.is_some() {
-                let history = previous.map_or(&new.runs[..], |old| &old.runs[..]);
-                let next = new.next_unclaimed_with(history, &schedule::offset(&new.plan.zone), now, forget);
-                if op == "save" && next.is_none() {
+                new.next = new.next_unclaimed(now, &schedule::offset(&new.plan.zone));
+                if op == "save" && new.next.is_none() {
                     return Err("That time has passed.".into());
                 }
-                new.next = next;
             }
-            if let Some(old) = previous {
-                new.runs = old.runs.clone();
+            match old_at {
+                Some(at) => list[at] = new,
+                None => list.push(new),
             }
-            if forget {
-                new.forget_skips();
-            }
-            if let Some(at) = old_at {
-                list.remove(at);
-            }
-            list.push(new);
             Ok(())
         })
         .await?;

@@ -302,28 +302,15 @@ impl Schedule {
     }
 
     /// A backwards clock change can put a claimed occurrence in the future.
-    pub fn next_unclaimed(&self, after: i64, offset: &impl Fn(i64) -> i64) -> Option<i64> {
-        self.next_unclaimed_with(&self.runs, offset, after, false)
-    }
-
-    pub(crate) fn next_unclaimed_with(
-        &self,
-        runs: &[Record],
-        offset: &impl Fn(i64) -> i64,
-        mut after: i64,
-        forget_skips: bool,
-    ) -> Option<i64> {
-        if !forget_skips
-            && let Some(skip) = runs.iter().find(|run| run.outcome == Outcome::Skipped && run.why.is_empty())
+    pub fn next_unclaimed(&self, mut after: i64, offset: &impl Fn(i64) -> i64) -> Option<i64> {
+        if let Some(skip) = self.runs.iter().find(|run| run.outcome == Outcome::Skipped && run.why.is_empty())
         {
             after = after.max(skip.due);
         }
         loop {
             let at = self.plan.next(after, offset)?;
-            let recorded = runs.iter().any(|run| {
-                run.due == at
-                    && !(run.outcome == Outcome::Skipped
-                        && (run.why == CLEARED_SKIP || forget_skips && run.why.is_empty()))
+            let recorded = self.runs.iter().any(|run| {
+                run.due == at && !(run.outcome == Outcome::Skipped && run.why == CLEARED_SKIP)
             });
             if !self.running.as_ref().is_some_and(|run| run.due == at) && !recorded {
                 return Some(at);
@@ -394,11 +381,8 @@ impl Schedule {
         while self.runs.len() > MAX_RUNS {
             // Keep the newest outcome and the latest explicit skip; trim older history.
             let marker = self.runs.iter().position(|run| run.outcome == Outcome::Skipped && run.why.is_empty());
-            let mut at = self.runs.len() - 1;
-            while at > 0 && Some(at) == marker {
-                at -= 1;
-            }
-            self.runs.remove(at);
+            let last = self.runs.len() - 1;
+            self.runs.remove(if marker == Some(last) { last - 1 } else { last });
         }
     }
 }
