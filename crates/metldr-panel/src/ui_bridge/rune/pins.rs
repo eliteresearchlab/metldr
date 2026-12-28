@@ -10,7 +10,7 @@ use std::sync::Arc;
 mod cells;
 mod edit;
 mod json;
-mod pages;
+pub(super) mod pages;
 use storage::sheets::reader::{Reader, Request};
 
 /// A text file (Lucide file-text).

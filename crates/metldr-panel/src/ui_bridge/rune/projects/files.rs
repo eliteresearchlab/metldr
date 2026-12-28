@@ -67,6 +67,7 @@ struct Editor {
     formatted: Option<pins::Formatted>,
     // Preserve binary data and long files unchanged. A preview is never saved as the full file.
     source: Option<Blob>,
+    pdf: bool,
     image: Option<(String, ::rune::Pixels)>,
     removing: bool,
     dirty: bool,
@@ -199,14 +200,9 @@ fn remove(state: &mut State, _: &mut Tx) {
     }
 }
 
-async fn read(id: &str, file: &File) -> Result<Blob, JsValue> {
-    let body = blobs::read(id, &file.revision).await?;
-    if body.size() != file.size as f64 { return Err(JsValue::NULL); }
-    Ok(body)
-}
-
-async fn export_body(id: &str, file: &File) -> Result<Blob, &'static str> {
-    let body = read(id, file).await.map_err(|_| READ_ERROR)?;
+async fn checked_body(id: &str, file: &File) -> Result<Blob, &'static str> {
+    let body = blobs::read(id, &file.revision).await.map_err(|_| READ_ERROR)?;
+    if body.size() != file.size as f64 { return Err(READ_ERROR); }
     if checksum(&body, None).await.map_err(|_| READ_ERROR)? != file.crc { return Err(READ_ERROR); }
     Ok(body)
 }
@@ -217,6 +213,7 @@ async fn prepare(name: String, body: Blob, original: Option<String>) -> Result<E
     let limit = metldr_conversation::MAX_QUESTION_BYTES as u32;
     let sample = bytes(&body, 0, limit).await?.to_vec();
     let kind = pictures::rune_picture_type(&sample);
+    e.pdf = kind == "application/pdf";
     if kind.starts_with("image/") {
         if let Ok(data) = crate::flow::project_picture(&body, &kind, false).await {
             let pixels = ::rune::Pixels::new();
@@ -246,7 +243,7 @@ fn show(state: &mut State, name: &str) {
     p.error.clear();
     spawn_local(async move {
         let result = async {
-            let body = read(&id, &file).await?;
+            let body = checked_body(&id, &file).await?;
             let mut e = prepare(name.clone(), body, Some(name)).await?;
             if e.source.is_none() {
                 e.formatted = pins::Formatted::new(&e.path.text, &e.text.text, true);
@@ -338,13 +335,13 @@ fn export(s: &mut State, single: Option<&str>) {
                 let (headers, directory) = archive::headers(files.iter().map(|(path, f)| (path.as_str(), f.size, f.crc)))?;
                 for (header, (_, file)) in headers.into_iter().zip(&files) {
                     parts.push(&Uint8Array::from(header.as_slice()));
-                    let body = export_body(&id, file).await?;
+                    let body = checked_body(&id, file).await?;
                     parts.push(&body);
                 }
                 parts.push(&Uint8Array::from(directory.as_slice()));
                 Blob::new_with_blob_sequence(&parts).map_err(|_| READ_ERROR)?
             } else {
-                export_body(&id, &files[0].1).await?
+                checked_body(&id, &files[0].1).await?
             };
             gateway::locked(async move {
                 if stored().await? != previous { return Ok(Err(CHANGED)); }

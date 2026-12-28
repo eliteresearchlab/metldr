@@ -1,7 +1,7 @@
 //! Read-only view of one saved revision. The tab never opens the project editor.
 use super::*;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
     project: String,
@@ -18,12 +18,13 @@ impl Saved {
         store::accepted().await && load().await.is_ok_and(|(_, catalog)| self.matches(&catalog))
     }
 
-    async fn read(self) -> Option<Content> {
+    async fn read(self, wake: ::rune::Waker) -> Option<Content> {
         if !self.current().await { return None; }
-        let body = export_body(&self.project, &self.file).await.ok()?;
+        let body = checked_body(&self.project, &self.file).await.ok()?;
         let mut e = prepare(self.path.clone(), body, None).await.ok()?;
         let text = std::mem::take(&mut e.text.text);
         let partial = e.source.is_some();
+        let pdf = e.source.take().filter(|_| e.pdf).map(|source| Pdf { source, wake, reader: None, failed: false });
         let image = e.image.take().map(|(_, pixels)| pixels);
         drop(e);
         let formatted = if partial { None } else { pins::Formatted::new(&self.path, &text, false) };
@@ -31,7 +32,7 @@ impl Saved {
         let saved = gateway::locked(async move {
             Ok(self.current().await.then_some(self))
         }).await.ok()??;
-        Some(Content { saved, text, formatted, image, partial })
+        Some(Content { saved, text, formatted, image, pdf, partial })
     }
 }
 
@@ -65,6 +66,7 @@ pub(in super::super) struct Content {
     text: String,
     formatted: Option<pins::Formatted>,
     image: Option<::rune::Pixels>,
+    pdf: Option<Pdf>,
     partial: bool,
 }
 
@@ -82,7 +84,7 @@ pub fn setup(s: &mut State, wake: ::rune::Waker) {
     spawn_local(async move {
         // Invalidating the tab drops the only owner. Stop before the next chunk
         // and never deliver a late result, even if the file is restored.
-        let mut read = std::pin::pin!(saved.read());
+        let mut read = std::pin::pin!(saved.read(wake.clone()));
         let result = std::future::poll_fn(|cx| {
             if target.strong_count() == 0 { return Poll::Ready(None); }
             read.as_mut().poll(cx)
@@ -109,10 +111,19 @@ pub fn invalidate(s: &mut State, tx: &mut Tx, catalog: Option<String>) {
     tx.settle();
 }
 
-pub fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
+pub fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let changed = s.preferences.poll();
     if let Tab::Loading(slot) = &s.projects.preview && let Some(next) = slot.take() {
         s.projects.preview = next;
+        return true;
+    }
+    if let Some(pdf) = pdf_mut(s) && let Some(reader) = &mut pdf.reader
+        && let Some(result) = reader.inbox.take() {
+        match result {
+            Render::Revoked => invalidate(s, tx, None),
+            Render::Page(page) => { reader.viewer.page = Some(page); tx.focus("pdf-zoom"); }
+            Render::Failed => { pdf.reader = None; pdf.failed = true; tx.focus("pdf-view"); }
+        }
         return true;
     }
     changed
@@ -149,6 +160,7 @@ impl Content {
             }).ml(0.0).radius(theme::chat::ROW).self_start();
             header = header.child(toggle);
         }
+        if let Some(pdf) = &self.pdf { return pdf.view(s, header); }
         let mut body = col().gap(d::INSET).child(header);
         if let Some(format) = &self.formatted { return body.child(format.view(s, &self.text)); }
         if let Some(pixels) = &self.image {
@@ -159,5 +171,80 @@ impl Content {
         }
         if self.partial { body = body.child(t.text("Start of file").font(d::group(t)).role("heading").level(2)); }
         body.child(t.text(&self.text).font(d::label(t)).wrap_anywhere().selectable(true))
+    }
+}
+
+struct Pdf {
+    source: Blob,
+    wake: ::rune::Waker,
+    reader: Option<Reader>,
+    failed: bool,
+}
+
+struct Reader {
+    viewer: pins::pages::Viewer,
+    inbox: Rc<Cell<Option<Render>>>,
+}
+
+enum Render { Page(pins::pages::Page), Failed, Revoked }
+
+fn pdf_mut(s: &mut State) -> Option<&mut Pdf> {
+    let Tab::Ready(content) = &mut s.projects.preview else { return None };
+    content.pdf.as_mut()
+}
+
+impl Pdf {
+    fn go(s: &mut State, tx: &mut Tx, number: u32, zoom: bool) {
+        let Tab::Ready(content) = &mut s.projects.preview else { return };
+        let Some(pdf) = &mut content.pdf else { return };
+        if pdf.reader.as_ref().is_some_and(|r| r.viewer.page.is_none()) { return; }
+        let reader = pdf.reader.get_or_insert_with(|| Reader {
+            viewer: pins::pages::Viewer::new(pdf.source.clone()), inbox: Rc::default(),
+        });
+        let request = reader.viewer.read_page(number, zoom);
+        let target = Rc::downgrade(&reader.inbox);
+        let wake = pdf.wake.clone();
+        let saved = content.saved.clone();
+        tx.settle();
+        tx.focus("pdf-close");
+        spawn_local(async move {
+            // The reader alone owns the worker. Closing it also discards any late delivery.
+            let mut result = Render::Revoked;
+            if saved.current().await && target.strong_count() != 0 {
+                let page = request.render().await;
+                if target.strong_count() == 0 { return; }
+                if gateway::locked(async move { Ok(saved.current().await) }).await.unwrap_or(false) {
+                    result = page.map_or(Render::Failed, Render::Page);
+                }
+            }
+            if let Some(inbox) = target.upgrade() {
+                inbox.set(Some(result));
+                wake();
+            }
+        });
+    }
+
+    fn view(&self, s: &State, header: El) -> El {
+        let with_action = |action: El| col().gap(d::INSET)
+            .child(header.child(action.ml(0.0).radius(theme::chat::ROW)));
+        let Some(reader) = &self.reader else {
+            let body = with_action(rows::action(s, "pdf-view", "View pages", false, true, Cue::Press,
+                |s, tx| Self::go(s, tx, 1, false)));
+            return body.children(self.failed.then(|| rows::status(s, "Could not display this PDF. Try again.", true)));
+        };
+        let page = reader.viewer.page.as_ref();
+        let close = if page.is_some() { "Close pages" } else { "Cancel" };
+        let body = with_action(rows::action(s, "pdf-close", close, false, true, Cue::Press, |s, tx| {
+            if let Some(pdf) = pdf_mut(s) {
+                pdf.reader = None;
+                pdf.failed = false;
+                tx.settle();
+                tx.focus("pdf-view");
+            }
+        }));
+        match page {
+            Some(page) => page.reader(s, body, Self::go, |s| pdf_mut(s)?.reader.as_mut()?.viewer.page.as_mut(), None),
+            None => body.child(s.preferences.typography().text("Opening page…").role("status")),
+        }
     }
 }

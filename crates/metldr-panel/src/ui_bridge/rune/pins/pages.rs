@@ -23,13 +23,13 @@ impl Drop for Session {
     }
 }
 
-pub(super) struct Viewer {
+pub(in super::super) struct Viewer {
     source: Blob,
     session: Rc<Session>,
     pub page: Option<Page>,
 }
 
-pub(super) struct Page {
+pub(in super::super) struct Page {
     number: u32,
     count: u32,
     total: u32,
@@ -61,7 +61,7 @@ impl Print {
 }
 
 #[derive(Clone)]
-pub(super) struct Request {
+pub(in super::super) struct Request {
     session: Weak<Session>,
     source: Blob,
     number: u32,
@@ -72,6 +72,10 @@ pub(super) struct Request {
 impl Viewer {
     pub fn new(source: Blob) -> Self {
         Self { source, session: Rc::default(), page: None }
+    }
+
+    pub fn read_page(&mut self, number: u32, zoom: bool) -> Request {
+        self.request(number, zoom, false)
     }
 
     fn request(&mut self, number: u32, zoom: bool, print: bool) -> Request {
@@ -183,7 +187,6 @@ impl Page {
     pub fn leave_preview(&mut self) -> bool { self.preview.take().is_some() }
 
     pub fn view(&self, s: &State, name: &str) -> El {
-        let t = s.preferences.typography();
         let (n, zoom) = (self.number, self.zoom);
         if self.previewing() {
             let chrome = rows::action(s, "pdf-open", "Open in Chrome", false, true, Cue::Press, |s, _| export(s, false));
@@ -194,19 +197,31 @@ impl Page {
                 .child(rows::actions(chrome, save))
                 .child(self.image());
         }
+        let print = (!self.show_text).then(|| {
+            rows::action(s, "pdf-print", "Print preview", false, self.printable, Cue::Press, move |s, _| open(s, n, zoom, true))
+        });
+        let body = col().gap(d::EDGE).child(header(s, name));
+        self.reader(s, body, |s, _, n, zoom| open(s, n, zoom, false),
+            |s| s.pins.as_mut()?.viewer.as_mut()?.page.as_mut(), print)
+    }
+
+    pub fn reader(&self, s: &State, body: El, go: fn(&mut State, &mut Tx, u32, bool),
+        current: fn(&mut State) -> Option<&mut Page>, print: Option<El>) -> El {
+        let t = s.preferences.typography();
+        let (n, zoom) = (self.number, self.zoom);
         let nav = |key, label, target| rows::action(s, key, label, false, target > 0 && target <= self.count,
-            Cue::Press, move |s, _| open(s, target, zoom, false));
+            Cue::Press, move |s, tx| go(s, tx, target, zoom));
         let pages = row().w_full().items_center().justify_between()
             .child(nav("pdf-prev", "Previous", n - 1))
             .child(t.text(format!("{n} of {}", self.count)).font(d::action(t)))
             .child(nav("pdf-next", "Next", n + 1));
-        let mut body = col().key("pdf-page").w_full().gap(d::EDGE).child(header(s, name)).child(pages);
+        let mut body = body.key("pdf-page").w_full().child(pages);
         if self.total > self.count {
             body = body.child(rows::hint(s, format!("Showing the first {} of {} pages.", self.count, self.total)));
         }
         let mode = if self.show_text { "Show page" } else { "Page text" };
-        let toggle = rows::action(s, "pdf-text", mode, false, !self.text.trim().is_empty(), Cue::Press, |s, _| {
-            if let Some(page) = s.pins.as_mut().and_then(|p| p.viewer.as_mut()).and_then(|pdf| pdf.page.as_mut()) {
+        let toggle = rows::action(s, "pdf-text", mode, false, !self.text.trim().is_empty(), Cue::Press, move |s, _| {
+            if let Some(page) = current(s) {
                 page.show_text = !page.show_text;
             }
         });
@@ -215,9 +230,8 @@ impl Page {
             return body.child(actions).child(t.text(&self.text).wrap_anywhere().selectable(true));
         }
         let size = if zoom { "Fit width" } else { "Zoom in" };
-        let zoom_button = rows::action(s, "pdf-zoom", size, false, true, Cue::Press, move |s, _| open(s, n, !zoom, false));
-        let print = rows::action(s, "pdf-print", "Print preview", false, self.printable, Cue::Press, move |s, _| open(s, n, zoom, true));
-        body = body.child(rows::actions(zoom_button, toggle).key("pdf-page-actions").child(print));
+        let zoom_button = rows::action(s, "pdf-zoom", size, false, true, Cue::Press, move |s, tx| go(s, tx, n, !zoom));
+        body = body.child(rows::actions(zoom_button, toggle).key("pdf-page-actions").children(print));
         body.child(self.image())
     }
 
