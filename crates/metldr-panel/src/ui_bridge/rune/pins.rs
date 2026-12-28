@@ -102,7 +102,7 @@ async fn access(chat: Rc<Chat>, id: String) -> Result<JsValue, JsValue> {
 }
 
 async fn perform(chat: Rc<Chat>, alive: std::sync::Weak<()>, version: u64, action: Action) -> Result<Outcome, String> {
-    let changed = "Access changed. Reopen pinned files and allow reading again.";
+    let changed = "Access changed. Select Allow read to preview the file again.";
     let check = || alive.upgrade().ok_or(JsValue::NULL).map(|_| ());
     let cancelled = |error: JsValue| {
         if crate::string_property(&error, "name").as_deref() == Ok("AbortError") {
@@ -233,32 +233,32 @@ impl Panel {
         };
         let mut body = col().w_full().gap(12.0);
         if !self.error.is_empty() {
-            body = body.child(font.text(&self.error).wrap().role("alert").color(p.red));
+            body = body.child(font.text(&self.error).wrap_anywhere().role("alert").color(p.red));
         }
         if self.busy {
             body = body.child(font.text("Waiting for Chrome…").role("status"));
         } else if let Some(file) = &self.preview {
-            body = body.child(font.text(&file.name).wrap().role("heading"))
+            body = body.child(font.text(&file.name).wrap_anywhere().role("heading"))
                 .child(row().gap(8.0)
                     .child(conversations::sheet_button(p, font, "Cancel", "pin-cancel".into(), true, |s, tx| {
                         if let Some(panel) = &mut s.pins { panel.preview = None; panel.error.clear(); }
                         tx.focus("pin-file");
                     }))
                     .child(button("Add to prompt", "pin-insert".into(), Action::Insert(file.id.clone()))))
-                .child(font.text("Check for private information before sending.").color(p.ink_2).wrap())
-                .child(font.text(&file.text).wrap());
+                .child(font.text("Check for private information before sending.").color(p.ink_2).wrap_anywhere())
+                .child(font.text(&file.text).wrap_anywhere());
         } else {
             body = body.child(row().gap(8.0)
                 .child(button("Pin file", "pin-file".into(), Action::Pin(false)))
                 .child(button("Pin folder", "pin-folder".into(), Action::Pin(true))))
-                .child(font.text("Pins stay in this chat. Choose a text file or PDF to preview. After a browser restart, allow reading again.").wrap().color(p.ink_2));
+                .child(font.text("Pins stay in this chat. Choose a text file or PDF to preview. After a browser restart, allow reading again.").wrap_anywhere().color(p.ink_2));
             for pin in &self.pins {
                 let id = &pin.id;
                 let control = |title: &str, key: String, action: Action| {
                     button(title, key, action).label(format!("{title} {}", pin.name))
                 };
-                body = body.child(font.text(&pin.name).wrap().role("heading"));
-                let mut controls = row().gap(8.0);
+                body = body.child(font.text(&pin.name).wrap_anywhere().role("heading"));
+                let mut controls = row().w_full().flex_wrap().gap(8.0);
                 if pin.enabled {
                     let (title, action) = if !pin.confirmed {
                         ("Allow read", Action::Confirm(id.clone()))

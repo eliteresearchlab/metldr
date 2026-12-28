@@ -1598,10 +1598,6 @@ fn ready_routes(reply: &Value) -> Option<(Vec<RouteChoice>, usize)> {
     (!routes.is_empty()).then_some((routes, chosen))
 }
 
-/// What a PDF without a text layer says.
-pub(super) const SCANNED: &str =
-    "This PDF has no text to read. Scanned pages need text recognition, which is not available yet.";
-
 /// The extension's reply to `request` sent to its service worker, or None.
 pub(super) async fn ask_extension(request: &Value) -> Option<Value> {
     let runtime = crate::chrome_api("runtime").ok()?;
@@ -1768,7 +1764,7 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Resu
     let (text, described) = if pdf {
         let text = crate::flow::read_pdf(&url).await?;
         if text.is_empty() {
-            return Err(failure(SCANNED));
+            return Err(failure(crate::flow::SCANNED));
         }
         (PageText { body: text, ..Default::default() }, json!({}))
     } else {

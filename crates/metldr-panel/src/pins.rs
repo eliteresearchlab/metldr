@@ -12,7 +12,11 @@ const PERMIT: &str = "metldr.pin.permit:";
 
 #[derive(Clone, Debug)]
 pub(crate) struct Pin {
-    pub id: String, pub name: String, pub folder: bool, pub enabled: bool, pub confirmed: bool,
+    pub id: String,
+    pub name: String,
+    pub folder: bool,
+    pub enabled: bool,
+    pub confirmed: bool,
 }
 
 pub(crate) fn page_owner(key: &str) -> String { format!("page:{key}") }
@@ -54,7 +58,6 @@ async fn record(store: &IdbObjectStore, owner: &str) -> Result<Option<JsValue>, 
 }
 fn pins(record: &JsValue) -> Result<Array, JsValue> {
     let found = crate::get(record, "pins")?;
-    if !Array::is_array(&found) { return Err(invalid()); }
     found.dyn_into::<Array>().map_err(|_| invalid())
 }
 fn find(values: &Array, id: &str) -> Result<Option<JsValue>, JsValue> {
@@ -67,9 +70,7 @@ async fn permits(keys: &[String]) -> Result<Vec<bool>, JsValue> {
     if keys.is_empty() { return Ok(Vec::new()); }
     let query: Array = keys.iter().map(|key| JsValue::from_str(key)).collect();
     let found = crate::await_call(&session()?, "get", &[query.into()]).await?;
-    let mut held = Vec::with_capacity(keys.len());
-    for key in keys { held.push(crate::get(&found, key)?.as_bool() == Some(true)); }
-    Ok(held)
+    keys.iter().map(|key| Ok(crate::get(&found, key)? == JsValue::TRUE)).collect()
 }
 async fn set_permit(id: &str) -> Result<(), JsValue> {
     let items: JsValue = Object::new().into();
@@ -81,12 +82,18 @@ async fn remove_permits(keys: &[String]) -> Result<(), JsValue> {
     let list: Array = keys.iter().map(|key| JsValue::from_str(key)).collect();
     crate::await_call(&session()?, "remove", &[list.into()]).await.map(|_| ())
 }
+
 pub(crate) async fn invalidate(id: &str) -> Result<(), JsValue> { remove_permits(&[permit_key(id)]).await }
 async fn permission(handle: &JsValue, method: &str) -> Result<String, JsValue> {
     let options: JsValue = Object::new().into();
     set_field(&options, "mode", &JsValue::from_str("read"))?;
     crate::await_call(handle, method, &[options]).await?.as_string().ok_or_else(refused)
 }
+
+async fn granted(handle: &JsValue) -> bool {
+    permission(handle, "queryPermission").await.is_ok_and(|state| state == "granted")
+}
+
 pub(crate) async fn list(owner: &str) -> Result<Vec<Pin>, JsValue> {
     let (tx, store) = open(IdbTransactionMode::Readonly).await?;
     let Some(record) = record(&store, owner).await? else { return Ok(Vec::new()) };
@@ -109,12 +116,13 @@ pub(crate) async fn list(owner: &str) -> Result<Vec<Pin>, JsValue> {
     for ((pin, handle), held) in found.iter_mut().zip(&handles).zip(held) {
         if !held { continue; }
         if !pin.enabled { denied.push(permit_key(&pin.id)); continue; }
-        let granted = permission(handle, "queryPermission").await.map(|state| state == "granted").unwrap_or(false);
+        let granted = granted(handle).await;
         if granted { pin.confirmed = true; } else { denied.push(permit_key(&pin.id)); }
     }
     if !denied.is_empty() { let _ = remove_permits(&denied).await; }
     Ok(found)
 }
+
 pub(crate) async fn add(owner: &str, handle: &JsValue) -> Result<(), JsValue> {
     handle_info(handle)?;
     if !crate::get(handle, "queryPermission")?.is_function()
@@ -128,16 +136,10 @@ pub(crate) async fn add(owner: &str, handle: &JsValue) -> Result<(), JsValue> {
     set_field(&pin, "enabled", &JsValue::TRUE)?;
     set_field(&pin, "handle", handle)?;
     values.push(&pin);
-    let record = match previous {
-        Some(record) => { set_field(&record, "pins", &values.into())?; record }
-        None => {
-            let record: JsValue = Object::new().into();
-            set_field(&record, "owner", &JsValue::from_str(owner))?;
-            set_field(&record, "pins", &values.into())?;
-            record
-        }
-    };
-    if let Err(error) = store.put(&record).map(|_| ()) { let _ = tx.abort(); return Err(error); }
+    let record = previous.unwrap_or_else(|| Object::new().into());
+    set_field(&record, "owner", &owner.into())?;
+    set_field(&record, "pins", &values.into())?;
+    store.put(&record)?;
     idb::finished(&tx).await?;
     let _ = set_permit(&id).await;
     Ok(())
@@ -146,20 +148,17 @@ enum Edit { Keep, Delete, Save(Array) }
 async fn modify(owner: &str, edit: impl FnOnce(Array) -> Result<Edit, JsValue>) -> Result<(), JsValue> {
     let (tx, store) = open(IdbTransactionMode::Readwrite).await?;
     let Some(record) = record(&store, owner).await? else { return Ok(()) };
-    let change = edit(pins(&record)?)?;
-    let result = (|| -> Result<bool, JsValue> {
-        match change {
-            Edit::Keep => Ok(false),
-            Edit::Delete => { store.delete(&JsValue::from_str(owner))?; Ok(true) }
-            Edit::Save(kept) => { set_field(&record, "pins", &kept.into())?; store.put(&record)?; Ok(true) }
+    match edit(pins(&record)?)? {
+        Edit::Keep => return Ok(()),
+        Edit::Delete => { store.delete(&owner.into())?; }
+        Edit::Save(kept) => {
+            set_field(&record, "pins", &kept.into())?;
+            store.put(&record)?;
         }
-    })();
-    match result {
-        Ok(true) => Ok(idb::finished(&tx).await?),
-        Ok(false) => Ok(()),
-        Err(error) => { let _ = tx.abort(); Err(error) }
     }
+    Ok(idb::finished(&tx).await?)
 }
+
 pub(crate) async fn remove(owner: &str, id: &str) -> Result<(), JsValue> {
     invalidate(id).await?;
     modify(owner, |values| {
@@ -175,6 +174,7 @@ pub(crate) async fn remove(owner: &str, id: &str) -> Result<(), JsValue> {
         })
     }).await
 }
+
 pub(crate) async fn enable(owner: &str, id: &str, enabled: bool) -> Result<(), JsValue> {
     invalidate(id).await?;
     modify(owner, |values| {
@@ -185,7 +185,8 @@ pub(crate) async fn enable(owner: &str, id: &str, enabled: bool) -> Result<(), J
         Ok(Edit::Save(values))
     }).await
 }
-async fn enabled(owner: &str, id: &str) -> Result<JsValue, JsValue> {
+
+pub(crate) async fn candidate(owner: &str, id: &str) -> Result<JsValue, JsValue> {
     let (tx, store) = open(IdbTransactionMode::Readonly).await?;
     let Some(record) = record(&store, owner).await? else { return Err(refused()) };
     let Some(pin) = find(&pins(&record)?, id)? else { return Err(refused()) };
@@ -196,27 +197,34 @@ async fn enabled(owner: &str, id: &str) -> Result<JsValue, JsValue> {
     drop(tx);
     Ok(handle)
 }
-pub(crate) async fn candidate(owner: &str, id: &str) -> Result<JsValue, JsValue> { enabled(owner, id).await }
+
+async fn require_grant(handle: &JsValue, id: &str) -> Result<(), JsValue> {
+    if granted(handle).await { return Ok(()); }
+    let _ = invalidate(id).await;
+    Err(refused())
+}
+
 pub(crate) async fn handle(owner: &str, id: &str) -> Result<JsValue, JsValue> {
     let handle = candidate(owner, id).await?;
     if permits(&[permit_key(id)]).await?.first().copied() != Some(true) { return Err(refused()); }
-    let granted = permission(&handle, "queryPermission").await.map(|state| state == "granted").unwrap_or(false);
-    if !granted { let _ = invalidate(id).await; return Err(refused()); }
+    require_grant(&handle, id).await?;
     Ok(handle)
 }
+
 pub(crate) async fn request(handle: &JsValue) -> Result<(), JsValue> {
     let state = permission(handle, "requestPermission").await.map_err(|_| refused())?;
     if state == "granted" { Ok(()) } else { Err(refused()) }
 }
+
 pub(crate) async fn confirm(owner: &str, id: &str, requested: &JsValue) -> Result<(), JsValue> {
     let handle = candidate(owner, id).await?;
     let same = crate::await_call(&handle, "isSameEntry", &[requested.clone()]).await
         .ok().and_then(|value| value.as_bool()) == Some(true);
     if !same { return Err(refused()); }
-    let granted = permission(&handle, "queryPermission").await.map(|state| state == "granted").unwrap_or(false);
-    if !granted { let _ = invalidate(id).await; return Err(refused()); }
+    require_grant(&handle, id).await?;
     set_permit(id).await
 }
+
 pub(crate) async fn forget_pages(keys: &[String]) -> Result<(), JsValue> {
     if keys.is_empty() { return Ok(()); }
     let mut owners: Vec<String> = keys.iter().map(|key| page_owner(key)).collect();
@@ -242,6 +250,7 @@ pub(crate) async fn forget_pages(keys: &[String]) -> Result<(), JsValue> {
     if let Err(error) = result { let _ = tx.abort(); return Err(error); }
     Ok(idb::finished(&tx).await?)
 }
+
 pub(crate) async fn move_page(old: &str, new: &str) -> Result<(), JsValue> {
     let (from, to) = (page_owner(old), page_owner(new));
     if from == to { return Ok(()); }

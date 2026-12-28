@@ -32,9 +32,9 @@ mod pi_replies;
 mod page_tools;
 mod pdf;
 mod pictures;
+mod pins;
 mod preferences;
 mod prompts;
-mod pins;
 mod projects;
 mod replies;
 mod secrets;
@@ -71,28 +71,6 @@ enum OpenRouter {
     Waiting,
     Connected,
     Failed(String),
-}
-
-/// Keep the caller’s storage lock until Rune has applied the edit.
-async fn apply_edit(edit: impl FnOnce(&mut State, &mut Tx) + Send + 'static) -> Result<(), JsValue> {
-    // A hidden panel may stop drawing. Expire the queued edit as well as the lock.
-    let signal = crate::call(&crate::get(&js_sys::global(), "AbortSignal")?, "timeout", &[10_000.into()])?;
-    let mut callbacks = None;
-    let applied = js_sys::Promise::new(&mut |done, reject| callbacks = Some((done, reject)));
-    let (done, reject) = callbacks.ok_or(JsValue::NULL)?;
-    if !js_sys::Reflect::set(&signal, &"onabort".into(), &reject)? { return Err(JsValue::NULL); }
-    HOST.with(|host| {
-        let host = host.borrow();
-        let host = host.as_ref().ok_or(JsValue::NULL)?;
-        host.update(move |s, tx| {
-            if crate::get(&signal, "aborted").ok() != Some(JsValue::FALSE) { return; }
-            edit(s, tx);
-            let _ = done.call0(&JsValue::NULL);
-        });
-        Ok::<_, JsValue>(())
-    })?;
-    wasm_bindgen_futures::JsFuture::from(applied).await?;
-    Ok(())
 }
 
 enum Session {
@@ -615,7 +593,7 @@ impl State {
             return self.fail(FlowError::Host("Wait for the answer, then attach the PDF.".into()));
         }
         if markdown.is_empty() {
-            return self.fail(FlowError::Host(gateway::SCANNED.into()));
+            return self.fail(FlowError::Host(crate::flow::SCANNED.into()));
         }
         spawn_local(async move {
             let done = gateway.attach(name, markdown, Rc::clone(&updates)).await;
@@ -2086,6 +2064,28 @@ fn settings_view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(metldr_ui::announcer::announcer(Some(title)).absolute(0.0, 0.0));
     }
     root.children(popup).children(rows::confirm(s))
+}
+
+/// Keep the caller’s storage lock until Rune has applied the edit.
+async fn apply_edit(edit: impl FnOnce(&mut State, &mut Tx) + Send + 'static) -> Result<(), JsValue> {
+    // A hidden panel may stop drawing. Expire the queued edit as well as the lock.
+    let signal = crate::call(&crate::get(&js_sys::global(), "AbortSignal")?, "timeout", &[10_000.into()])?;
+    let mut callbacks = None;
+    let applied = js_sys::Promise::new(&mut |done, reject| callbacks = Some((done, reject)));
+    let (done, reject) = callbacks.ok_or(JsValue::NULL)?;
+    if !js_sys::Reflect::set(&signal, &"onabort".into(), &reject)? { return Err(JsValue::NULL); }
+    HOST.with(|host| {
+        let host = host.borrow();
+        let host = host.as_ref().ok_or(JsValue::NULL)?;
+        host.update(move |s, tx| {
+            if crate::get(&signal, "aborted").ok() != Some(JsValue::FALSE) { return; }
+            edit(s, tx);
+            let _ = done.call0(&JsValue::NULL);
+        });
+        Ok::<_, JsValue>(())
+    })?;
+    wasm_bindgen_futures::JsFuture::from(applied).await?;
+    Ok(())
 }
 
 /// The stats screen.

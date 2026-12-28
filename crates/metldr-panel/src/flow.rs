@@ -77,6 +77,11 @@ pub(super) fn install_read_pdf(read: Function) {
     READ_PDF.with(|slot| *slot.borrow_mut() = Some(read));
 }
 
+#[cfg(feature = "rune-ui")]
+/// What a PDF without a text layer says.
+pub(crate) const SCANNED: &str =
+    "This PDF has no text to read. Scanned pages need text recognition, which is not available yet.";
+
 /// The PDF at `url` as markdown, read in the chat page by its PDF module.
 #[cfg(feature = "rune-ui")]
 pub(crate) async fn read_pdf(url: &str) -> Result<String> {

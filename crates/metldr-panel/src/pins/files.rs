@@ -1,5 +1,3 @@
-#![cfg(feature = "rune-ui")]
-
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, Url};
@@ -9,7 +7,6 @@ pub(crate) const PERMISSION: &str = "Allow read access to this file again before
 const BINARY: &str = "Only text and PDF files can be read.";
 const LARGE: &str = "This file is too large for the prompt.";
 const EMPTY: &str = "This file is empty.";
-const SCANNED: &str = "This PDF has no text to read. Scanned pages need text recognition, which is not available yet.";
 const OUTSIDE: &str = "The chosen file is not inside this folder.";
 
 fn object(fields: &[(&str, JsValue)]) -> Result<JsValue, JsValue> {
@@ -74,7 +71,7 @@ pub(crate) async fn select(root: &JsValue) -> Result<JsValue, JsValue> {
                 .map_err(|_| crate::err(OUTSIDE))?;
             let relative = relative.dyn_into::<js_sys::Array>().map_err(|_| crate::err(OUTSIDE))?;
             if relative.length() == 0
-                || (0..relative.length()).any(|i| relative.get(i).as_string().is_none_or(|part| part.is_empty()))
+                || relative.iter().any(|part| part.as_string().is_none_or(|s| s.is_empty()))
             {
                 return Err(crate::err(OUTSIDE));
             }
@@ -99,10 +96,7 @@ async fn pdf_text(blob: &Blob) -> Result<String, String> {
 
 pub(crate) async fn read(handle: &JsValue) -> Result<String, String> {
     check_kind(handle, "file").map_err(|_| "Choose a file to read.".to_string())?;
-    let permission = object(&[("mode", "read".into())]).map_err(|_| READ_ERROR.to_string())?;
-    let state = crate::await_call(handle, "queryPermission", &[permission]).await
-        .map_err(|_| READ_ERROR.to_string())?;
-    if state.as_string().as_deref() != Some("granted") {
+    if !super::granted(handle).await {
         return Err(PERMISSION.into());
     }
     let file = crate::await_call(handle, "getFile", &[]).await
@@ -110,7 +104,7 @@ pub(crate) async fn read(handle: &JsValue) -> Result<String, String> {
     if file.is_null() || file.is_undefined() {
         return Err(READ_ERROR.into());
     }
-    let name = crate::get(&file, "name").ok().and_then(|value| value.as_string()).unwrap_or_default();
+    let name = crate::string_property(&file, "name").map_err(|_| READ_ERROR)?;
     let blob: Blob = file.dyn_into().map_err(|_| READ_ERROR.to_string())?;
     let pdf = blob.type_().eq_ignore_ascii_case("application/pdf")
         || name.to_ascii_lowercase().ends_with(".pdf");
@@ -123,7 +117,7 @@ pub(crate) async fn read(handle: &JsValue) -> Result<String, String> {
     if pdf {
         let text = pdf_text(&blob).await?;
         if text.trim().is_empty() {
-            return Err(SCANNED.into());
+            return Err(crate::flow::SCANNED.into());
         }
         if text.len() > metldr_conversation::MAX_QUESTION_BYTES {
             return Err(LARGE.into());
@@ -140,9 +134,6 @@ pub(crate) async fn read(handle: &JsValue) -> Result<String, String> {
     let text = String::from_utf8(bytes).map_err(|_| BINARY.to_string())?;
     if text.trim().is_empty() {
         return Err(EMPTY.into());
-    }
-    if text.len() > metldr_conversation::MAX_QUESTION_BYTES {
-        return Err(LARGE.into());
     }
     Ok(text)
 }
