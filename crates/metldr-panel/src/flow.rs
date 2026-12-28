@@ -1292,18 +1292,16 @@ impl Connection {
         {
             return Ok(false);
         }
-        let item = self
-            .inject(action.tab, Some(&action.document), &action.url)
-            .await?;
-        let observed = get(&item, "result").map_err(js_error)?;
+        capture::check_access(&action.url, false).await?;
+        let document = capture::document(action.tab, &action.url).await?;
+        capture::check_access(&action.url, false).await?;
         let current = await_call(&tabs, "get", &[action.tab.into()])
             .await
             .map_err(js_error)?;
         Ok(
             get(&current, "id").map_err(js_error)?.as_f64() == Some(f64::from(action.tab))
                 && string_property(&current, "url").map_err(js_error)? == action.url
-                && string_property(&item, "documentId").map_err(js_error)? == action.document
-                && string_property(&observed, "url").map_err(js_error)? == action.url,
+                && document == action.document,
         )
     }
 }

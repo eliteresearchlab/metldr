@@ -72,23 +72,6 @@ fn failed() -> FlowError {
     FlowError::Host("The page could not load in the new tab.".into())
 }
 
-async fn document(tab: i32, url: &str) -> Result<String> {
-    let target = json_js(&json!({"tabId":tab,"frameId":0}))?;
-    let frame = await_call(
-        &chrome_api("webNavigation").map_err(js_error)?,
-        "getFrame",
-        &[target],
-    )
-    .await
-    .map_err(|_| failed())?;
-    if get(&frame, "errorOccurred").ok().and_then(|v| v.as_bool()) == Some(true)
-        || string_property(&frame, "url").as_deref() != Ok(url)
-    {
-        return Err(failed());
-    }
-    string_property(&frame, "documentId").map_err(|_| failed())
-}
-
 /// The address and document of the new tab once it has loaded. A site may move the reader to
 /// its own address (`www`, https), never to another site.
 async fn loaded(tab: i32, url: &str) -> Result<(String, String)> {
@@ -107,7 +90,7 @@ async fn loaded(tab: i32, url: &str) -> Result<(String, String)> {
                         "The address opened another site. Nothing was sent.".into(),
                     ));
                 }
-                let document = document(tab, &at).await?;
+                let document = capture::document(tab, &at).await.map_err(|_| failed())?;
                 return Ok((at, document));
             }
         }
@@ -139,7 +122,9 @@ impl FlowClient {
         })?;
         let saved = self.save_capture(scope, source, page).await?;
         let page = saved.source.as_ref().ok_or_else(capture::changed)?;
-        if page.tab != tab || page.url != url || page.document != pinned || document(tab, &url).await? != pinned {
+        if page.tab != tab || page.url != url || page.document != pinned
+            || capture::document(tab, &url).await.map_err(|_| failed())? != pinned
+        {
             return Err(capture::changed());
         }
         check_access(&url, false).await?;

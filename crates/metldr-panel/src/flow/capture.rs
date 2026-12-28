@@ -140,6 +140,24 @@ pub(super) fn selected(flow: &FlowClient) -> impl Future<Output = Result<Value>>
     }
 }
 
+/// Chrome can identify a form or embedded page even when it has no readable article.
+pub(super) async fn document(tab: i32, url: &str) -> Result<String> {
+    let target = json_js(&json!({"tabId":tab,"frameId":0}))?;
+    let frame = await_call(
+        &chrome_api("webNavigation").map_err(js_error)?,
+        "getFrame",
+        &[target],
+    )
+    .await
+    .map_err(|_| changed())?;
+    if get(&frame, "errorOccurred").ok().and_then(|v| v.as_bool()) == Some(true)
+        || string_property(&frame, "url").as_deref() != Ok(url)
+    {
+        return Err(changed());
+    }
+    string_property(&frame, "documentId").map_err(|_| changed())
+}
+
 pub(super) fn changed() -> FlowError {
     FlowError::Host(
         "The selected page or site permission changed during capture. Nothing was sent.".into(),
