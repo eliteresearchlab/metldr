@@ -2115,10 +2115,17 @@ fn welcome(state: &State, reduced_motion: bool, hold: bool) -> El {
 
 /// One fixed status line with its lamp: a longer status never rewraps the controls or moves the
 /// thread below it. A molded theme prints it on its gray LCD.
-fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
+fn readout(state: &State, status: &str, lamp: ::rune::Color, compact: bool) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
+    let visible = match status {
+        "Answering" | "Summarizing" if compact => "Busy",
+        "Not answered" if compact => "Error",
+        "Searching all" if compact => "Search",
+        _ => status,
+    };
     let line = typography
-        .text(status)
+        .text(visible)
+        .label(status)
         .font(typography.font(12.0, 400.0).features("'tnum' 1").lh(16.0 * typography.scale))
         .color(if p.molded() { p.print } else if p.neon() || p.retro() { p.accent } else { p.ink_2 })
         .single_line()
@@ -2128,14 +2135,15 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
         .key("conversation-status")
         .role("status");
     let readout = row().w_full().gap(6.0).items_center().child(theme::led(lamp, p)).child(line);
+    let readout = if p.crafted() { readout.px(if compact { 4.0 } else { 10.0 }).py(5.0) } else { readout };
     if p.molded() {
-        theme::lcd(readout.px(10.0).py(5.0), p)
+        theme::lcd(readout, p)
     } else if p.neon() {
         // A neon status reads as a HUD strip: the line in the accent over a dark glass edged in it.
-        readout.px(10.0).py(5.0).radius(2.0).fill(p.page).border(1.0, p.accent.alpha(0.35))
+        readout.radius(2.0).fill(p.page).border(1.0, p.accent.alpha(0.35))
     } else if p.retro() {
         // A retro status is a terminal line: the accent on the darkest ground, stamped in.
-        readout.px(10.0).py(5.0).radius(4.0).fill(p.lip).border(1.5, p.line_strong)
+        readout.radius(4.0).fill(p.lip).border(1.5, p.line_strong)
     } else {
         readout
     }
@@ -2143,21 +2151,22 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color) -> El {
 
 /// The chat's bar, one line in every state: its status and lamp, then `tools`. A `problem` is
 /// written in full under them, never cut short.
-fn bar(state: &State, status: &str, lamp: ::rune::Color, problem: Option<&str>, tools: Vec<El>) -> El {
+fn bar(state: &State, cx: &Cx<State>, status: &str, lamp: ::rune::Color, problem: Option<&str>, tools: Vec<El>) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
-    // On a flat theme the last icon, not its 32 px target, lines up with the text below.
-    let (gap, edge) = if p.crafted() { (6.0, 0.0) } else { (2.0, -8.0) };
-    let room = tools.len() as f32 * (32.0 + gap) + edge + 8.0;
+    // Align the last icon with the text below. Padding around its face is pressable.
+    let edge = if p.crafted() { -6.0 } else { -14.0 };
+    let room = tools.len() as f32 * theme::TARGET + edge + 8.0;
+    let compact = cx.layout_size("chat-panel").is_some_and(|[width, _]| width - 32.0 - room < 104.0 * typography.scale);
     // The tools end a layer as wide as the bar, over the room the status leaves them: the layer
     // never moves, so a tool that appears does not slide in across the ones already there.
-    let tools = row().absolute(-edge, 0.0).w_full().h(32.0).gap(gap).justify_end().children(tools);
+    let tools = row().absolute(-edge, 0.0).w_full().h(theme::TARGET).justify_end().children(tools);
     let tools = metldr_ui::toolbar::toolbar(tools, "Chat actions", Default::default());
     let line = row()
         .w_full()
-        .h(32.0)
+        .h(theme::TARGET)
         .pr(room)
         .items_center()
-        .child(col().grow(1.0).min_w(0.0).child(readout(state, status, lamp)))
+        .child(col().grow(1.0).min_w(0.0).ml(if compact { -8.0 } else { 0.0 }).child(readout(state, status, lamp, compact)))
         .child(tools);
     let problem = problem.map(|text| typography.text(text).font(typography.font(12.5, 400.0)).wrap().color(p.ink).role("alert"));
     col().w_full().gap(6.0).child(line).children(problem)
@@ -2190,7 +2199,7 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .children(bar.map(|bar| col().w_full().px(16.0).py(6.0).items_center().child(bar.max_w(COLUMN))))
+        .children(bar.map(|bar| col().w_full().px(16.0).items_center().child(bar.max_w(COLUMN))))
         .child(scroll)
         .children(composer.map(|composer| col().key(dock).w_full().px(16.0).pb(24.0).center_y().child(composer)))
 }
@@ -2270,7 +2279,7 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     }
     tools.extend(screens(state));
     let advice = state.updates.as_ref().and_then(|u| u.presentation.borrow().update_advice.clone());
-    let bar = bar(state, status, lamp, error.as_deref().or(advice.as_deref()), tools);
+    let bar = bar(state, cx, status, lamp, error.as_deref().or(advice.as_deref()), tools);
     card(state, Vec::new(), page_body(state, Some(bar), Some(composer), head, thread)).children(theme::tooltip(state))
 }
 
@@ -2605,7 +2614,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         // The lamp beside the status: lost or failing is red, working amber, ready green.
         let fault = connection.stale() || !connection.connected() || connection.uncertain() || error.is_some();
         let lamp = if fault { p.red } else if status == "Ready" { p.green } else { p.orange };
-        bar(state, status, lamp, problem, tools)
+        bar(state, cx, status, lamp, problem, tools)
     };
     // The composer is docked from the start, so neither late history nor the first message moves
     // it under the pointer.

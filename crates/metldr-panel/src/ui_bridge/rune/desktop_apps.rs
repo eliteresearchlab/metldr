@@ -7,8 +7,7 @@ use crate::flow::AppChange;
 use crate::interaction_audio::Cue;
 use crate::model::{AppState, ApprovalMode, DesktopAppView, PageView};
 
-/// A pressable text of full touch height.
-const TARGET: f32 = 44.0;
+use super::theme::TARGET;
 const RECONNECT: &str = "Reload the panel to reconnect.";
 
 /// The row in the settings index; none before the companion has looked for apps.
