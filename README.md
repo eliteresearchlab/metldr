@@ -46,7 +46,8 @@ Some features are available today, and the full list is planned.
 ### Workflows, Skills and memory
 
 * Teach workflows through instructions or demonstrations, and save them as versioned templates with inputs, outputs and approval rules.
-* Run workflows and Skills manually, through slash commands, on schedules with timezones, exceptions and overlap rules, or when a page title changes.
+* Run workflows and Skills manually, through slash commands or on schedules with time zones, exceptions and overlap rules.
+* Trigger a taught task when the title at its starting address matches. Ask before each run or choose how many minutes must pass between automatic runs.
 * Pause, resume or remove scheduled work, recover missed and interrupted runs, and keep tasks running with the panel closed.
 * Start, track and manage tasks, exceptions and run histories from a dashboard.
 * Create, share and browse built in, site and plugin Skills, and import them from URLs or ZIP files.
