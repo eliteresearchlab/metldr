@@ -5,67 +5,56 @@ use web_sys::{ReadableStream, ReadableStreamDefaultReader};
 
 const UNREADABLE: &str = "This PDF could not be read.";
 const MEMORY: &str = "Not enough memory to read this PDF.";
+const CHANGED: &str = "The PDF length did not match the file.";
 
-async fn cancel(reader: &ReadableStreamDefaultReader, message: &str) -> JsError {
-    let _ = JsFuture::from(reader.cancel()).await;
-    JsError::new(message)
-}
-
-async fn collect(stream: ReadableStream, expected_bytes: u32) -> Result<Vec<u8>, JsError> {
-    if stream.locked() {
-        return Err(JsError::new("This PDF is already being read."));
-    }
-    let reader: ReadableStreamDefaultReader = stream
-        .get_reader()
-        .dyn_into()
-        .map_err(|_| JsError::new(UNREADABLE))?;
-    let expected = expected_bytes as usize;
+async fn collect(
+    reader: &ReadableStreamDefaultReader,
+    expected: usize,
+) -> Result<Vec<u8>, &'static str> {
     let mut bytes = Vec::new();
-    if expected != 0 && bytes.try_reserve_exact(expected).is_err() {
-        return Err(cancel(&reader, MEMORY).await);
-    }
+    bytes.try_reserve_exact(expected).map_err(|_| MEMORY)?;
     loop {
-        let part = match JsFuture::from(reader.read()).await {
-            Ok(part) => part,
-            Err(_) => return Err(cancel(&reader, UNREADABLE).await),
-        };
-        if js_sys::Reflect::get(&part, &"done".into()).ok().is_some_and(|done| done.is_truthy()) {
+        let part = JsFuture::from(reader.read())
+            .await
+            .map_err(|_| UNREADABLE)?;
+        let field = |name: &str| js_sys::Reflect::get(&part, &name.into()).map_err(|_| UNREADABLE);
+        if field("done")?.is_truthy() {
             break;
         }
-        let Some(chunk) = js_sys::Reflect::get(&part, &"value".into())
-            .ok()
-            .and_then(|value| value.dyn_into::<js_sys::Uint8Array>().ok())
-        else {
-            return Err(cancel(&reader, UNREADABLE).await);
-        };
+        let chunk = field("value")?
+            .dyn_into::<js_sys::Uint8Array>()
+            .map_err(|_| UNREADABLE)?;
         let start = bytes.len();
-        let Some(end) = start.checked_add(chunk.length() as usize) else {
-            return Err(cancel(&reader, MEMORY).await);
-        };
-        if expected != 0 && end > expected {
-            return Err(cancel(&reader, "The PDF length did not match the file.").await);
+        let count = chunk.length() as usize;
+        if expected != 0 && count > expected - start {
+            return Err(CHANGED);
         }
-        if bytes.try_reserve(end - start).is_err() {
-            return Err(cancel(&reader, MEMORY).await);
-        }
-        bytes.resize(end, 0);
+        bytes.try_reserve(count).map_err(|_| MEMORY)?;
+        bytes.resize(start + count, 0);
         chunk.copy_to(&mut bytes[start..]);
     }
     if expected != 0 && bytes.len() != expected {
-        return Err(JsError::new("The PDF length did not match the file."));
+        return Err(CHANGED);
     }
     Ok(bytes)
 }
 
-/// Reads the PDF in `stream`, at most `max_pages` pages, to its markdown.
-/// `expected_bytes` is the trusted file size, or 0 when unknown.
+/// Only a selected file supplies a size. A response's declared length can be
+/// missing or describe compressed data. PDFium needs all decoded bytes.
 #[wasm_bindgen]
 pub async fn pdf_read(
     stream: ReadableStream,
-    expected_bytes: u32,
+    expected_bytes: f64,
     max_pages: u32,
 ) -> Result<String, JsError> {
-    let bytes = collect(stream, expected_bytes).await?;
+    let reader = ReadableStreamDefaultReader::new(&stream).map_err(|_| JsError::new(UNREADABLE))?;
+    let bytes = match collect(&reader, expected_bytes as usize).await {
+        Ok(bytes) => bytes,
+        Err(message) => {
+            let _ = JsFuture::from(reader.cancel()).await;
+            return Err(JsError::new(message));
+        }
+    };
     let config = LiteParseConfig {
         output_format: OutputFormat::Markdown,
         max_pages: max_pages.max(1) as usize,
@@ -77,5 +66,7 @@ pub async fn pdf_read(
         .parse_input(PdfInput::Bytes(bytes))
         .await
         .map_err(|error| JsError::new(&format!("This PDF could not be read: {error}")))?;
-    Ok(super::joined(read.pages.iter().map(|page| page.markdown.as_str())))
+    Ok(super::joined(
+        read.pages.iter().map(|page| page.markdown.as_str()),
+    ))
 }
