@@ -552,8 +552,9 @@ impl State {
     }
 
     /// Opens the file picker for a PDF to make the chat's source.
-    fn pick_document(&mut self, _: &mut Tx) {
+    fn pick_document(&mut self, tx: &mut Tx) {
         self.menu = None;
+        tx.focus("rune-composer-field");
         self.sound(crate::interaction_audio::Cue::Press);
         if !crate::flow::pick_document() {
             self.fail(FlowError::Host("The file picker could not open.".into()));
