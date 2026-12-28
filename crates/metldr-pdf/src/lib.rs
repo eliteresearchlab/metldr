@@ -7,6 +7,7 @@ mod read;
 mod wasi;
 
 /// Reuse the full Markdown buffer. A scanned page can have a fence but no text.
+#[cfg(any(test, target_arch = "wasm32"))]
 fn joined<'a>(mut out: String, pages: impl Iterator<Item = (&'a str, &'a str)>) -> String {
     out.clear();
     for (text, page) in pages {

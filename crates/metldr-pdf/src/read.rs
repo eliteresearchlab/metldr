@@ -76,6 +76,17 @@ pub async fn pdf_read(
     ))
 }
 
+// Match PDFium's rounding and reject a degenerate page before it allocates the bitmap.
+fn preview_dpi(width: f32, height: f32, unit: f32, edge: f32) -> Result<f32, JsValue> {
+    if [width, height, unit].iter().any(|v| !v.is_finite() || *v <= 0.0) {
+        return Err(UNREADABLE.into());
+    }
+    let dpi = 72.0 * edge / width.max(height) / unit;
+    let scale = dpi / 72.0 * unit;
+    let fits = |points: f32| (1.0..=edge).contains(&(scale * points).round());
+    if fits(width) && fits(height) { Ok(dpi) } else { Err(UNREADABLE.into()) }
+}
+
 /// A dedicated worker owns one PDF. Ask for a page and a viewport edge, then wait
 /// for the next request before drawing again. No form or document actions run.
 #[wasm_bindgen]
@@ -88,6 +99,7 @@ pub async fn pdf_view(stream: ReadableStream, expected: f64, limit: u32, next: j
     let book = library.load_document_from_bytes(&bytes, None).map_err(|_| UNREADABLE)?;
     let pages = book.page_count();
     if pages < 1 { return Err(UNREADABLE.into()); }
+    let allowed = 1.0..=f64::from(pages).min(f64::from(limit));
     let mut last = JsValue::NULL;
     loop {
         let request = next.call2(&JsValue::NULL, &pages.into(), &last)?;
@@ -97,18 +109,11 @@ pub async fn pdf_view(stream: ReadableStream, expected: f64, limit: u32, next: j
         let request = request.dyn_into::<Array>()?;
         let number = request.get(0).as_f64().ok_or(UNREADABLE)?;
         let edge = request.get(1).as_f64().ok_or(UNREADABLE)?;
-        if !(1.0..=(pages as f64).min(limit as f64)).contains(&number) || number.fract() != 0.0 ||
-             !(1.0..=4096.0).contains(&edge) { return Err(UNREADABLE.into()); }
-        let page = book.page(number as i32 - 1).map_err(|_| UNREADABLE)?;
-        let width = page.width();
-        let height = page.height();
-        let unit = page.user_unit();
-        if [width, height, unit].iter().any(|v| !v.is_finite() || *v <= 0.0) { return Err(UNREADABLE.into()); }
-        let dpi = 72.0 * edge as f32 / width.max(height) / unit;
-        let scale = dpi / 72.0 * unit;
-        if !(1.0..=4097.0).contains(&(scale * width.max(height))) || (scale * width.min(height)).round() < 1.0 {
+        if !allowed.contains(&number) || number.fract() != 0.0 || !(1.0..=4096.0).contains(&edge) {
             return Err(UNREADABLE.into());
         }
+        let page = book.page(number as i32 - 1).map_err(|_| UNREADABLE)?;
+        let dpi = preview_dpi(page.width(), page.height(), page.user_unit(), edge as f32)?;
         let frame = page.render(dpi).map_err(|_| UNREADABLE)?;
         let info = Array::of3(&number.into(), &frame.width().into(), &frame.height().into());
         // Transfer PDFium's packed BGRA bytes directly. Convert in place at the destination.

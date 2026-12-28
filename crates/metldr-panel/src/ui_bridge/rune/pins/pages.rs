@@ -84,7 +84,12 @@ impl Request {
         drop(session);
         let event = JsFuture::from(pending).await.map_err(|_| FAILED)?;
         self.session.upgrade().ok_or(FAILED)?.cancel.take();
-        let data = crate::get(&event, "data").ok().and_then(|d| d.dyn_into::<Array>().ok()).ok_or(FAILED)?;
+        let data = crate::get(&event, "data").and_then(JsCast::dyn_into::<Array>).map_err(|_| FAILED)?;
+        self.decode(data, edge)
+    }
+
+    fn decode(self, data: Array, edge: u32) -> Result<Page, String> {
+        // The worker sends total pages, page number, width, height, BGRA, text and the reading limit.
         let number = |i| data.get(i).as_f64().unwrap_or_default() as u32;
         let (total, width, height) = (number(0), number(2), number(3));
         let count = total.min(number(6));
@@ -126,7 +131,7 @@ impl Page {
             .child(nav("pdf-prev", "Previous", n - 1))
             .child(t.text(format!("{n} of {}", self.count)).font(d::action(t)))
             .child(nav("pdf-next", "Next", n + 1));
-        let mut body = col().w_full().gap(d::EDGE).child(header(s, name)).child(pages);
+        let mut body = col().key("pdf-page").w_full().gap(d::EDGE).child(header(s, name)).child(pages);
         if self.total > self.count {
             body = body.child(rows::hint(s, format!("Showing the first {} of {} pages.", self.count, self.total)));
         }
@@ -137,17 +142,23 @@ impl Page {
             }
         });
         if self.show_text {
-            return body.child(toggle).child(t.text(&self.text).wrap_anywhere().selectable(true));
+            let actions = row().w_full().justify_end().child(toggle);
+            return body.child(actions).child(t.text(&self.text).wrap_anywhere().selectable(true));
         }
         let size = if zoom { "Fit width" } else { "Zoom in" };
         let zoom_button = rows::action(s, "pdf-zoom", size, false, true, Cue::Press, move |s, _| open(s, n, !zoom));
-        body = body.child(rows::actions(zoom_button, toggle));
-        let image = row().pixels(&self.pixels).label(format!("Page {n}"));
-        let sheet = if zoom {
-            let width = web_sys::window().and_then(|w| w.inner_width().ok()).and_then(|w| w.as_f64()).unwrap_or(COLUMN as f64);
-            let width = (width as f32 - 2.0 * d::INSET).clamp(d::TARGET, COLUMN);
-            row().w_full().scroll_x().child(image.w(width * 2.0))
-        } else { image.w_full() };
-        body.child(sheet)
+        body = body.child(rows::actions(zoom_button, toggle).key("pdf-page-actions"));
+        body.child(self.image())
+    }
+
+    fn image(&self) -> El {
+        let image = row().pixels(&self.pixels).label(format!("Page {}", self.number));
+        if !self.zoom { return image.w_full(); }
+        let viewport = web_sys::window()
+            .and_then(|window| window.inner_width().ok())
+            .and_then(|width| width.as_f64())
+            .unwrap_or(COLUMN as f64);
+        let width = (viewport as f32 - 2.0 * d::INSET).clamp(d::TARGET, COLUMN);
+        row().w_full().scroll_x().child(image.w(width * 2.0))
     }
 }

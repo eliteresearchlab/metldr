@@ -135,8 +135,15 @@ async fn access(chat: Rc<Chat>, id: String) -> Result<JsValue, JsValue> {
     }).await
 }
 
+const ACCESS_CHANGED: &str = "Access changed. Select Allow read to preview the file again.";
+
+async fn check_file(chat: &Rc<Chat>, id: &str, file: &JsValue) -> Result<(), String> {
+    let root = access(chat.clone(), id.to_owned()).await.map_err(|_| ACCESS_CHANGED)?;
+    if files::current(&root, file).await { Ok(()) } else { Err(ACCESS_CHANGED.into()) }
+}
+
 async fn perform(chat: Rc<Chat>, alive: std::sync::Weak<()>, version: u64, action: Action, request: Request) -> Result<Outcome, String> {
-    let changed = "Access changed. Select Allow read to preview the file again.";
+    let changed = ACCESS_CHANGED;
     let check = || alive.upgrade().ok_or(JsValue::NULL).map(|_| ());
     let cancelled = |error: JsValue| {
         if crate::string_property(&error, "name").as_deref() == Ok("AbortError") {
@@ -165,17 +172,14 @@ async fn perform(chat: Rc<Chat>, alive: std::sync::Weak<()>, version: u64, actio
             let _ = storage::invalidate(&id).await;
         }
         let files::Reading { text, pdf, notice } = reading?;
-        let root = access(chat, id.clone()).await.map_err(|_| changed)?;
-        if !files::current(&root, &selected).await { return Err(changed.into()); }
+        check_file(&chat, &id, &selected).await?;
         return Ok(Outcome::Preview(Preview { id, selected, name, text, cells: None, pdf, notice }));
     }
     if let Action::Page(id, selected, request) = action {
-        let root = access(chat.clone(), id.clone()).await.map_err(|_| changed)?;
-        if !files::current(&root, &selected).await { return Err(changed.into()); }
+        check_file(&chat, &id, &selected).await?;
         check().map_err(|_| changed)?;
         let page = request.render().await?;
-        let root = access(chat, id).await.map_err(|_| changed)?;
-        if !files::current(&root, &selected).await { return Err(changed.into()); }
+        check_file(&chat, &id, &selected).await?;
         return Ok(Outcome::Page(page));
     }
     if let Action::Cells(document, sheet, address, room) = action {
@@ -483,7 +487,9 @@ fn preview(state: &State, file: &Preview) -> El {
     let (p, t) = (state.preferences.palette(), state.preferences.typography());
     let header = header(state, &file.name);
     if let Some(notice) = file.notice {
-        return col().w_full().gap(d::EDGE).child(header).child(rows::hint(state, notice)).child(pages::launch(state));
+        return col().w_full().gap(d::EDGE).child(header)
+            .child(rows::hint(state, notice))
+            .child(pages::launch(state));
     }
     let raw = || col().w_full().padding(d::INSET).radius(chat::MENU).fill(chat::prompt(p)).border(d::RULE, p.line)
         .child(t.text(&file.text).font(d::label(t)).wrap_anywhere().selectable(true));
@@ -500,11 +506,12 @@ fn preview(state: &State, file: &Preview) -> El {
     let (actions, content) = if let Some(grid) = &file.cells && let Some(toggle) = grid.toggle(state) {
         (rows::actions(toggle, add), grid.view(state, raw))
     } else if file.pdf.is_some() {
-        (rows::actions(pages::launch(state), add), raw())
+        // The page toolbar sits lower. Keep the preview buttons still when returning from it.
+        (rows::actions(pages::launch(state), add).key("pdf-preview-actions"), raw())
     } else {
         (row().w_full().justify_end().child(add), raw())
     };
-    let body = col().w_full().gap(d::EDGE).child(header)
+    let body = col().key("pin-preview").w_full().gap(d::EDGE).child(header)
         .child(rows::hint(state, "Check for private information before sending."))
         .child(actions).child(content);
     if file.cells.as_ref().is_some_and(|grid| !grid.editable.is_empty()) {
