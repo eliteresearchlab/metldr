@@ -68,6 +68,8 @@ struct Loan {
     run: String,
     calls: mpsc::Sender<Call>,
     busy: Arc<()>,
+    /// Detection runs while drawing a view. Stop the run before the owner handles another event.
+    revoked: std::cell::Cell<bool>,
 }
 
 /// What an app's settings say about metldr's entry.
@@ -257,7 +259,13 @@ impl Runtime {
     pub(super) fn state(&self, app: &metldr_harness::detect::AppInfo) -> Option<&'static str> {
         self.root.as_ref()?;
         Format::of(app.key)?;
-        let Some((receipt, _)) = self.receipt(app.key) else {
+        let connection = self.receipt(app.key);
+        if let Some(loan) = self.loan.as_ref().filter(|loan| loan.app == app.key)
+            && connection.as_ref().is_none_or(|(r, _)| !r.allowed || r.key.is_empty() || r.profile != self.profile)
+        {
+            loan.revoked.set(true);
+        }
+        let Some((receipt, _)) = connection else {
             return app.path.is_some().then_some("off");
         };
         Some(match &receipt {
@@ -433,6 +441,15 @@ impl crate::flow::Owner {
     pub(super) fn app_return(&mut self, id: &str) -> Result<()> {
         self.end_loan(id)?;
         self.reply_view(Some(id), "view", true)
+    }
+
+    pub(super) fn end_revoked_loan(&mut self) -> Result<()> {
+        if let Some(loan) = &self.agent_runtime.apps.loan
+            && loan.revoked.get() && !self.stopping.contains(&loan.run)
+        {
+            self.end_loan("app")?;
+        }
+        Ok(())
     }
 
     fn end_stray_loan(&mut self, id: &str) -> Result<()> {

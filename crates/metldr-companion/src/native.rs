@@ -285,6 +285,7 @@ pub(super) fn run() -> Result<()> {
             } => owner.harness_bound(&run, &workflow, session, native, selection, sticky, ack)?,
             Event::HarnessActivity { run, activity } => owner.harness_activity(&run, activity)?,
         }
+        owner.end_revoked_loan()?;
     }
     drop(rx);
     owner.transport.finish()?;

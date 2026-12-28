@@ -24,6 +24,7 @@ fn spawn(program: &Path, home: &Path, args: &[String]) -> Child {
         .env("HOME", home)
         .env("PATH", "/usr/bin")
         .env("METLDR_TEST_TOOL_DEADLINE_MS", "2000")
+        .env("METLDR_TEST_DETECT_APPS", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -265,7 +266,7 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     let (failed, text) = app.call("navigate_page", step.clone());
     assert!(failed && text.contains("propose_task_plan"), "{text}");
     let plan = json!({"goal":"Order tea","intended_effects":["Open the order page"],"scope":"This shop"});
-    assert!(!app.call("propose_task_plan", plan).0);
+    assert!(!app.call("propose_task_plan", plan.clone()).0);
     let waiting = app.ask("tools/call", json!({"name":"navigate_page","arguments":step}));
     std::thread::sleep(Duration::from_millis(500));
     let (failed, text) = app.call("network_requests", json!({}));
@@ -294,8 +295,8 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     panel.settle();
     app.refused("No tab is lent");
 
-    // An entry taken out by hand ends the loan with the next call, also once the panel has seen it.
-    let run = panel.chat(lend)["run"].take();
+    // An app call detects removal even before the panel looks again.
+    panel.chat(lend.clone());
     assert!(!app.call("network_requests", json!({})).0);
     let connected = fs::read(&settings).unwrap();
     fs::remove_file(&settings).unwrap();
@@ -307,17 +308,43 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     fs::write(&settings, connected).unwrap();
     assert!(!app.call("network_requests", json!({})).0, "a file missing while it is saved ends nothing");
     fs::write(&settings, first).unwrap();
-    // What the panel's look at the settings does to the connection.
-    let receipt = private.join("cursor.json");
-    let mut seen: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
-    (seen["key"], seen["allowed"]) = (json!(""), json!(false));
-    fs::write(&receipt, seen.to_string()).unwrap();
-    let view = panel.view();
-    assert_eq!((&view["runs"][0]["id"], &view["runs"][0]["status"]), (&run, &json!("running")));
     app.refused("not connected");
     panel.settle();
     panel.app("app_connect");
     assert_eq!(panel.row()["state"], "connected");
+
+    // Detection alone stops a pending step. Replacing the settings cannot renew the loan.
+    app.refused("has not allowed");
+    panel.app("app_allow");
+    let run = panel.chat(lend)["run"].take();
+    assert!(!app.call("propose_task_plan", plan).0);
+    let revision = panel.view()["task_plan"]["revision"].take();
+    panel.chat(json!({"op":"plan_reply","run":run,"revision":revision,"approve":true}));
+    app.ask("tools/call", json!({"name":"navigate_page","arguments":step}));
+    let pending = |view: &Value| view["browser_actions"].as_array().is_some_and(|actions| {
+        actions.iter().any(|action| action["run"] == run && action["phase"] == "pending")
+    });
+    let end = Instant::now() + WAIT;
+    while !pending(&panel.view()) {
+        assert!(Instant::now() < end, "the step asks for approval");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let connected = fs::read(&settings).unwrap();
+    fs::write(&settings, "").unwrap();
+    assert!(pending(&panel.view()));
+    fs::write(&settings, first).unwrap();
+    assert_eq!(panel.row()["state"], "off");
+    panel.settle();
+    assert!(!pending(&panel.view()));
+    let (failed, text) = app.told();
+    assert!(failed && text.contains("no longer lent"), "{text}");
+    assert!(!panel.asked.lock().unwrap().iter().any(|name| name == "navigate"));
+    fs::write(&settings, connected).unwrap();
+    app.refused("not connected");
+    panel.app("app_connect");
+    app.refused("has not allowed");
+    panel.app("app_allow");
+    app.refused("No tab is lent");
 
     panel.app("app_disconnect");
     assert_eq!(fs::read_to_string(&settings).unwrap(), first);

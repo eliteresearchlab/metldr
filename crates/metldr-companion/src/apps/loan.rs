@@ -73,7 +73,7 @@ impl Owner {
         self.operations.insert(run.clone(), operation);
         let apps = &mut self.agent_runtime.apps;
         apps.asks.remove(app);
-        apps.loan = Some(Loan { app: app.to_owned(), run: run.clone(), calls, busy });
+        apps.loan = Some(Loan { app: app.to_owned(), run: run.clone(), calls, busy, revoked: Default::default() });
         self.emit(self.started_reply(id, scope, &run)?)
     }
 }

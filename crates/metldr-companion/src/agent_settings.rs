@@ -321,6 +321,10 @@ impl Runtime {
     pub fn public(&self, s: &Settings, busy: bool) -> Value {
         let now = std::time::Instant::now();
         let mut cache = self.detected.borrow_mut();
+        #[cfg(debug_assertions)]
+        if std::env::var_os("METLDR_TEST_DETECT_APPS").is_some() {
+            *cache = None;
+        }
         let detected: &Value = match &mut *cache {
             Some((at, value)) if now.duration_since(*at) <= std::time::Duration::from_secs(10) => {
                 value
