@@ -327,7 +327,7 @@ fn radius(p: &Palette) -> f32 {
 }
 
 /// A key's corner follows the frame's curve; the sharper themes keep their own key corner.
-fn key_radius(p: &Palette) -> f32 {
+pub(super) fn key_radius(p: &Palette) -> f32 {
     if p.neon() { 2.0 } else if p.retro() { 4.0 } else { RADIUS - INSET }
 }
 
@@ -745,6 +745,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         )
         .child(add.pl(edge).pr(2.0 * SIDE - edge).pin(Some(INSET - edge), None, None, Some(INSET - BELOW)))
         .children(selection_chip(state))
+        .children(state.gateway().map(|g| g.pictures.pending(state)).unwrap_or_default())
         .children(super::dictation::notice(state))
         .child(field)
         .child(
@@ -804,8 +805,8 @@ fn menu(state: &State, running: bool) -> Option<El> {
                 if query.is_empty() {
                     // Without the companion a PDF becomes the chat's source; with it, files wait.
                     let can_attach = state.gateway().is_some();
-                    let (name, said) = if can_attach { ("Attach a PDF", "") } else { ("Photos and files", "Unavailable") };
-                    let files = menu_line(typography, p, "rune-attach-document".into(), Some((&PAPERCLIP, 16.0)), name, said, false);
+                    let (name, said) = if can_attach { ("Attach a PDF or picture", "") } else { ("Photos and files", "Unavailable") };
+                    let files = menu_line(typography, p, "rune-attach-document".into(), Some((&PAPERCLIP, 16.0)), name, said, false).min_h(44.0);
                     rows = rows.child(metldr_ui::combobox::option(files, !can_attach, false, State::pick_document));
                     if marker.is_none() {
                         let teach = menu_line(typography, p, "rune-teach".into(), Some((&TEACH, 15.0)), "Teach a task", "", false);

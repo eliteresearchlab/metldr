@@ -252,3 +252,10 @@ fn a_repeated_page_is_saved_and_a_single_text_is_not() {
     let single = Messages::text("fixture-model", 2048, "Be brief.", &[Turn::user("word")]);
     assert!(!single.to_string().contains("cache_control"));
 }
+
+#[test]
+fn picture_with_a_question() {
+    let turn = Turn { pictures: &["/9j/".into()], ..Turn::user("What is here?") };
+    let request = Messages::text("fixture", 100, "", &[turn]);
+    assert_eq!(request["messages"][0]["content"][0], json!({"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"/9j/"}}));
+}

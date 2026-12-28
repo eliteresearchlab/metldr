@@ -31,6 +31,7 @@ mod notes;
 mod pi_replies;
 mod page_tools;
 mod pdf;
+mod pictures;
 mod preferences;
 mod prompts;
 mod replies;
@@ -559,8 +560,9 @@ impl State {
     }
 
     /// Opens the file picker for a PDF to make the chat's source.
-    fn pick_document(&mut self, _: &mut Tx) {
+    fn pick_document(&mut self, tx: &mut Tx) {
         self.menu = None;
+        tx.focus("rune-composer-field");
         self.sound(crate::interaction_audio::Cue::Press);
         if !crate::flow::pick_document() {
             self.fail(FlowError::Host("The file picker could not open.".into()));
@@ -709,7 +711,7 @@ impl State {
     }
 
     fn can_start_with(&self, running: bool, enabled: impl FnOnce(&Core) -> bool) -> bool {
-        !running && (self.gateway().is_some() || self.core().is_some_and(|core| {
+        !running && (self.gateway().is_some_and(|g| g.pictures.ready()) || self.core().is_some_and(|core| {
             core.page.controls_ready()
                 && !core.page.settings_blocked()
                 && core.page.flow.borrow().is_connected()
@@ -858,7 +860,8 @@ impl State {
             self.clear_draft();
             return self.open_stats(tx);
         }
-        if self.can_send() && !self.collect_rows() {
+        let with_pictures = self.gateway().is_some_and(|g| !g.pictures.draft.borrow().is_empty());
+        if self.can_send() && (with_pictures || !self.collect_rows()) {
             self.send_question();
         }
     }
@@ -867,21 +870,24 @@ impl State {
         let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else {
             return self.start_run(self.draft.text.clone(), false);
         };
+        if gateway.everywhere() && !gateway.pictures.draft.borrow().is_empty() {
+            return self.fail(FlowError::Host("Turn off Search everything to ask about pictures.".into()));
+        }
         let text = self.draft.text.trim().to_owned();
-        self.clear_draft();
         self.sound(crate::interaction_audio::Cue::Pulse);
+        let sent = gateway.pictures.ids();
         spawn_local(async move {
-            let asked = gateway.ask(text, Rc::clone(&updates)).await;
+            let asked = gateway.ask(gateway::Question::Draft(text, sent), Rc::clone(&updates)).await;
             updates.finish(asked);
         });
     }
 
     /// Without the companion: asks the unanswered question again.
-    fn ask_again(&mut self) {
+    fn ask_again(&mut self, generation: u64) {
         let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else { return };
         self.sound(crate::interaction_audio::Cue::Pulse);
         spawn_local(async move {
-            let asked = gateway.retry(Rc::clone(&updates)).await;
+            let asked = gateway.ask(gateway::Question::Retry(generation), Rc::clone(&updates)).await;
             updates.finish(asked);
         });
     }
@@ -2313,6 +2319,7 @@ fn setup_view(state: &State) -> El {
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
+    pictures::input(state);
     if state.tasks.open() {
         return tasks::view(state);
     }
@@ -2369,6 +2376,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                     markdown::view(content, typography, palette, tables)
                 };
                 let message = if user {
+                    let body = match state.gateway() {
+                        Some(g) => g.pictures.question(state, index / 2, body),
+                        None => body,
+                    };
                     asked(body, palette, state.thread_rect.get()[2] >= 640.0).transition(theme::rise())
                 } else {
                     col().w_full().child(body)
@@ -2423,8 +2434,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         if running && presentation.messages.waiting() {
             thread = thread.child(typography.text("Working").key("working").role("status"));
         }
-        if state.gateway().is_some_and(|gateway| gateway.unanswered()) {
-            let again = |state: &mut State, _: &mut Tx| state.ask_again();
+        if let Some(generation) = state.gateway().filter(|g| g.unanswered()).and_then(|g| g.generation()) {
+            let again = move |state: &mut State, _: &mut Tx| state.ask_again(generation);
             thread = thread.child(row().child(conversations::button(palette, typography, "Try again", "gateway-retry".into(), true, again)));
         }
     }

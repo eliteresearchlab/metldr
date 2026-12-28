@@ -112,12 +112,14 @@ pub(super) async fn gateway_global_chat(messages: &[Value]) -> Value {
         .filter(|m| m["content"].as_str() != Some(question))
         .take(HISTORY)
         .filter_map(|m| Some(Message {
+            pictures: Vec::new(),
             role: Role::deserialize(&m["role"]).ok()?,
             content: m["content"].as_str()?.to_owned(),
         }))
         .collect();
     turns.reverse();
     turns.push(Message {
+        pictures: Vec::new(),
         role: Role::User,
         content: format!("SOURCES:\n{context}\n\nRequest: {question}"),
     });

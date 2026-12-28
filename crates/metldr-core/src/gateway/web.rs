@@ -151,9 +151,10 @@ mod email;
 mod language;
 mod model;
 mod openrouter;
+mod pictures;
 mod stats;
 mod global_chat;
-mod idb;
+use super::idb;
 mod page_summary;
 mod search_store;
 mod summary_gate;
@@ -391,7 +392,11 @@ async fn models(route: &Route, base: &str, key: Option<&str>, ms: u32) -> Result
         MODELS_BOUND,
     )
     .await?;
-    Ok(super::model_names(&body))
+    let list = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if route.id == "openrouter" {
+        pictures::remember(&list);
+    }
+    Ok(super::listed_names(&list))
 }
 
 fn language_model() -> Option<JsValue> {
@@ -406,12 +411,12 @@ fn timer(ms: i32) -> js_sys::Promise {
     })
 }
 
-async fn chrome_ai_state() -> &'static str {
+async fn chrome_ai_state(options: &JsValue) -> &'static str {
     let Some(model) = language_model() else {
         return "absent";
     };
     let Ok(check) = js_sys::Reflect::get(&model, &"availability".into())
-        .and_then(|f| f.unchecked_into::<js_sys::Function>().call0(&model))
+        .and_then(|f| f.unchecked_into::<js_sys::Function>().call1(&model, options))
     else {
         return "absent";
     };
@@ -466,7 +471,7 @@ async fn state(route: &'static Route, settings: &Value) -> RouteState {
         model: saved(settings, route.id, "model").map(str::to_owned),
     };
     state.state = match route.kind {
-        Kind::Builtin => chrome_ai_state().await,
+        Kind::Builtin => chrome_ai_state(&JsValue::UNDEFINED).await,
         Kind::Local => {
             match models(route, base.as_deref().unwrap_or_default(), None, PROBE_MS).await {
                 Ok(found) => {
@@ -573,7 +578,7 @@ async fn connect(
         return Err("That key has characters a key cannot have.".into());
     }
     let listed = match route.kind {
-        Kind::Builtin if chrome_ai_state().await == "absent" => {
+        Kind::Builtin if chrome_ai_state(&JsValue::UNDEFINED).await == "absent" => {
             return Err("Chrome's built-in AI is not available in this browser.".into());
         }
         Kind::Builtin => Vec::new(),
@@ -712,11 +717,22 @@ async fn reply(
         .iter()
         .position(|m| m.role == Role::User)
         .unwrap_or(0)..];
+    let supported = if messages.iter().any(|m| !m.pictures.is_empty()) {
+        pictures::supported(&target, stop).await
+    } else {
+        None
+    };
+    let name = if target.route.kind == Kind::Builtin { "Chrome built-in AI" } else { &target.model };
+    let pictures = super::send_pictures(messages, supported, name)?;
+    if stop.load(Ordering::Acquire) {
+        return Err("stopped".into());
+    }
     let mut turns: Vec<Turn<'_>> = messages
         .iter()
         .map(|m| Turn {
             assistant: m.role == Role::Assistant,
             text: &m.content,
+            pictures: if pictures { &m.pictures } else { &[] },
             shared: 0,
         })
         .collect();
@@ -745,7 +761,7 @@ async fn reply(
     let usage = match route.protocol {
         Protocol::SystemOne => return Err("A decision route cannot answer.".into()),
         Protocol::ChromeAi => {
-            chrome_ai(system, messages, schema, stop, &mut on_event).await?;
+            chrome_ai(system, messages, pictures, schema, stop, &mut on_event).await?;
             None
         }
         Protocol::ChatCompletions => {
@@ -778,34 +794,38 @@ async fn provider_reply<W: Wire>(
 ) -> Result<Usage, Error> {
     let client = metldr_sse::Client::<W>::new(url, model, key.as_deref(), None, None);
     let client = client.map_err(|e| e.to_string())?;
-    let usage = client.turns(system, turns, stop, emit).await;
-    usage.map_err(|e| e.to_string())
+    client.turns(system, turns, stop, emit).await.map_err(|e| {
+        let message = e.to_string();
+        if key.as_ref().is_some_and(|key| message.contains(key)) {
+            "The service refused the request.".into()
+        } else {
+            message
+        }
+    })
 }
 
 /// Chrome's built-in model, streamed in this worker; stop destroys the session.
 async fn chrome_ai(
     system: &str,
     messages: &[Message],
+    pictures: bool,
     schema: Option<&Value>,
     stop: &AtomicBool,
     emit: &mut impl FnMut(TextEvent) -> metldr_sse::Result<()>,
 ) -> Result<(), Error> {
     let model = language_model().ok_or("Chrome's built-in AI is not available in this browser.")?;
     let (last, earlier) = messages.split_last().ok_or("Nothing to answer.")?;
-    let mut prompts = vec![json!({"role": "system", "content": system})];
+    let options = pictures::chrome_options(pictures);
+    let prompts = js_sys::Array::of1(&to_js(&json!({"role":"system","content":system})));
     for message in earlier {
-        let role = if message.role == Role::User {
-            "user"
-        } else {
-            "assistant"
-        };
-        prompts.push(json!({"role": role, "content": message.content}));
+        prompts.push(&pictures::prompt(message, pictures)?);
     }
-    let options = to_js(&json!({
-        "initialPrompts": prompts,
-        "expectedInputs": [{"type": "text"}],
-        "expectedOutputs": [{"type": "text"}]
-    }));
+    js_sys::Reflect::set(&options, &"initialPrompts".into(), &prompts).map_err(err)?;
+    let input = if last.pictures.is_empty() {
+        JsValue::from_str(&last.content)
+    } else {
+        js_sys::Array::of1(&pictures::prompt(last, pictures)?).into()
+    };
     let create: js_sys::Function = get(&model, "create").unchecked_into();
     let session = JsFuture::from(
         create
@@ -820,7 +840,7 @@ async fn chrome_ai(
         let options =
             to_js(&schema.map_or(json!({}), |schema| json!({"responseConstraint": schema})));
         let readable: web_sys::ReadableStream = stream
-            .call2(&session, &last.content.as_str().into(), &options)
+            .call2(&session, &input, &options)
             .map_err(err)?
             .unchecked_into();
         let reader: web_sys::ReadableStreamDefaultReader = readable.get_reader().unchecked_into();
@@ -925,6 +945,10 @@ fn handle(connection: u32, message: Value) {
     spawn_local(async move {
         let answer = match request {
             Request::Detect { chrome, quick, .. } => Ok(detect(chrome, quick.then_some((connection, id))).await),
+            Request::Pictures { route, model, .. } => match target(Some(&route), model).await {
+                Ok(target) => Ok(json!({"supported":pictures::supported(&target, &AtomicBool::new(false)).await})),
+                Err(error) => Err(error),
+            },
             Request::Dictation { .. } => Ok(dictation::offer().await),
             Request::Transcribe { route, endpoint, model, language, audio, .. } => {
                 dictation::transcribe(connection, route, endpoint, model, language, audio).await
@@ -967,6 +991,7 @@ async fn test(route: &str, model: Option<String>) -> Result<Value, Error> {
     let model = target.model.clone();
     let started = js_sys::Date::now();
     let ask = [Message {
+        pictures: Vec::new(),
         role: Role::User,
         content: "Reply with the single word OK.".into(),
     }];
@@ -1079,6 +1104,7 @@ async fn summarized(content: &str, title: &str, url: &str) -> Result<(String, St
 
 async fn ask(target: Target, system: &str, input: String) -> Result<String, Error> {
     let messages = [Message {
+        pictures: Vec::new(),
         role: Role::User,
         content: input,
     }];

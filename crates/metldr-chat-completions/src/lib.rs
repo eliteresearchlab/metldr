@@ -78,16 +78,27 @@ impl Wire for Chat {
             let role = if turn.assistant { "assistant" } else { "user" };
             let (shared, rest) = turn.parts();
             let last = at + 1 == turns.len();
-            let content = if marks && (last || shared.is_some()) {
+            let mut content = if marks && (last || shared.is_some()) {
                 let rest = if last { marked(rest) } else { json!({"type":"text","text":rest}) };
                 shared.map(marked).into_iter().chain([rest]).collect()
-            } else {
+            } else if turn.pictures.is_empty() {
                 json!(turn.text)
+            } else {
+                json!([{"type":"text","text":turn.text}])
             };
-            messages.push(json!({"role":role,"content":content}));
+            for data in turn.pictures {
+                content.as_array_mut().unwrap().push(json!({
+                    "type":"image_url","image_url":{"url":format!("data:image/jpeg;base64,{data}")}
+                }));
+            }
+            let mut message = json!({"role":role});
+            message["content"] = content;
+            messages.push(message);
         }
-        json!({"model":model,"messages":messages,
-            "stream":true,"stream_options":{"include_usage":true},"max_tokens":tokens})
+        let mut request = json!({"model":model,
+            "stream":true,"stream_options":{"include_usage":true},"max_tokens":tokens});
+        request["messages"] = Value::Array(messages);
+        request
     }
 
     fn answer(history: &mut Vec<Value>, id: &str, output: String) {
