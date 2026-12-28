@@ -121,68 +121,6 @@ impl FollowUp {
     }
 }
 
-/// The confirmed text of the visible draft and its answer fence.
-#[derive(Clone)]
-pub(super) struct Queued {
-    confirmed: Rc<str>,
-    follow: FollowUp,
-}
-
-pub(super) fn first_question(text: &str) -> Result<String, ()> {
-    let text = text.trim();
-    metldr_conversation::valid_question(text).then(|| text.to_owned()).ok_or(())
-}
-
-pub(super) fn extend_question(confirmed: &str, suffix: &str) -> Result<Option<String>, ()> {
-    let suffix = suffix.trim();
-    if suffix.is_empty() {
-        return Ok(None);
-    }
-    if confirmed.len() + 1 + suffix.len() > metldr_conversation::MAX_QUESTION_BYTES {
-        return Err(());
-    }
-    Ok(Some(format!("{confirmed}\n{suffix}")))
-}
-
-impl Queued {
-    pub(super) fn new(follow: FollowUp, confirmed: String) -> Self {
-        Self { confirmed: Rc::from(confirmed), follow }
-    }
-
-    fn rest<'a>(&self, draft: &'a str) -> Option<&'a str> {
-        let rest = draft.strip_prefix(&*self.confirmed)?;
-        (rest.is_empty() || rest.starts_with('\n')).then_some(rest)
-    }
-
-    pub(super) fn matches(&self, draft: &str) -> bool {
-        self.rest(draft).is_some()
-    }
-
-    pub(super) fn confirmed(&self) -> &str {
-        &self.confirmed
-    }
-
-    pub(super) fn fence(&self) -> FollowUp {
-        self.follow.clone()
-    }
-
-    pub(super) fn submitted(&self, draft: &str) -> Option<String> {
-        self.rest(draft).map(|_| self.confirmed.to_string())
-    }
-
-    pub(super) fn unsent<'a>(&self, draft: &'a str) -> Option<&'a str> {
-        self.rest(draft).map(|rest| rest.strip_prefix('\n').unwrap_or(rest))
-    }
-
-    pub(super) fn confirm(&mut self, confirmed: String) {
-        self.confirmed = Rc::from(confirmed);
-    }
-
-    pub(super) fn completed(&self, gateway: &Gateway) -> bool {
-        self.follow.completed(gateway)
-    }
-}
-
 pub(super) struct Gateway {
     /// Chrome closes it with the idle service worker; [`Gateway::post`] opens it again.
     port: RefCell<JsValue>,
@@ -1595,8 +1533,8 @@ fn cancel_queued_boundary(submitted: &str) {
 }
 
 #[cfg(test)]
-pub(super) fn test_queue(confirmed: &str) -> Queued {
-    Queued::new(FollowUp { stream: 1, generation: 1, route: 0, pictures: Vec::new() }, confirmed.to_owned())
+pub(super) fn test_follow() -> FollowUp {
+    FollowUp { stream: 1, generation: 1, route: 0, pictures: Vec::new() }
 }
 
 #[cfg(test)]
@@ -1657,28 +1595,5 @@ mod tests {
         let mut settled = turns;
         settled.drain(super::omitted_middle(settled.len()));
         assert_eq!(settled, kept);
-    }
-
-    #[test]
-    fn queued_questions_extend_the_confirmed_prefix_and_stay_bounded() {
-        let follow = super::FollowUp { stream: 1, generation: 2, route: 0, pictures: Vec::new() };
-        let mut queued = super::Queued::new(follow, super::first_question("one").unwrap());
-        assert!(queued.matches("one\nmore"));
-        assert!(queued.matches("one"));
-        assert!(!queued.matches("ona"));
-        assert!(!queued.matches("🦀"));
-        assert_eq!(queued.submitted("one\nmore").as_deref(), Some("one"));
-        assert_eq!(queued.unsent("one\n  more  "), Some("  more  "));
-        let joined = super::extend_question("one", " two ").unwrap().unwrap();
-        assert_eq!(joined, "one\ntwo");
-        assert_eq!(super::extend_question("one", "   ").unwrap(), None);
-        queued.confirm(joined);
-        assert!(queued.matches("one\ntwo\n unsent "));
-        assert_eq!(queued.unsent("one\ntwo\n unsent "), Some(" unsent "));
-        assert!(!queued.matches("one\nthree"));
-        let huge = "x".repeat(metldr_conversation::MAX_QUESTION_BYTES + 1);
-        assert!(super::first_question(&huge).is_err());
-        assert!(super::extend_question("one", &huge).is_err());
-        assert!(super::extend_question(&huge[..metldr_conversation::MAX_QUESTION_BYTES], "x").is_err());
     }
 }

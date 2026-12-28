@@ -34,6 +34,7 @@ mod pdf;
 mod pictures;
 mod preferences;
 mod prompts;
+mod queue;
 mod replies;
 mod secrets;
 mod rows;
@@ -42,6 +43,7 @@ use theme::settings as d;
 use crate::interaction_audio::Cue;
 mod sources;
 mod stats;
+mod task_queue;
 mod tasks;
 mod store;
 mod summary_settings;
@@ -71,6 +73,12 @@ enum OpenRouter {
     Failed(String),
 }
 
+#[derive(Clone)]
+enum NextFence {
+    Gateway(gateway::FollowUp),
+    Task(std::rc::Rc<task_queue::TaskFence>),
+}
+
 enum Session {
     /// The reader has not accepted how metldr uses their data; nothing is read or sent yet.
     Notice,
@@ -86,6 +94,7 @@ struct Presentation {
     older_cursor: Option<String>,
     connected: Option<Result<Rc<Core>, FlowError>>,
     accepted_draft: Option<String>,
+    accepted_queue: Option<String>,
     update_advice: Option<String>,
     error: Option<String>,
     followup: Option<answers::Followup>,
@@ -119,6 +128,7 @@ impl Updates {
                 older_cursor: None,
                 connected: None,
                 accepted_draft: None,
+                accepted_queue: None,
                 update_advice: None,
                 error: None,
                 followup: None,
@@ -181,7 +191,8 @@ struct State {
     observation: Option<Rc<active::Active>>,
     draft: TextEdit,
     /// The draft goes out by itself when the running answer ends.
-    next: Option<gateway::Queued>,
+    next: Option<queue::Queued<NextFence>>,
+    task_delivery: Option<task_queue::Delivery>,
     dictation: dictation::Dictation,
     task_tab: crate::flow::task_tab::TaskTab,
     draft_version: u64,
@@ -241,6 +252,7 @@ impl Default for State {
             observation: None,
             draft: TextEdit::default(),
             next: None,
+            task_delivery: None,
             dictation: Default::default(),
             task_tab: Default::default(),
             draft_version: 0,
@@ -402,9 +414,15 @@ impl State {
 
     /// Drops the confirmed boundary, restoring the exact draft when no unsent suffix follows.
     pub(super) fn cancel_next(&mut self) {
+        if let Some(delivery) = self.task_delivery.take() {
+            delivery.cancelled.set(true);
+        }
         if let Some(queued) = self.next.take() {
             let confirmed = queued.confirmed().to_owned();
             self.cancel_queued_sent(&confirmed);
+        }
+        if let Some(updates) = &self.updates {
+            updates.presentation.borrow_mut().accepted_queue = None;
         }
     }
 
@@ -475,6 +493,7 @@ impl State {
 
     fn switch_core(&mut self, core: Rc<Core>, previous: &Rc<Updates>) {
         self.dictation.cancel();
+        self.cancel_next();
         if let Some(old) = self.core() {
             let id = old.scope.conversation.clone();
             self.tabs.save_draft(&id, &self.draft.text);
@@ -742,9 +761,11 @@ impl State {
         !self.draft.text.trim().is_empty() && self.can_start()
     }
 
-    /// An answer is on its way, and the draft can follow it.
+    /// An answer or task is on its way, and the draft can follow it.
     fn can_wait(&self) -> bool {
-        !self.draft.text.trim().is_empty() && self.gateway().is_some_and(|gateway| gateway.answering())
+        !self.draft.text.trim().is_empty()
+            && (self.gateway().is_some_and(|gateway| gateway.answering())
+                || (self.gateway().is_none() && task_queue::can_wait(self)))
     }
 
     /// A run can start now: the chat is connected, ready and idle, and the selected route can
@@ -878,6 +899,7 @@ impl State {
         match result {
             Ok(()) => {
                 if self.selection != value {
+                    self.cancel_next();
                     self.celebration = self.celebration.wrapping_add(1);
                 }
                 self.selection = value;
@@ -906,7 +928,7 @@ impl State {
                     self.cancel_next();
                     return;
                 }
-                let extended = match gateway::extend_question(
+                let extended = match queue::extend_question(
                     queued.confirmed(),
                     queued.unsent(&self.draft.text).unwrap_or(""),
                 ) {
@@ -921,7 +943,7 @@ impl State {
                 self.replace_draft(format!("{extended}\n"));
                 return;
             }
-            let submitted = match gateway::first_question(&self.draft.text) {
+            let submitted = match queue::first_question(&self.draft.text) {
                 Ok(submitted) => submitted,
                 Err(()) => return self.fail(FlowError::Host("This prompt does not fit after what you wrote.".into())),
             };
@@ -930,11 +952,22 @@ impl State {
                 self.clear_draft();
                 return self.open_stats(tx);
             }
-            if let Some(follow) = self.gateway().and_then(|g| g.follow_up()) {
+            let fence = if let Some(follow) = self.gateway().and_then(|g| g.follow_up()) {
+                Some(NextFence::Gateway(follow))
+            } else if self.gateway().is_none() {
+                task_queue::fence(self).map(NextFence::Task)
+            } else {
+                None
+            };
+            if let Some(fence) = fence {
                 self.sound(crate::interaction_audio::Cue::Press);
-                self.next = Some(gateway::Queued::new(follow, submitted.clone()));
+                self.next = Some(queue::Queued::new(fence, submitted.clone()));
                 self.replace_draft(format!("{submitted}\n"));
             }
+            return;
+        }
+        if self.next.as_ref().is_some_and(|queued| matches!(&queued.fence, NextFence::Task(_))) {
+            task_queue::poll(self);
             return;
         }
         if self.next.as_ref().is_some_and(|queued| !queued.matches(&self.draft.text)) {
@@ -942,7 +975,10 @@ impl State {
             return;
         }
         if let Some(queued) = &self.next
-            && !self.gateway().is_some_and(|g| queued.completed(g))
+            && match &queued.fence {
+                NextFence::Gateway(follow) => !self.gateway().is_some_and(|g| follow.completed(g)),
+                NextFence::Task(_) => true,
+            }
         {
             self.cancel_next();
             return;
@@ -965,7 +1001,13 @@ impl State {
             self.cancel_next();
             return;
         }
-        let fence = self.next.take().map(|queued| queued.fence());
+        let fence = match self.next.take() {
+            Some(queued) => match queued.fence {
+                NextFence::Gateway(follow) => Some(follow),
+                NextFence::Task(_) => None,
+            },
+            None => None,
+        };
         if !with_pictures && self.collect_rows(&submitted, fence.clone()) {
             return;
         }
@@ -1015,16 +1057,49 @@ impl State {
 
     /// Starts a run at `destination`; `drafted` says its text came from the composer.
     fn start_run_at(&mut self, destination: String, text: String, summary: bool, drafted: bool) {
-        let Some(core) = self.core().cloned() else {
-            return;
-        };
-        let Some(updates) = self.updates.clone() else {
-            return;
-        };
+        let _ = self.start_run_requested(destination, text, summary, drafted, None);
+    }
+
+    fn start_task_delivery(
+        &mut self,
+        fence: &task_queue::TaskFence,
+        text: String,
+    ) -> Result<(String, Rc<Cell<bool>>), FlowError> {
+        // Automatic delivery never opens a new task tab and always checks the refreshed view.
+        let cancelled = Rc::new(Cell::new(false));
+        let request = self.start_run_requested(
+            fence.selection().to_owned(),
+            text,
+            false,
+            false,
+            Some((fence.clone(), Rc::clone(&cancelled))),
+        )?;
+        Ok((request, cancelled))
+    }
+
+    fn start_run_requested(
+        &mut self,
+        destination: String,
+        text: String,
+        summary: bool,
+        drafted: bool,
+        queued: Option<(task_queue::TaskFence, Rc<Cell<bool>>)>,
+    ) -> Result<String, FlowError> {
+        let core = self.core().cloned().ok_or(FlowError::Disconnected)?;
+        let updates = self.updates.clone().ok_or(FlowError::Disconnected)?;
+        let queued_accept = queued.is_some();
         let admitted = (|| {
+            let request_id = identity()?;
+            let check = queued.map(|(fence, cancelled)| {
+                Box::new(move |view: &crate::model::PageView,
+                               flow: &crate::flow::FlowClient,
+                               destination: &crate::composer::Destination| {
+                    !cancelled.get() && fence.matches_refreshed(view, flow, destination)
+                }) as Box<dyn Fn(&crate::model::PageView, &crate::flow::FlowClient, &crate::composer::Destination) -> bool>
+            });
             let request = UiRunRequest {
                 thread: core.scope.conversation.clone(),
-                id: identity()?,
+                id: request_id.clone(),
                 message: identity()?,
                 destination,
                 text: UserText::try_from(text.as_str())?,
@@ -1039,18 +1114,26 @@ impl State {
                 }
                 .into(),
                 summary,
+                queued: check,
             };
             let events = Rc::clone(&updates);
-            core.run(request, move |event| {
-                // A sent draft leaves the composer once its run starts; a summary never took it.
-                if drafted && matches!(event, Event::RunStarted { .. }) {
-                    events.presentation.borrow_mut().accepted_draft = Some(text.clone());
+            let accepted = request_id.clone();
+            let draft = (drafted && !queued_accept).then(|| text.clone());
+            let running = core.run(request, move |event| {
+                // RunStream's RunStarted carries the UI request id, not the native run id.
+                if matches!(&event, Event::RunStarted { run_id, .. } if run_id == &accepted) {
+                    if queued_accept {
+                        events.presentation.borrow_mut().accepted_queue = Some(accepted.clone());
+                    } else if let Some(text) = &draft {
+                        events.presentation.borrow_mut().accepted_draft = Some(text.clone());
+                    }
                 }
                 events.event(event)
-            })
+            })?;
+            Ok::<_, FlowError>((request_id, running))
         })();
         match admitted {
-            Ok(running) => {
+            Ok((request_id, running)) => {
                 self.sound(crate::interaction_audio::Cue::Pulse);
                 self.conversations.invalidate_archive();
                 updates.presentation.borrow_mut().error = None;
@@ -1058,8 +1141,12 @@ impl State {
                 spawn_local(async move {
                     updates.finish(running.await);
                 });
+                Ok(request_id)
             }
-            Err(error) => self.fail(error),
+            Err(error) => {
+                self.fail(error.clone());
+                Err(error)
+            }
         }
     }
 
@@ -1265,6 +1352,12 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     let Some(updates) = state.updates.clone() else {
         return appearance_changed;
     };
+    corrections::sync(state);
+    if state.task_delivery.is_some()
+        || state.next.as_ref().is_some_and(|queued| matches!(&queued.fence, NextFence::Task(_)))
+    {
+        appearance_changed |= task_queue::upkeep(state);
+    }
     if !updates.dirty.replace(false) {
         return appearance_changed;
     }
@@ -1426,7 +1519,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     if !state.running() {
         state.observation = None;
         // After a failed answer the questions stay for the reader to decide.
-        if state.next.is_some() {
+        if state.next.as_ref().is_some_and(|queued| matches!(&queued.fence, NextFence::Gateway(_))) {
             if updates.presentation.borrow().error.is_none() && !state.dictation.active() {
                 state.send(tx);
             } else {
@@ -1441,7 +1534,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     replies::sync(state);
     pi_replies::sync(state);
-    corrections::sync(state);
     secrets::sync(state);
     if let Some(core) = state.core().cloned() {
         if let Some(removed) = state.settings.sync(&core)
@@ -1878,9 +1970,12 @@ mod followup_tests {
 
     #[test]
     fn queued_prefix_edits_cancel_and_unsent_whitespace_survives_sending() {
+        let queued = |confirmed: &str| {
+            queue::Queued::new(NextFence::Gateway(gateway::test_follow()), confirmed.to_owned())
+        };
         let mut state = State::default();
         state.replace_draft("one\nnext");
-        state.next = Some(gateway::test_queue("one"));
+        state.next = Some(queued("one"));
         state.draft.replace_text("🦀");
         state.draft_changed();
         assert!(state.next.is_none());
@@ -1888,11 +1983,11 @@ mod followup_tests {
         state.settle_sent("one", true);
         assert_eq!(state.draft.text, "  unsent  \n");
         state.replace_draft("one\n");
-        state.next = Some(gateway::test_queue("one"));
+        state.next = Some(queued("one"));
         state.cancel_next();
         assert_eq!(state.draft.text, "one");
         state.replace_draft("one\n  unsent  \n");
-        state.next = Some(gateway::test_queue("one"));
+        state.next = Some(queued("one"));
         state.cancel_next();
         assert_eq!(state.draft.text, "one\n  unsent  \n");
     }

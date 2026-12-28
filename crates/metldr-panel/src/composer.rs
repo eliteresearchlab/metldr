@@ -8,6 +8,7 @@ use crate::model::{
 
 pub(crate) mod choices;
 
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Destination {
     Browser {
         fingerprint: Option<String>,

@@ -496,8 +496,13 @@ fn selection_chip(state: &State) -> Option<El> {
 
 /// Says that the draft waits for the running answer; a press keeps it here instead.
 fn next_chip(state: &State) -> Option<El> {
-    state.next.as_ref()?;
+    let task = matches!(&state.next.as_ref()?.fence, super::NextFence::Task(_));
     let p = palette(state);
+    let (said, label) = if task {
+        ("Sends after this task", "Sends after this task. Press to keep it here.")
+    } else {
+        ("Sends after this answer", "Sends after this answer. Press to keep it here.")
+    };
     let chip = row()
         .key("rune-next")
         .center_y()
@@ -509,8 +514,8 @@ fn next_chip(state: &State) -> Option<El> {
         .hover(p.hover)
         .press(p.line_strong)
         .press_scale(super::theme::PRESS_SCALE)
-        .label("Sends after this answer. Press to keep it here.")
-        .child(state.preferences.typography().text("Sends after this answer").color(p.ink_2))
+        .label(label)
+        .child(state.preferences.typography().text(said).color(p.ink_2))
         .child(::rune::el::icon(&super::conversations::CLOSE, 14.0).color(p.ink_2));
     let chip = metldr_ui::button::button(chip, Default::default(), |state: &mut State, tx| {
         state.cancel_next();
@@ -669,6 +674,9 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         let key = if on { key.fill(p.ink) } else { key.hover(p.hover) };
         let key = if disabled { key.opacity(0.48) } else { key.press(p.press).press_scale(super::theme::PRESS_SCALE) };
         metldr_ui::toggle::toggle(key, metldr_ui::toggle::Props { disabled }, on, |state: &mut State, on, tx| {
+            if state.task_tab.enabled != on {
+                state.cancel_next();
+            }
             state.task_tab.enabled = on;
             state.sound(crate::interaction_audio::Cue::Latch(on));
             state.menu = None;
@@ -714,9 +722,14 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         if recording { p.red } else { p.ink_2 }, state)
         .hover(p.hover).press(p.press).press_scale(super::theme::PRESS_SCALE);
     let dictate = metldr_ui::button::button(dictate, Default::default(), super::dictation::press);
-    // With a question typed during an answer, this place sends it next; Stop keeps its own.
+    // With a question typed during an answer or task, this place sends it next; Stop keeps its own.
     let dictate = if state.can_wait() && !state.dictation.active() {
-        button("rune-send-next", "Send after this answer", &SEND, p.ink_2, state)
+        let (key, label) = if state.gateway().is_some() {
+            ("rune-send-next", "Send after this answer")
+        } else {
+            ("rune-send-task", "Send after task")
+        };
+        button(key, label, &SEND, p.ink_2, state)
             .hover(p.hover)
             .press(p.press)
             .press_scale(super::theme::PRESS_SCALE)
@@ -978,6 +991,9 @@ fn menu(state: &State, running: bool) -> Option<El> {
                         rows.child(metldr_ui::menu::radio_item(mode_row, disabled, state.mode == mode, close, move |state: &mut State, _| {
                             if state.capture_disabled() || !supports_plan(&state.selection) {
                                 return;
+                            }
+                            if state.mode != mode {
+                                state.cancel_next();
                             }
                             state.mode = mode;
                             state.draft.focused = true;
