@@ -229,12 +229,9 @@ pub fn heading_match(path: &str, name: &str) -> Option<u8> {
 fn heading_match_lower(path: &str, name: &str) -> Option<u8> {
     if path == name {
         Some(0)
-    } else if path.rsplit(" > ").next() == Some(name) {
-        Some(1)
-    } else if path.split(" > ").any(|part| part == name) {
-        Some(2)
     } else {
-        None
+        let (parents, leaf) = path.rsplit_once(" > ")?;
+        if leaf == name { Some(1) } else { parents.split(" > ").any(|part| part == name).then_some(2) }
     }
 }
 
@@ -362,12 +359,10 @@ impl Matrix<'_> {
         if names.is_empty() {
             return Err(Rejected);
         }
-        let mut keys: Vec<_> = names.iter().map(|s| s.to_lowercase()).collect();
-        for (i, name) in names.iter_mut().enumerate() {
-            if name.is_empty() {
-                *name = format!("Column {}", i + 1);
-                if continuing {
-                    keys[i] = name.to_lowercase();
+        if fields.is_empty() || continuing {
+            for (i, name) in names.iter_mut().enumerate() {
+                if name.is_empty() {
+                    *name = format!("Column {}", i + 1);
                 }
             }
         }
@@ -377,21 +372,20 @@ impl Matrix<'_> {
             indices.extend((0..names.len()).map(Some));
             result.columns = names;
         } else {
+            let keys: Vec<_> = names.iter().map(|s| text::lower(s)).collect();
             let requested: Vec<_> = fields.iter().map(|s| text::lower(s)).collect();
             for (n, key) in requested.iter().enumerate() {
                 let key = key.as_ref();
                 let (mut best, mut count, mut index) = (u8::MAX, 0, None);
                 for (i, candidate) in keys.iter().enumerate() {
                     let Some(rank) = heading_match_lower(candidate, key) else { continue };
+                    if rank > best { continue }
                     if rank < best {
-                        best = rank;
-                        count = 1;
-                        index = (!indices.contains(&Some(i))).then_some(i);
-                    } else if rank == best {
-                        count += 1;
-                        if index.is_none() && !indices.contains(&Some(i)) {
-                            index = Some(i);
-                        }
+                        (best, count, index) = (rank, 0, None);
+                    }
+                    count += 1;
+                    if index.is_none() && !indices.contains(&Some(i)) {
+                        index = Some(i);
                     }
                 }
                 if count > 0 && count != requested.iter().filter(|k| k.as_ref() == key).count() {
