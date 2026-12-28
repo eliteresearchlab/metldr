@@ -513,10 +513,13 @@
     customOption(control, choice, expected) {
       if (!control.isConnected) return "stale"
       if (this.inj.retarget(control, "follow-label") instanceof HTMLSelectElement) return "native"
-      if (!control.matches('[role="combobox"],[role="listbox"],[aria-haspopup="listbox"]')) return "unsupported"
+      // The interactive snapshot gives an open list's options their own refs.
+      const direct = control.matches('[role="option"]')
+      if (!direct && !control.matches('[role="combobox"],[role="listbox"],[aria-haspopup="listbox"]')) return "unsupported"
       if (!choice) return "missing"
-      const id = control.getAttribute("aria-controls") || control.getAttribute("aria-owns")
-      let list = control
+      const id = !direct && (control.getAttribute("aria-controls") || control.getAttribute("aria-owns"))
+      let list = direct ? control.closest('[role="listbox"]') : control
+      if (!list) return "unsupported"
       if (id) {
         if (/\s/.test(id)) return "ambiguous"
         const linked = control.getRootNode().querySelectorAll("#" + CSS.escape(id))
@@ -529,6 +532,7 @@
         naming.accessibleName(option) === choice)
       if (matches.length > 1) return "ambiguous"
       const option = matches[0]
+      if (direct && option !== control) return "missing"
       if (expected && expected !== option) return "stale"
       // A single-select list can mark the highlighted option on pointer movement.
       if (!expected && option && (option.getAttribute("aria-checked") === "true" ||
@@ -538,7 +542,7 @@
         if (option.closest('[aria-disabled="true"],:disabled')) return "disabled"
         return expected ? this.optionEvidence(option, control, choice) : option
       }
-      return !control.matches('[role="listbox"],[aria-expanded="true"]') ? "open" : "missing"
+      return !direct && !control.matches('[role="listbox"],[aria-expanded="true"]') ? "open" : "missing"
     },
     // Capture these after hovering and again after clicking. Closing a list can mean cancellation.
     optionEvidence(option, control, choice) {
@@ -546,7 +550,7 @@
       const list = option.closest('[role="listbox"]')
       const selected = option.isConnected && option.getAttribute("aria-selected") === "true" &&
         (list?.getAttribute("aria-multiselectable") === "true" ||
-          (list === control && !hiddenFromAria(option) &&
+          (list && (list === control || control === option) && !hiddenFromAria(option) &&
             list.querySelectorAll('[role="option"][aria-selected="true"]').length === 1))
       const value = control.isConnected && (control.value === choice || control.getAttribute("aria-valuetext") === choice)
       // A list's own text can change just because its options disappeared.
