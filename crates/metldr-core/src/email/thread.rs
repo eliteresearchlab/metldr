@@ -48,6 +48,14 @@ pub(crate) fn reply(read: &Value, id: &str) -> Option<Value> {
     }
 }
 
+/// Only replies over ten trimmed UTF-16 units reach the card. Keep the original text for insertion.
+pub(crate) fn suggestions(mut replies: Vec<Value>) -> Value {
+    replies.retain(|reply| field(reply, "body").is_some_and(|body| long_enough(body.trim_matches(js_whitespace), 11)));
+    let mut answer = json!({"success": true});
+    answer["suggestions"] = Value::Array(replies);
+    answer
+}
+
 fn from_page(page: &Value) -> Option<Value> {
     let bodies = page["bodies"]
         .as_array()?
@@ -154,6 +162,17 @@ mod tests {
         assert!(reply(&page, "other").is_none());
         assert_eq!(email["content"], format!("Message 1:\n{}x", "😀".repeat(19)));
         assert_eq!(email["metadata"], json!({"subject": "A", "from": "B"}));
+    }
+
+    #[test]
+    fn replies_keep_cache_hits_and_count_units_for_display() {
+        for ten in ["مرحبا".repeat(2), "😀".repeat(5), "a\u{301}".repeat(5)] {
+            let short = json!({"body": format!("\u{feff}{ten} ")});
+            let long = json!({"body": format!(" {ten}!\n"), "id": "reply_1"});
+            assert!(crate::email::cacheable_reply(&short));
+            let answer = suggestions(vec![short, long.clone(), json!({"body": null})]);
+            assert_eq!(answer, json!({"success": true, "suggestions": [long]}));
+        }
     }
 
     #[test]

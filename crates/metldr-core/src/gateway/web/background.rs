@@ -140,7 +140,7 @@ async fn kept_replies_answer(id: &str) -> Value {
         return json!({"success": false, "error": error});
     }
     match email::kept_replies(id).await {
-        Some(suggestions) => json!({"success": true, "suggestions": suggestions}),
+        Some(suggestions) => thread::suggestions(suggestions),
         None => json!({"success": false, "error": "no suggestions available"}),
     }
 }
@@ -156,7 +156,7 @@ async fn replies_answer(msg: &Value, sender_tab: Option<i32>) -> Value {
     }
     let force = msg["forceRegenerate"].as_bool().unwrap_or(false);
     if !force && let Some(kept) = email::kept_replies(id).await {
-        return json!({"success": true, "suggestions": kept});
+        return thread::suggestions(kept);
     }
     let tab = match sender_tab {
         Some(tab) => Some(tab),
@@ -178,7 +178,7 @@ async fn replies_answer(msg: &Value, sender_tab: Option<i32>) -> Value {
         .unwrap_or_default();
     let content = read["content"].as_str().unwrap_or_default();
     match email::email_replies(id, content, &read["metadata"], force).await {
-        Some(suggestions) => json!({"success": true, "suggestions": suggestions}),
+        Some(suggestions) => thread::suggestions(suggestions),
         None => json!({"success": false, "error": "no valid suggestions generated"}),
     }
 }

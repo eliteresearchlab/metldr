@@ -570,8 +570,12 @@ pub fn reply_prompt(metadata: &Value, summary: &Value, email: &str) -> String {
     out
 }
 
-/// The sendable replies in the model's answer: bodies over ten characters, each with an id,
-/// tone, length and label.
+// Cache eligibility is in bytes. A cached reply too short for the card still prevents a new request.
+pub(crate) fn cacheable_reply(reply: &Value) -> bool {
+    reply["body"].as_str().is_some_and(|body| body.trim().len() > 10)
+}
+
+/// The replies to keep from the model's answer, each with an id, tone, length and label.
 pub fn replies_from(parsed: &Value) -> Vec<Value> {
     let text = |value: &Value, default: String| value.as_str().filter(|s| !s.is_empty()).map_or(default, str::to_owned);
     parsed["replies"]
@@ -579,7 +583,7 @@ pub fn replies_from(parsed: &Value) -> Vec<Value> {
         .into_iter()
         .flatten()
         .enumerate()
-        .filter(|(_, reply)| reply["body"].as_str().is_some_and(|body| body.trim().len() > 10))
+        .filter(|(_, reply)| cacheable_reply(reply))
         .map(|(n, reply)| {
             json!({"id": format!("reply_{n}"), "tone": text(&reply["tone"], "professional".into()),
                 "length": text(&reply["length"], "medium".into()), "body": reply["body"],

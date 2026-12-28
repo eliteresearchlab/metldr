@@ -24,7 +24,7 @@ async function load(fresh) {
   const reply = await chrome.runtime.sendMessage(request).catch(error => ({ error: error.message }))
   // A newer thread was asked for while this one was written.
   if (ask !== asked) return
-  suggestions = (reply?.suggestions ?? []).filter(s => typeof s?.body === 'string' && s.body.trim().length > 10)
+  suggestions = reply?.suggestions ?? []
   if (suggestions.length) phase({ phase: 'ready', suggestions })
   else if (reply?.error && reply.error !== 'no valid suggestions generated') phase({ phase: 'failed', error: reply.error })
   else phase({ phase: 'empty' })
