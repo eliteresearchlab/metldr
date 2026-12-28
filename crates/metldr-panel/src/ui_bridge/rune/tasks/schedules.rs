@@ -68,8 +68,16 @@ impl Tasks {
         self.form.time.replace_text(&schedule::clock(plan.minute));
         self.form.until.replace_text(&plan.until.map(schedule::iso).unwrap_or_default());
         if let Some(old) = old.filter(|old| old.task == self.run.task) {
-            for (i, value) in &old.values {
-                self.answers[*i].replace_text(value);
+            for (&i, value) in &old.values {
+                let asked = self
+                    .run
+                    .task
+                    .steps
+                    .get(i)
+                    .is_some_and(|step| step.action == crate::taught::Action::Type && step.ask);
+                if asked && let Some(answer) = self.answers.get_mut(i) {
+                    answer.replace_text(value);
+                }
             }
         }
         self.draft = Schedule { task: self.run.task.clone(), plan: Plan { zone, ..plan }, ..Default::default() };
