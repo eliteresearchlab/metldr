@@ -90,6 +90,17 @@ pub(in super::super) async fn update(change: Change<'_>, removed: &[String]) -> 
     let (tx, store) = open(IdbTransactionMode::Readwrite).await?;
     let mut refs = references(&store).await?;
     let old = if matches!(change, Change::Sweep(_)) { records(&store).await? } else { refs.clone() };
+    // Retry an interrupted read inside this transaction. Rebuild from the
+    // retained IDs only, so an older question can expire independently.
+    let mut retained;
+    let change = match change {
+        Change::Save(page, batches) if batches.iter().any(Batch::unread) => {
+            retained = batches.to_vec();
+            read_page(&store, &refs, page, &mut retained).await?;
+            Change::Save(page, &retained)
+        }
+        other => other,
+    };
     let new = revise(&mut refs, &change, removed);
     let encoded = serde_json::to_string(&refs).map_err(|_| JsValue::NULL)?;
     let writes = || -> Result<(), JsValue> {
@@ -116,20 +127,23 @@ pub(in super::super) async fn update(change: Change<'_>, removed: &[String]) -> 
 
 pub(in super::super) async fn restore(page: &str, batches: &mut [Batch]) -> Result<(), JsValue> {
     let (_tx, store) = open(IdbTransactionMode::Readonly).await?;
-    let Some(key) = references(&store).await?.into_iter().find(|k| parts(k).is_some_and(|(_, url)| url == page))
-        else { return Ok(()) };
-    let values = idb::done(&store.get(&key.into())?).await?;
+    read_page(&store, &references(&store).await?, page, batches).await
+}
+
+async fn read_page(store: &IdbObjectStore, refs: &[String], page: &str, batches: &mut [Batch]) -> Result<(), JsValue> {
+    let Some(key) = refs.iter().find(|k| parts(k).is_some_and(|(_, url)| url == page)) else { return Ok(()) };
+    let values = idb::done(&store.get(&key.as_str().into())?).await?;
     if !js_sys::Array::is_array(&values) { return Err(JsValue::NULL); }
     let mut by_id = std::collections::HashMap::new();
     for item in js_sys::Array::from(&values) {
         if !js_sys::Array::is_array(&item) { return Err(JsValue::NULL); }
         let record = js_sys::Array::from(&item);
-        if let Some(id) = record.get(0).as_string() {
-            by_id.insert(id, record);
-        }
+        let id = record.get(0).as_string().ok_or(JsValue::NULL)?;
+        by_id.insert(id, record);
     }
     for batch in batches {
-        for file in Rc::get_mut(&mut batch.files).unwrap() {
+        for file in Rc::make_mut(&mut batch.files) {
+            file.unread = false;
             if let Some(record) = by_id.remove(&file.id) {
                 file.data = record.get(1).as_string().ok_or(JsValue::NULL)?;
                 file.preview = record.get(2).as_string().ok_or(JsValue::NULL)?;
@@ -151,6 +165,13 @@ fn another_panels_text_save_and_a_failed_read_keep_the_current_picture() {
     let mut batches = batches;
     super::unread(&mut batches);
     assert_eq!(revise(&mut refs, &Change::Save("page-a", &batches), &[]), None);
+    assert_eq!(refs, original);
+    // Only the second question is still present when the record can be read again.
+    let mut refs = vec!["200:photo-a:page-a".to_owned()];
+    let file = &mut Rc::make_mut(&mut batches[0].files)[0];
+    file.unread = false;
+    file.data = "a".repeat(100);
+    assert_eq!(revise(&mut refs, &Change::Save("page-a", &batches), &[]), Some(original[0].clone()));
     assert_eq!(refs, original);
     revise(&mut refs, &Change::Remove, &["page-a".into()]);
     assert!(refs.is_empty());

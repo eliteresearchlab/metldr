@@ -50,7 +50,7 @@ extern "C" {
     fn decode(text: &str) -> Result<js_sys::Uint8Array, JsValue>;
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Picture {
     id: String,
     name: String,
