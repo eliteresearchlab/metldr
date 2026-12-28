@@ -17,13 +17,12 @@ export class ReplyFrame {
   private size: [number, number] = [392, 152]
   private listening: AbortController | null = null
 
-  init(sdk: InboxSDK): void {
-    sdk.Compose.registerComposeViewHandler(view => this.attach(view))
-    // The frame asks the extension for its job, and the extension asks this script.
-    chrome.runtime.onMessage.addListener((message, _sender, respond) => {
-      if (message?.type !== 'INPAGE_PULL' || message.frame !== 'replies') return false
-      respond(this.current() ? { thread: this.thread, opening: this.opening } : null)
-      return false
+  init(sdk: InboxSDK, signal: AbortSignal): void {
+    const detach = sdk.Compose.registerComposeViewHandler(view => this.attach(view, signal))
+    signal.addEventListener('abort', () => {
+      detach()
+      this.frame?.remove()
+      this.frame = null
     })
     // Only this frame is heard: the size it needs, when to close and the reply picked.
     window.addEventListener('message', event => {
@@ -40,11 +39,16 @@ export class ReplyFrame {
         this.hide()
       }
       if (event.data.close) this.hide()
-    })
+    }, { signal })
+  }
+
+  job() {
+    return this.current() ? { thread: this.thread, opening: this.opening } : null
   }
 
   // A reply in a thread gets the button; a new email has no thread to answer.
-  private attach(view: ComposeView): void {
+  private attach(view: ComposeView, signal: AbortSignal): void {
+    if (signal.aborted) return
     const route = threadFromUrl()
     const thread = route ?? view.getThreadID()
     if (!thread) return
@@ -52,9 +56,9 @@ export class ReplyFrame {
       title: 'Reply suggestions',
       iconUrl: chrome.runtime.getURL('assets/logo/metldr-mark-small.svg'),
       orderHint: 100,
-      onClick: () => this.toggle(view, thread, route)
+      onClick: () => { if (!signal.aborted) this.toggle(view, thread, route) }
     })
-    view.on('destroy', () => { if (this.compose === view) this.hide() })
+    view.on('destroy', () => { if (!signal.aborted && this.compose === view) this.hide() })
   }
 
   // A posted action can arrive after Gmail has switched the thread or opened a different reply.

@@ -75,11 +75,21 @@ pub(super) use idb::in_line;
 /// The answer to one message, or `None` when the worker's script handles that type.
 #[wasm_bindgen]
 pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
+    // An already open tab can still send a message while its listeners are being removed.
+    // Check before copying a selection or mail thread into the worker.
+    let kind = get(&message, "type").as_string().unwrap_or_default();
+    if matches!(kind.as_str(), "SUMMARIZE_EMAIL" | "GET_REPLY_SUGGESTIONS" | "GENERATE_REPLY_SUGGESTIONS"
+        | "SUMMARIZE_PAGE" | "INPAGE_PULL" | "WORD_LOOKUP" | "GET_EMAIL_CACHE" | "GLOBAL_CHAT") {
+        let (key, version) = crate::gateway::DATA_USE;
+        if !read(key).await.is_ok_and(|v| v.as_f64() == Some(version)) {
+            return JsValue::NULL;
+        }
+    }
     let msg = from_js(&message);
     let sender = from_js(&sender);
     let tab = sender["tab"]["id"].as_i64().map(|id| id as i32);
     let text = |key: &str| msg[key].as_str().unwrap_or_default().to_owned();
-    let answer = match msg["type"].as_str().unwrap_or_default() {
+    let answer = match kind.as_str() {
         "OPENROUTER_SIGN_IN" | "OPENROUTER_EXPIRE" => openrouter::request(&msg, &sender).await,
         "SUMMARIZE_EMAIL" => email_summary_answer(msg).await,
         "GET_REPLY_SUGGESTIONS" => kept_replies_answer(&text("emailId")).await,

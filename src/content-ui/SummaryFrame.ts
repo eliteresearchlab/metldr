@@ -4,7 +4,7 @@
 export class SummaryFrame {
   private frame: HTMLIFrameElement | null = null
 
-  constructor() {
+  init(signal: AbortSignal): void {
     // Only this frame is heard, and only for its height.
     window.addEventListener('message', event => {
       const frame = this.frame
@@ -13,7 +13,7 @@ export class SummaryFrame {
       if (!fromFrame || !Number.isFinite(event.data.height)) return
       frame.style.display = event.data.height > 0 ? 'block' : 'none'
       frame.style.height = `${Math.ceil(event.data.height)}px`
-    })
+    }, { signal })
   }
 
   remove(): void {

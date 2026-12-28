@@ -27,8 +27,9 @@ const visible = (element: HTMLElement): boolean => {
 const all = (selector: string): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>(selector))
 
 // Clicks each element `gap` ms apart; how many it clicked.
-const clickEach = async (elements: HTMLElement[], gap: number): Promise<number> => {
+const clickEach = async (signal: AbortSignal, elements: HTMLElement[], gap: number): Promise<number> => {
   for (const element of elements) {
+    signal.throwIfAborted()
     element.click()
     await pause(gap)
   }
@@ -39,13 +40,14 @@ type Loads = Map<MessageView, Promise<unknown>>
 
 // Clicks each message open, the next as soon as fewer than four are loading. While four or more
 // are, the pace is one click every 50 ms from the start, so a slow connection is not flooded.
-const openEach = async (messages: MessageView[], loads: Loads): Promise<number> => {
+const openEach = async (signal: AbortSignal, messages: MessageView[], loads: Loads): Promise<number> => {
   const start = performance.now()
   const loading = new Set<Promise<unknown>>()
   let clicks = 0
   const due = () => pause(Math.max(50, start + clicks * 50 - performance.now()))
   for (const message of messages) {
     if (loading.size >= 4) await Promise.race([...loading, due()])
+    signal.throwIfAborted()
     const element = message.getElement()
     if (!element || message.isLoaded()) continue
     ;(element.querySelector<HTMLElement>('.gE, .gs, [data-legacy-message-id]') ?? element).click()
@@ -58,18 +60,21 @@ const openEach = async (messages: MessageView[], loads: Loads): Promise<number> 
 }
 
 // The ways Gmail shows collapsed messages, each clicked open in turn.
-const openers: ((unloaded: MessageView[], loads: Loads) => Promise<number>)[] = [
+const openers: ((signal: AbortSignal, unloaded: MessageView[], loads: Loads) => Promise<number>)[] = [
   openEach,
-  () => clickEach(all('[data-tooltip="Expand all"], [aria-label*="Expand"]').filter(visible).slice(0, 1), 150),
-  () => clickEach(all('.kx, .kQ').filter(visible), 80),
-  () => clickEach(all('.h7[role="listitem"][aria-expanded="false"]').filter(visible), 50),
-  () => clickEach(all('[data-legacy-message-id]').filter(el => el.clientHeight < 100 && visible(el)), 50),
-  () => clickEach(all('.adn.ads').filter(el => !el.querySelector('.a3s') && visible(el)), 50),
+  signal => clickEach(signal, all('[data-tooltip="Expand all"], [aria-label*="Expand"]').filter(visible).slice(0, 1), 150),
+  signal => clickEach(signal, all('.kx, .kQ').filter(visible), 80),
+  signal => clickEach(signal, all('.h7[role="listitem"][aria-expanded="false"]').filter(visible), 50),
+  signal => clickEach(signal, all('[data-legacy-message-id]').filter(el => el.clientHeight < 100 && visible(el)), 50),
+  signal => clickEach(signal, all('.adn.ads').filter(el => !el.querySelector('.a3s') && visible(el)), 50),
 ]
 
 // Opens the thread's collapsed messages and waits up to `timeoutMs` for them to load.
-async function openAll(messages: MessageView[], timeoutMs = 10000): Promise<void> {
-  const unloaded = () => messages.filter(m => !m.isLoaded())
+async function openAll(messages: MessageView[], signal: AbortSignal, timeoutMs = 10000): Promise<void> {
+  const unloaded = () => {
+    signal.throwIfAborted()
+    return messages.filter(m => !m.isLoaded())
+  }
   const waiting = unloaded()
   if (waiting.length === 0) return
   const loads: Loads = new Map(waiting.map(m => [m, new Promise<void>(resolve => m.once('load', () => resolve()))]))
@@ -81,22 +86,23 @@ async function openAll(messages: MessageView[], timeoutMs = 10000): Promise<void
     before = left.length
     for (const open of openers) {
       // A message opened by an earlier way is clicked no more, so it is not closed again.
-      const clicked = await open(unloaded(), loads).catch(() => 0)
+      const clicked = await open(signal, unloaded(), loads).catch(() => 0)
       if (clicked > 0) await Promise.race([loaded, pause(100)])
       if (unloaded().length === 0) break
     }
     if (unloaded().length > 0) await Promise.race([loaded, pause(150)])
   }
   if (unloaded().length > 0) await Promise.race([loaded, pause(timeoutMs)])
+  signal.throwIfAborted()
   // Opening messages moves the thread, so the newest message is brought back into view.
   const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches
   lastHeader()?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' })
 }
 
-const recipients = (m: MessageView) =>
+const recipients = (m: MessageView, signal: AbortSignal) =>
   Promise.resolve()
-    .then(() => m.getRecipientsFull())
-    .catch(() => m.getRecipientEmailAddresses())
+    .then(() => signal.aborted ? [] : m.getRecipientsFull())
+    .catch(() => signal.aborted ? [] : m.getRecipientEmailAddresses())
     .catch(() => [])
 
 // A message can disappear while Gmail draws it. Keep each field that was already read.
@@ -110,14 +116,16 @@ function fields(message: MessageView) {
   return { from, date, body }
 }
 
-async function read(view: ThreadView, thread: string) {
+async function read(view: ThreadView, thread: string, signal: AbortSignal) {
   const messages = view.getMessageViewsAll()
   if (messages.length === 0) return null
-  await openAll(messages)
+  await openAll(messages, signal)
+  signal.throwIfAborted()
   const loaded = messages.filter(m => m.isLoaded())
   if (!loaded.length || view.destroyed) return null
   // Recipient lists may need a request each, so they are asked for together.
-  const to = await Promise.all(loaded.map(recipients))
+  const to = await Promise.all(loaded.map(m => recipients(m, signal)))
+  signal.throwIfAborted()
   return {
     thread,
     subject: view.getSubject(),
@@ -135,9 +143,13 @@ export class EmailExtractor {
     return id && this.last?.thread !== id ? null : this.last
   }
 
-  init(sdk: InboxSDK): void {
-    sdk.Conversations.registerThreadViewHandler(view => void this.open(view))
-    replyFrame.init(sdk)
+  init(sdk: InboxSDK, signal: AbortSignal): void {
+    const detach = sdk.Conversations.registerThreadViewHandler(view => {
+      if (!signal.aborted) void this.open(view, signal)
+    })
+    signal.addEventListener('abort', detach)
+    summaryFrame.init(signal)
+    replyFrame.init(sdk, signal)
   }
 
   close(): void {
@@ -148,7 +160,7 @@ export class EmailExtractor {
   }
 
   // A thread opened later takes over, so only the newest thread places its summary.
-  private async open(view: ThreadView): Promise<void> {
+  private async open(view: ThreadView, signal: AbortSignal): Promise<void> {
     this.latest = view
     // Gmail can reuse a header across threads. Retire the old card and its pending work
     // before waiting for the next thread's messages, even when the header stays connected.
@@ -156,15 +168,15 @@ export class EmailExtractor {
     if (!current || current !== this.last?.thread) summaryFrame.remove()
     this.last = null
     view.once('destroy', () => {
-      if (this.latest === view) this.close()
+      if (!signal.aborted && this.latest === view) this.close()
     })
     const thread = current ?? await view.getThreadIDAsync().catch(() => null)
-    if (!thread || this.latest !== view) return
-    const email = await read(view, thread).catch(() => null)
-    if (!email || this.latest !== view) return
+    if (!thread || signal.aborted || this.latest !== view) return
+    const email = await read(view, thread, signal).catch(() => null)
+    if (!email || signal.aborted || this.latest !== view) return
     this.last = email
     const header = lastHeader() ?? (await pause(200), lastHeader())
-    if (header && this.latest === view) {
+    if (header && !signal.aborted && this.latest === view) {
       summaryFrame.show(header)
     }
   }

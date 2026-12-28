@@ -5,6 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Version of the data notice accepted in this browser profile.
+pub const DATA_USE: (&str, f64) = ("dataUse", 1.0);
+
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 pub mod web;
 #[cfg(feature = "idb")]
