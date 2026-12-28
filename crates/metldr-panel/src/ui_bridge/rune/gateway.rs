@@ -356,7 +356,9 @@ impl Gateway {
     async fn search_reply(&self) -> Value {
         let message = |(role, content): &(&str, String)| json!({"role":role,"content":content});
         let messages: Vec<Value> = self.searches.borrow().iter().map(message).collect();
-        ask_extension(&json!({"type":"GLOBAL_CHAT","messages":messages})).await.unwrap_or_default()
+        let mut request = json!({"type":"GLOBAL_CHAT"});
+        request["messages"] = Value::Array(messages);
+        ask_extension(&request).await.unwrap_or_default()
     }
 
     pub(super) fn summarizing(&self) -> bool {
@@ -534,8 +536,9 @@ impl Gateway {
         drop(turns);
         let routes = self.routes.borrow();
         let choice = &routes[self.chosen.get()];
-        let request = json!({"id":id,"op":"stream","route":choice.route,"model":choice.model,
-            "system":metldr_core::page::ANSWER,"messages":messages});
+        let mut request = json!({"id":id,"op":"stream","route":choice.route,"model":choice.model,
+            "system":metldr_core::page::ANSWER});
+        request["messages"] = Value::Array(messages);
         self.post(&request)?;
         self.streaming.set(Some(id));
         Ok(())
