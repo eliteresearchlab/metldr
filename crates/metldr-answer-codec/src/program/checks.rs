@@ -1,7 +1,7 @@
 use metldr_conversation::{GeneratedAnswer, GeneratedUpdate};
 
 use crate::{
-    Binding, GuestProgram, HostMessage, decode_host, decode_initialize, encode_program,
+    GuestProgram, HostMessage, decode_host, decode_initialize, encode_program,
     protocol::binding,
 };
 

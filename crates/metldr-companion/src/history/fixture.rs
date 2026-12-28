@@ -2,7 +2,7 @@ use crate::{
     agent_model::{Activity, Launch},
     model::{Page, Run, Source, Status, Store, View},
 };
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableDatabase;
 use std::{collections::BTreeMap, path::PathBuf};
 
 const STORE: &str = "0123456789abcdef0123456789abcdef";
