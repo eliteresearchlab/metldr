@@ -214,6 +214,7 @@ struct State {
     browser_receipts_open: bool,
     secret: secrets::SecretEntry,
     app_card: cards::Shown,
+    app_rows: RefCell<std::collections::BTreeMap<String, cards::Shown>>,
     /// The plan or browser step that waits for an answer.
     step_card: cards::Shown,
     answers: answers::Answers,
@@ -266,6 +267,7 @@ impl Default for State {
             browser_receipts_open: false,
             secret: secrets::SecretEntry::default(),
             app_card: Default::default(),
+            app_rows: Default::default(),
             step_card: Default::default(),
             answers: answers::Answers::default(),
             thread_rect: ::rune::Live::new([0.0; 4]),
@@ -1870,6 +1872,7 @@ impl Destination {
 
     fn row(self, s: &State, selected: Option<Self>, value: &str) -> El {
         rows::value(s, self.key(), self.title(), value, selected == Some(self), move |s, tx| {
+            s.app_rows.get_mut().clear();
             s.setup_error = false;
             s.settings.clear_keys();
             if self == Self::Tasks {

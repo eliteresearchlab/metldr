@@ -67,6 +67,8 @@ fn app_row(s: &State, app: &DesktopAppView, enabled: bool) -> El {
         AppState::Connected | AppState::Allowed => (AppChange::Disconnect, "Disconnect"),
         AppState::Revoked => (AppChange::Disconnect, "Try again"),
     });
+    let shown = s.app_rows.borrow_mut().entry(app.app.clone()).or_default().clone();
+    shown.draw(action.map_or("", |(_, verb)| verb).into(), cards::now_ms());
     let t = s.preferences.typography();
     let label = t.text(&app.label).font(d::label(t)).wrap_anywhere();
     row()
@@ -78,7 +80,11 @@ fn app_row(s: &State, app: &DesktopAppView, enabled: bool) -> El {
         .child(col().grow(1.0).shrink().min_w(0.0).child(label).child(line))
         .children(action.map(|(change, verb)| {
             let name = app.app.clone();
-            rows::action(s, row_key(app), verb, false, enabled, Cue::Press, move |s, _| s.change_app(change, &name))
+            rows::action(s, row_key(app), verb, false, enabled, Cue::Press, move |s, _| {
+                if shown.press(cards::now_ms()) {
+                    s.change_app(change, &name);
+                }
+            })
                 .label(format!("{verb} {}", app.label))
                 .mr(-d::GAP)
         }))
@@ -191,5 +197,19 @@ mod checks {
         let apps = [app("codex_app", Some(AppState::Off)), app("opencode_desktop", Some(AppState::Elsewhere)), app("cursor", Some(AppState::Allowed))];
         assert_eq!(asking(&apps).unwrap().app, "cursor", "an app that cannot be answered hides nobody");
         assert!(asking(&apps[..2]).is_none());
+
+        let state = State::default();
+        let _ = list(&state, col(), &apps, true);
+        let cursor = state.app_rows.borrow()["cursor"].clone();
+        let codex = state.app_rows.borrow()["codex_app"].clone();
+        assert!(!codex.press(cards::now_ms()));
+        let now = cards::now_ms() + 500.0;
+        assert!(codex.press(now) && !codex.press(now + 100.0));
+        assert!(cursor.settled(now), "another row has its own guard");
+        cursor.draw(String::new(), 0.0);
+        cursor.draw("Disconnect".into(), cards::now_ms() - 500.0);
+        assert!(cursor.settled(cards::now_ms()));
+        let _ = app_row(&state, &app("cursor", Some(AppState::Off)), true);
+        assert!(!cursor.press(cards::now_ms()), "Disconnect just changed to Connect");
     }
 }

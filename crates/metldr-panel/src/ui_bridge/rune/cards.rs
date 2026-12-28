@@ -120,6 +120,15 @@ impl Shown {
         now - self.0.borrow().1 >= Self::SETTLE_MS
     }
 
+    /// Ignore a second press even if the first one has not yet changed the button.
+    pub(super) fn press(&self, now: f64) -> bool {
+        if !self.settled(now) {
+            return false;
+        }
+        self.0.borrow_mut().1 = now;
+        true
+    }
+
     /// Whether an answer comes too soon to count. A no always counts.
     pub(super) fn early(&self, approve: bool) -> bool {
         approve && !self.settled(now_ms())
