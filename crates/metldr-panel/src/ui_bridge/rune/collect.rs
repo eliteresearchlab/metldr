@@ -369,7 +369,7 @@ impl State {
         spawn_local(async move {
             let first = async {
                 let (tab, url) = gateway::active_tab().await?;
-                if !gateway::is_project_key(&chat) && chat.starts_with("http") && chat != gateway::page_key(&url) {
+                if chat.starts_with("http") && chat != gateway::page_key(&url) {
                     return Err(FlowError::Host("Return to the original page to collect rows.".into()));
                 }
                 if pdf(&url) { return Ok(None) }
