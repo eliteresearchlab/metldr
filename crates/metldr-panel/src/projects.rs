@@ -67,7 +67,7 @@ impl Project {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChatEntry {
     pub(crate) link: ChatLink,
-    pub(crate) label: String,
+    pub(crate) number: u32,
     pub(crate) project: Option<String>,
 }
 
@@ -93,7 +93,7 @@ impl Catalog {
         }
         let mut previous = None;
         for chat in &self.chats {
-            if !chat.link.valid() || chat.label.trim().is_empty()
+            if !chat.link.valid() || chat.number == 0
                 || chat.project.as_ref().is_some_and(|id| !self.projects.contains_key(id))
                 || previous.is_some_and(|prev| prev >= &chat.link) {
                 return Err("Invalid chat reference.");
@@ -123,19 +123,30 @@ impl Catalog {
         Ok(())
     }
 
-    pub(crate) fn remove_project(&mut self, id: &str) {
+    pub(crate) fn remove_project(&mut self, id: &str) -> Result<(), &'static str> {
+        // Chats from two deleted projects share one list. Keep its labels distinct.
+        let offset = self.chats.iter().filter(|c| c.project.is_none()).map(|c| c.number).max().unwrap_or(0);
+        if self.chats.iter().any(|c| c.project.as_deref() == Some(id) && c.number > u32::MAX - offset) {
+            return Err("No more chat numbers.");
+        }
         self.projects.remove(id);
         for chat in &mut self.chats {
-            if chat.project.as_deref() == Some(id) { chat.project = None; }
+            if chat.project.as_deref() == Some(id) {
+                chat.number += offset;
+                chat.project = None;
+            }
         }
+        Ok(())
     }
 
     pub(crate) fn assign(&mut self, link: ChatLink, project: &str) -> Result<(), &'static str> {
         if !link.valid() || !self.projects.contains_key(project) { return Err("Invalid chat reference."); }
-        let last = self.chats.iter().filter(|c| c.project.as_deref() == Some(project))
-            .filter_map(|c| c.label.strip_prefix("Chat ")?.parse::<usize>().ok()).max().unwrap_or(0);
-        let next = last.checked_add(1).ok_or("No more chat numbers.")?;
-        let entry = ChatEntry { link, label: format!("Chat {next}"), project: Some(project.into()) };
+        let last = self.chats.iter()
+            .filter(|c| c.project.as_deref() == Some(project))
+            .map(|c| c.number)
+            .max().unwrap_or(0);
+        let number = last.checked_add(1).ok_or("No more chat numbers.")?;
+        let entry = ChatEntry { link, number, project: Some(project.into()) };
         match self.position(&entry.link) {
             Ok(i) => self.chats[i] = entry,
             Err(i) => self.chats.insert(i, entry),
@@ -159,13 +170,16 @@ mod checks {
         catalog.assign(a.clone(), "p1").unwrap();
         catalog.assign(b.clone(), "p2").unwrap();
         catalog.assign(a.clone(), "p2").unwrap();
-        assert_eq!(catalog.chat(&a).unwrap().label, "Chat 2");
-        catalog.remove_project("p2");
+        assert_eq!(catalog.chat(&a).unwrap().number, 2);
+        catalog.remove_project("p2").unwrap();
         let decoded: Catalog = serde_json::from_str(&serde_json::to_string(&catalog).unwrap()).unwrap();
         decoded.validate().unwrap();
         assert_eq!(decoded.chats.len(), 2);
         assert!(decoded.chats.iter().all(|chat| chat.project.is_none()));
         assert_eq!(decoded.projects["p1"].brief, "brief");
+        catalog.assign(b.clone(), "p1").unwrap();
+        catalog.remove_project("p1").unwrap();
+        assert_eq!(catalog.chat(&b).unwrap().number, 3);
     }
 
     #[test]

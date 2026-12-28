@@ -237,20 +237,14 @@ pub(super) fn forget(chat: &str) {
     }
 }
 
-/// Moves the saved collection and displayed rows with its chat when an ordinary chat enters a project.
-pub(super) fn move_rows(updates: &Updates, from: &str, to: &str) {
-    if from == to { return; }
-    if let Some(storage) = draft::storage()
-        && let Some(mut collection) = storage.get_item(KEY).ok().flatten().and_then(|raw| for_chat(&raw, from))
-    {
-        collection.chat = to.to_owned();
-        if let Ok(raw) = serde_json::to_string(&collection) {
-            let _ = storage.set_item(KEY, &raw);
-        }
-    }
-    if let Some(collection) = updates.collection.borrow_mut().as_mut().filter(|c| c.chat == from) {
-        collection.chat = to.to_owned();
-    }
+/// A retry sees either the original collection or its new chat key.
+pub(super) fn move_rows(from: &str, to: &str) -> Result<(), JsValue> {
+    let storage = draft::storage().ok_or(JsValue::NULL)?;
+    let Some(raw) = storage.get_item(KEY)? else { return Ok(()) };
+    let Some(mut collection) = for_chat(&raw, from) else { return Ok(()) };
+    collection.chat = to.to_owned();
+    let encoded = serde_json::to_string(&collection).map_err(|_| JsValue::NULL)?;
+    storage.set_item(KEY, &encoded)
 }
 
 impl Updates {

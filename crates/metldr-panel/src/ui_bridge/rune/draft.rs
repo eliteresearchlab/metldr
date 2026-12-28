@@ -32,7 +32,8 @@ pub(super) fn storage() -> Option<web_sys::Storage> {
 }
 
 fn key(store: &str, conversation: &str) -> std::borrow::Cow<'static, str> {
-    if store == BROWSER.0 && crate::projects::is_project_key(conversation) {
+    // Companion conversation IDs include the store. Ordinary page chats share a prompt.
+    if store != BROWSER.0 || crate::projects::is_project_key(conversation) {
         format!("{KEY}:{conversation}").into()
     } else {
         KEY.into()
@@ -47,7 +48,13 @@ fn read(storage: &web_sys::Storage, key: &str) -> Option<Draft> {
 pub(super) const BROWSER: (&str, &str) = ("browser", "");
 
 pub(super) fn restore((store, conversation): (&str, &str)) -> Option<String> {
-    read(&storage()?, &key(store, conversation))?.for_chat(store, conversation)
+    let storage = storage()?;
+    let slot = key(store, conversation);
+    let saved = read(&storage, &slot).or_else(|| {
+        // Earlier versions kept the last companion draft in the shared slot.
+        (store != BROWSER.0).then(|| read(&storage, KEY)).flatten()
+    });
+    saved?.for_chat(store, conversation)
 }
 
 pub(super) fn close_chat(store: &str, conversation: &str) {
@@ -56,11 +63,15 @@ pub(super) fn close_chat(store: &str, conversation: &str) {
 }
 
 fn remove(store: &str, conversation: &str) {
-    let key = key(store, conversation);
-    if let Some(storage) = storage()
-        && read(&storage, &key).is_some_and(|d| d.belongs_to(store, conversation))
+    let Some(storage) = storage() else { return };
+    let slot = key(store, conversation);
+    if slot != KEY {
+        let _ = storage.remove_item(&slot);
+    }
+    if (slot == KEY || store != BROWSER.0)
+        && read(&storage, KEY).is_some_and(|d| d.belongs_to(store, conversation))
     {
-        let _ = storage.remove_item(&key);
+        let _ = storage.remove_item(KEY);
     }
 }
 
@@ -104,6 +115,9 @@ pub(super) fn changed((store, conversation): (&str, &str), text: &str) {
 
 #[test]
 fn restore_only_the_matching_chats_bounded_question() {
+    assert_ne!(key("one", "one:1"), key("one", "one:2"));
+    assert_ne!(key("one", "one:1"), KEY);
+    assert_eq!(key(BROWSER.0, BROWSER.1), KEY);
     let draft = |text: &str| Draft {
         store: "one".into(),
         conversation: "chat".into(),

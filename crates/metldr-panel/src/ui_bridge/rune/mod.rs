@@ -1180,9 +1180,8 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
                 state
                     .conversations
                     .set_older_cursor(updates.presentation.borrow_mut().older_cursor.take(), false);
-                if let Some(text) = draft.filter(|text| !text.is_empty()).or_else(|| draft::restore((&core.scope.store, &core.scope.conversation))) {
-                    state.replace_draft(text);
-                }
+                let restored = draft.filter(|text| !text.is_empty())
+                    .or_else(|| draft::restore((&core.scope.store, &core.scope.conversation)));
                 state.selection = core
                     .page
                     .execution_preference
@@ -1205,6 +1204,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
                     .map(|run| Rc::new(active::Active::new(Rc::clone(&core), run)));
                 updates.restore_rows(&collect::companion_key(&core.scope.store, &core.scope.conversation));
                 state.session = Session::Ready(core);
+                if let Some(text) = restored { state.replace_draft(text); }
                 if let Some(core) = state.core().cloned() {
                     state.conversations.refresh_titles(&core, &updates);
                 }
@@ -1266,7 +1266,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         Some(Some(gateway)) => {
             state.session = Session::Gateway(Rc::clone(&gateway));
             updates.presentation.borrow_mut().error = None;
-            if state.draft.text.is_empty() && let Some(text) = draft::restore(draft::BROWSER) {
+            if state.draft.text.is_empty() && let Some(text) = draft::restore(projects::draft_key(&gateway.key.borrow())) {
                 state.replace_draft(text);
             }
             // The page's summary, where the summary settings call for one.
@@ -2184,7 +2184,8 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         _ => ("composer-dock", composer),
     };
     // A scroll area does not count its own bottom padding, so the space below the last message is here.
-    let body = col().w_full().max_w(COLUMN).pb(16.0).gap(32.0).children(projects::context(state)).children(head).child(thread);
+    let body = col().w_full().max_w(COLUMN).pb(16.0).gap(32.0)
+        .children(projects::context(state)).children(head).child(thread);
     // An empty chat starts from the top, not the centre: a row that arrives late lands under the
     // others and moves none of them.
     let scroll = col()
