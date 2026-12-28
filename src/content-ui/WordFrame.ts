@@ -2,7 +2,6 @@
 // draws it (Rust and Rune, under the extension's policy on every site) and pulls its job through
 // the extension; this script reads the selection, places the frame and closes it.
 
-const LANGUAGE_SUBDOMAIN_REGEX = /^([a-z]{2})\./
 const WHITESPACE_REGEX = /\s/
 const VALID_WORD_REGEX = /^[\p{L}\p{M}'-]+$/u
 const SENTENCE_END_REGEX = /[.!?\n]/
@@ -16,17 +15,19 @@ const IDLE_MS = 60_000
 
 interface ContextData {
   fullSentence: string
-  pageLang?: string
+  documentLang: string
 }
 
 interface Job {
+  selection: number
   word: string
-  context: ContextData
+  answer?: unknown
 }
 
 export class WordFrame {
   private frame: HTMLIFrameElement | null = null
   private job: Job | null = null
+  private selection = 0
   private anchor: Range | null = null
   private size: [number, number] = [352, 160]
   private shown = false
@@ -77,12 +78,6 @@ export class WordFrame {
     this.removeFrame()
   }
 
-  private pageLanguage(): string | undefined {
-    const declared = document.documentElement.lang?.split('-')[0]?.toLowerCase()
-    if (declared && declared.length === 2) return declared
-    return window.location.hostname.match(LANGUAGE_SUBDOMAIN_REGEX)?.[1]
-  }
-
   private cancelPending(): void {
     if (!this.pending) return
     clearTimeout(this.pending)
@@ -93,6 +88,7 @@ export class WordFrame {
   }
 
   private readonly handleTextSelection = (event: MouseEvent): void => {
+    if (!event.isTrusted) return
     this.lastDoubleClick = Date.now()
     this.cancelPending()
     const target = event.target as HTMLElement
@@ -118,7 +114,8 @@ export class WordFrame {
     }
     const context: ContextData = {
       fullSentence: text.substring(start, end).trim(),
-      pageLang: this.pageLanguage()
+      // Only the first two letters and a possible subtag boundary matter.
+      documentLang: document.documentElement.lang?.slice(0, 3).toWellFormed() ?? ''
     }
     const anchor = range.cloneRange()
     this.listen()
@@ -127,7 +124,7 @@ export class WordFrame {
       const on = await enabled
       if (this.pending !== pending) return
       this.pending = null
-      if (on) this.show({ word, context }, anchor)
+      if (on) this.show(word, context, anchor)
       else this.stopListening()
     }, SETTLE_MS)
     // With lookups on, the frame starts while the double-click settles; it gets the job only
@@ -138,12 +135,13 @@ export class WordFrame {
   // A hidden frame can shrink back to its loading size and only reports changes.
   private readonly onFrameMessage = (event: MessageEvent): void => {
     // The browser sets the origin, so a page script cannot pass for the frame.
-    if (!this.frame || event.origin !== `chrome-extension://${chrome.runtime.id}` || event.data?.metldr !== 'word') return
+    if (!event.source || event.source !== this.frame?.contentWindow
+      || event.origin !== `chrome-extension://${chrome.runtime.id}` || event.data?.metldr !== 'word') return
     if (Array.isArray(event.data.size)) {
       this.size = [Number(event.data.size[0]) || this.size[0], Number(event.data.size[1]) || this.size[1]]
       this.place()
     }
-    if (event.data.close) this.hide()
+    if (event.data.close && this.job && event.data.selection === this.job.selection) this.hide()
   }
 
   private removeFrame(): void {
@@ -168,7 +166,8 @@ export class WordFrame {
     return frame
   }
 
-  private show(job: Job, anchor: Range): void {
+  private async show(word: string, context: ContextData, anchor: Range): Promise<void> {
+    const job: Job = { selection: ++this.selection, word }
     this.job = job
     this.anchor = anchor
     const frame = this.ensureFrame()
@@ -177,6 +176,11 @@ export class WordFrame {
     this.shown = true
     this.place()
     frame.style.visibility = 'visible'
+    // The frame can reload during graphics startup. The selection owns one request across reloads.
+    const answer = await chrome.runtime.sendMessage({ type: 'WORD_LOOKUP', word, context }).catch(() => null)
+    if (this.job !== job) return
+    job.answer = answer ?? {}
+    frame.contentWindow?.postMessage({ metldr: 'next' }, '*')
   }
 
   private hide(): void {

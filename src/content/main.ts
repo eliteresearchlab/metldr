@@ -12,8 +12,9 @@ document.dispatchEvent(new Event('metldr:retire'))
 for (const stale of document.querySelectorAll('iframe[aria-label^="metldr "]')) stale.remove()
 
 // A PDF tab shows the browser's viewer: the PDF tools sit over it.
-void onceAccepted(() => {
+const retire = onceAccepted(() => {
   if (document.contentType === 'application/pdf') return showPdfTools()
   const words = new WordFrame()
-  document.addEventListener('metldr:retire', () => words.retire(), { once: true })
+  return () => words.retire()
 })
+document.addEventListener('metldr:retire', retire, { once: true })

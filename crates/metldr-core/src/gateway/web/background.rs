@@ -89,7 +89,7 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
             None => json!({"success": false, "error": "no tab"}),
         },
         "INPAGE_PULL" => return inpage_pull(&sender, tab).await,
-        "WORD_LOOKUP" => word_answer(&msg).await,
+        "WORD_LOOKUP" => word_answer(&msg, &sender).await,
         "DICTIONARY" => {
             return dictionary::dictionary_request(message).await.unwrap_or_else(|e| to_js(&json!({"error": err(e)})));
         }
@@ -209,11 +209,15 @@ async fn inpage_pull(sender: &Value, tab: Option<i32>) -> JsValue {
     }
 }
 
-async fn word_answer(msg: &Value) -> Value {
+async fn word_answer(msg: &Value, sender: &Value) -> Value {
     let Some(word) = msg["word"].as_str() else {
         return json!({"success": false, "error": "invalid word"});
     };
-    match word::gateway_word_lookup(word, &msg["context"]).await {
+    let context = crate::word::Context::from_page(&msg["context"], || {
+        sender["tab"]["url"].as_str().and_then(|url| web_sys::Url::new(url).ok())
+            .map(|url| url.hostname()).unwrap_or_default()
+    });
+    match word::gateway_word_lookup(word, context).await {
         Ok(result) => {
             spawn_local(stats::record(&crate::stats::Event::Lookup));
             json!({"success": true, "result": result})
