@@ -300,6 +300,15 @@ fn parse_query(query: &str) -> Result<Query> {
     Ok(Query::Text(query.to_string()))
 }
 
+/// A warning for a filtered view when `outline` misses a frame's content, so a reader retries
+/// instead of taking the control for absent. Page text is always quoted and cannot match.
+pub fn missing_frames<'a>(outline: impl IntoIterator<Item = &'a str>) -> Option<&'static str> {
+    outline
+        .into_iter()
+        .any(|line| line.trim_start().strip_prefix("- ... ").is_some_and(|note| note.contains("not captured (")))
+        .then_some("- ... not every frame was read; take the snapshot again if something is missing")
+}
+
 pub fn find_lines(lines: &[String], query: &str, context: Option<i64>) -> Result<String> {
     let context = context.unwrap_or(2).clamp(0, 10) as usize;
     let parsed = parse_query(query)?;
@@ -317,7 +326,12 @@ pub fn find_lines(lines: &[String], query: &str, context: Option<i64>) -> Result
             Query::Text(text) => serde_json::to_string(text).unwrap(),
             Query::Regex(_, source) => source.clone(),
         };
-        return Ok(format!("No snapshot lines matched {shown}."));
+        let mut text = format!("No snapshot lines matched {shown}.");
+        if let Some(warning) = missing_frames(lines.iter().map(String::as_str)) {
+            text.push('\n');
+            text.push_str(warning);
+        }
+        return Ok(text);
     }
     let mut included = std::collections::BTreeSet::new();
     for &index in &matches {
@@ -334,6 +348,7 @@ pub fn find_lines(lines: &[String], query: &str, context: Option<i64>) -> Result
         output.push(lines[index].clone());
         previous = Some(index);
     }
+    output.extend(missing_frames(lines.iter().map(String::as_str)).map(str::to_owned));
     Ok(output.join("\n"))
 }
 
@@ -1145,6 +1160,11 @@ mod tests {
         assert_eq!(found, "1 matching snapshot line:\n...\n- line 4\n- line 5\n- line 6");
         assert!(find_lines(&lines, "/LINE [12]$/i", Some(0)).unwrap().starts_with("2 matching snapshot lines:"));
         assert_eq!(find_lines(&lines, "nope", None).unwrap(), "No snapshot lines matched \"nope\".");
+        let slow = [lines[0].clone(), "  - ... content not captured (the iframe is gone or has no frame attached)".into()];
+        for query in ["nope", "line 0"] {
+            assert!(find_lines(&slow, query, Some(0)).unwrap().contains("not every frame was read"));
+        }
+        assert_eq!(missing_frames(["- text \"- ... content not captured (\""]), None);
     }
 
     #[test]

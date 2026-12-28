@@ -28,6 +28,7 @@ mod tools;
 
 pub use page::{Element, TabPage};
 pub use scripts::{helpers, injected_source};
+pub use snapshot::missing_frames;
 pub use tools::{tool, tools};
 
 use std::sync::Arc;

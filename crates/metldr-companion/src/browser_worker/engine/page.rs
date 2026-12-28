@@ -271,6 +271,7 @@ impl Page {
         }
         let mut text = String::new();
         metldr_core::decide::elements::write_shortlist(&shortlist, ranked.len(), &by, &mut text);
+        text.extend(browse_page::missing_frames(outline.lines()));
         Ok(json!({ "kind": "page_snapshot", "text": text }))
     }
 
