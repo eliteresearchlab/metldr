@@ -117,9 +117,13 @@ async function reportTitles() {
       }
       if (!titleUrls) {
         const stored = (await chrome.storage.local.get(SCHEDULES))[SCHEDULES];
-        const list = JSON.parse(stored || '[]');
+        const list = typeof stored === 'string' ? JSON.parse(stored) : [];
         titleUrls = new Set<string>();
-        for (const item of list) if (item.title && item.paused == null) titleUrls.add(item.task.url);
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            if (item?.title && item.paused == null && typeof item.task?.url === 'string') titleUrls.add(item.task.url);
+          }
+        }
       }
       const watched = titleUrls.has(update.url);
       if (watched) await loadWorker();
