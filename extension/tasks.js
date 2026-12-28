@@ -240,33 +240,6 @@ function recordTask({listen, origin}) {
   return true;
 }
 
-// A page that is not in front gets Cancel from confirm() and prompt() at once. These two run in the
-// page's own world to notice that. The page could forge the mark, so it may only ever fail a run.
-function markQuestions(key) {
-  if (key in globalThis) return {asked:globalThis[key].asked};
-  let asked = false;
-  const restore = [];
-  Object.defineProperty(globalThis, key, {configurable:true, value:{
-    get asked() { return asked; },
-    clear() {
-      for (const undo of restore) undo();
-      delete globalThis[key];
-    },
-  }});
-  for (const name of ["confirm", "prompt"]) {
-    const native = globalThis[name];
-    const wrap = function (...args) {
-      asked = true;
-      return native.apply(this, args);
-    };
-    globalThis[name] = wrap;
-    if (globalThis[name] !== wrap) return {asked:true};
-    restore.push(() => { if (globalThis[name] === wrap) globalThis[name] = native; });
-  }
-  return {asked:false};
-}
-const askedQuestion = key => ({asked:globalThis[key]?.asked === true});
-
 // One run of a task at a time, in any panel or on a schedule. Chrome frees the lock of a page or
 // worker that goes away.
 const hold = task => new Promise((acquired, reject) => {
@@ -277,17 +250,28 @@ const hold = task => new Promise((acquired, reject) => {
 });
 
 // The panel owns the connection. Closing it removes the recorder even on an idle page. In the
-// `background`, for schedules, the bridge listens to no tab event, so it never wakes the worker.
+// `background`, for schedules, the bridge watches only the run's own hidden tab through Chrome's
+// debugger and listens to no tab event outside that run.
 export function taskBridge(chat, background = false) {
   let live;
+  function stopWatching(session) {
+    if (session.unwatch) { session.unwatch(); session.unwatch = null; }
+    if (session.debugger != null) {
+      const tabId = session.debugger;
+      session.debugger = null;
+      session.detaching = true;
+      chrome.debugger.detach({tabId}).catch(() => {});
+    }
+  }
   function stop() {
-    live?.port?.disconnect();
-    live?.free?.();
-    if (live?.documentId) {
-      const target = {tabId:live.tab, documentIds:[live.documentId]};
-      for (const world of background ? ["ISOLATED", "MAIN"] : ["ISOLATED"]) {
-        chrome.scripting.executeScript({target, world, func:key => globalThis[key]?.clear(), args:[live.key]}).catch(() => {});
-      }
+    const session = live;
+    if (!session) return;
+    stopWatching(session);
+    session.port?.disconnect();
+    session.free?.();
+    if (session.documentId) {
+      const target = {tabId:session.tab, documentIds:[session.documentId]};
+      chrome.scripting.executeScript({target, func:key => globalThis[key]?.clear(), args:[session.key]}).catch(() => {});
     }
     live = null;
   }
@@ -296,9 +280,56 @@ export function taskBridge(chat, background = false) {
   }
   // `lost`: the page gave no answer, so what it did is not known.
   function fail(session, error, lost) {
-    if (live !== session) return;
+    if (live !== session || session.terminal) return;
     report(session, {error, lost});
     stop();
+  }
+  // A dialog, detach, focus or close stops the run once. The event is kept until the worker
+  // sends Stop, so a command that was between two answers still gets it.
+  function settle(session, event, dialog = false) {
+    if (live !== session || session.terminal) return;
+    session.terminal = event;
+    if (dialog && session.debugger != null) {
+      const tabId = session.debugger;
+      const release = () => { if (session.debugger === tabId) stopWatching(session); };
+      const dismissed = chrome.debugger.sendCommand({tabId}, "Page.handleJavaScriptDialog", {accept:false}).catch(() => {});
+      const timer = setTimeout(release, 500);
+      dismissed.finally(() => { clearTimeout(timer); release(); });
+      if (session.opened) report(session, event);
+      return;
+    }
+    stopWatching(session);
+    if (session.opened) report(session, event);
+  }
+  function watchDebugger(session) {
+    if (!background || session.unwatch) return;
+    const current = (source) => source?.tabId === session.tab;
+    const onEvent = (source, method) => {
+      if (current(source) && method === "Page.javascriptDialogOpening") settle(session, {asked:true}, true);
+    };
+    const onDetach = source => {
+      if (!current(source) || session.detaching || session.terminal) return;
+      settle(session, {error:"The page is no longer being observed.", lost:session.applying === true});
+    };
+    const onActivated = ({tabId}) => {
+      if (tabId === session.tab && !session.terminal) settle(session, {error:"You opened its tab, so the run stopped.", lost:session.applying === true});
+    };
+    const onRemoved = tabId => {
+      if (tabId === session.tab && !session.terminal) settle(session, {error:"The tab closed.", lost:session.applying === true});
+    };
+    chrome.debugger.onEvent.addListener(onEvent);
+    chrome.debugger.onDetach.addListener(onDetach);
+    chrome.tabs.onActivated.addListener(onActivated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+    session.unwatch = () => {
+      chrome.debugger.onEvent.removeListener(onEvent);
+      chrome.debugger.onDetach.removeListener(onDetach);
+      chrome.tabs.onActivated.removeListener(onActivated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+    };
+  }
+  if (background) {
+    try { chrome.runtime.onSuspend.addListener(() => { if (live) stop(); }); } catch {}
   }
   const unavailable = "The page changed or is unavailable. Check site access.";
   async function inject(session, func, args, documentId, world = "ISOLATED") {
@@ -308,8 +339,6 @@ export function taskBridge(chat, background = false) {
     if (session !== live || frame?.result == null) throw Error();
     return frame;
   }
-  const asked = (session, documentId) => inject(session, askedQuestion, [session.key], documentId, "MAIN")
-    .then(({result}) => result.asked, () => false);
   async function watch(session, url) {
     const origin = URL.parse(url)?.origin;
     if (session !== live || !session.teaching) return;
@@ -331,10 +360,27 @@ export function taskBridge(chat, background = false) {
     });
   }
   async function open(url) {
-    if (!background) return chrome.tabs.create({url});
+    return chrome.tabs.create({url});
+  }
+  async function openForBackground(session) {
     const windows = await chrome.windows.getAll({windowTypes:["normal"]});
     const windowId = windows.find(w => !w.incognito)?.id;
-    return windowId !== undefined && chrome.tabs.create({url, windowId, active:false});
+    if (windowId === undefined) return null;
+    const tab = await chrome.tabs.create({url:"about:blank", windowId, active:false});
+    if (!tab) return null;
+    session.tab = tab.id;
+    watchDebugger(session);
+    try {
+      await chrome.debugger.attach({tabId:tab.id}, "1.3");
+      session.debugger = tab.id;
+      await chrome.debugger.sendCommand({tabId:tab.id}, "Page.enable");
+    } catch (error) {
+      stopWatching(session);
+      await chrome.tabs.remove(tab.id).catch(() => {});
+      session.tab = null;
+      throw error;
+    }
+    return tab;
   }
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function scan(session, command) {
@@ -366,7 +412,6 @@ export function taskBridge(chat, background = false) {
       if (match.pending || command.scan && !command.approved && (!candidates.length || candidates.some(c => c.repeat))) {
         if (performance.now() - started < (background ? 6000 : 3500)) {await wait(150); continue}
       }
-      if (background && session.acted && await asked(session, documentId)) return report(session, {asked:true});
       if (match.pending) {
         if (!command.scan) return fail(session, "The page did not settle.");
         return report(session, {performed:false, reason:"The page did not settle after the click."});
@@ -393,12 +438,32 @@ export function taskBridge(chat, background = false) {
         session.path = url.pathname;
         session.origin = url.origin;
         if (command.newTab) session.tab = null;
-        const tab = command.newTab ? await open(command.url)
-          : await chrome.tabs.update(command.tab, {url:command.url});
+        let tab;
+        if (background) {
+          if (!command.newTab) return fail(session, "A scheduled run needs its own tab.", true);
+          try {
+            tab = await openForBackground(session);
+            if (!tab) return fail(session, "No Chrome window was open.", true);
+            const moved = await chrome.tabs.update(tab.id, {url:command.url});
+            if (moved) tab = moved;
+          } catch {
+            const id = session.tab;
+            session.tab = null;
+            stopWatching(session);
+            if (id != null) await chrome.tabs.remove(id).catch(() => {});
+            if (session.terminal) { session.opened = true; report(session, session.terminal); return; }
+            return fail(session, "Could not watch the page.", true);
+          }
+        } else {
+          tab = command.newTab ? await open(command.url)
+            : await chrome.tabs.update(command.tab, {url:command.url});
+        }
         if (!tab) return fail(session, "No Chrome window was open.", true);
         session.tab = tab.id;
         session.lastAccessed = tab.lastAccessed;
+        session.opened = true;
         report(session, {opened:true, tab:{id:tab.id, lastAccessed:tab.lastAccessed}});
+        if (session.terminal) report(session, session.terminal);
         return;
       }
     }
@@ -417,12 +482,16 @@ export function taskBridge(chat, background = false) {
       if (background) {
         const tab = await chrome.tabs.get(session.tab);
         if (tab.active || tab.lastAccessed !== session.lastAccessed) return fail(session, "You opened its tab, so the run stopped.");
-        const {result} = await inject(session, markQuestions, [session.key], documentId, "MAIN");
-        if (result.asked) return report(session, {asked:true});
       }
       session.acted = true;
-      const {result} = await inject(session, taskPage, [{...query, apply:{...command.apply, candidates}}], documentId);
-      if (background && await asked(session, documentId)) return report(session, {asked:true});
+      session.applying = true;
+      let result;
+      try {
+        ({result} = await inject(session, taskPage, [{...query, apply:{...command.apply, candidates}}], documentId));
+      } finally {
+        session.applying = false;
+      }
+      if (session.terminal) return;
       const reason = result.refused ? "The field did not accept this value."
         : result.changed ? "The page or control changed." : undefined;
       report(session, {performed:result === true, reason});
@@ -439,7 +508,9 @@ export function taskBridge(chat, background = false) {
     if (command.stop) return;
     if (command.start) live = {id:command.id, fields:command.fields, key:crypto.randomUUID()};
     const s = live;
-    if (s && s.id === command.id) dispatch(s, command).catch(() => fail(s, unavailable, true));
+    if (!s || s.id !== command.id) return;
+    if (s.terminal) return report(s, s.terminal);
+    dispatch(s, command).catch(() => fail(s, unavailable, true));
   };
   if (background) return send;
   chrome.tabs.onRemoved.addListener(id => {
