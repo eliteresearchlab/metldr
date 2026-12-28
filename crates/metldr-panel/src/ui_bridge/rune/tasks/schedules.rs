@@ -99,10 +99,14 @@ async fn change_notifications(on: bool) -> Result<bool, ()> {
     }
 }
 
+fn read_list(text: Option<&str>) -> serde_json::Result<Vec<Schedule>> {
+    text.map_or(Ok(Vec::new()), serde_json::from_str)
+}
+
 pub(in super::super) fn load() {
     spawn_local(async {
         let text = store::text(KEY).await;
-        let loaded = text.as_deref().map_or(Ok(Vec::new()), |text| serde_json::from_str::<Vec<Schedule>>(text));
+        let loaded = read_list(text.as_deref());
         update(move |t, _| match loaded {
             Ok(list) => {
                 t.schedules = list;
@@ -131,7 +135,7 @@ pub(in super::super) fn notifications_changed(opted_in: bool) {
 pub(in super::super) fn changed(text: Option<String>) {
     let visible = document_visible();
     update_visible(move |t, chat_visible, _| {
-        let next: Vec<Schedule> = match text.as_deref().map_or(Ok(Vec::new()), |text| serde_json::from_str::<Vec<Schedule>>(text)) {
+        let next = match read_list(text.as_deref()) {
             Ok(list) => list,
             Err(_) => {
                 t.error = "Could not read your schedules.".into();
@@ -170,10 +174,7 @@ fn fresh_result(previous: &[Schedule], next: &[Schedule]) -> Option<(String, Out
 }
 
 pub(super) async fn stored() -> Vec<Schedule> {
-    store::text(KEY)
-        .await
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    read_list(store::text(KEY).await.as_deref()).unwrap_or_default()
 }
 
 /// Opens the schedule screen for a task name from a notification click. Never runs anything.

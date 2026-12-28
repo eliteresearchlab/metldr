@@ -96,8 +96,9 @@ impl PageTools {
                     return;
                 }
                 let has = |key: &str| crate::get(&changes, key).is_ok_and(|v| !v.is_undefined());
+                let new_value = |key: &str| crate::get(&changes, key).and_then(|c| crate::get(&c, "newValue"));
                 if has(POPUP) {
-                    let on = crate::get(&changes, POPUP).and_then(|c| crate::get(&c, "newValue"));
+                    let on = new_value(POPUP);
                     inbox.borrow_mut().popup =
                         Some(on.ok().and_then(|v| v.as_bool()) != Some(false));
                     if let Some(wake) = &wake {
@@ -105,7 +106,7 @@ impl PageTools {
                     }
                 }
                 if has(ROUTES) {
-                    let saved = crate::get(&changes, ROUTES).and_then(|c| crate::get(&c, "newValue"));
+                    let saved = new_value(ROUTES);
                     let preferred = saved.and_then(|s| crate::get(&s, "preferred"));
                     let route = preferred.ok().and_then(|value| gateway::json_of(&value));
                     inbox.borrow_mut().routes = Some(route.unwrap_or_default());
@@ -120,18 +121,11 @@ impl PageTools {
                     notes.load(wake.clone());
                 }
                 if has(crate::schedule::KEY) {
-                    let text = crate::get(&changes, crate::schedule::KEY)
-                        .and_then(|change| crate::get(&change, "newValue"))
-                        .ok()
-                        .and_then(|value| value.as_string());
+                    let text = new_value(crate::schedule::KEY).ok().and_then(|value| value.as_string());
                     tasks::schedules::changed(text);
                 }
                 if has(crate::schedule::NOTIFY_KEY) {
-                    let opted_in = crate::get(&changes, crate::schedule::NOTIFY_KEY)
-                        .and_then(|change| crate::get(&change, "newValue"))
-                        .ok()
-                        .and_then(|value| value.as_bool())
-                        == Some(true);
+                    let opted_in = new_value(crate::schedule::NOTIFY_KEY).is_ok_and(|value| value.as_bool() == Some(true));
                     tasks::schedules::notifications_changed(opted_in);
                 }
                 if has(SUMMARY_PREFS) {
