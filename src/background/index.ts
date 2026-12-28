@@ -55,19 +55,25 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 // Scheduled tasks. The worker module decides; the bridge acts on the run's own tab and gives each
-// command one answer. A page that never answers (an open dialog) must not outlive the worker,
-// which Chrome stops after 30 quiet seconds.
+// command one answer. Calling without a command stops the tab and releases a pending wait.
 const SCHEDULES = 'metldr.schedules';
 let answered: (event: string) => void = () => {};
 const inTab = taskBridge({ rune_task: (_, event) => answered(event) }, true);
-const runStep = (command: string) => new Promise<string>(resolve => {
-  const timer = setTimeout(resolve, 25_000, '{"error":"The page did not answer.","lost":true}');
-  answered = event => {
-    clearTimeout(timer);
-    resolve(event);
-  };
-  inTab(command);
-});
+function runStep(command?: string) {
+  if (command === undefined) {
+    inTab('{"stop":true}');
+    answered('{}');
+    return;
+  }
+  return new Promise<string>(resolve => {
+    const timer = setTimeout(resolve, 25_000, '{"error":"The page did not answer.","lost":true}');
+    answered = event => {
+      clearTimeout(timer);
+      resolve(event);
+    };
+    inTab(command);
+  });
+}
 
 async function schedules(command?: unknown): Promise<string | undefined> {
   // Without a schedule the module stays unloaded.

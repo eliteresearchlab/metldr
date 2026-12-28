@@ -16,7 +16,7 @@ const LONGEST: i64 = 10 * 60_000;
 struct Live {
     name: String,
     started: i64,
-    stopped: bool,
+    bridge: Option<Function>,
 }
 
 /// Why a run ended early. `lost`: the page gave no answer.
@@ -101,6 +101,7 @@ async fn change<T>(edit: impl FnOnce(&mut Vec<Schedule>, &[Saved]) -> T) -> Resu
 
 /// Starts the run of the schedule `pick` marks as running, once Chrome has kept the mark.
 async fn claim(
+    bridge: &Function,
     pick: impl FnOnce(&mut Vec<Schedule>, &[Saved]) -> Result<Option<usize>, String>,
 ) -> Result<Option<Schedule>, String> {
     let taken = Cell::new(false);
@@ -108,7 +109,7 @@ async fn claim(
         pick(list, tasks).map(|at| {
             at.map(|at| {
                 taken.set(true);
-                LIVE.set(Some(Live { name: list[at].task.name.clone(), started: schedule::now(), stopped: false }));
+                LIVE.set(Some(Live { name: list[at].task.name.clone(), started: schedule::now(), bridge: Some(bridge.clone()) }));
                 list[at].clone()
             })
         })
@@ -122,11 +123,13 @@ async fn claim(
 
 /// Asks the tab bridge for one step and gives its one answer.
 async fn ask(bridge: &Function, command: Value) -> Result<Value, Halt> {
+    stopped()?;
     let answer = async {
         let sent = bridge.call1(&JsValue::UNDEFINED, &command.to_string().into())?;
         JsFuture::from(sent.dyn_into::<Promise>()?).await
     };
     let text = answer.await.ok().and_then(|text| text.as_string()).unwrap_or_default();
+    stopped()?;
     let event: Value = serde_json::from_str(&text).map_err(|_| "The page is unavailable.")?;
     match event["error"].as_str() {
         Some(why) => Err(Halt { why: why.into(), lost: event["lost"] == true }),
@@ -136,8 +139,8 @@ async fn ask(bridge: &Function, command: Value) -> Result<Value, Halt> {
 
 fn stopped() -> Result<(), &'static str> {
     LIVE.with_borrow(|live| match live {
-        Some(live) if !live.stopped && schedule::now() - live.started < LONGEST => Ok(()),
-        Some(live) if !live.stopped => Err("It took more than 10 minutes."),
+        Some(live) if live.bridge.is_some() && schedule::now() - live.started < LONGEST => Ok(()),
+        Some(live) if live.bridge.is_some() => Err("It took more than 10 minutes."),
         _ => Err(STOPPED),
     })
 }
@@ -160,13 +163,14 @@ async fn ready() -> (bool, Vec<String>) {
     look.await.unwrap_or_default()
 }
 
-/// Stops the run in progress before its next step.
+/// Cancel a pending tab check too, before it can apply a step.
 pub(super) fn stop(name: Option<&str>) {
-    LIVE.with_borrow_mut(|live| {
-        if let Some(live) = live.as_mut().filter(|live| name.is_none_or(|name| name == live.name)) {
-            live.stopped = true;
-        }
+    let bridge = LIVE.with_borrow_mut(|live| {
+        live.as_mut().filter(|live| name.is_none_or(|name| name == live.name))?.bridge.take()
     });
+    if let Some(bridge) = bridge {
+        let _ = bridge.call0(&JsValue::UNDEFINED);
+    }
 }
 
 /// Does what the reader allowed and nothing else: `Run::decide` judges every step, and any answer
@@ -197,7 +201,6 @@ async fn perform(job: &Schedule, bridge: &Function, tab: &mut Value) -> Result<(
             Ok(())
         })
         .await??;
-        stopped()?;
         // Before the first step nothing was done; after it, a lost page is a failed run.
         let mut seen = ask(bridge, json!({"id":1,"scan":run.look()})).await.map_err(|h| Halt { lost: h.lost && i == 0, ..h })?;
         if seen["asked"] == true {
@@ -223,7 +226,6 @@ async fn perform(job: &Schedule, bridge: &Function, tab: &mut Value) -> Result<(
                 if job.ended(&saved_tasks().await?) {
                     return Err(EDITED.into());
                 }
-                stopped()?;
                 seen = ask(bridge, json!({"id":1,"apply":{"index":index,"value":value}})).await.map_err(|h| {
                     if h.lost { format!("Step {step} may have been done. {}", h.why).into() } else { h }
                 })?;
@@ -266,7 +268,7 @@ async fn catch_up(bridge: Function) -> Result<(), String> {
     loop {
         let (ready, mut held) = ready().await;
         held.extend_from_slice(&waiting);
-        let Some(job) = claim(|list, tasks| due(list, tasks, ready, &held)).await? else { return Ok(()) };
+        let Some(job) = claim(&bridge, |list, tasks| due(list, tasks, ready, &held)).await? else { return Ok(()) };
         // Leave a failed first load for the next wake, without delaying other due tasks.
         if work(&job, &bridge).await? {
             waiting.push(job.task.name);
@@ -302,9 +304,8 @@ async fn work(job: &Schedule, bridge: &Function) -> Result<bool, String> {
         Some(why) => Err(why.into()),
         None => perform(job, bridge, &mut tab).await,
     };
-    // The bridge answers nothing to this.
-    let _ = bridge.call1(&JsValue::UNDEFINED, &json!({"stop":true}).to_string().into());
     let name = &job.task.name;
+    stop(Some(name));
     let kept = change(|list, _| {
         LIVE.set(None);
         let Some(s) = list.iter_mut().find(|s| s.task.name == *name && s.running.is_some()) else { return false };
@@ -388,7 +389,7 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
     let name = command["name"].as_str().unwrap_or_default();
     if op == "run" {
         let (ready, held) = ready().await;
-        let job = claim(|list, tasks| {
+        let job = claim(bridge, |list, tasks| {
             if busy() {
                 return Err("A scheduled task is running. Try again when it ends.".into());
             }
