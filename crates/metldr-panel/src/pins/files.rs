@@ -98,7 +98,13 @@ pub(crate) async fn file(handle: &JsValue) -> Result<Blob, String> {
     file.dyn_into().map_err(|_| READ_ERROR.to_string())
 }
 
-pub(crate) async fn read(handle: &JsValue) -> Result<String, String> {
+pub(crate) struct Reading {
+    pub text: String,
+    pub pdf: Option<Blob>,
+    pub notice: Option<&'static str>,
+}
+
+pub(crate) async fn read(handle: &JsValue, owner: std::rc::Weak<crate::flow::PdfRead>) -> Result<Reading, String> {
     let blob = file(handle).await?;
     let name = crate::string_property(&blob, "name").map_err(|_| READ_ERROR)?;
     let pdf = blob.type_().eq_ignore_ascii_case("application/pdf")
@@ -110,16 +116,18 @@ pub(crate) async fn read(handle: &JsValue) -> Result<String, String> {
         bytes(&head).await?.starts_with(b"%PDF-")
     };
     if pdf {
-        let text = crate::flow::read_pdf(&blob).await.map_err(|_| "That PDF could not be read.")?;
-        if text.trim().is_empty() {
-            return Err(crate::flow::SCANNED.into());
-        }
-        if text.len() > metldr_conversation::MAX_QUESTION_BYTES {
-            return Err(LARGE.into());
-        }
-        return Ok(text);
+        let Ok(text) = crate::flow::read_pdf(&blob, Some(owner)).await else {
+            return Ok(Reading { text: String::new(), pdf: Some(blob), notice: Some("Could not extract text. Try viewing the pages.") });
+        };
+        let notice = if text.trim().is_empty() {
+            Some(crate::flow::SCANNED)
+        } else if text.len() > metldr_conversation::MAX_QUESTION_BYTES {
+            Some(LARGE)
+        } else { None };
+        let text = if notice.is_some() { String::new() } else { text };
+        return Ok(Reading { text, pdf: Some(blob), notice });
     }
-    text(&blob).await
+    Ok(Reading { text: text(&blob).await?, pdf: None, notice: None })
 }
 
 pub(crate) async fn text(blob: &Blob) -> Result<String, String> {

@@ -9,6 +9,7 @@ use crate::pins::{self as storage, Pin, files};
 use std::sync::Arc;
 mod cells;
 mod edit;
+mod pages;
 use storage::sheets::reader::{Reader, Request};
 
 /// A text file (Lucide file-text).
@@ -53,6 +54,8 @@ struct Preview {
     name: String,
     text: String,
     cells: Option<cells::Grid>,
+    pdf: Option<web_sys::Blob>,
+    notice: Option<&'static str>,
 }
 
 pub(super) struct Panel {
@@ -64,6 +67,8 @@ pub(super) struct Panel {
     workbook: Option<cells::Workbook>,
     saved: Option<String>,
     reader: Reader,
+    viewer: Option<pages::Viewer>,
+    pdf: Rc<crate::flow::PdfRead>,
     busy: bool,
     error: String,
 }
@@ -86,7 +91,7 @@ pub(super) fn open(state: &mut State, tx: &mut Tx) {
     state.source_engaged = false;
     state.pins = Some(Panel {
         chat: Rc::new(chat), alive: Arc::new(()), pins: vec![], preview: None, menu: None,
-        reader: Reader::default(), workbook: None, saved: None,
+        reader: Reader::default(), workbook: None, saved: None, viewer: None, pdf: Rc::default(),
         busy: false, error: String::new(),
     });
     tx.focus("pins-back");
@@ -105,7 +110,8 @@ enum Action {
     Remove(String),
     Enable(String, bool),
     Confirm(String),
-    Preview(String),
+    Preview(String, std::rc::Weak<crate::flow::PdfRead>),
+    Page(String, JsValue, pages::Request),
     Cells(cells::Document, String, Option<String>, usize),
     Prepare(Box<edit::Draft>),
     Save(Box<edit::Save>),
@@ -115,6 +121,7 @@ enum Action {
 enum Outcome {
     List(Vec<Pin>),
     Preview(Preview),
+    Page(pages::Page),
     Workbook(cells::Workbook),
     Prepared(edit::Review),
     Saved(String),
@@ -136,7 +143,7 @@ async fn perform(chat: Rc<Chat>, alive: std::sync::Weak<()>, version: u64, actio
             String::new()
         } else { "Could not open the selection. Choose a file inside the pinned folder.".into() }
     };
-    if let Action::Preview(id) = action {
+    if let Action::Preview(id, owner) = action {
         let root = access(chat.clone(), id.clone()).await.map_err(|_| changed)?;
         check().map_err(|_| changed)?;
         let selected = files::select(&root).await.map_err(cancelled)?;
@@ -152,14 +159,24 @@ async fn perform(chat: Rc<Chat>, alive: std::sync::Weak<()>, version: u64, actio
             if !book.document.current(&root).await { return Err(changed.into()); }
             return Ok(Outcome::Workbook(book));
         }
-        let text = files::read(&selected).await;
-        if matches!(text.as_deref(), Err(e) if e == files::PERMISSION || e == files::READ_ERROR) {
+        let reading = files::read(&selected, owner).await;
+        check().map_err(|_| changed)?;
+        if matches!(&reading, Err(e) if e == files::PERMISSION || e == files::READ_ERROR) {
             let _ = storage::invalidate(&id).await;
         }
-        let text = text?;
+        let files::Reading { text, pdf, notice } = reading?;
         let root = access(chat, id.clone()).await.map_err(|_| changed)?;
         if !files::current(&root, &selected).await { return Err(changed.into()); }
-        return Ok(Outcome::Preview(Preview { id, selected, name, text, cells: None }));
+        return Ok(Outcome::Preview(Preview { id, selected, name, text, cells: None, pdf, notice }));
+    }
+    if let Action::Page(id, selected, request) = action {
+        let root = access(chat.clone(), id.clone()).await.map_err(|_| changed)?;
+        if !files::current(&root, &selected).await { return Err(changed.into()); }
+        check().map_err(|_| changed)?;
+        let page = request.render().await?;
+        let root = access(chat, id).await.map_err(|_| changed)?;
+        if !files::current(&root, &selected).await { return Err(changed.into()); }
+        return Ok(Outcome::Page(page));
     }
     if let Action::Cells(document, sheet, address, room) = action {
         let root = access(chat.clone(), document.id.clone()).await.map_err(|_| changed)?;
@@ -246,8 +263,9 @@ fn run(state: &mut State, action: Action) {
         Action::Pin(true) => Some("pin-folder".into()),
         Action::Pin(false) | Action::Remove(_) => Some("pin-file".into()),
         Action::Enable(id, _) => Some(format!("pin-more-{id}")),
-        Action::Preview(id) | Action::Confirm(id) | Action::Insert(id, _) => Some(format!("pin-read-{id}")),
+        Action::Preview(id, _) | Action::Confirm(id) | Action::Insert(id, _) => Some(format!("pin-read-{id}")),
         Action::Cells(..) => Some("sheet-range".into()),
+        Action::Page(..) => Some("pdf-zoom".into()),
         Action::Prepare(_) => Some("sheet-review".into()),
         Action::Save(_) => Some("sheet-save".into()),
     };
@@ -267,6 +285,7 @@ fn run(state: &mut State, action: Action) {
                     panel.busy = false;
                     match result {
                         Err(e) => {
+                            panel.viewer = None;
                             if let Some(list) = refreshed { panel.pins = list; }
                             if panel.workbook.as_ref().is_some_and(|w| !panel.pins.iter().any(|p| p.id == w.document.id && p.confirmed)) {
                                 panel.workbook = None;
@@ -284,6 +303,13 @@ fn run(state: &mut State, action: Action) {
                         }
                         Ok(Outcome::List(pins)) => panel.pins = pins,
                         Ok(Outcome::Preview(file)) => panel.preview = Some(file),
+                        Ok(Outcome::Page(page)) => {
+                            if let Some(pdf) = panel.viewer.as_mut() {
+                                pdf.page = Some(page);
+                                tx.focus("pdf-zoom");
+                            }
+                            return;
+                        }
                         Ok(Outcome::Workbook(book)) => panel.workbook = Some(book),
                         Ok(Outcome::Applied) => {}
                     }
@@ -312,7 +338,10 @@ impl Panel {
         if self.busy {
             body = body.child(rows::status(state, "Waiting for Chrome…", false));
         } else if let Some(file) = &self.preview {
-            body = body.child(preview(state, file));
+            body = body.child(match self.viewer.as_ref().and_then(|pdf| pdf.page.as_ref()) {
+                Some(page) => page.view(state, &file.name),
+                None => preview(state, file),
+            });
         } else if let Some(book) = &self.workbook {
             body = body.child(book.view(state));
         } else {
@@ -349,7 +378,7 @@ impl Panel {
         } else if !pin.confirmed {
             ("Allow read", Action::Confirm(pin.id.clone()))
         } else {
-            (if pin.folder { "Choose file" } else { "Preview" }, Action::Preview(pin.id.clone()))
+            (if pin.folder { "Choose file" } else { "Preview" }, Action::Preview(pin.id.clone(), Rc::downgrade(&self.pdf)))
         };
         let glyph = if pin.folder { &projects::FOLDER } else { &FILE };
         let tile = row().size(d::TARGET, d::TARGET).center().radius(chat::FRAME)
@@ -417,6 +446,10 @@ pub(super) fn back(state: &mut State, tx: &mut Tx) {
             else { grid.editor = None; tx.focus("sheet-edit"); }
             return;
         }
+        if panel.viewer.take().is_some() {
+            tx.focus("pdf-view");
+            return;
+        }
         if let Some(file) = panel.preview.take() {
             panel.error.clear();
             if panel.workbook.is_some() { tx.focus("sheet-range"); }
@@ -449,6 +482,9 @@ fn preview(state: &State, file: &Preview) -> El {
     }
     let (p, t) = (state.preferences.palette(), state.preferences.typography());
     let header = header(state, &file.name);
+    if let Some(notice) = file.notice {
+        return col().w_full().gap(d::EDGE).child(header).child(rows::hint(state, notice)).child(pages::launch(state));
+    }
     let raw = || col().w_full().padding(d::INSET).radius(chat::MENU).fill(chat::prompt(p)).border(d::RULE, p.line)
         .child(t.text(&file.text).font(d::label(t)).wrap_anywhere().selectable(true));
     let id = file.id.clone();
@@ -463,6 +499,8 @@ fn preview(state: &State, file: &Preview) -> El {
         .hover(p.ink_2).press(p.ink_3);
     let (actions, content) = if let Some(grid) = &file.cells && let Some(toggle) = grid.toggle(state) {
         (rows::actions(toggle, add), grid.view(state, raw))
+    } else if file.pdf.is_some() {
+        (rows::actions(pages::launch(state), add), raw())
     } else {
         (row().w_full().justify_end().child(add), raw())
     };

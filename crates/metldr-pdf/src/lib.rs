@@ -6,12 +6,13 @@ mod read;
 #[cfg(target_arch = "wasm32")]
 mod wasi;
 
-/// The `pages` that hold text, in order and a blank line apart, in one exact allocation.
-pub fn joined<'a>(pages: impl Iterator<Item = &'a str> + Clone) -> String {
-    let texts = pages.filter(|page| !page.trim().is_empty());
-    let size = texts.clone().map(|page| page.len() + 2).sum::<usize>().saturating_sub(2);
-    let mut out = String::with_capacity(size);
-    for page in texts {
+/// Reuse the full Markdown buffer. A scanned page can have a fence but no text.
+fn joined<'a>(mut out: String, pages: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    out.clear();
+    for (text, page) in pages {
+        if text.trim().is_empty() || page.trim().is_empty() {
+            continue;
+        }
         if !out.is_empty() {
             out.push_str("\n\n");
         }
@@ -24,7 +25,11 @@ pub fn joined<'a>(pages: impl Iterator<Item = &'a str> + Clone) -> String {
 mod tests {
     #[test]
     fn pages_without_text_leave_no_gap() {
-        let text = super::joined(["# One", " \n", "Two"].into_iter());
-        assert_eq!((text.as_str(), text.capacity()), ("# One\n\nTwo", 10));
+        let pages = [("One", "# One"), (" \n", "```text\n\n```"), ("Two", "Two")];
+        let buffer = String::from("original longer document");
+        let start = buffer.as_ptr();
+        let text = super::joined(buffer, pages.into_iter());
+        assert_eq!(text, "# One\n\nTwo");
+        assert_eq!(text.as_ptr(), start);
     }
 }

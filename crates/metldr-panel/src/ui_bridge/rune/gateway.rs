@@ -165,6 +165,7 @@ pub(super) struct Gateway {
     citations: RefCell<std::collections::HashMap<String, Rc<Vec<Citation>>>>,
     /// Each preparation has its own id, even on an immediate retry in the same chat.
     waiting: RefCell<Option<(u64, Preparation)>>,
+    pdf: Rc<crate::flow::PdfRead>,
     /// The page's automatic summary is being written; a question does not wait for it.
     summarizing: Cell<bool>,
     /// Questions go to everything the reader has read and saved, not the page.
@@ -261,6 +262,7 @@ impl Gateway {
             shown: RefCell::default(),
             shown_ids: RefCell::default(),
             waiting: RefCell::default(),
+            pdf: Rc::default(),
             summarizing: Cell::new(false),
             everywhere: Cell::new(false),
             searches: RefCell::default(),
@@ -573,7 +575,7 @@ impl Gateway {
 
     async fn summary_reply(&self, generation: u64, manual: bool) -> Value {
         // The page is read as the chat reads it (a PDF tab's file included), then summarized.
-        match capture(true, manual).await {
+        match capture(true, manual, manual.then(|| Rc::downgrade(&self.pdf))).await {
             Ok(page) if self.generation() == Some(generation) => {
                 let trigger = if manual { "manual" } else { "auto" };
                 let mut about = page.about;
@@ -742,7 +744,7 @@ impl Gateway {
                     unanswered_page(&mut self.turns.borrow_mut());
                     return self.send_question(text.to_owned(), 0, None);
                 }
-                let page = capture_tab(tab, false, true).await?;
+                let page = capture_tab(tab, false, true, Some(Rc::downgrade(&self.pdf))).await?;
                 let project = is_project_key(&key);
                 if self.generation() != generation || (!project && page_key(&page.url) != key) {
                     return Err(FlowError::Host("The page changed before it was read.".into()));
@@ -836,6 +838,7 @@ impl Gateway {
     }
 
     pub(super) fn stop(&self, updates: &Updates) -> Result<(), FlowError> {
+        self.pdf.cancel();
         self.answered.set(None);
         match self.waiting.take() {
             Some((_, Preparation::Queued(text))) => cancel_queued_boundary(text),
@@ -1815,7 +1818,7 @@ const KEY_SENTENCE_WORDS: usize = 90;
 /// The active tab's title and its key sentences, picked in the panel without a model; `None`
 /// when the page cannot be read or has too few sentences.
 pub(super) async fn key_sentences() -> Option<(String, Vec<String>)> {
-    let page = capture(false, false).await.ok()?;
+    let page = capture(false, false, None).await.ok()?;
     let picked = metldr_core::page::extract::first_summary(&page.text.body, KEY_SENTENCE_WORDS);
     (!picked.is_empty()).then(|| (page.title, picked.into_iter().map(str::to_owned).collect()))
 }
@@ -1877,11 +1880,11 @@ async fn read_selection(tab: f64, url: &str, expected: Option<&str>) -> Result<O
 
 /// The active tab's main content as markdown; with `about`, also its signals and byline;
 /// `asked` when the reader asked for it just now.
-async fn capture(about: bool, asked: bool) -> Result<Captured, FlowError> {
-    capture_tab(active_tab().await?, about, asked).await
+async fn capture(about: bool, asked: bool, owner: Option<std::rc::Weak<crate::flow::PdfRead>>) -> Result<Captured, FlowError> {
+    capture_tab(active_tab().await?, about, asked, owner).await
 }
 
-async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Result<Captured, FlowError> {
+async fn capture_tab((id, url): (f64, String), about: bool, asked: bool, owner: Option<std::rc::Weak<crate::flow::PdfRead>>) -> Result<Captured, FlowError> {
     let failure = |message: &str| FlowError::Host(message.into());
     crate::flow::check_access(&url, asked).await?;
     let (document, observed) = inject(id, json!([null, about])).await?;
@@ -1889,7 +1892,7 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Resu
     // A PDF tab shows the browser's viewer, so the file is read instead of the page.
     let pdf = crate::get(&observed, "pdf").is_ok_and(|pdf| pdf.is_truthy());
     let (text, described) = if pdf {
-        let text = crate::flow::read_pdf(&JsValue::from_str(&url)).await?;
+        let text = crate::flow::read_pdf(&JsValue::from_str(&url), owner).await?;
         if text.is_empty() {
             return Err(failure(crate::flow::SCANNED));
         }
