@@ -1561,6 +1561,7 @@ mod followup_tests {
             (640.0, 300.0),
             Env::default(),
         );
+        rt.state.shown.draw("plan".into(), cards::now_ms() - 500.0);
         rt.set_tab_visits_controls(true);
         rt.frame(0.0);
         rt.key(KeyEvent {
