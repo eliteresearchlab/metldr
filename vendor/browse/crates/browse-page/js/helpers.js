@@ -15,6 +15,9 @@
     const style = getComputedStyle(element)
     return style.display === "none" || style.visibility === "hidden"
   }
+  // An option belongs to its nearest list, or to the control holding it when no list is marked.
+  const optionOwner = (option) =>
+    option.parentElement?.closest('[role="listbox"],[role="combobox"],[aria-haspopup="listbox"]')
   const nextFrame = () => new Promise((resolve) => {
     // A hidden tab may never run animation frames; a timer keeps the check from hanging.
     let done = false
@@ -540,11 +543,12 @@
       } else if (!list.matches('[role="listbox"]')) {
         const contained = list.querySelectorAll('[role="listbox"]')
         if (contained.length > 1) return "ambiguous"
-        list = contained[0]
+        // Some controls hold their options directly, without marking a list.
+        list = contained[0] || list
       }
       const naming = createNaming()
       const matches = Array.from(list?.querySelectorAll('[role="option"]') || []).filter(option =>
-        option.closest('[role="listbox"]') === list && naming.accessibleName(option) === choice)
+        optionOwner(option) === list && naming.accessibleName(option) === choice)
       if (matches.length > 1) return "ambiguous"
       const option = matches[0]
       if (direct && option !== control) return "missing"
@@ -562,12 +566,12 @@
     // Capture these after hovering and again after clicking. Closing a list can mean cancellation.
     optionEvidence(option, control, choice) {
       const checked = option.isConnected && option.getAttribute("aria-checked") === "true"
-      const list = option.closest('[role="listbox"]')
+      const list = optionOwner(option)
       const selected = option.isConnected && option.getAttribute("aria-selected") === "true" &&
         (list?.getAttribute("aria-multiselectable") === "true" ||
           (list && (list === control || control === option) && !hiddenFromAria(option) &&
             !Array.from(list.querySelectorAll('[role="option"][aria-selected="true"]')).some(other =>
-              other !== option && other.closest('[role="listbox"]') === list)))
+              other !== option && optionOwner(other) === list)))
       const value = control.isConnected && (control.value === choice || control.getAttribute("aria-valuetext") === choice)
       // A list's own text can change just because its options disappeared.
       const display = !control.isConnected || control.contains(option) || control.matches('[role="listbox"]')
