@@ -128,12 +128,12 @@ chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
 // one its page would load (Gmail's or every other page's).
 async function injectOpenTabs(): Promise<void> {
   const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*', 'file:///*'] });
-  await Promise.all(tabs.map(tab => {
-    if (tab.id === undefined || tab.discarded) return undefined;
+  for (const tab of tabs) {
+    if (tab.id === undefined || tab.discarded) continue;
     const gmail = tab.url?.startsWith('https://mail.google.com/') === true;
-    return chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [gmail ? 'gmail.js' : 'content.js'] })
+    void chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [gmail ? 'gmail.js' : 'content.js'] })
       .catch(() => undefined);
-  }));
+  }
 }
 
 // Installation can precede the first normal window. Keep the request through a
