@@ -123,10 +123,13 @@ impl Tools {
                 return Err("browser task stopped".into());
             }
             let id = format!("{prefix}{index}");
+            let before = self.used;
             let result = match self.single(&id, step, stop, budget).await {
                 Ok(result) => result,
                 // Keep the completed prefix on a retry, even when the next ref is stale.
-                Err(error) if index > 0 && error.is::<Refusal>() => {
+                Err(error) if error.is::<Refusal>() => {
+                    // A stale ref can fail before a proposal reaches the owner.
+                    self.used = before + 1;
                     serde_json::to_value(Outcome::Prevented { reason: error.to_string() })?
                 }
                 Err(error) => return Err(error),
@@ -186,12 +189,18 @@ impl Tools {
                 "next": "call the first step now; it waits for the user's approval",
             }));
         }
-        // Reads run before attachment, so reporting state never attaches the browser.
-        if matches!(call, Call::Status | Call::Settings) {
+        // Proposals count at settlement, even when withdrawn. Count reads here.
+        if matches!(
+            call,
+            Call::Status | Call::Settings | Call::Snapshot { .. } | Call::PageLogs | Call::NetworkRequests
+        ) {
             self.used += 1;
-            return self.read(call, stop).await;
         }
-        self.attach().await?;
+        match call {
+            Call::Status => return Ok(self.status()),
+            Call::Settings => return self.settings(stop).await,
+            _ => self.attach().await?,
+        }
         if stop.load(Ordering::Acquire) {
             return Err("browser task stopped".into());
         }
@@ -213,28 +222,10 @@ impl Tools {
                     .await?;
                 self.perform(proposal, stop, budget).await
             }
-            // Read-only: the captured output is returned as data and triggers no effect.
-            Call::Snapshot { args } => {
-                self.used += 1;
-                self.attached()?.snapshot(args.clone()).await
-            }
-            Call::PageLogs => {
-                self.used += 1;
-                self.attached()?.page_logs().await
-            }
-            Call::NetworkRequests => {
-                self.used += 1;
-                self.attached()?.network_requests().await
-            }
+            Call::Snapshot { args } => self.attached()?.snapshot(args.clone()).await,
+            Call::PageLogs => self.attached()?.page_logs().await,
+            Call::NetworkRequests => self.attached()?.network_requests().await,
             _ => Err("invalid attached browser call".into()),
-        }
-    }
-
-    async fn read(&self, call: &Call, stop: &AtomicBool) -> Result<Value> {
-        match call {
-            Call::Status => Ok(self.status()),
-            Call::Settings => self.settings(stop).await,
-            _ => Err("browser call is not a read".into()),
         }
     }
 
@@ -310,16 +301,6 @@ impl Tools {
         budget: Option<&browser_owner::Budget>,
     ) -> Result<Outcome> {
         self.used += 1;
-        self.carry_out(proposal, stop, budget).await
-    }
-
-    /// Asks for approval, then carries out exactly what was approved, once.
-    async fn carry_out(
-        &self,
-        proposal: Proposal,
-        stop: &AtomicBool,
-        budget: Option<&browser_owner::Budget>,
-    ) -> Result<Outcome> {
         let approved = action(&self.client, Some(stop), |ack| {
             browser_owner::Event::Proposed {
                 proposal,

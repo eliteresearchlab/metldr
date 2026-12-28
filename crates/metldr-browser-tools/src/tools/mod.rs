@@ -69,7 +69,7 @@ const READ: Annotations = Annotations {
 macro_rules! tools {
     ($($order:literal $name:expr, $hints:ident, $definition:path, $decode:path;)*) => {
         /// Every browser tool, in advertised order.
-        pub static TOOLS: [Tool; 17] = [$(Tool {
+        pub static TOOLS: [Tool; [$($order),*].len()] = [$(Tool {
             name: $name,
             order: $order,
             annotations: $hints,
@@ -108,6 +108,6 @@ tools! {
 }
 
 /// Every definition in advertised order.
-pub fn definitions() -> [Definition; 17] {
+pub fn definitions() -> [Definition; TOOLS.len()] {
     TOOLS.each_ref().map(|tool| (tool.definition)())
 }

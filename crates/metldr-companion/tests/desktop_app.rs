@@ -252,7 +252,9 @@ fn an_app_reaches_only_a_lent_tab_and_leaves_no_trace() {
     app.ask("initialize", json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"app","version":"1"}}));
     assert_eq!(app.answer()["result"]["protocolVersion"], "2025-11-25");
     app.ask("tools/list", json!({}));
-    assert_eq!(app.answer()["result"]["tools"].as_array().unwrap().len(), metldr_browser_tools::definitions().len());
+    let advertised = app.answer();
+    let tools = advertised["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), metldr_browser_tools::tools::TOOLS.len());
 
     app.refused("has not allowed");
     assert_eq!(panel.row()["asking"], true, "the first use asks the reader");

@@ -145,9 +145,7 @@ pub fn valid_ref(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
-pub fn definitions() -> [Definition; 17] {
-    tools::definitions()
-}
+pub use tools::definitions;
 
 pub fn decode_call(name: &str, arguments: Value) -> Result<Call> {
     let Value::Object(object) = arguments else {
