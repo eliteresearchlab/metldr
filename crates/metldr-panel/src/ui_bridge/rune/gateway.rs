@@ -341,14 +341,24 @@ impl Gateway {
         cited.into_iter().filter_map(|n| Some((n, sections.opening(n, 8)?, page.clone()))).collect()
     }
 
+    pub(super) fn shows(&self, url: &str) -> bool {
+        let page = page_key(url);
+        let key = self.key.borrow();
+        if is_project_key(&key) {
+            self.asked_page.borrow().as_deref().is_some_and(|asked| page_key(asked) == page)
+        } else {
+            *key == page
+        }
+    }
+
     /// A download uses the title only while the tab still belongs to this chat.
     pub(super) async fn file_title(&self) -> Option<String> {
         if let Some(name) = self.page.borrow().as_deref().and_then(|url| url.strip_prefix(DOCUMENT)) {
             return Some(name.to_owned());
         }
-        let key = self.key.borrow().clone();
+        let generation = self.generation()?;
         let (_, url, tab) = active_tab_info().await.ok()?;
-        if !is_project_key(&key) && page_key(&url) != key {
+        if self.generation() != Some(generation) || !self.shows(&url) {
             return None;
         }
         crate::string_property(&tab, "title").ok()
@@ -510,17 +520,7 @@ impl Gateway {
         let (text, with_pictures) = if let Question::Retry(generation) = question {
             // Neither the displayed chat nor the page may have changed since the
             // reader pressed Try again. Leave the original question in place.
-            let same_page = match &tab {
-                Some((_, url)) => {
-                    let active = page_key(url);
-                    if project {
-                        self.asked_page.borrow().as_deref().is_some_and(|asked| page_key(asked) == active)
-                    } else {
-                        active == *self.key.borrow()
-                    }
-                }
-                None => false,
-            };
+            let same_page = tab.as_ref().is_some_and(|(_, url)| self.shows(url));
             if self.generation() != Some(generation) || (needs_tab && !same_page) {
                 self.waiting.set(false);
                 return Err(FlowError::Host("Return to the original page to retry this question.".into()));
@@ -1302,11 +1302,21 @@ async fn sweep() -> Result<(), JsValue> {
     if !js_sys::Array::is_array(&keys) { return Err(JsValue::NULL); }
     let pages: Vec<_> = js_sys::Array::from(&keys).iter()
         .filter_map(|key| Some(key.as_string()?.strip_prefix(SAVED)?.to_owned())).collect();
+    let _ = super::collect::sweep_rows(&pages);
     pictures::archive::update(pictures::archive::Change::Sweep(&pages), &[]).await
 }
 
 async fn load(key: String) -> Result<Option<(Rc<str>, Saved)>, JsValue> {
-    if finish_removals().await?.contains(&key) { return Ok(None); }
+    let pending = match finish_removals().await {
+        Ok(pending) => pending,
+        Err(error) => {
+            // A stalled picture move must not hide unrelated saved chats.
+            let Some(target) = raw_value(MOVE_TO).await? else { return Err(error) };
+            if target == key { return Err(error); }
+            list(REMOVALS).await?
+        }
+    };
+    if pending.contains(&key) { return Ok(None); }
     let raw = store::value(&format!("{SAVED}{key}")).await?.as_string();
     let Some(raw) = raw else { return Ok(None) };
     let mut chat: Saved = serde_json::from_str(&raw).map_err(|_| JsValue::NULL)?;
@@ -1364,7 +1374,7 @@ async fn finish_removals() -> Result<Vec<String>, JsValue> {
         let [old] = pending.as_slice() else { return Err(JsValue::NULL) };
         if !is_project_key(&target) || is_project_key(old) { return Err(JsValue::NULL); }
         pictures::archive::move_chat(old, &target).await?;
-        super::collect::move_rows(old, &target)?;
+        super::collect::forget(old);
         remove(&pending).await?;
         clear_removals().await?;
         return Ok(Vec::new());
@@ -1508,14 +1518,18 @@ async fn commit_start(
         let mut pages = list(INDEX).await?;
         pages.retain(|key| key != &old);
         let index = serde_json::to_string(&pages).map_err(|_| JsValue::NULL)?;
-        let removal = serde_json::to_string(&[old]).map_err(|_| JsValue::NULL)?;
+        let removal = serde_json::to_string(&[&old]).map_err(|_| JsValue::NULL)?;
         pairs.push((INDEX, index.into()));
         pairs.push((REMOVALS, removal.into()));
-        pairs.push((MOVE_TO, target.into()));
+        pairs.push((MOVE_TO, JsValue::from_str(&target)));
+        super::collect::stage_rows(&old, &target)?;
     }
-    store::keep(&pairs).await?;
+    if let Err(error) = store::keep(&pairs).await {
+        if moving { super::collect::forget(&target); }
+        return Err(error);
+    }
     let retry = moving && finish_removals().await.is_err();
-    Ok(Ok(retry.then_some("Reopen the chat to finish moving its pictures and rows.")))
+    Ok(Ok(retry.then_some("Reopen the chat to finish moving it.")))
 }
 async fn save(key: String, snapshot: Snapshot, chat: Option<(String, Vec<pictures::Batch>)>) {
     let message = if chat.is_some() {
