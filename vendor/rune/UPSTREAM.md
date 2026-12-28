@@ -50,7 +50,7 @@ Local changes:
 * The `examples` directory and its `[[example]]` entries are not vendored; metldr builds none of them.
 * On the web an app with `WindowOptions::transparent` configures its canvas with premultiplied alpha and clears to transparent, so an in-page frame shows only what it draws.
 * On the web a WebGPU adapter is requested before the canvas surface is made, so a browser that has WebGPU but no adapter falls back to WebGL2 on the same canvas instead of finding it already claimed.
-* A lost WebGPU device or WebGL2 context gets up to three replacement attempts in five minutes. A new renderer uploads the live glyph and image atlases while the conversation, focus and draft stay in place. Notifications from retired devices are ignored.
+* A lost WebGPU device or WebGL2 context gets up to three replacement attempts in five minutes. A new renderer uploads the live glyph and image atlases while the conversation, focus and draft stay in place. Notifications from retired devices are ignored. When WebGPU keeps losing its device the page loads once more and draws with WebGL2 for the rest of the session.
 * `text::emoji_seen` turns true once text laid out on the thread holds an emoji (U+1F000 to U+1FAFF, the emoji presentation selector, ⭐ or ⭕), beside `cjk_seen`, so an app adds its colour emoji font only when text needs it.
 * On the web a text field that takes focus without a gesture, such as from `Tx::focus`, also takes the browser's keyboard focus when the canvas or the empty page holds it, so typing goes into it at once. Touch waits for a tap.
 * When the web mirror removes a menu containing the focused item, focus goes back to the canvas so the trigger can take it.

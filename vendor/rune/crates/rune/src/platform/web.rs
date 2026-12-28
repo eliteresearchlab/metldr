@@ -228,7 +228,26 @@ async fn try_backend(canvas: &web_sys::HtmlCanvasElement, backends: wgpu::Backen
     Ok((Gpu { instance, adapter, device, queue }, surface))
 }
 
+/// Set for the rest of the page's session once WebGPU kept losing its device.
+#[cfg(feature = "webgl")]
+const WEBGL_ONLY: &str = "rune-webgl";
+
+/// Loads the page again to draw with WebGL2, once: a canvas cannot change its kind of context.
+#[cfg(feature = "webgl")]
+fn reload_with_webgl() -> bool {
+    let Some(page) = web_sys::window() else { return false };
+    let Ok(Some(session)) = page.session_storage() else { return false };
+    matches!(session.get_item(WEBGL_ONLY), Ok(None))
+        && session.set_item(WEBGL_ONLY, "1").is_ok()
+        && page.location().reload().is_ok()
+}
+#[cfg(not(feature = "webgl"))]
+fn reload_with_webgl() -> bool { false }
+
 async fn gpu(canvas: web_sys::HtmlCanvasElement, features: wgpu::Features) -> Result<(Gpu, wgpu::Surface<'static>), String> {
+    #[cfg(feature = "webgl")]
+    if web_sys::window().and_then(|page| page.session_storage().ok()?).is_some_and(|session| matches!(session.get_item(WEBGL_ONLY), Ok(Some(_))))
+        && let Ok(pair) = try_backend(&canvas, wgpu::Backends::GL, features, true).await { return Ok(pair); }
     match try_backend(&canvas, wgpu::Backends::BROWSER_WEBGPU, features, false).await {
         Ok(pair) => Ok(pair),
         #[cfg(feature = "webgl")]
@@ -266,6 +285,8 @@ impl<S: 'static> Browser<S> {
         let now = Instant::now();
         r.retries.retain(|&t| now.duration_since(t) < Duration::from_secs(300));
         if r.retries.len() >= 3 {
+            r.recovering = true;
+            if r.context.is_none() && reload_with_webgl() { return; }
             error(reason, window.canvas().as_ref(), self.embedded);
             self.end(event_loop);
             return;
