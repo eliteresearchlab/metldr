@@ -55,6 +55,8 @@ pub(super) struct Picture {
     id: String,
     name: String,
     #[serde(skip)]
+    unread: bool,
+    #[serde(skip)]
     data: String,
     #[serde(skip)]
     preview: String,
@@ -64,8 +66,9 @@ pub(super) struct Picture {
 
 impl Picture {
     fn row(&self, state: &State) -> El {
-        if self.data.is_empty() {
-            return state.preferences.typography().text(format!("Picture no longer kept · {}", self.name))
+        if self.unread || self.data.is_empty() {
+            let notice = if self.unread { "Picture could not load" } else { "Picture no longer kept" };
+            return state.preferences.typography().text(format!("{notice} · {}", self.name))
                 .color(state.preferences.palette().ink_2).wrap();
         }
         let pixels = self.pixels.get_or_init(|| {
@@ -101,9 +104,22 @@ pub(super) struct Batch {
     pub files: Rc<Vec<Picture>>,
 }
 
+/// A transient failure is distinct from a completed read that found no record.
+pub(super) fn unread(batches: &mut [Batch]) {
+    for batch in batches {
+        for file in Rc::get_mut(&mut batch.files).unwrap() {
+            file.unread = true;
+        }
+    }
+}
+
 impl Batch {
+    pub fn unread(&self) -> bool {
+        self.files.iter().any(|file| file.unread)
+    }
+
     pub fn missing(&self) -> bool {
-        self.files.iter().any(|file| file.data.is_empty())
+        self.files.iter().any(|file| file.unread || file.data.is_empty())
     }
 
     pub fn kept_turn(&self, removed: &Range<usize>) -> Option<usize> {
@@ -161,7 +177,17 @@ impl Pictures {
         (request, stored)
     }
 
+    fn can_attach(&self) -> Result<(), &'static str> {
+        if self.history.borrow().iter().any(Batch::unread) {
+            return Err("Reopen this chat to load its pictures before attaching another.");
+        }
+        Ok(())
+    }
+
     pub fn take(&self) -> Result<Rc<Vec<Picture>>, FlowError> {
+        if !self.draft.borrow().is_empty() {
+            self.can_attach().map_err(|message| FlowError::Host(message.into()))?;
+        }
         if self.used() + self.draft.borrow().iter().map(Picture::bytes).sum::<usize>() > STORED {
             return Err(FlowError::Host(FULL.into()));
         }
@@ -169,6 +195,7 @@ impl Pictures {
     }
 
     fn add(&self, file: Picture) -> Result<(), &'static str> {
+        self.can_attach()?;
         let mut draft = self.draft.borrow_mut();
         if draft.len() >= PICTURES
             || draft.iter().map(|p| p.data.len()).sum::<usize>() + file.data.len() > PICTURE_BYTES
@@ -265,7 +292,7 @@ impl Pictures {
         let Some(batch) = history.iter().find(|b| b.shown == shown) else { return body };
         let previews = batch.files.iter().map(|file| {
             let row = file.row(state);
-            if file.data.is_empty() { row } else { row.label(file.name.clone()) }
+            if file.unread || file.data.is_empty() { row } else { row.label(file.name.clone()) }
         });
         col().shrink().gap(6.0).children(previews).child(body)
     }
@@ -299,7 +326,7 @@ pub fn rune_chat_picture(name: String, data: String, preview: String, error: Opt
                 let Ok(id) = identity() else {
                     return state.fail(FlowError::Host("The picture could not be attached.".into()));
                 };
-                let file = Picture { id, name, data, preview, pixels: Default::default() };
+                let file = Picture { id, name, data, preview, unread: false, pixels: Default::default() };
                 if let Err(reason) = gateway.pictures.add(file) {
                     state.fail(FlowError::Host(reason.into()));
                 } else if gateway.pictures.draft.borrow().len() == 1 {
@@ -320,7 +347,7 @@ mod tests {
             shown: n / 2,
             turn: Some(n),
             files: Rc::new(vec![Picture {
-                id: "a".into(), name: "a".into(),
+                id: "a".into(), name: "a".into(), unread: false,
                 data: "a".repeat(bytes),
                 preview: String::new(),
                 pixels: Default::default(),
@@ -334,7 +361,7 @@ mod tests {
     #[test]
     fn checks_the_draft_and_stored_previews_before_adding_a_picture() {
         let picture = || Picture {
-            id: "a".into(), name: "a".into(),
+            id: "a".into(), name: "a".into(), unread: false,
             data: "a".repeat(PICTURE_BYTES / 4),
             preview: "b".repeat(64),
             pixels: Default::default(),

@@ -137,6 +137,7 @@ pub(super) struct Gateway {
     preview_epoch: Cell<u64>,
     /// The page the shown chat belongs to, by [`page_key`].
     pub(super) key: RefCell<String>,
+    snapshot: RefCell<Snapshot>,
     /// A page the reader moved to while an answer was on its way; its chat follows once idle.
     pending: RefCell<Option<String>>,
 }
@@ -223,11 +224,12 @@ impl Gateway {
             selection: RefCell::default(),
             preview_epoch: Cell::default(),
             key: RefCell::default(),
+            snapshot: RefCell::default(),
             pending: RefCell::default(),
             sections: RefCell::default(),
             citations: RefCell::default(),
         });
-        load_index().await;
+        let _ = locked(sweep()).await;
         if let Ok((_, url)) = active_tab().await {
             *gateway.key.borrow_mut() = page_key(&url);
             gateway.restore(updates).await;
@@ -817,7 +819,8 @@ impl Gateway {
     fn persist(&self) {
         let key = self.key.borrow().clone();
         if !key.is_empty() {
-            spawn_local(in_line(&SAVES, save(key, self.saved())));
+            let snapshot = self.snapshot.borrow().clone();
+            spawn_local(in_line(&SAVES, save(key, snapshot, Some(self.saved()))));
         }
     }
 
@@ -886,8 +889,18 @@ impl Gateway {
     async fn restore(&self, updates: &Updates) {
         let key = self.key.borrow().clone();
         updates.restore_rows(&key);
-        let Some(saved) = load(&key).await else { return };
-        if *self.key.borrow() != key { return; }
+        let snapshot = Snapshot::default();
+        self.snapshot.replace(snapshot.clone());
+        let loaded = locked(load(key.clone(), snapshot.clone())).await;
+        if *self.key.borrow() != key || !Rc::ptr_eq(&snapshot, &self.snapshot.borrow()) { return; }
+        let saved = match loaded {
+            Ok(Some(chat)) => chat,
+            Ok(None) => return,
+            Err(_) => {
+                updates.finish(Err(FlowError::Host("Chrome could not load this chat.".into())));
+                return;
+            }
+        };
         let turns = saved.turns.into_iter().map(|(name, text)| Some((role(&name)?, text)));
         let Some(turns) = turns.collect::<Option<Vec<_>>>() else { return };
         *self.turns.borrow_mut() = turns;
@@ -922,7 +935,8 @@ impl Gateway {
         self.document.take();
         updates.presentation.borrow_mut().messages.messages.clear();
         updates.forget_rows();
-        spawn_local(in_line(&SAVES, forget(self.key.borrow().clone())));
+        let old = self.snapshot.take();
+        spawn_local(in_line(&SAVES, save(self.key.borrow().clone(), old, None)));
         updates.changed();
     }
 }
@@ -987,72 +1001,125 @@ pub(super) fn page_key(url: &str) -> String {
     }
 }
 
-async fn write(pairs: &[(&str, &str)], gone: &[String]) -> Result<(), JsValue> {
-    let pairs: Vec<_> = pairs.iter().map(|(key, value)| (*key, JsValue::from_str(value))).collect();
-    let written = store::keep(&pairs).await;
-    if !gone.is_empty() {
-        let local = store::local()?;
-        let gone: js_sys::Array = gone.iter().map(|key| JsValue::from_str(key)).collect();
-        let removed = crate::await_call(&local, "remove", &[gone.into()]).await;
-        return written.and(removed.map(|_| ()));
-    }
-    written
-}
-
 thread_local! {
     static SAVES: RefCell<Option<Promise>> = const { RefCell::new(None) };
-    /// The saved pages' keys, read once when the gateway opens; every save updates it before it
-    /// writes, so two saves never race on the stored copy.
-    static KEYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-async fn load_index() {
-    let Ok(value) = store::value(INDEX).await else { return };
-    let keys = match value.as_string() {
-        Some(raw) => match serde_json::from_str::<Vec<String>>(&raw) {
-            Ok(keys) => keys,
-            Err(_) => return,
-        },
+/// The exact text read from storage, shared by queued saves of this page only.
+/// A second panel must never overwrite a newer chat with an older snapshot.
+type Snapshot = Rc<RefCell<Option<String>>>;
+
+/// Serialize the local chat write and its IndexedDB transaction across panels.
+/// The browser releases this lock when the returned promise settles or the panel closes.
+async fn locked<T: 'static>(work: impl std::future::Future<Output = Result<T, JsValue>> + 'static) -> Result<T, JsValue> {
+    let navigator = crate::get(&js_sys::global(), "navigator")?;
+    let locks = crate::get(&navigator, "locks")?;
+    let result = Rc::new(RefCell::new(None));
+    let output = result.clone();
+    let run = Closure::once_into_js(move || wasm_bindgen_futures::future_to_promise(async move {
+        output.replace(Some(work.await?));
+        Ok(JsValue::UNDEFINED)
+    }));
+    crate::await_call(&locks, "request", &[INDEX.into(), run]).await?;
+    result.take().ok_or(JsValue::NULL)
+}
+
+/// Sweep only with positive evidence from storage, never from a panel's page list.
+async fn sweep() -> Result<(), JsValue> {
+    let keys = crate::await_call(&store::local()?, "getKeys", &[]).await?;
+    if !js_sys::Array::is_array(&keys) { return Err(JsValue::NULL); }
+    let pages: Vec<_> = js_sys::Array::from(&keys).iter()
+        .filter_map(|key| Some(key.as_string()?.strip_prefix(SAVED)?.to_owned())).collect();
+    pictures::archive::update(pictures::archive::Change::Sweep(&pages), &[]).await
+}
+
+async fn load(key: String, snapshot: Snapshot) -> Result<Option<Saved>, JsValue> {
+    let raw = store::value(&format!("{SAVED}{key}")).await?.as_string();
+    let Some(raw) = raw else { return Ok(None) };
+    let mut chat: Saved = serde_json::from_str(&raw).map_err(|_| JsValue::NULL)?;
+    snapshot.replace(Some(raw));
+    if !chat.pictures.is_empty() && pictures::archive::restore(&key, &mut chat.pictures).await.is_err() {
+        pictures::unread(&mut chat.pictures);
+    }
+    Ok(Some(chat))
+}
+
+/// Propose a new index without changing the committed one. Only the caller that
+/// successfully writes this index may remove the pages that fell off it.
+fn reindex(current: &[String], key: &str, keep: bool) -> (Vec<String>, Vec<String>) {
+    let mut pages: Vec<_> = current.iter().filter(|page| *page != key).cloned().collect();
+    if keep { pages.push(key.to_owned()); }
+    let mut gone: Vec<_> = pages.drain(..pages.len().saturating_sub(KEPT_CHATS)).collect();
+    if !keep { gone.push(key.to_owned()); }
+    (pages, gone)
+}
+
+#[test]
+fn a_failed_write_leaves_the_committed_index_for_the_next_panel() {
+    let current: Vec<_> = (0..KEPT_CHATS).map(|i| i.to_string()).collect();
+    let (committed, _) = reindex(&current, "A", true);
+    // Another window's proposed write fails. Its eviction cannot affect the next read.
+    let (_, pending) = reindex(&committed, "failed", true);
+    let (next, gone) = reindex(&committed, "B", true);
+    assert_eq!(pending, ["1"]);
+    assert_eq!(gone, pending);
+    assert_eq!(&next[KEPT_CHATS - 2..], ["A", "B"]);
+}
+
+async fn remove(gone: &[String]) -> Result<(), JsValue> {
+    if gone.is_empty() { return Ok(()); }
+    let names: js_sys::Array = gone.iter().map(|page| JsValue::from_str(&format!("{SAVED}{page}"))).collect();
+    crate::await_call(&store::local()?, "remove", &[names.into()]).await.map(|_| ())
+}
+
+/// Read, check and commit the chat and its index under the same cross-window lock.
+async fn write(key: String, snapshot: Snapshot, chat: Option<Saved>) -> Result<(), JsValue> {
+    let name = format!("{SAVED}{key}");
+    if store::value(&name).await?.as_string() != *snapshot.borrow() {
+        storage_error(key, "This chat changed in another panel, so reopen it before saving.");
+        return Ok(());
+    }
+    let current: Vec<String> = match store::value(INDEX).await?.as_string() {
+        Some(raw) => serde_json::from_str(&raw).map_err(|_| JsValue::NULL)?,
         None => Vec::new(),
     };
-    let _ = pictures::archive::update(&keys, None).await;
-    KEYS.with_borrow_mut(|k| *k = keys);
-}
+    let (pages, gone) = reindex(&current, &key, chat.is_some());
+    let index = serde_json::to_string(&pages).map_err(|_| JsValue::NULL)?;
+    let raw = chat.as_ref().map(serde_json::to_string).transpose().map_err(|_| JsValue::NULL)?;
+    let mut pairs = vec![(INDEX, JsValue::from_str(&index))];
+    if let Some(text) = &raw { pairs.push((&name, JsValue::from_str(text))); }
+    store::keep(&pairs).await?;
+    snapshot.replace(raw);
 
-/// `key` made the most recent (or removed), the index as stored and the chats that fell off.
-fn reindex(key: &str, keep: bool) -> (String, Vec<String>) {
-    KEYS.with_borrow_mut(|keys| {
-        keys.retain(|k| k != key);
-        if keep {
-            keys.push(key.to_owned());
+    // Cleanup is independent of the new payload. A failed remove leaves the
+    // old pictures in place without suppressing the new ones.
+    let removed = remove(&gone).await;
+    let change = match &chat {
+        Some(chat) => pictures::archive::Change::Save(&key, &chat.pictures),
+        None => pictures::archive::Change::Remove,
+    };
+    let confirmed = if removed.is_ok() { gone.as_slice() } else { &[] };
+    let archived = pictures::archive::update(change, confirmed).await;
+    match chat {
+        Some(chat) if archived.is_err() && !chat.pictures.is_empty() => {
+            storage_error(key, "Chrome saved the chat text but could not save its pictures.");
         }
-        let excess = keys.len().saturating_sub(KEPT_CHATS);
-        let gone = keys.drain(..excess).map(|k| format!("{SAVED}{k}")).collect();
-        (serde_json::to_string(&*keys).unwrap_or_default(), gone)
-    })
-}
-
-async fn load(key: &str) -> Option<Saved> {
-    let mut chat: Saved = serde_json::from_str(&store::text(&format!("{SAVED}{key}")).await?).ok()?;
-    if !chat.pictures.is_empty() && pictures::archive::restore(key, &mut chat.pictures).await.is_err() {
-        storage_error(key.to_owned(), "Chrome could not load the pictures in this chat.");
+        Some(_) if removed.is_err() => storage_error(key, "Chrome saved this chat but could not remove the oldest one."),
+        None if removed.is_err() => storage_error(key, "Chrome could not finish deleting this chat."),
+        None if archived.is_err() => storage_error(key, "Chrome could not delete the pictures in this chat."),
+        _ => {}
     }
-    Some(chat)
+    Ok(())
 }
 
-/// Saves page `key`'s chat in one write with the index, the page now most recent; past
-/// [`KEPT_CHATS`] the oldest chats are removed.
-async fn save(key: String, saved: Saved) {
-    let Ok(raw) = serde_json::to_string(&saved) else { return };
-    let (keys, gone) = reindex(&key, true);
-    let written = write(&[(&format!("{SAVED}{key}"), &raw), (INDEX, &keys)], &gone).await;
-    let pages = KEYS.with_borrow(Clone::clone);
-    let page = written.is_ok().then_some((key.as_str(), saved.pictures.as_slice()));
-    let pictures = pictures::archive::update(&pages, page).await;
-    if written.is_err() {
-        storage_error(key, "Chrome could not save this chat, so check your storage space.");
-    } else if pictures.is_err() && !saved.pictures.is_empty() {
-        storage_error(key, "Chrome saved the chat text but could not save its pictures.");
+async fn save(key: String, snapshot: Snapshot, chat: Option<Saved>) {
+    let message = if chat.is_some() {
+        "Chrome could not save this chat, so check your storage space."
+    } else {
+        "Chrome could not finish deleting this chat."
+    };
+    if locked(write(key.clone(), snapshot, chat)).await.is_err() {
+        storage_error(key, message);
     }
 }
 
@@ -1066,20 +1133,6 @@ fn storage_error(key: String, message: &'static str) {
             });
         }
     });
-}
-
-/// Deletes page `key`'s chat.
-async fn forget(key: String) {
-    let (keys, mut gone) = reindex(&key, false);
-    gone.push(format!("{SAVED}{key}"));
-    let written = write(&[(INDEX, &keys)], &gone).await;
-    let pages = KEYS.with_borrow(Clone::clone);
-    let pictures = pictures::archive::update(&pages, None).await;
-    if written.is_err() {
-        storage_error(key, "Chrome could not finish deleting this chat.");
-    } else if pictures.is_err() {
-        storage_error(key, "Chrome could not delete the pictures in this chat.");
-    }
 }
 
 /// The ready routes, named for people, and the preferred one (else the first).
