@@ -95,11 +95,20 @@ fn asking(apps: &[DesktopAppView]) -> Option<&DesktopAppView> {
     apps.iter().find(|app| app.asking && matches!(app.state, Some(AppState::Connected | AppState::Allowed)))
 }
 
+/// Only a loan names a page. Changing tabs leaves the first Allow request unchanged.
+fn card_key(app: &DesktopAppView, page: Option<&str>) -> String {
+    if app.state == Some(AppState::Allowed) {
+        format!("{}:lend:{page:?}", app.app)
+    } else {
+        format!("{}:allow", app.app)
+    }
+}
+
 /// The card of the app that asks, if one does.
 pub(super) fn ask(state: &State, view: &PageView, enabled: bool) -> Option<El> {
     let app = asking(&view.agent_settings.apps);
-    let page = view.source.as_ref().map(|source| &source.id);
-    let card = app.map(|app| format!("{}:{:?}:{page:?}", app.app, app.state)).unwrap_or_default();
+    let page = view.source.as_ref().map(|source| source.id.as_str());
+    let card = app.map(|app| card_key(app, page)).unwrap_or_default();
     state.app_card.draw(card, cards::now_ms());
     let app = app?;
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
@@ -197,6 +206,10 @@ mod checks {
         let apps = [app("codex_app", Some(AppState::Off)), app("opencode_desktop", Some(AppState::Elsewhere)), app("cursor", Some(AppState::Allowed))];
         assert_eq!(asking(&apps).unwrap().app, "cursor", "an app that cannot be answered hides nobody");
         assert!(asking(&apps[..2]).is_none());
+
+        let allow = app("cursor", Some(AppState::Connected));
+        assert_eq!(card_key(&allow, None), card_key(&allow, Some("second")));
+        assert_ne!(card_key(&apps[2], Some("first")), card_key(&apps[2], Some("second")));
 
         let state = State::default();
         let _ = list(&state, col(), &apps, true);
