@@ -45,6 +45,38 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_fields_report_the_visible_box_and_keep_offscreen_tab_stops() {
+        use rune::{Key, KeyEvent, Mods, ScrollSpec, col, el};
+        type Fields = [TextEdit; 2];
+        fn fields(state: &Fields, _: &mut Cx<Fields>) -> El {
+            let input = |i: usize, key: &'static str| {
+                text_input(&state[i], TextStyle::new(14.0, 400.0))
+                    .key(key).label(key).w_full()
+                    .on_edit(move |s: &mut Fields| &mut s[i])
+            };
+            let scroll = |height| {
+                col().w_full().h(height).scroll(ScrollSpec { stick_bottom: false })
+            };
+            col().pt(0.1).child(scroll(160.0)
+                .child(scroll(80.0).child(input(0, "sites").min_h(340.0)))
+                .child(el().h(240.0))
+                .child(input(1, "notes").h(44.0)))
+        }
+        let mut rt = Runtime::new([TextEdit::new("first\nlast"), TextEdit::new("")], fields,
+            (300.0, 200.0), Env::new(false, 2.0));
+        rt.frame(0.0);
+        let items: Vec<Value> = serde_json::from_str(&rt.a11y_json()).unwrap();
+        let sites = items.iter().find(|i| i["name"] == "sites").unwrap();
+        assert_eq!(sites["r"][3], 80.0);
+        assert!(items.iter().any(|i| i["name"] == "notes"));
+        for key in ["sites", "notes"] {
+            rt.key(KeyEvent { key: Key::Tab, mods: Mods::default() });
+            rt.frame(0.016);
+            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some(key)));
+        }
+    }
+
+    #[test]
     fn the_control_carries_the_name_description_and_error() {
         for invalid in [false, true] {
             let mut rt = Runtime::new((TextEdit::new(""), invalid), view, (300.0, 200.0), Env::new(false, 1.0));

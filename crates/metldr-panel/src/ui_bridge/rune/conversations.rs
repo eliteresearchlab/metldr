@@ -402,7 +402,7 @@ impl Conversations {
             .on_input_change(|state: &mut State, _| reload(state));
         // The same field surface as the rows and buttons below it, in every theme.
         let search = super::theme::keycap(search, p).w(0.0).grow(1.0).min_w(0.0);
-        let unfinished = entry_toggle(p, typography, "Unfinished", "saved-chats-unfinished", &SEARCH, false, true, self.unfinished, |state, on| {
+        let unfinished = entry_toggle(p, typography, "Unfinished", "saved-chats-unfinished", &SEARCH, true, self.unfinished, |state, on| {
             state.conversations.unfinished = on;
             reload(state);
         });
@@ -524,7 +524,7 @@ pub(super) const CLOSE: Icon = Icon {
 };
 
 /// A square icon control: `size` points wide, icon `glyph` points.
-fn icon_button(icon: &'static Icon, glyph: f32, size: f32, radius: f32, p: &super::preferences::Palette) -> El {
+pub(super) fn icon_button(icon: &'static Icon, glyph: f32, size: f32, radius: f32, p: &super::preferences::Palette) -> El {
     row()
         .size(size, size)
         .radius(radius)
@@ -764,11 +764,11 @@ fn keyed(
     };
     let el = row().key(key).min_h(height).px(inset).items_center().child(legend);
     // A toolbar chip stays on the arrows' path while unavailable; a sheet key leaves the order.
-    pressable(el, p, label, enabled, true, !sheet, action)
+    let button = pressable(el, p, label, enabled, true, !sheet, action);
+    if sheet { button.radius(p.action_radius()) } else { button }
 }
 
-/// A toolbar entry: a chip, or on an empty chat under a flat theme, a row with `icon` as the
-/// reference lists its suggestions: a muted 15 point icon, 14 point text, a hover fill.
+/// A shortcut below the prompt or a full row for a choice with a long name.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn entry(
     p: &super::preferences::Palette,
@@ -776,34 +776,31 @@ pub(super) fn entry(
     label: &str,
     key: String,
     icon: &'static Icon,
-    rows: bool,
+    full: bool,
     enabled: bool,
     action: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    if !rows {
-        return button(p, typography, label, key, enabled, action).min_h(theme::TARGET);
-    }
-    // An entry stays on the arrows' path while unavailable.
-    page_button(entry_row(p, typography, label, key, icon), enabled, true, action)
+    let button = if full {
+        row().key(key).w_full().min_h(theme::TARGET).items_center().gap(d::GAP)
+            .child(::rune::el::icon(icon, d::GLYPH).color(p.ink_2))
+            .child(typography.legend(label).font(d::label(typography)).grow(1.0).wrap_anywhere())
+            .label(label).hover(p.hover).press(p.press)
+    } else {
+        entry_row(p, typography, label, key, icon)
+    };
+    page_button(button, enabled, true, action)
 }
 
-/// The row an entry wears on an empty chat under a flat theme.
 fn entry_row(p: &super::preferences::Palette, typography: super::preferences::Typography, label: &str, key: String, icon: &'static Icon) -> El {
-    row()
-        .key(key)
-        .w_full()
-        .mx(-8.0)
-        .min_h(theme::TARGET)
-        .px(8.0)
-        .py(10.0)
-        .gap(12.0)
-        .items_center()
-        .radius(8.0)
-        .child(::rune::el::icon(icon, 15.0).color(p.ink_3))
-        .child(typography.legend(label).font(typography.font(14.0, 400.0).lh(21.0 * typography.scale)).color(p.ink).truncate())
-        .hover(p.hover)
-        .press(p.press)
-        .label(label)
+    let button = row().key(key).min_h(theme::TARGET).px(12.0).gap(7.0).items_center()
+        .child(::rune::el::icon(icon, 16.0).color(p.ink_2))
+        .child(typography.legend(label).font(typography.font(13.0, 500.0)).color(p.ink).truncate())
+        .label(label).hover(p.hover).press(p.press);
+    if p.crafted() {
+        super::theme::keycap(button, p)
+    } else {
+        button.radius(p.action_radius()).border(1.0, p.line_strong)
+    }
 }
 
 /// An `entry` that switches something on and off; on, it keeps the pressed fill.
@@ -814,19 +811,11 @@ pub(super) fn entry_toggle(
     label: &str,
     key: &str,
     icon: &'static Icon,
-    rows: bool,
     enabled: bool,
     on: bool,
     action: fn(&mut State, bool),
 ) -> El {
-    let el = if rows {
-        entry_row(p, typography, label, key.into(), icon)
-    } else {
-        let legend = typography.legend(label).font(typography.font(12.0, 400.0)).color(if on { p.ink } else { p.ink_2 });
-        let chip = row().key(key.to_owned()).min_h(theme::TARGET).px(8.0).items_center().child(legend);
-        let chip = super::theme::keycap(chip, p).label(label).hover(p.hover).press(p.hover_2);
-        if on { chip.border(1.0, p.ink_2) } else { chip }
-    };
+    let el = entry_row(p, typography, label, key.into(), icon);
     let el = if on { el.fill(p.hover_2) } else { el };
     let el = metldr_ui::toggle::toggle(el, metldr_ui::toggle::Props { disabled: !enabled }, on, move |state: &mut State, on, _| action(state, on));
     if enabled { el } else { el.opacity(0.5) }
@@ -868,7 +857,7 @@ fn tool_icon(state: &State, label: &'static str, key: &'static str, icon: &'stat
         .paint_inside_padding()
         .radius(8.0)
         .center()
-        .child(::rune::el::icon(icon, 16.0).color(if on { p.ink } else { p.ink_2 }))
+        .child(::rune::el::icon(icon, 18.0).color(if on { p.ink } else { p.ink_2 }))
         .key(key);
     let el = if p.crafted() { super::theme::keycap(el, p) } else { el.press_scale(super::theme::PRESS_SCALE) };
     let el = el.hover(p.hover).press(p.hover_2);
@@ -952,7 +941,7 @@ pub(super) fn chat_row(
         .shrink()
         .min_w(0.0)
         .gap(2.0)
-        .child(typography.text(title).color(p.ink).wrap_anywhere())
+        .child(typography.text(title).font(d::label(typography)).color(p.ink).wrap_anywhere())
         .children(ended.map(|(words, lamp)| super::cards::state(p, typography, lamp, words)));
     let el = row()
         .key(key)
@@ -961,7 +950,8 @@ pub(super) fn chat_row(
         .px(12.0)
         .py(8.0)
         .items_center()
-        .child(words);
+        .child(words)
+        .child(rows::chevron(p, false));
     pressable(el, p, &label, enabled, false, false, Rc::new(action))
 }
 

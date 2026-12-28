@@ -37,7 +37,6 @@ struct Entry {
     refresh_needed: bool,
     refreshing: bool,
     saving: bool,
-    copied: u64,
     pump_allowed: Rc<Cell<bool>>,
 }
 
@@ -126,7 +125,6 @@ impl Activities {
                         refresh_needed: false,
                         refreshing: false,
                         saving: false,
-                        copied: 0,
                         pump_allowed: Rc::new(Cell::new(false)),
                     },
                 );
@@ -176,6 +174,8 @@ impl Activities {
             if let Some(cache) = cache.upgrade() {
                 let mut cache = cache.borrow_mut();
                 cache.reading = false;
+                cache.next_token = cache.next_token.wrapping_add(1);
+                let revision = cache.next_token;
                 if cache.generation == generation
                     && let Some(entry) = cache.entries.get_mut(&id)
                     && entry.token == token
@@ -190,6 +190,7 @@ impl Activities {
                     }
                 {
                     entry.refreshing = false;
+                    entry.token = revision;
                     if entry.activity != activity {
                         entry.refresh_needed = true;
                         if frame.is_none() {
@@ -352,10 +353,15 @@ impl Activities {
                 content = content.child(self.button(id, "Retry", None, updates, typography));
                 content
             }
-            Value::Table(table) => table_view(table, typography, palette, tables),
-            Value::Chart(chart) => chart_view(chart, typography, palette)
-            .child(self.chart_export(id, updates, typography, false, false))
-            .child(self.chart_export(id, updates, typography, true, entry.copied != 0)),
+            Value::Table(table) => {
+                let tables = markdown::Tables { table: copy::Target::ActivityTable(entry.token), ..tables };
+                table_view(table, typography, palette, tables)
+            }
+            Value::Chart(chart) => {
+                let copy = copy::button(tables, copy::Target::Chart(entry.token), palette);
+                let save = Self::chart_export(id, typography, palette);
+                chart_view(chart, typography, palette).child(row().w_full().justify_end().child(copy).child(save))
+            }
             Value::Generated(frame) => {
                 let completion = match &entry.activity {
                     Activity::Generated(reference) => reference.completion,
@@ -589,108 +595,44 @@ impl Activities {
             })
     }
 
-    fn chart_export(
-        &self,
-        id: &str,
-        updates: &Rc<Updates>,
-        typography: super::preferences::Typography,
-        copy: bool,
-        copied: bool,
-    ) -> El {
-        let cache = Rc::downgrade(&self.inner);
-        let updates = Rc::downgrade(updates);
-        let control_key = format!("chart-export:{id}:{copy}");
+    pub(super) fn with_table(&self, id: &str, token: u64, read: impl FnOnce(&Table) -> Option<String>) -> Option<String> {
+        let cache = self.inner.borrow();
+        let entry = cache.entries.get(id)?;
+        match &entry.value {
+            Value::Table(table) if token == entry.token => read(table),
+            _ => None,
+        }
+    }
+
+    pub(super) fn chart_html(&self, id: &str, token: u64) -> Option<String> {
+        let cache = self.inner.borrow();
+        let entry = cache.entries.get(id)?;
+        match &entry.value {
+            Value::Chart(chart) if token == entry.token => chart.html().ok(),
+            _ => None,
+        }
+    }
+
+    fn chart_export(id: &str, t: preferences::Typography, p: &preferences::Palette) -> El {
         let id = id.to_owned();
-        let action = Rc::new(move |_: &mut State, _: &mut Tx| {
-            let Some(cache) = cache.upgrade() else { return };
-            let (chart, reference) = match cache.borrow().entries.get(&id) {
-                Some(Entry { activity: Activity::Chart(reference), value: Value::Chart(chart), .. }) => {
-                    (chart.clone(), reference.clone())
-                }
-                _ => return,
-            };
-            let id = id.clone();
-            let updates = updates.clone();
-            let cache = Rc::downgrade(&cache);
-            spawn_local(async move {
-                let result = async {
-                    let html = chart.html().map_err(|error| crate::err(&error))?;
-                    if !copy {
-                        return download(&chart.filename(), "text/html", &html);
-                    }
-                    copy_text(&html).await
-                }
-                .await;
-                if result.is_ok()
-                    && copy
-                    && let Some(cache) = cache.upgrade()
-                {
-                    let token = {
-                        let mut cache = cache.borrow_mut();
-                        cache.next_token = cache.next_token.wrapping_add(1).max(1);
-                        let token = cache.next_token;
-                        if let Some(entry) = cache.entries.get_mut(&id)
-                            && entry.activity == Activity::Chart(reference)
-                        {
-                            entry.copied = token;
-                        }
-                        token
-                    };
-                    if let Some(updates) = updates.upgrade() {
-                        updates.changed();
-                    }
-                    let cache = Rc::downgrade(&cache);
-                    let timer_updates = updates.clone();
-                    let clear = Closure::once_into_js(move || {
-                        if let Some(cache) = cache.upgrade() {
-                            if let Some(entry) = cache.borrow_mut().entries.get_mut(&id)
-                                && entry.copied == token
-                            {
-                                entry.copied = 0;
-                            }
-                            if let Some(updates) = timer_updates.upgrade() {
-                                updates.changed();
-                            }
-                        }
-                    });
-                    if let Some(window) = web_sys::window() {
-                        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                            clear.unchecked_ref(),
-                            1800,
-                        );
-                    }
-                }
-                if result.is_err()
-                    && let Some(updates) = updates.upgrade()
-                {
-                    updates.finish(Err(FlowError::Host(
-                        if copy {
-                            "The chart could not be copied."
-                        } else {
-                            "The chart could not be saved."
-                        }
-                        .into(),
-                    )));
-                }
-            });
-        });
-        let press = Rc::clone(&action);
-        typography
-            .text(if copy && copied {
-                "Copied!"
-            } else if copy {
-                "Copy to clipboard"
-            } else {
-                "Save chart"
-            })
-            .key(control_key)
-            .role("button")
-            .focusable(true)
-            .native_activation()
-            .on_press_tx(move |s: &mut State, tx| {
-                s.sound(crate::interaction_audio::Cue::Press);
-                press(s, tx)
-            })
+        let save = row()
+            .key(format!("chart-export:{id}:false"))
+            .min_h(theme::TARGET)
+            .px(8.0)
+            .items_center()
+            .radius(p.action_radius())
+            .hover(p.hover)
+            .press(p.hover_2)
+            .label("Save chart")
+            .child(t.legend("Save chart").color(p.ink_2));
+        metldr_ui::button::button(save, Default::default(), move |state: &mut State, _| {
+            state.sound(crate::interaction_audio::Cue::Press);
+            let cache = state.activities.inner.borrow();
+            let Some(Entry { value: Value::Chart(chart), .. }) = cache.entries.get(&id) else { return };
+            if chart.html().ok().and_then(|html| download(&chart.filename(), "text/html", &html).ok()).is_none() {
+                state.fail(FlowError::Host("The chart could not be saved.".into()));
+            }
+        })
     }
 
     fn answer_export(
@@ -892,13 +834,6 @@ fn chart_view(chart: &Chart, typography: super::preferences::Typography, palette
         .child(typography.text(chart.description()).color(palette.ink_2).wrap())
         .child(drawn)
         .child(typography.text(chart.source()).color(palette.ink_2).wrap())
-}
-
-pub(super) async fn copy_text(text: &str) -> Result<(), JsValue> {
-    let navigator = crate::get(&js_sys::global(), "navigator")?;
-    let clipboard = crate::get(&navigator, "clipboard")?;
-    crate::promise(crate::call(&clipboard, "writeText", &[text.into()])?)?.await?;
-    Ok(())
 }
 
 pub(super) fn download(filename: &str, kind: &str, text: &str) -> Result<(), JsValue> {

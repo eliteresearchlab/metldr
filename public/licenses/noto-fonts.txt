@@ -6,9 +6,6 @@ They are distributed under the SIL Open Font License 1.1 below.
 NotoSansHebrew-Regular.ttf
 Copyright 2024 The Noto Project Authors (https://github.com/notofonts/hebrew)
 
-NotoSansArabic-Regular.ttf
-Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)
-
 NotoSansDevanagari-Regular.ttf
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/devanagari)
 

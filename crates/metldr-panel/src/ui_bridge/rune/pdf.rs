@@ -20,10 +20,10 @@
 //! PDF and talks to the extension; this draws what it reports and names the action pressed.
 
 use super::State;
-use super::composer::CHECK;
+use super::copy;
 use super::conversations::{CLOSE, SUMMARY};
 use super::inpage::{self, MARGIN};
-use metldr_ui::theme::{Palette, Typography, card_shadow, pop_in};
+use metldr_ui::theme::{Palette, Typography, TARGET, card_shadow, pop_in};
 use ::rune::{Cx, El, Icon, Key, KeyEvent, Tx, col, row};
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -39,7 +39,7 @@ const MESSAGE: Icon = Icon {
     body: "<path d=\"M7.9 20A9 9 0 1 0 4 16.1L2 22Z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
 };
 /// Copy: two sheets (Lucide copy).
-const COPY: Icon = Icon {
+pub(super) const COPY: Icon = Icon {
     name: "metldr-copy",
     view: 24.0,
     body: "<rect width=\"14\" height=\"14\" x=\"8\" y=\"8\" rx=\"2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\"/><path d=\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
@@ -68,7 +68,8 @@ pub(super) struct Tools {
     palette: Palette,
     typography: Typography,
     phase: Phase,
-    copied: bool,
+    copy_request: u64,
+    copy_result: Option<bool>,
 }
 
 impl Tools {
@@ -79,10 +80,15 @@ impl Tools {
     fn busy(&self) -> bool {
         matches!(self.phase, Phase::Reading | Phase::Summarizing)
     }
+
+    fn reset_copy(&mut self) {
+        self.copy_request = self.copy_request.wrapping_add(1);
+        self.copy_result = None;
+    }
 }
 
 thread_local! {
-    /// The frame page's `act(name)`: "summarize", "chat", "choose" or "copy".
+    /// The frame page's `act(name)`: "summarize", "chat" or "choose".
     static ACT: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
 }
 
@@ -93,7 +99,9 @@ fn act(name: &str) {
 fn init() -> State {
     let (palette, typography) = inpage::palette();
     let mut state = State::default();
-    state.pdf_tools = Some(Box::new(Tools { palette, typography, phase: Phase::Idle, copied: false }));
+    state.pdf_tools = Some(Box::new(Tools {
+        palette, typography, phase: Phase::Idle, copy_request: 0, copy_result: None,
+    }));
     state
 }
 
@@ -105,10 +113,11 @@ fn tools(state: &mut State) -> Option<&mut Tools> {
 fn key_el(t: Typography, p: &Palette, key: &'static str, icon: &'static Icon, text: &'static str) -> El {
     let mut out = row()
         .key(key)
-        .h(32.0)
+        .min_w(TARGET)
+        .h(TARGET)
         .px(if text.is_empty() { 8.0 } else { 10.0 })
         .gap(6.0)
-        .center_y()
+        .center()
         .radius(8.0)
         .child(::rune::el::icon(icon, 15.0).color(p.ink_2))
         .hover(p.hover)
@@ -195,9 +204,8 @@ fn card(s: &Tools) -> Option<El> {
         .center_y()
         .child(t.text(title).font(t.font(14.0, 650.0)).color(p.ink).role("heading").grow(1.0));
     if matches!(s.phase, Phase::Summary { .. }) {
-        let (icon, label) = if s.copied { (&CHECK, "Copied") } else { (&COPY, "Copy summary") };
-        let copy = key_el(t, p, "pdf-copy", icon, "").label(label);
-        let copy = metldr_ui::button::button(copy, Default::default(), |_: &mut State, _| act("copy"));
+        let copy = copy::control("Copy summary", s.copy_result, p).key("pdf-copy");
+        let copy = metldr_ui::button::button(copy, Default::default(), |state: &mut State, _| copy_summary(state));
         head = head.child(copy);
     }
     let close = metldr_ui::button::button(
@@ -221,11 +229,34 @@ fn card(s: &Tools) -> Option<El> {
     Some(card_shadow(card, p))
 }
 
+fn copy_summary(state: &mut State) {
+    let Some(tools) = tools(state) else { return };
+    let Phase::Summary { bullets, .. } = &tools.phase else { return };
+    let mut text = String::with_capacity(bullets.iter().map(|s| s.len() + 5).sum());
+    for point in bullets {
+        if !text.is_empty() { text.push('\n'); }
+        text.push_str("• ");
+        text.push_str(point);
+    }
+    tools.reset_copy();
+    let request = tools.copy_request;
+    copy::submit(Some(&text), move |result| {
+        inpage::update(move |state| {
+            if let Some(tools) = state.pdf_tools.as_deref_mut()
+                && tools.copy_request == request
+            {
+                tools.copy_result = result;
+            }
+        });
+    });
+}
+
 fn dismiss(state: &mut State) {
     if let Some(tools) = tools(state)
         && !tools.busy()
     {
         tools.phase = Phase::Idle;
+        tools.reset_copy();
     }
 }
 
@@ -278,17 +309,7 @@ pub fn pdf_phase(report: String) {
     inpage::update(move |state| {
         if let Some(tools) = tools(state) {
             tools.phase = phase;
-            tools.copied = false;
-        }
-    });
-}
-
-/// The summary reached the clipboard.
-#[wasm_bindgen]
-pub fn pdf_copied() {
-    inpage::update(|state| {
-        if let Some(tools) = tools(state) {
-            tools.copied = true;
+            tools.reset_copy();
         }
     });
 }

@@ -1,7 +1,7 @@
 // The PDF tools' frame over a PDF tab. The extension names the tab's PDF, never the page around
 // the frame; this page reads it, has the extension summarize its text, and tells the page only
 // the size the tools need.
-import init, { inpage_theme, pdf_copied, pdf_phase, start_pdf } from '/chat/rune/metldr_panel.js'
+import init, { inpage_theme, pdf_phase, start_pdf } from '/chat/rune/metldr_panel.js'
 import { readPdf, readPdfAt } from './read-pdf.js'
 
 const post = message => parent.postMessage({ metldr: 'pdf', ...message }, '*')
@@ -9,7 +9,6 @@ const phase = report => pdf_phase(JSON.stringify(report))
 const failed = error => phase({ phase: 'failed', error })
 const SCANNED = 'This PDF has no text to read. Scanned pages need text recognition, which is not available yet.'
 let tab = null
-let bullets = []
 
 async function fonts() {
   const manifest = await (await fetch('/chat/fonts/manifest.json')).json()
@@ -23,7 +22,7 @@ async function summarize(text) {
   phase({ phase: 'summarizing' })
   const request = { type: 'SUMMARIZE_PAGE', trigger: 'manual', page: { content: text, contentType: 'application/pdf' } }
   const reply = await chrome.runtime.sendMessage(request).catch(error => ({ error: error.message }))
-  bullets = reply?.success ? reply.summary?.bullets ?? [] : []
+  const bullets = reply?.success ? reply.summary?.bullets ?? [] : []
   if (bullets.length) return phase({ phase: 'summary', bullets, quick: reply.summary?.quick === true })
   failed(reply?.error || (reply?.skip ? 'This PDF has too little text to summarize.' : 'The summary failed.'))
 }
@@ -54,15 +53,6 @@ const actions = {
     else run(() => readPdfAt(tab.url))
   },
   choose: () => picker.click(),
-  async copy() {
-    const text = bullets.map(point => `• ${point}`).join('\n')
-    try {
-      await navigator.clipboard.writeText(text)
-      pdf_copied()
-    } catch {
-      failed('The summary could not be copied.')
-    }
-  },
   async chat() {
     const reply = await chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' }).catch(() => null)
     if (reply?.success === false) failed(reply.error || 'The chat could not open.')

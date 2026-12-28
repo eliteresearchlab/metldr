@@ -2,21 +2,26 @@
 //! Rune's Markdown events. A half-streamed answer is fine: an open fence is a code block that
 //! grows, and one fenced as a chart draws each finished line. Links open through Rune's checked `open_url`; HTML shows as the text it is and images
 //! as their description, so an answer never loads anything.
-use super::State;
+use super::{State, copy::{self, Target}};
+use super::theme::chat::BODY;
 use super::preferences::{Palette, Typography};
 use ::rune::{El, Link, LinkPaint, Span, Tx, col, row};
 use rune_markdown::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 pub(super) mod export;
 
-/// Which table in this message has its save menu open.
+/// One message's controls, including the table whose save menu is open.
 #[derive(Clone, Copy)]
 pub(super) struct Tables<'a> {
     pub id: &'a str,
     pub open: Option<usize>,
+    pub feedback: Option<(Target, bool)>,
+    pub table: Target,
 }
 
-const BODY: f32 = 13.0;
+pub(super) fn body_font(t: Typography) -> ::rune::TextStyle {
+    t.font(BODY, 400.0).lh(24.0 * t.scale)
+}
 /// Lists and quotes nested deeper than this show as the text they are, so a hostile answer
 /// cannot exhaust the stack.
 const DEPTH: usize = 24;
@@ -50,8 +55,9 @@ impl Block {
     }
 }
 
-/// Whether the first letter of `text` is Hebrew, Arabic or a script written like them.
+/// Keep list markers, quotes and table cells on the same side as Rune's paragraph.
 fn rtl(text: &str) -> bool {
+    if ::rune::text::mixed_arabic_latin(text) { return false; }
     text.chars().find(|c| c.is_alphabetic())
         .is_some_and(|c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}'))
 }
@@ -63,6 +69,7 @@ struct Builder<'a> {
     inline: Inline,
     /// The open code block's info line.
     code: Option<String>,
+    block_end: usize,
     align: Vec<Alignment>,
     rows: Vec<Vec<Inline>>,
     tables: Tables<'a>,
@@ -76,13 +83,16 @@ pub(super) fn view(source: &str, typography: Typography, palette: &Palette, tabl
         blocks: vec![Block::default()],
         inline: Inline::default(),
         code: None,
+        block_end: 0,
         align: Vec::new(),
         rows: Vec::new(),
         tables,
         table_index: 0,
     };
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    for event in Parser::new_ext_with_max_block_depth(source, options, DEPTH) {
+    for (event, span) in events(source).into_offset_iter() {
+        if matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::Table(_))) {
+            b.block_end = block_end(source, &span);
+        }
         b.event(event);
     }
     b.paragraph();
@@ -90,22 +100,62 @@ pub(super) fn view(source: &str, typography: Typography, palette: &Palette, tabl
     col().w_full().gap(10.0).selection_group(true).children(blocks)
 }
 
+fn events(source: &str) -> Parser<'_> {
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    Parser::new_ext_with_max_block_depth(source, options, DEPTH)
+}
+
+fn plain<'a>(event: &'a Event<'_>) -> &'a str {
+    match event {
+        Event::Text(s) | Event::Html(s) | Event::InlineHtml(s) | Event::Code(s) => s,
+        Event::SoftBreak => " ",
+        Event::HardBreak => "\n",
+        Event::TaskListMarker(true) => "\u{2611} ",
+        Event::TaskListMarker(false) => "\u{2610} ",
+        _ => "",
+    }
+}
+
+// Ignore a line ending streamed after the closing fence or last table row.
+fn block_end(source: &str, span: &std::ops::Range<usize>) -> usize {
+    span.start + source[span.clone()].trim_end_matches(['\r', '\n']).len()
+}
+
+// Block ends distinguish identical siblings and change as an unfinished block grows.
+pub(super) fn block(source: &str, target: Target) -> Option<(std::ops::Range<usize>, impl Iterator<Item = Event<'_>>)> {
+    let mut events = events(source).into_offset_iter();
+    let (_, mut span) = events.find(|(e, span)| match (target, e) {
+        (Target::Code(end) | Target::FencedChart(end), Event::Start(Tag::CodeBlock(_)))
+        | (Target::Table(end), Event::Start(Tag::Table(_))) => block_end(source, span) == end,
+        _ => false,
+    })?;
+    span.end = block_end(source, &span);
+    Some((span, events.map(|(event, _)| event)))
+}
+
+pub(super) fn code<'a>(events: impl Iterator<Item = Event<'a>>) -> Option<String> {
+    let mut text = String::new();
+    for event in events {
+        if matches!(event, Event::End(TagEnd::CodeBlock)) {
+            return Some(text);
+        }
+        text.push_str(plain(&event));
+    }
+    None
+}
+
 impl Builder<'_> {
     fn event(&mut self, event: Event) {
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
-            Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => self.inline.text.push_str(&text),
             Event::Code(text) => {
                 let start = self.inline.text.len();
                 self.inline.text.push_str(&text);
                 self.inline.spans.push(Span::new(start, self.inline.text.len()).mono().bg(self.palette.hover, 3.0));
             }
-            Event::SoftBreak => self.inline.text.push(' '),
-            Event::HardBreak => self.inline.text.push('\n'),
             Event::Rule => self.push(col().w_full().h(1.0).fill(self.palette.line)),
-            Event::TaskListMarker(done) => self.inline.text.push_str(if done { "\u{2611} " } else { "\u{2610} " }),
-            _ => (),
+            event => self.inline.text.push_str(plain(&event)),
         }
     }
 
@@ -187,7 +237,7 @@ impl Builder<'_> {
     }
 
     fn body(&self) -> ::rune::TextStyle {
-        self.typography.font(BODY, 400.0).lh(BODY * 1.625 * self.typography.scale)
+        body_font(self.typography)
     }
 
     fn push(&mut self, el: El) {
@@ -222,9 +272,9 @@ impl Builder<'_> {
 
     fn heading(&mut self, level: HeadingLevel) {
         let (size, level) = match level {
-            HeadingLevel::H1 => (18.0, 1),
-            HeadingLevel::H2 => (16.0, 2),
-            HeadingLevel::H3 => (14.0, 3),
+            HeadingLevel::H1 => (21.0, 1),
+            HeadingLevel::H2 => (18.0, 2),
+            HeadingLevel::H3 => (16.0, 3),
             _ => (BODY, 4),
         };
         let inline = std::mem::take(&mut self.inline);
@@ -237,7 +287,8 @@ impl Builder<'_> {
         let mut inline = std::mem::take(&mut self.inline);
         let info = self.code.take().unwrap_or_default();
         if let Some(chart) = super::chart::written(&info, &inline.text, self.typography, self.palette) {
-            return self.push(chart);
+            let copy = copy::button(self.tables, Target::FencedChart(self.block_end), self.palette);
+            return self.push(chart.child(row().w_full().justify_end().child(copy)));
         }
         inline.text.truncate(inline.text.trim_end().len());
         if inline.text.is_empty() {
@@ -245,12 +296,16 @@ impl Builder<'_> {
         }
         inline.spans = vec![Span::new(0, inline.text.len()).mono()];
         let code = self.text(inline, self.typography.font(12.0, 400.0).lh(18.0 * self.typography.scale)).wrap_anywhere();
-        self.push(col().w_full().px(12.0).py(10.0).radius(8.0).fill(self.palette.field).border(1.0, self.palette.line).child(code));
+        let copy = copy::button(self.tables, Target::Code(self.block_end), self.palette);
+        self.push(row().w_full().pl(12.0).radius(8.0).fill(self.palette.field).border(1.0, self.palette.line)
+            .child(code.grow(1.0).shrink().py(10.0))
+            .child(copy));
     }
 
     fn table(&mut self) {
         let rows = std::mem::take(&mut self.rows);
-        self.push(grid("Table", rows, &self.align, self.typography, self.palette, self.tables, self.table_index));
+        let tables = Tables { table: Target::Table(self.block_end), ..self.tables };
+        self.push(grid("Table", rows, &self.align, self.typography, self.palette, tables, self.table_index));
         self.table_index += 1;
     }
 }
@@ -285,7 +340,7 @@ pub(super) fn table(
 /// Whether a cell holds a number, with a sign, a currency or a short unit.
 fn numeric(cell: &Inline) -> bool {
     let bare = cell.text.trim_start_matches(|c: char| !c.is_alphanumeric());
-    bare.starts_with(|c: char| c.is_ascii_digit()) && bare.chars().filter(|c| c.is_alphabetic()).count() < 3
+    bare.starts_with(char::is_numeric) && bare.chars().filter(|c| c.is_alphabetic()).take(3).count() < 3
 }
 
 /// Rows of equal height cells, the first of them headings. A column is at least as wide as its
@@ -301,7 +356,7 @@ fn grid(
     tables: Tables<'_>,
     index: usize,
 ) -> El {
-    let actions = export::actions(tables, index, &rows, typography, palette);
+    let actions = export::actions(tables, index, typography, palette);
     let right: Vec<bool> = align.iter().enumerate().map(|(n, align)| match align {
         Alignment::None => {
             let mut values = rows.iter().skip(1).filter_map(|row| row.get(n)).filter(|cell| !cell.text.trim().is_empty());
@@ -341,17 +396,24 @@ fn grid(
             // The weight cap exceeds every minimum width, so a column that fits
             // its weight and padding fits every cell without another measurement.
             let whole = weight + 17.0 <= width || measure(at, &cell, None) + 17.0 <= width;
+            let end = right.get(n) == Some(&true) || (align.get(n) == Some(&Alignment::None) && rtl(&cell.text));
             let text = text(cell, font(at), typography, palette);
             let text = if whole { text } else { text.wrap_anywhere() };
             let role = if at == 0 { "columnheader" } else { "cell" };
             let cell = col().w(0.0).grow(weight).min_w(width).px(8.0).py(6.0).role(role).child(text);
-            line = line.child(if right.get(n) == Some(&true) { cell.items_end() } else { cell });
+            line = line.child(if end {
+                cell.items_end()
+            } else if align.get(n) == Some(&Alignment::Center) {
+                cell.items_center()
+            } else {
+                cell
+            });
         }
         table = table.child(line);
     }
     let table = if scrolls { row().w_full().scroll_x().child(table.min_w(least)) } else { table };
     // Keep the count, Continue and Save table together even when the chat follows its end.
-    let table = if tables.id == super::collect::KEY {
+    let table = if matches!(tables.table, Target::Collection(..)) {
         metldr_ui::scroll_area::viewport(col().w_full().max_h(320.0).child(table), name, false)
     } else {
         table
@@ -367,7 +429,7 @@ mod tests {
     fn drawn(theme: &'static str, source: &str) -> String {
         fn view((theme, source): &(&'static str, String), _: &mut Cx<(&'static str, String)>) -> El {
             let palette = Palette::for_theme(theme);
-            super::view(source, Typography::new(1.0, &palette), &palette, super::Tables { id: "answer", open: None })
+            super::view(source, Typography::new(1.0, &palette), &palette, super::Tables { id: "answer", open: None, feedback: None, table: super::Target::Table(0) })
         }
         let mut rt = Runtime::new((theme, source.to_owned()), view, (325.0, 800.0), Env::new(true, 2.0));
         rt.frame(0.0);

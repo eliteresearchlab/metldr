@@ -692,6 +692,14 @@ impl RuntimeCore {
                 .map(|index| out[index].path);
             if let Some(input) = n.input.as_deref() {
                 if rect[2] > 0.0 && rect[3] > 0.0 {
+                    // Clip the mirror to the painted viewport, keeping even fully scrolled-out
+                    // fields in the focus order so Tab can bring them back into view.
+                    // A scroll viewport clips on device pixels. Snap the field's edges
+                    // to that same grid before intersecting, even at fractional offsets.
+                    let scale = self.env.scale;
+                    let clip = self.screen_clip_of_parent(n.parent);
+                    let field = b.map(|v| (v * scale).round());
+                    let rect = rect4(intersect(field, clip).map(|v| v / scale));
                     let more = n.a11y.more.as_deref();
                     let name = n.label.as_deref().filter(|s| !s.trim().is_empty());
                     let help = n

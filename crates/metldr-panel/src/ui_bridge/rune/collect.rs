@@ -538,9 +538,11 @@ impl Collection {
                 let open = matches!(&state.menu, Some(Menu::Table(id, 0)) if id == KEY).then_some(0);
                 let appearance = state.preferences.snapshot().map(|look| (look.theme_key(), look.size_key(), look.key_color().key()));
                 let visible = &self.rows[..self.rows.len().min(MAX_TABLE_ROWS)];
-                let version = (&self.columns, visible, appearance, open);
+                let feedback = state.updates.as_ref().and_then(|u| u.feedback(KEY, None));
+                let table = copy::Target::Collection(self.rows.len(), self.digest);
+                let version = (&self.columns, visible, appearance, open, feedback, table);
                 body = body.child(::rune::memo(KEY, version, || {
-                    markdown::table("Collected rows", &self.columns, visible, t, p, markdown::Tables { id: KEY, open })
+                    markdown::table("Collected rows", &self.columns, visible, t, p, markdown::Tables { id: KEY, open, feedback, table })
                 }));
             }
         }

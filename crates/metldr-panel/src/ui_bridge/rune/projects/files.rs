@@ -374,7 +374,11 @@ impl View {
     pub(super) fn view(&self, s: &State) -> El {
         let (p, t) = (s.preferences.palette(), s.preferences.typography());
         let button = |label: &str, key: &str, action: fn(&mut State, &mut Tx)| {
-            conversations::sheet_button(p, t, label, key.into(), true, action)
+            if matches!(key, "file-remove" | "file-confirm" | "file-discard") {
+                return rows::danger(s, key, label, true, action).self_start();
+            }
+            let primary = matches!(key, "file-save" | "file-new" | "file-zip" | "file-stay");
+            rows::action(s, key, label, primary, true, Cue::Page, action).self_start()
         };
         let mut body = col().w_full().gap(d::GAP);
         let Some(project) = s.projects.selected() else { return body };
@@ -391,7 +395,7 @@ impl View {
                     .child(button("Discard changes", "file-discard", discard));
             }
             if let Some(path) = &e.original {
-                body = body.child(t.text(path).wrap_anywhere().role("heading"));
+                body = body.child(t.text(path).font(d::group(t)).wrap_anywhere().role("heading"));
             } else {
                 let path = rows::input(s, "file-path", &e.path, d::TARGET, |s| &mut editor(s).path)
                     .on_input_change(|s: &mut State, _| editor(s).dirty = true);
@@ -429,7 +433,7 @@ impl View {
             }
             return body;
         }
-        body = body.child(t.text(&project.name).role("heading").wrap_anywhere());
+        body = body.child(t.text(&project.name).font(d::group(t)).role("heading").wrap_anywhere());
         if let Some(selected) = &self.selection {
             for (name, file) in &project.files {
                 let path = name.clone();
@@ -441,8 +445,9 @@ impl View {
             }
             return body.child(button("Download selected as ZIP", "file-zip", export_all));
         }
-        body = body.child(button("New text file", "file-new", |s, tx| edit(s, tx, "", "")))
-            .child(button("Add from device", "file-upload", upload));
+        body = body.child(row().w_full().items_center().gap(d::INSET).flex_wrap()
+            .child(button("New text file", "file-new", |s, tx| edit(s, tx, "", "")))
+            .child(button("Add from device", "file-upload", upload)));
         if member(s) {
             if !s.draft.text.is_empty() {
                 body = body.child(button("Save current draft as text", "file-draft", |s, tx| edit(s, tx, "progress.txt", &s.draft.text.clone())));

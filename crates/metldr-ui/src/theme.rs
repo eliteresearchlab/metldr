@@ -3,7 +3,7 @@
 //! Components read roles from here and never write colour literals of their own.
 
 use ::rune::{
-    Anim, AnimExt, Color, Curve, El, Easing, Spring, SpringPair, TextStyle, Transition, Vec2,
+    Anim, Color, Curve, El, Easing, Spring, SpringPair, TextStyle, Transition, Vec2,
     oklch, text,
 };
 
@@ -332,25 +332,8 @@ pub const RECORDING: ::rune::Cycle = ::rune::Cycle {
     period: 1.6, phase: 0.0, stops: &[(0.0, 1.0), (0.5, 0.4), (1.0, 1.0)], still: 1.0, fps: 12.0,
 };
 
-/// Links, spatial moves and the home reveal.
+/// Links and spatial moves.
 pub const EASE_LINK: Easing = Easing::cubic(0.16, 1.0, 0.3, 1.0);
-
-/// The home reveal: each line rises 23 px out of a 17 px blur over 800 ms, staged by these delays in seconds. Only the
-/// welcome copy reveals; controls are usable from the first frame.
-pub const REVEAL_GREETING: f32 = 0.17;
-pub const REVEAL_QUESTION: f32 = 0.33;
-
-/// Shows `el` as part of the home reveal: hidden on its first frame, then eased in after `delay`.
-/// Reduce Motion passes `shown` from the first frame, so nothing moves.
-pub fn reveal(el: El, shown: bool, delay: f32) -> El {
-    let anim = || Anim::new(Curve::tween(0.8, EASE_LINK)).delay(delay);
-    el.opacity(if shown { 1.0 } else { 0.0 })
-        .offset(0.0, if shown { 0.0 } else { 23.0 })
-        .blur(if shown { 0.0 } else { 17.0 })
-        .opacity_motion(anim())
-        .offset_motion(anim())
-        .blur_motion(anim())
-}
 
 /// A molded control snapping to its next stop, slow off the mark and decisive into place.
 pub const EASE_DETENT: Easing = Easing::cubic(0.45, 0.0, 0.15, 1.0);
@@ -484,7 +467,7 @@ pub fn module(el: El, p: &Palette) -> El {
     } else if p.molded() {
         el.gradient(p.hover, p.page).border_gradient(1.0, p.highlight, p.line_strong)
     } else {
-        el.fill(p.page).border(1.0, p.line)
+        el.fill(p.page)
     }
 }
 
@@ -573,6 +556,61 @@ impl Typography {
 
 /// Minimum press area for panel controls.
 pub const TARGET: f32 = 44.0;
+
+/// Geometry shared by conversations and their tools.
+pub mod chat {
+    use super::{Color, El, Palette, oklch};
+
+    /// The glyphs share a fixed slot. Retarget from the current frame on a quick retry.
+    pub fn feedback_icon(icon: El, visible: bool) -> El {
+        let seconds = if visible { 0.16 } else { 0.10 };
+        let motion = super::Anim::new(super::Curve::tween(seconds, super::EASE_LINK));
+        icon.opacity(if visible { 1.0 } else { 0.0 }).opacity_motion(motion)
+            .scale(if visible { 1.0 } else { 0.9 }).scale_motion(motion)
+    }
+
+    pub fn row_menu(p: &Palette) -> super::Transition {
+        super::Transition::scale_anchor(0.95, super::Vec2 { x: 1.0, y: 0.0 })
+            .springs(super::SpringPair::with_exit_ratio(super::settle(p, 0.16, 0.26), 0.75))
+    }
+
+    pub const INLINE: f32 = 640.0;
+    pub const DESKTOP_TITLE: f32 = 28.0;
+    pub fn ground(p: &Palette) -> Color {
+        if p.light || p.crafted() { p.page } else { oklch(0.232, 0.002, 18.0) }
+    }
+    pub fn prompt(p: &Palette) -> Color {
+        if p.light || p.crafted() { p.surface } else { oklch(0.213, 0.0, 0.0) }
+    }
+
+    /// The prompt already draws its own edge, so only the drop shadow is needed.
+    pub fn lift(holder: El, p: &Palette, focused: bool) -> El {
+        if p.neon() {
+            holder.shadow(0.0, 18.0, p.accent.alpha(if focused { 0.25 } else { 0.0 }))
+        } else if p.retro() {
+            holder.shadow(4.0, 0.0, p.lip)
+        } else if p.molded() {
+            holder
+        } else {
+            holder.shadow(4.0, 12.0, Color::BLACK.alpha(if p.light { 0.065 } else { 0.22 }))
+        }
+    }
+
+    pub const PILL: f32 = super::TARGET / 2.0;
+    pub const PROMPT: f32 = 28.0;
+    pub const BUBBLE: f32 = 20.0;
+    pub const MENU: f32 = 16.0;
+    pub const ROW: f32 = 10.0;
+    pub const FRAME: f32 = 14.0;
+    pub const BODY: f32 = 15.0;
+    pub const TITLE: f32 = 24.0;
+}
+
+impl Palette {
+    pub fn action_radius(&self) -> f32 {
+        if self.neon() { 2.0 } else if self.retro() { 4.0 } else if self.molded() { 6.0 } else { chat::PILL }
+    }
+}
 
 /// Geometry and type shared by the reading panel's settings.
 pub mod settings {

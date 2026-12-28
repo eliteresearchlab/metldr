@@ -21,13 +21,13 @@
  */
 
 use super::theme::ThemeCaret;
-use super::theme::{Palette, TARGET};
+use super::theme::{Palette, TARGET, chat};
 use super::prompts::USAGE;
 use super::tasks;
 use super::{Menu, Mode, State};
 use ::rune::{Cx, El, Icon, Key, KeyEvent, Side, TextStyle, Tx, col, row};
 
-const CONTROL: f32 = 28.0;
+const CONTROL: f32 = 32.0;
 const MODEL_WIDTH: f32 = 160.0;
 const SIDE: f32 = (TARGET - CONTROL) / 2.0;
 // The target starts at the bottom of the field. Take the remaining space from the frame.
@@ -35,8 +35,7 @@ const GAP: f32 = 6.0;
 const BELOW: f32 = TARGET - CONTROL - GAP;
 const BORDER: f32 = 1.0;
 // Rune's border takes no layout space. Include it in the inset from the outer curve.
-const INSET: f32 = 14.0 + BORDER;
-const RADIUS: f32 = 22.0;
+const INSET: f32 = 11.0 + BORDER;
 /// The most saved prompts the `/` list shows at once.
 const COMMANDS: usize = 8;
 /// The `/` list's last row. A saved prompt's name holds no space, so none can take it.
@@ -189,6 +188,10 @@ fn sources(state: &mut State, _: &mut Tx) {
 
 /// The keys of the model menu's first and last items, in the order the menu shows them.
 fn model_ends(state: &State) -> (String, String) {
+    if let Some(gateway) = state.gateway() {
+        let first = if gateway.routes.borrow().is_empty() { "gateway-setup" } else { "gateway-route:0" };
+        return (first.into(), "gateway-setup".into());
+    }
     let all = state.choices();
     let total = all.len();
     let mut choices: Vec<_> = all.into_iter().filter(|choice| choice.enabled).collect();
@@ -276,7 +279,11 @@ fn capture(state: &mut State, tx: &mut Tx) {
 }
 
 fn control(key: impl Into<String>, p: &Palette) -> El {
-    row().key(key).h(TARGET).pt(GAP).pb(BELOW).paint_inside_padding().radius(key_radius(p))
+    row().key(key).h(TARGET).py(GAP).paint_inside_padding().radius(key_radius(p))
+}
+
+pub(super) fn inline(state: &State, cx: &Cx<State>) -> bool {
+    !palette(state).crafted() && cx.layout_size("rune-composer").is_some_and(|[w, _]| w >= chat::INLINE)
 }
 
 /// An icon-only composer key keyed `key`, named and tipped `label`.
@@ -285,7 +292,7 @@ fn button(key: &'static str, label: &'static str, icon: &'static Icon, color: ::
         .w(TARGET)
         .px(SIDE)
         .center()
-        .child(::rune::el::icon(icon, 16.0).color(color))
+        .child(::rune::el::icon(icon, 19.0).color(color))
         .role("button")
         .focusable(true);
     super::theme::tip(key_el, key, label, state)
@@ -322,17 +329,17 @@ fn prompt(el: El, state: &State) -> El {
 
 /// The composer's corner radius on the theme's material.
 fn radius(p: &Palette) -> f32 {
-    if p.neon() { 3.0 } else if p.retro() { 6.0 } else { RADIUS }
+    if p.neon() { 3.0 } else if p.retro() { 6.0 } else { chat::PROMPT }
 }
 
 /// A key's corner follows the frame's curve; the sharper themes keep their own key corner.
 pub(super) fn key_radius(p: &Palette) -> f32 {
-    if p.neon() { 2.0 } else if p.retro() { 4.0 } else { RADIUS - INSET }
+    if p.neon() { 2.0 } else if p.retro() { 4.0 } else { chat::PROMPT - INSET }
 }
 
 /// The composer's frame on the theme's material: a neon frame's hairline lights while focused,
 /// and the others keep a hairline that darkens while focused. It clips what it holds to its
-/// corners, so its shadows go on [`lift`].
+/// corners, so its shadows go on [`chat::lift`].
 fn frame(el: El, p: &Palette, focused: bool) -> El {
     let line = match (p.neon(), p.retro(), focused) {
         (true, _, true) => p.accent.alpha(0.7),
@@ -341,21 +348,6 @@ fn frame(el: El, p: &Palette, focused: bool) -> El {
         _ => p.line,
     };
     el.border(BORDER, line).radius(radius(p)).clip_rounded(radius(p))
-}
-
-/// The composer lifted off the page on an unclipped holder of its shape: a neon one glows while
-/// focused, a retro one is stamped on its hard shadow, a flat one takes the reference's card
-/// elevation. The frame's own clip would cut its outer shadows off.
-fn lift(composer: El, p: &Palette, focused: bool) -> El {
-    let holder = col().w_full().radius(radius(p));
-    let holder = if p.neon() {
-        holder.shadow(0.0, 18.0, p.accent.alpha(if focused { 0.25 } else { 0.0 }))
-    } else if p.retro() {
-        holder.shadow(4.0, 0.0, p.lip)
-    } else {
-        super::theme::card_shadow(holder, p)
-    };
-    holder.child(composer)
 }
 
 /// The sound a key makes in the composer: a switch going down (deeper for the space bar,
@@ -400,18 +392,18 @@ pub(super) fn menu_row(
     row()
         .key(key)
         .w_full()
-        .h(30.0)
+        .h(TARGET)
         .gap(8.0)
         .px(8.0)
         .center_y()
-        .radius(6.0)
+        .radius(chat::ROW)
         .hover(p.hover)
         .focus_highlight(p.hover)
         .child(
             typography
                 .legend(name)
                 .grow(1.0)
-                .font(typography.font(12.5, 500.0))
+                .font(typography.font(14.0, 500.0))
                 .color(p.ink)
                 .truncate(),
         )
@@ -443,17 +435,17 @@ fn menu_line(
     row()
         .key(key)
         .w_full()
-        .h(36.0)
+        .h(TARGET)
         .gap(10.0)
         .px(8.0)
         .center_y()
-        .radius(6.0)
+        .radius(chat::ROW)
         .fill(if active { p.hover } else { p.surface })
         .hover(p.hover)
         .focus_highlight(p.hover)
         .press(p.line_strong)
         .children(icon)
-        .child(typography.legend(name.to_owned()).font(typography.font(12.5, 500.0)).color(p.ink).truncate())
+        .child(typography.legend(name.to_owned()).font(typography.font(14.0, 500.0)).color(p.ink).truncate())
         .child(typography.legend(said.to_owned()).grow(1.0).font(typography.font(12.0, 400.0)).color(p.ink_3).truncate())
         .label(label)
 }
@@ -472,8 +464,8 @@ fn selection_chip(state: &State) -> Option<El> {
         .key("rune-selection")
         .shrink()
         .center_y()
-        .min_h(44.0)
-        .min_w(44.0)
+        .min_h(TARGET)
+        .min_w(TARGET)
         .px(10.0)
         .gap(6.0)
         .radius(key_radius(p))
@@ -559,12 +551,12 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
     )
     .key("rune-composer-field")
     .w_full()
-    .min_h(68.0)
+    .min_h(TARGET)
     .max_h(100.0)
     .padding(8.0)
     .color(p.ink)
     .label("Prompt")
-    .placeholder("Write a message…", p.ink_3)
+    .placeholder("Ask anything", p.ink_3)
     .caret(p.ink, p.accent.alpha(0.28))
     .theme_caret(p)
     .on_edit(|state: &mut State| &mut state.draft)
@@ -694,7 +686,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
             typography
                 .legend(model_label.clone())
                 .ml(6.0)
-                .font(typography.font(12.0, 500.0))
+                .font(typography.font(13.0, 500.0))
                 .color(p.ink_2)
                 .truncate(),
         )
@@ -783,7 +775,9 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         }
         send
     };
-    let composer = frame(col().key("rune-composer").w_full().gap(GAP).padding(INSET).fill(p.surface), p, state.draft.focused)
+    let inline = inline(state, cx);
+    let add = if p.crafted() { add } else { add.fill(p.field) };
+    let mut frame_body = col().key("rune-composer").w_full().gap(GAP).padding(INSET).fill(chat::prompt(p))
         .child(
             ::rune::el::el()
                 .absolute(0.0, 0.0)
@@ -800,26 +794,21 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         .child(add.pl(edge).pr(2.0 * SIDE - edge).pin(Some(INSET - edge), None, None, Some(INSET - BELOW)))
         .children(selection_chip(state))
         .children(state.gateway().map(|g| g.pictures.pending(state)).unwrap_or_default())
-        .children(super::dictation::notice(state))
-        .child(field)
-        .children(next_chip(state))
-        .child(
-            row()
-                .self_stretch()
-                .mx(-edge)
-                .mt(-GAP)
-                .mb(-BELOW)
-                .center_y()
-                .child(row().size(TARGET, TARGET))
-                .children(new_tab)
-                .child(model)
-                .child(row().grow(1.0))
-                .child(dictate)
-                .children(correction)
-                .child(action),
-        );
+        .children(super::dictation::notice(state));
+    let mut keys = row().self_stretch().mx(-edge).mt(-GAP).mb(-BELOW).items_end()
+        .child(row().size(TARGET, TARGET));
+    if inline {
+        frame_body = frame_body.children(next_chip(state));
+        keys = keys.child(field.min_w(0.0).grow(1.0)).children(new_tab).child(model);
+    } else {
+        frame_body = frame_body.child(field).children(next_chip(state));
+        keys = keys.children(new_tab).child(model).child(row().grow(1.0));
+    }
+    let keys = keys.child(dictate).children(correction).child(action);
+    let composer = frame(frame_body.child(keys), p, state.draft.focused);
+    let holder = chat::lift(col().w_full().radius(radius(p)), p, state.draft.focused);
     let composer = col().w_full().max_w(super::COLUMN)
-        .child(lift(composer, p, state.draft.focused))
+        .child(holder.child(composer))
         .children(menu(state, running));
     (composer, can_start)
 }
@@ -859,11 +848,11 @@ fn menu(state: &State, running: bool) -> Option<El> {
                 }
                 if query.is_empty() {
                     if state.gateway().is_some() {
-                        let files = menu_line(typography, p, "rune-attach-document".into(), Some((&PAPERCLIP, 16.0)), "Attach a PDF or picture", "", false).min_h(44.0);
+                        let files = menu_line(typography, p, "rune-attach-document".into(), Some((&PAPERCLIP, 16.0)), "Attach a PDF or picture", "", false);
                         rows = rows.child(metldr_ui::combobox::option(files, false, false, State::pick_document));
                     }
                     if marker.is_none() {
-                        let pins = menu_line(typography, p, "pins-open".into(), Some((&PAPERCLIP, 16.0)), "Pinned files and folders", "", false).min_h(44.0);
+                        let pins = menu_line(typography, p, "pins-open".into(), Some((&PAPERCLIP, 16.0)), "Pinned files and folders", "", false);
                         rows = rows.child(metldr_ui::combobox::option(pins, !super::pins::available(state), false, super::pins::open));
                         let teach = menu_line(typography, p, "rune-teach".into(), Some((&TEACH, 15.0)), "Teach a task", "", false);
                         rows = rows.child(metldr_ui::combobox::option(teach, running, false, tasks::teach));
@@ -893,16 +882,8 @@ fn menu(state: &State, running: bool) -> Option<El> {
                     );
                 }
             }
-            let list = col()
-                    .key("rune-source-menu")
-                    .w_full()
-                    .gap(5.0)
-                    .padding(4.0)
-                    .fill(p.surface)
-                    .border(1.0, p.line)
-                    .radius(10.0)
-                    .shadow(0.0, 8.0, p.line.alpha(0.28))
-                    .child(rows);
+            let list = menu_panel(p).key("rune-source-menu").w_full()
+                .child(rows).scroll(::rune::ScrollSpec { stick_bottom: false });
             // The prompt keeps focus while the list is open; opened from its trigger, focus sits
             // in the list and returns to the trigger.
             let list = metldr_ui::combobox::list(list, if marker == Some('/') { "Saved prompts" } else { "Sources" }, "rune-composer", Side::Top, "rune-source-trigger", super::theme::pop_in(p), |state: &mut State, _| close_menu(state));
@@ -966,27 +947,7 @@ fn menu(state: &State, running: bool) -> Option<El> {
                     col().key("rune-mode-rows").w_full(),
                     |rows, (mode, label)| {
                         let disabled = state.capture_disabled();
-                        let mode_row = row()
-                            .key(label)
-                            .w_full()
-                            .h(30.0)
-                            .px(8.0)
-                            .center_y()
-                            .radius(6.0)
-                            .hover(p.hover)
-                            .focus_highlight(p.hover)
-                            .child(
-                                typography
-                                    .legend(label)
-                                    .grow(1.0)
-                                    .font(typography.font(12.5, 500.0))
-                                    .color(p.ink),
-                            )
-                            .child(if state.mode == mode {
-                                ::rune::el::icon(&CHECK, 13.0).color(p.ink)
-                            } else {
-                                ::rune::el().size(13.0, 13.0)
-                            })
+                        let mode_row = menu_row(typography, p, label.into(), label.into(), "", state.mode == mode)
                             .label(label)
                             .press(p.line_strong);
                         let close: metldr_ui::menu::CloseOnSelect<State> = Some(std::rc::Rc::new(close_menu));
@@ -1016,18 +977,18 @@ fn menu(state: &State, running: bool) -> Option<El> {
 /// The raised list shared by the chat's menus.
 pub(super) fn menu_panel(p: &Palette) -> El {
     col()
-        .padding(4.0)
+        .padding(6.0)
         .fill(p.surface)
         .border(1.0, p.line)
-        .radius(10.0)
-        .shadow(0.0, 8.0, p.line.alpha(0.28))
+        .radius(chat::MENU)
+        .shadow(3.0, 12.0, p.line.alpha(0.28))
 }
 
 /// The model menu scrolls past 384 px.
 fn model_panel(rows: El, p: &Palette) -> El {
     let menu = menu_panel(p)
         .key("rune-model-menu")
-        .min_w(176.0)
+        .min_w(240.0)
         .max_w(416.0)
         .max_h(384.0)
         .child(rows)
@@ -1113,7 +1074,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_targets_fit_below_the_field_without_overlap() {
+    fn composer_targets_leave_the_field_clear_in_both_layouts() {
         use ::rune::{Env, Runtime};
 
         fn tree<const RUNNING: bool>(state: &State, cx: &mut Cx<State>) -> El {
@@ -1135,8 +1096,9 @@ mod tests {
                     let nodes = rt.elements();
                     let rect = |key| nodes.iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
                     let [left, top, w, h] = rect("rune-composer");
-                    let [_, field, _, height] = rect("rune-composer-field");
-                    assert_eq!(h, 132.0);
+                    let [field_x, field, field_w, height] = rect("rune-composer-field");
+                    let inline = width == 1280.0 && matches!(theme, "light" | "dark");
+                    assert_eq!(h, if inline { 56.0 } else { 106.0 });
                     let face = [left + w - INSET - CONTROL, top + h - INSET - CONTROL, CONTROL, CONTROL];
                     assert!(rt.instances.iter().any(|item| item.rect == face), "{theme} {width} {face:?}");
                     if !running {
@@ -1155,8 +1117,9 @@ mod tests {
                     let end = if running { &["correction", "rune-stop"][..] } else { &["rune-send"][..] };
                     for key in keys.into_iter().chain(end.iter().copied()) {
                         let [x, y, bw, bh] = rect(key);
+                        let separate = y >= field + height || x + bw <= field_x || x >= field_x + field_w;
                         assert!(bw >= 44.0 && bh >= 44.0 && x >= edge && x + bw <= left + w
-                            && y >= field + height && y + bh <= top + h, "{theme} {width} {key} {:?}", rect(key));
+                            && separate && y + bh <= top + h, "{theme} {width} {key} {:?}", rect(key));
                         edge = x + bw;
                     }
                 }

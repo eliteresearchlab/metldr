@@ -1,13 +1,12 @@
 //! Projects link existing chats. Only an explicit edit of the prompt can share a brief.
 use super::*;
 use crate::projects::{Catalog, ChatLink, Project, is_project_key};
-use super::theme::ThemeCaret;
 mod files;
 
 const KEY: &str = "metldr.projects";
 const CHANGED: &str = "Projects changed in another panel. Reopen Projects to load the changes.";
 const SAVE_ERROR: &str = "Chrome could not save the project. Your changes are still here.";
-const FOLDER: ::rune::Icon = ::rune::Icon {
+pub(super) const FOLDER: ::rune::Icon = ::rune::Icon {
     name: "metldr-projects",
     view: 24.0,
     body: r#"<path d="M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 9h20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>"#,
@@ -433,23 +432,26 @@ where F: FnOnce(&mut State, &mut Tx) + Send + 'static {
 }
 
 fn field(state: &State, name: bool) -> El {
-    let (p, font) = (state.preferences.palette(), state.preferences.typography());
-    let (key, label, edit) = if name { ("project-name", "Project name", &state.projects.name) }
-        else { ("project-brief", "Brief", &state.projects.brief) };
-    let input = ::rune::el::text_input(edit, font.input()).key(key).w_full().min_h(if name { 44.0 } else { 110.0 })
-        .padding(10.0).fill(p.field).border(1.0, p.line_strong).radius(6.0)
-        .color(p.ink).caret(p.ink, p.selection).theme_caret(p)
-        .on_edit(move |s: &mut State| if name { &mut s.projects.name } else { &mut s.projects.brief });
-    let input = if name { input.single_line() } else { input };
-    metldr_ui::field::field(font.text(label), input, label, Default::default(), |line| font.text(line))
+    let (key, label, edit, height) = if name {
+        ("project-name", "Project name", &state.projects.name, d::TARGET)
+    } else {
+        ("project-brief", "Brief", &state.projects.brief, 110.0)
+    };
+    let input = rows::input(state, key, edit, height, move |s| {
+        if name { &mut s.projects.name } else { &mut s.projects.brief }
+    });
+    rows::field(state, label, input, height, None, None)
 }
 
 pub(super) fn view(state: &State) -> El {
     let (p, font) = (state.preferences.palette(), state.preferences.typography());
     let panel = &state.projects;
-    let enabled = !panel.busy;
     let button = |title: &str, key: &str, action: fn(&mut State, &mut Tx)| {
-        conversations::sheet_button(p, font, title, key.into(), enabled, action)
+        if matches!(key, "project-delete" | "project-confirm") {
+            return rows::danger(state, key, title, true, action).self_start();
+        }
+        let primary = matches!(key, "project-save" | "project-start" | "project-new" | "project-retry");
+        rows::action(state, key, title, primary, true, Cue::Page, action).self_start()
     };
     let mut body = col().w_full().gap(12.0);
     if !panel.error.is_empty() {
@@ -477,15 +479,16 @@ pub(super) fn view(state: &State) -> El {
             body = body.child(row().w_full().justify_between()
                 .child(button("All projects", "projects-list", |s, tx| { s.projects.show(None); tx.focus("project-new"); }))
                 .child(button("Edit project", "project-edit", |s, tx| s.projects.edit(tx))))
-                .child(font.text(&project.name).font(font.font(18.0, 600.0)).wrap_anywhere().role("heading"));
+                .child(font.text(&project.name).font(d::title(font)).wrap_anywhere().role("heading"));
             if !project.brief.is_empty() {
-                body = body.child(font.text(&project.brief).wrap());
+                body = body.child(font.text(&project.brief).font(d::label(font)).color(p.ink_2).wrap_anywhere());
                 if member == panel.selected.as_ref() {
                     body = body.child(button("Add brief to current prompt", "project-insert", insert_brief));
                 }
             }
-            body = body.child(button("New chat in project", "project-start", |s, _| add(s, false)));
-            body = body.child(button("Project files", "project-files", files::open));
+            body = body.child(row().w_full().items_center().gap(d::INSET).flex_wrap()
+                .child(button("New chat in project", "project-start", |s, _| add(s, false)))
+                .child(button("Project files", "project-files", files::open)));
             if member != panel.selected.as_ref() {
                 let label = if member.is_some() { "Move current chat here" } else { "Add current chat" };
                 body = body.child(button(label, "project-add", |s, _| add(s, true)));
@@ -505,7 +508,7 @@ pub(super) fn view(state: &State) -> El {
         let mut chats: Vec<_> = panel.catalog.chats.iter().filter(|c| c.project == panel.selected).collect();
         if !chats.is_empty() {
             let heading = if panel.selected.is_some() { "Chats" } else { "Chats outside projects" };
-            body = body.child(font.text(heading).role("heading"));
+            body = body.child(font.text(heading).font(d::group(font)).pt(d::PAD).role("heading"));
         }
         chats.sort_unstable_by_key(|chat| chat.number);
         for chat in chats {
@@ -533,5 +536,6 @@ pub(super) fn view(state: &State) -> El {
             body = body.child(button("Delete project", "project-delete", |s, tx| { s.projects.deleting = true; tx.focus("project-keep"); }));
         }
     }
-    screen(state, "Projects", "projects", body, close)
+    let title = if panel.files.is_some() { "Project files" } else { "Projects" };
+    screen(state, title, "projects", body, close)
 }
