@@ -323,7 +323,7 @@ async fn work(job: &Schedule, bridge: &Function) -> Result<bool, String> {
     if kept.is_err() && live(name) {
         LIVE.set(None);
     }
-    // Only a failed run leaves its tab, for the reader to see.
+    // Only a failure after startup leaves its tab, for the reader to see.
     let retry = kept?;
     if retry || result.is_ok() || result.is_err_and(|h| h.why == STOPPED) {
         close_tab(&tab).await;
@@ -415,6 +415,20 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
             catch_up_soon(bridge);
         });
         return Ok(());
+    }
+    if op == "skip" {
+        let due = command["due"].as_i64().ok_or_else(|| "The next run changed. Check the schedule again.".to_owned())?;
+        let version = command["version"].as_u64().and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| "The next run changed. Check the schedule again.".to_owned())?;
+        return change(|list, tasks| {
+            let at = find(list, name)?;
+            if live(name) {
+                return Err("This task is running. Wait until it ends.".into());
+            }
+            let offset = schedule::offset(&list[at].plan.zone);
+            list[at].skip_next(due, version, tasks, &offset)
+        })
+        .await?;
     }
     if op != "resume" {
         stop(Some(name));

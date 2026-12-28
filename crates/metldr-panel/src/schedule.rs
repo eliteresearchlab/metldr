@@ -272,6 +272,34 @@ impl Schedule {
         false
     }
 
+    /// Skips the displayed occurrence, pinned to its due time and task version.
+    pub fn skip_next(
+        &mut self,
+        due: i64,
+        version: u32,
+        tasks: &[Saved],
+        offset: &impl Fn(i64) -> i64,
+    ) -> Result<(), String> {
+        if self.ended(tasks) {
+            return Err(EDITED.into());
+        }
+        if self.task.version != version {
+            return Err("The schedule changed. Check it again.".into());
+        }
+        if self.paused.is_some() {
+            return Err("The schedule is paused.".into());
+        }
+        if self.running.is_some() {
+            return Err("This task is running. Wait until it ends.".into());
+        }
+        if self.next != Some(due) {
+            return Err("The next run changed. Check the schedule again.".into());
+        }
+        self.next = self.next_unclaimed(due, offset);
+        self.record(due, Outcome::Skipped, "");
+        Ok(())
+    }
+
     /// A backwards clock change can put a claimed occurrence in the future.
     pub fn next_unclaimed(&self, mut after: i64, offset: &impl Fn(i64) -> i64) -> Option<i64> {
         loop {
@@ -333,7 +361,11 @@ impl Schedule {
     fn record(&mut self, due: i64, outcome: Outcome, why: &str) {
         self.tries = 0;
         self.runs.insert(0, Record { due, outcome, why: why.into() });
-        self.runs.truncate(MAX_RUNS);
+        while self.runs.len() > MAX_RUNS {
+            // Skipped due times keep clock corrections from rearming a skipped occurrence.
+            let Some(at) = self.runs.iter().rposition(|run| run.outcome != Outcome::Skipped) else { break };
+            self.runs.remove(at);
+        }
     }
 }
 
@@ -550,5 +582,47 @@ mod tests {
         assert_eq!(serde_json::from_str::<Control>(&saved).unwrap(), taught);
         assert_ne!(target("/archive", "/invoice/42"), taught);
         assert_ne!(target("/invoices", "/invoice/99"), taught);
+    }
+
+    #[test]
+    fn skip_next_pins_due_and_version_and_survives_history() {
+        let task = Task { version: 1, ..Default::default() };
+        let tasks = vec![Saved { current: task.clone(), ..Default::default() }];
+        let mut s = Schedule {
+            task,
+            plan: plan(Repeat::Daily, "2026-01-01", "09:00"),
+            next: Some(utc("2026-01-02", "09:00")),
+            ..Default::default()
+        };
+        let due = s.next.unwrap();
+        assert!(s.skip_next(due, 2, &tasks, &london).is_err(), "task version is pinned");
+        assert!(s.skip_next(due + 1, 1, &tasks, &london).is_err(), "displayed due is pinned");
+        s.paused = Some(String::new());
+        assert!(s.skip_next(due, 1, &tasks, &london).is_err(), "paused");
+        s.paused = None;
+        s.running = Some(Attempt { due, step: 1, by_hand: false });
+        assert!(s.skip_next(due, 1, &tasks, &london).is_err(), "running");
+        s.running = None;
+        s.skip_next(due, 1, &tasks, &london).unwrap();
+        assert_eq!(s.next, Some(due + DAY));
+        assert_eq!((s.runs[0].due, s.runs[0].outcome), (due, Outcome::Skipped));
+        assert!(s.skip_next(due, 1, &tasks, &london).is_err(), "stale skip");
+        for _ in 0..30 {
+            s.record(due + 2 * DAY, Outcome::Done, "");
+        }
+        assert_eq!(s.runs.len(), MAX_RUNS);
+        s.correct(due - MINUTE, &london);
+        assert_eq!(s.next, Some(due + DAY), "eviction cannot rearm the skipped time");
+        let changed = vec![Saved { current: Task { version: 2, ..Default::default() }, ..Default::default() }];
+        assert!(s.skip_next(due + DAY, 1, &changed, &london).is_err(), "ended");
+        let once_due = utc("2026-01-01", "09:00");
+        let mut once = Schedule {
+            task: tasks[0].current.clone(),
+            plan: plan(Repeat::Once, "2026-01-01", "09:00"),
+            next: Some(once_due),
+            ..Default::default()
+        };
+        once.skip_next(once_due, 1, &tasks, &london).unwrap();
+        assert_eq!(once.next, None, "final occurrence");
     }
 }

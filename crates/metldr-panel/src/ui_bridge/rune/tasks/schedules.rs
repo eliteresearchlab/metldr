@@ -10,7 +10,7 @@ const REPEATS: [(Repeat, &str); 5] = [
     (Repeat::Weekly, "Every week"),
     (Repeat::Monthly, "Every month"),
 ];
-const RULES: &str = "Chrome shows a debugging banner while metldr controls a background tab, even with this panel closed. It checks target fingerprints saved on this device. The run stops if a target changes or you open the tab. Failed runs leave the tab open. Three consecutive failures after startup pause the schedule.";
+const RULES: &str = "Chrome shows a debugging banner while metldr controls a background tab, even with this panel closed. It checks target fingerprints saved on this device. The run stops if a target changes or you open the tab. Failed runs after startup leave the tab open. Three consecutive failures after startup pause the schedule.";
 const LATE: &str = "If Chrome is closed or offline at that time, it runs when it can that day. After that day the run is missed. If a run is still going when the next one is due, the next one is skipped.";
 
 #[derive(Default)]
@@ -162,6 +162,10 @@ impl Tasks {
 
     fn tell(&mut self, op: &str) {
         self.order(json!({"op":op,"name":self.run.task.name}), |_, _| {});
+    }
+
+    fn skip_next(&mut self, due: i64, version: u32) {
+        self.order(json!({"op":"skip","name":self.run.task.name,"due":due,"version":version}), |_, _| {});
     }
 
     fn unschedule(&mut self) {
@@ -366,10 +370,16 @@ impl View<'_> {
             true => Some(self.button("schedule-pause", "Pause", |s, _| s.tasks.tell("pause"))),
             false => Some(self.button("schedule-resume", "Resume", |s, _| s.tasks.tell("resume"))),
         };
+        let skip = (live && s.running.is_none() && s.next.is_some()).then(|| {
+            let (due, version) = (s.next.unwrap(), s.task.version);
+            self.button("schedule-skip", "Skip next run", move |s, _| s.tasks.skip_next(due, version))
+        });
         let controls = row()
             .w_full()
+            .flex_wrap()
             .gap(12.0)
             .children(turn)
+            .children(skip)
             .children((!ended).then(|| self.button("schedule-change", "Change", |s, tx| s.tasks.plan(tx))))
             .child(self.button("schedule-delete", "Delete", |s, _| s.tasks.unschedule()));
         let offset = schedule::offset(&s.plan.zone);
