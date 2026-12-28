@@ -7,7 +7,7 @@ use crate::{
     browser_owner,
     flow::Event,
 };
-use metldr_browser_tools::valid_ref;
+use metldr_browser_tools::{MAX_STEPS, MIN_STEPS, valid_ref};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -46,8 +46,7 @@ pub(crate) struct Tools {
     stop: Arc<AtomicBool>,
     completed: BTreeMap<String, (Call, Arc<Value>)>,
     release_unknown: bool,
-    /// Steps a desktop app took back before the reader answered.
-    withdrawn: usize,
+    used: usize,
 }
 
 impl Tools {
@@ -71,7 +70,7 @@ impl Tools {
             stop,
             completed: BTreeMap::new(),
             release_unknown: false,
-            withdrawn: 0,
+            used: 0,
         }
     }
 
@@ -82,7 +81,7 @@ impl Tools {
         stop: &AtomicBool,
         budget: Option<&browser_owner::Budget>,
     ) -> Result<Arc<Value>> {
-        if stop.load(Ordering::Acquire) {
+        if stop.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
             return Err("browser task stopped".into());
         }
         validate_call(call_id, &call)?;
@@ -95,22 +94,76 @@ impl Tools {
             }
             return Err("model reused a tool identity with changed arguments".into());
         }
-        if self.completed.len() + self.withdrawn >= super::MAX_TOOL_CALLS {
+        if call.step_count() > super::MAX_TOOL_CALLS - self.used {
             return Err("browser task step limit reached".into());
         }
-        if matches!(&call, Call::Navigate { destination } if crate::model::protected_page(destination))
-        {
-            let result = serde_json::to_value(Outcome::Prevented {
+        let result = match &call {
+            Call::Steps(steps) => self.steps(call_id, steps, stop, budget).await?,
+            _ => self.single(call_id, &call, stop, budget).await?,
+        };
+        let result = Arc::new(result);
+        self.completed.insert(call_id.to_owned(), (call, Arc::clone(&result)));
+        Ok(result)
+    }
+
+    async fn steps(
+        &mut self,
+        call_id: &str,
+        steps: &[Call],
+        stop: &AtomicBool,
+        budget: Option<&browser_owner::Budget>,
+    ) -> Result<Value> {
+        let prefix = step_prefix(call_id);
+        let mut results = Vec::with_capacity(steps.len());
+        let mut bytes = 2; // Array brackets.
+        for (index, step) in steps.iter().enumerate() {
+            if stop.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire)
+                || budget.is_some_and(browser_owner::Budget::expired)
+            {
+                return Err("browser task stopped".into());
+            }
+            let id = format!("{prefix}{index}");
+            let result = match self.single(&id, step, stop, budget).await {
+                Ok(result) => result,
+                // Keep the completed prefix on a retry, even when the next ref is stale.
+                Err(error) if index > 0 && error.is::<Refusal>() => {
+                    serde_json::to_value(Outcome::Prevented { reason: error.to_string() })?
+                }
+                Err(error) => return Err(error),
+            };
+            bytes += crate::wire::json_len(&result)? + usize::from(index > 0);
+            if bytes > metldr_sse::RESULT_MAX {
+                return Err("browser step results exceed the reply limit".into());
+            }
+            let prevented = result["kind"] == "prevented";
+            results.push(result);
+            if prevented {
+                break;
+            }
+        }
+        Ok(Value::Array(results))
+    }
+
+    async fn single(
+        &mut self,
+        call_id: &str,
+        call: &Call,
+        stop: &AtomicBool,
+        budget: Option<&browser_owner::Budget>,
+    ) -> Result<Value> {
+        if matches!(call, Call::Navigate { destination } if crate::model::protected_page(destination)) {
+            self.used += 1;
+            return Ok(serde_json::to_value(Outcome::Prevented {
                 reason: "protected browser page is not accessible".into(),
-            })?;
-            return Ok(self.remember(call_id, call, result));
+            })?);
         }
         if let Call::ProposeTaskPlan {
             goal,
             intended_effects,
             scope,
-        } = &call
+        } = call
         {
+            self.used += 1;
             let (ack, rx) = oneshot::channel();
             self.client
                 .tx
@@ -127,57 +180,54 @@ impl Tools {
             if stop.load(Ordering::Acquire) {
                 return Err("browser task stopped".into());
             }
-            let result = json!({
+            return Ok(json!({
                 "revision": revision?,
                 "status": "proposed",
                 "next": "call the first step now; it waits for the user's approval",
-            });
-            return Ok(self.remember(call_id, call, result));
+            }));
         }
         // Reads run before attachment, so reporting state never attaches the browser.
         if matches!(call, Call::Status | Call::Settings) {
-            let result = self.read(&call, stop).await?;
-            return Ok(self.remember(call_id, call, result));
+            self.used += 1;
+            return self.read(call, stop).await;
         }
         self.attach().await?;
         if stop.load(Ordering::Acquire) {
             return Err("browser task stopped".into());
         }
-        let result = match &call {
+        match call {
             Call::Navigate { destination } => {
-                self.navigate(call_id, destination, stop, budget).await?
+                self.navigate(call_id, destination, stop, budget).await
             }
             Call::Act { tool, args } => {
                 let proposal = self
                     .attached()?
                     .prepare_act(call_id, tool.as_str(), args)
                     .await?;
-                self.perform(proposal, stop, budget).await?
+                self.perform(proposal, stop, budget).await
             }
             Call::EnterSecret { reference, kind } => {
                 let proposal = self
                     .attached()?
                     .prepare_secret(call_id, reference, (*kind).into())
                     .await?;
-                self.perform(proposal, stop, budget).await?
+                self.perform(proposal, stop, budget).await
             }
             // Read-only: the captured output is returned as data and triggers no effect.
-            Call::Snapshot { args } => self.attached()?.snapshot(args.clone()).await?,
-            Call::PageLogs => self.attached()?.page_logs().await?,
-            Call::NetworkRequests => self.attached()?.network_requests().await?,
-            Call::Status | Call::Settings | Call::ProposeTaskPlan { .. } => {
-                return Err("read-only browser call reached the attached path".into());
+            Call::Snapshot { args } => {
+                self.used += 1;
+                self.attached()?.snapshot(args.clone()).await
             }
-        };
-        Ok(self.remember(call_id, call, result))
-    }
-
-    /// Caches a finished result for identical retries and shares it with the caller.
-    fn remember(&mut self, call_id: &str, call: Call, result: Value) -> Arc<Value> {
-        let result = Arc::new(result);
-        self.completed
-            .insert(call_id.to_owned(), (call, Arc::clone(&result)));
-        result
+            Call::PageLogs => {
+                self.used += 1;
+                self.attached()?.page_logs().await
+            }
+            Call::NetworkRequests => {
+                self.used += 1;
+                self.attached()?.network_requests().await
+            }
+            _ => Err("invalid attached browser call".into()),
+        }
     }
 
     async fn read(&self, call: &Call, stop: &AtomicBool) -> Result<Value> {
@@ -259,11 +309,8 @@ impl Tools {
         stop: &AtomicBool,
         budget: Option<&browser_owner::Budget>,
     ) -> Result<Outcome> {
-        let result = self.carry_out(proposal, stop, budget).await;
-        if result.as_ref().is_err_and(|error| error.to_string() == browser_owner::WITHDRAWN) {
-            self.withdrawn += 1;
-        }
-        result
+        self.used += 1;
+        self.carry_out(proposal, stop, budget).await
     }
 
     /// Asks for approval, then carries out exactly what was approved, once.
@@ -321,11 +368,42 @@ impl Tools {
     }
 }
 
+// Keep child identities distinct from caller IDs, including a 128 byte parent.
+const CHILD: &str = "metldr:steps:";
+
+fn step_prefix(parent: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{CHILD}{:x}:", Sha256::digest(parent))
+}
+
+pub(crate) fn belongs_to(id: &str, parent: &str) -> bool {
+    id == parent || (id.starts_with(CHILD) && id.starts_with(&step_prefix(parent)))
+}
+
 fn validate_call(call_id: &str, call: &Call) -> Result<()> {
-    if call_id.is_empty() || call_id.len() > 128 || call_id.chars().any(char::is_control) {
+    if call_id.is_empty() || call_id.len() > 128 || call_id.chars().any(char::is_control)
+        || call_id.starts_with(CHILD)
+    {
         return Err("invalid browser tool id".into());
     }
     match call {
+        Call::Steps(steps) => {
+            if !(MIN_STEPS..=MAX_STEPS).contains(&steps.len()) {
+                return Err("invalid browser step count".into());
+            }
+            for step in steps {
+                if matches!(step, Call::Steps(_) | Call::ProposeTaskPlan { .. }) {
+                    return Err("invalid browser step".into());
+                }
+                if let Call::Navigate { destination } = step
+                    && !crate::model::protected_page(destination)
+                {
+                    crate::model::validate_page_url(destination)?;
+                }
+                validate_call(call_id, step)?;
+            }
+            Ok(())
+        }
         Call::Navigate { destination }
             if !destination.is_empty()
                 && destination.len() <= 2048
@@ -445,6 +523,20 @@ mod failed_attach_check {
             *result,
             serde_json::json!({"kind":"prevented","reason":"protected browser page is not accessible"})
         );
+        let go = AtomicBool::new(false);
+        let group = Call::Steps(vec![
+            Call::Status,
+            Call::Navigate { destination: "chrome://settings/".into() },
+            Call::PageLogs,
+        ]);
+        let first = tools.dispatch("batch", group.clone(), &go, None).await.unwrap();
+        assert_eq!(*first, json!([tools.status(), *result]));
+        let retry = tools.dispatch("batch", group.clone(), &go, None).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &retry));
+        assert!(tools.dispatch("batch", Call::Status, &go, None).await.is_err());
+        assert_eq!(tools.used, 3);
+        tools.used = super::super::MAX_TOOL_CALLS - 2;
+        assert!(tools.dispatch("late", group, &go, None).await.is_err());
         assert!(rx.try_recv().is_err());
     }
 
