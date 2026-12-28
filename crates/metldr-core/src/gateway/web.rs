@@ -312,15 +312,6 @@ struct Target {
     key: Option<String>,
 }
 
-fn base(route: &Route, settings: &Value) -> Option<String> {
-    match (route.kind, route.id) {
-        (_, "chat") | (Kind::Local, _) => saved(settings, route.id, "endpoint")
-            .map(str::to_owned)
-            .or_else(|| (!route.base.is_empty()).then(|| route.base.into())),
-        _ => Some(route.base.into()),
-    }
-}
-
 fn auth_headers(route: &Route, key: Option<&str>) -> Vec<(&'static str, String)> {
     let Some(key) = key else { return Vec::new() };
     match route.protocol {
@@ -460,19 +451,20 @@ fn default_model(route: &Route, models: &[String]) -> Option<String> {
 }
 
 async fn state(route: &'static Route, settings: &Value) -> RouteState {
-    let base = base(route, settings);
+    let saved_endpoint = saved(settings, route.id, "endpoint");
+    let base = super::route_base(route, saved_endpoint).ok();
     let mut state = RouteState {
         route: route.id,
         kind: route.kind,
         state: "absent",
-        destination: super::destination(route, base.as_deref().unwrap_or_default()),
+        destination: super::destination(route, base.as_deref().or(saved_endpoint).unwrap_or_default()),
         endpoint: base.clone().filter(|_| route.kind != Kind::Builtin),
         models: Vec::new(),
         model: saved(settings, route.id, "model").map(str::to_owned),
     };
     state.state = match route.kind {
         Kind::Builtin => chrome_ai_state(&JsValue::UNDEFINED).await,
-        Kind::Local => {
+        Kind::Local if base.is_some() => {
             match models(route, base.as_deref().unwrap_or_default(), None, PROBE_MS).await {
                 Ok(found) => {
                     state.models = found;
@@ -481,6 +473,7 @@ async fn state(route: &'static Route, settings: &Value) -> RouteState {
                 Err(_) => "absent",
             }
         }
+        Kind::Local => "absent",
         Kind::Key if base.is_none() => "needs-key",
         Kind::Key if route.id == "chat" || keys::has(route.id).await => "ready",
         Kind::Key => "needs-key",
@@ -558,13 +551,10 @@ async fn connect(
 ) -> Result<RouteState, Error> {
     let route = super::route(id).ok_or("Unknown route.")?;
     let mut settings = settings().await;
-    let base = match (route.kind, endpoint.as_deref()) {
-        (Kind::Builtin, _) => String::new(),
-        (_, Some(endpoint)) if route.id == "chat" || route.kind == Kind::Local => {
-            super::custom_base(endpoint)?
-        }
-        _ => base(route, &settings).ok_or("Add the address of your endpoint.")?,
-    };
+    let base = super::route_base(
+        route,
+        endpoint.as_deref().or_else(|| saved(&settings, route.id, "endpoint")),
+    )?;
     let key = key
         .map(|key| key.trim().to_owned())
         .filter(|key| !key.is_empty());
@@ -655,6 +645,7 @@ async fn target(id: Option<&str>, model: Option<String>) -> Result<Target, Error
         Some(id) => (super::route(id).ok_or("Unknown route.")?, None),
         None => first_ready().await.ok_or(NO_ROUTE)?,
     };
+    let base = super::route_base(route, saved(&settings, route.id, "endpoint"))?;
     let model = model
         .or(listed)
         .or_else(|| saved(&settings, route.id, "model").map(str::to_owned))
@@ -663,7 +654,6 @@ async fn target(id: Option<&str>, model: Option<String>) -> Result<Target, Error
                 .then(|| settings["preferred"]["model"].as_str().map(str::to_owned))
                 .flatten()
         });
-    let base = base(route, &settings).unwrap_or_default();
     let model = match (route.kind, model) {
         (Kind::Builtin, _) => String::new(),
         (_, Some(model)) => model,
@@ -1044,7 +1034,7 @@ async fn stream(
         super::check_conversation(&system, &messages).map_err(str::to_owned)?;
         let target = target(route.as_deref(), model).await?;
         used.clone_from(&target.model);
-        remote = target.route.kind != Kind::Local && target.base.starts_with("https://");
+        remote = target.route.kind != Kind::Builtin && !super::loopback_base(&target.base);
         reply(target, &system, &messages, None, &stop, &mut |delta| {
             let first = pending.borrow().is_empty();
             pending.borrow_mut().push_str(delta);
