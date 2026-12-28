@@ -84,12 +84,12 @@ pub(super) fn install_read_pdf(read: Function) {
 pub(crate) const SCANNED: &str =
     "This PDF has no text to read. Scanned pages need text recognition, which is not available yet.";
 
-/// The PDF at `url` as markdown, read in the chat page by its PDF module.
+/// Read a selected File or a tab URL through the chat page's PDF module.
 #[cfg(feature = "rune-ui")]
-pub(crate) async fn read_pdf(url: &str) -> Result<String> {
+pub(crate) async fn read_pdf(source: &JsValue) -> Result<String> {
     let read = READ_PDF.with(|slot| slot.borrow().clone());
     let read = read.ok_or_else(|| FlowError::Host("PDF reading is unavailable.".into()))?;
-    let pending = read.call1(&JsValue::NULL, &url.into()).map_err(js_error)?;
+    let pending = read.call1(&JsValue::NULL, source).map_err(js_error)?;
     let text = crate::promise(pending).map_err(js_error)?.await.map_err(js_error)?;
     Ok(text.as_string().unwrap_or_default())
 }

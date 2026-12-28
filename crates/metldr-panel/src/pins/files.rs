@@ -1,13 +1,13 @@
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Blob, Url};
+use web_sys::Blob;
+pub(crate) mod save;
 
 pub(crate) const READ_ERROR: &str = "This file could not be read.";
 pub(crate) const PERMISSION: &str = "Allow read access to this file again before reading it.";
-const BINARY: &str = "Only text and PDF files can be read.";
+const BINARY: &str = "Choose text, PDF, CSV, TSV, XLSX or ODS.";
 const LARGE: &str = "This file is too large for the prompt.";
 const EMPTY: &str = "This file is empty.";
-const OUTSIDE: &str = "The chosen file is not inside this folder.";
 
 fn object(fields: &[(&str, JsValue)]) -> Result<JsValue, JsValue> {
     let options = js_sys::Object::new();
@@ -65,47 +65,42 @@ pub(crate) async fn select(root: &JsValue) -> Result<JsValue, JsValue> {
     }
     match kind(root).as_deref() {
         Some("file") => Ok(root.clone()),
-        Some("directory") => {
-            let file = open_file(Some(root)).await?;
-            let relative = crate::await_call(root, "resolve", &[file.clone()]).await
-                .map_err(|_| crate::err(OUTSIDE))?;
-            let relative = relative.dyn_into::<js_sys::Array>().map_err(|_| crate::err(OUTSIDE))?;
-            if relative.length() == 0
-                || relative.iter().any(|part| part.as_string().is_none_or(|s| s.is_empty()))
-            {
-                return Err(crate::err(OUTSIDE));
-            }
-            Ok(file)
-        }
+        Some("directory") => open_file(Some(root)).await,
         _ => Err(crate::err("Choose a file or folder first.")),
     }
 }
 
-async fn bytes(blob: &Blob) -> Result<Vec<u8>, String> {
+pub(crate) async fn current(root: &JsValue, file: &JsValue) -> bool {
+    contains(root, file).await && super::granted(file).await
+}
+
+pub(crate) async fn contains(root: &JsValue, file: &JsValue) -> bool {
+    if kind(root).as_deref() == Some("file") {
+        return crate::await_call(root, "isSameEntry", std::slice::from_ref(file)).await.ok() == Some(JsValue::TRUE);
+    }
+    let Ok(relative) = crate::await_call(root, "resolve", std::slice::from_ref(file)).await else { return false };
+    let Ok(parts) = relative.dyn_into::<js_sys::Array>() else { return false };
+    parts.length() > 0 && parts.iter().all(|p| p.as_string().is_some_and(|s| !s.is_empty()))
+}
+
+pub(super) async fn bytes(blob: &Blob) -> Result<Vec<u8>, String> {
     let buffer = JsFuture::from(blob.array_buffer()).await.map_err(|_| READ_ERROR.to_string())?;
     Ok(js_sys::Uint8Array::new(&buffer).to_vec())
 }
 
-async fn pdf_text(blob: &Blob) -> Result<String, String> {
-    let url = Url::create_object_url_with_blob(blob).map_err(|_| READ_ERROR.to_string())?;
-    let result = crate::flow::read_pdf(&url).await
-        .map_err(|_| "That PDF could not be read.".to_string());
-    let _ = Url::revoke_object_url(&url);
-    result
-}
-
-pub(crate) async fn read(handle: &JsValue) -> Result<String, String> {
+pub(crate) async fn file(handle: &JsValue) -> Result<Blob, String> {
     check_kind(handle, "file").map_err(|_| "Choose a file to read.".to_string())?;
     if !super::granted(handle).await {
         return Err(PERMISSION.into());
     }
     let file = crate::await_call(handle, "getFile", &[]).await
         .map_err(|_| READ_ERROR.to_string())?;
-    if file.is_null() || file.is_undefined() {
-        return Err(READ_ERROR.into());
-    }
-    let name = crate::string_property(&file, "name").map_err(|_| READ_ERROR)?;
-    let blob: Blob = file.dyn_into().map_err(|_| READ_ERROR.to_string())?;
+    file.dyn_into().map_err(|_| READ_ERROR.to_string())
+}
+
+pub(crate) async fn read(handle: &JsValue) -> Result<String, String> {
+    let blob = file(handle).await?;
+    let name = crate::string_property(&blob, "name").map_err(|_| READ_ERROR)?;
     let pdf = blob.type_().eq_ignore_ascii_case("application/pdf")
         || name.to_ascii_lowercase().ends_with(".pdf");
     let pdf = if pdf {
@@ -115,7 +110,7 @@ pub(crate) async fn read(handle: &JsValue) -> Result<String, String> {
         bytes(&head).await?.starts_with(b"%PDF-")
     };
     if pdf {
-        let text = pdf_text(&blob).await?;
+        let text = crate::flow::read_pdf(&blob).await.map_err(|_| "That PDF could not be read.")?;
         if text.trim().is_empty() {
             return Err(crate::flow::SCANNED.into());
         }
@@ -124,10 +119,14 @@ pub(crate) async fn read(handle: &JsValue) -> Result<String, String> {
         }
         return Ok(text);
     }
+    text(&blob).await
+}
+
+pub(crate) async fn text(blob: &Blob) -> Result<String, String> {
     if blob.size() > metldr_conversation::MAX_QUESTION_BYTES as f64 {
         return Err(LARGE.into());
     }
-    let bytes = bytes(&blob).await?;
+    let bytes = bytes(blob).await?;
     if bytes.contains(&0) {
         return Err(BINARY.into());
     }

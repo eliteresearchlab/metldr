@@ -136,8 +136,11 @@ async function attach(file, chat) {
   }
 }
 
-// The PDF a tab shows, for the chat about it.
-const readTabPdf = async url => (await pdfReader()).readPdfAt(url);
+// Pinned files can stream directly in the worker without creating and fetching a blob URL.
+async function readChatPdf(source) {
+  const pdf = await pdfReader();
+  return source instanceof Blob ? pdf.readPdf(source) : pdf.readPdfAt(source);
+}
 
 // Decode one still frame from a byte-checked raster. Drawing into a new canvas discards
 // camera and location metadata. The small RGBA preview is ready for Rune even after a reload.
@@ -264,7 +267,7 @@ if (!(await canDraw())) {
   const [files] = await Promise.all([fonts, init()]);
   // The chat asks for the other scripts and symbols (about 2.6 MB), the CJK collection (about
   // 19.5 MB) and the colour emoji (about 10.5 MB) only once it lays out text that needs them.
-  start_rune_chat(capturePage, documents(chat), readTabPdf, files,
+  start_rune_chat(capturePage, documents(chat), readChatPdf, files,
     group => addGroup(add_rune_chat_fonts, group), () => listenForDrafts(chat),
     dictation(chat.rune_chat_dictation), taskBridge(chat), () => listenForSchedule(chat));
   window.addEventListener("pagehide", stop_rune_chat, { once: true });

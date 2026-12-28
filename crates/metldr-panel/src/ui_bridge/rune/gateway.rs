@@ -1889,7 +1889,7 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Resu
     // A PDF tab shows the browser's viewer, so the file is read instead of the page.
     let pdf = crate::get(&observed, "pdf").is_ok_and(|pdf| pdf.is_truthy());
     let (text, described) = if pdf {
-        let text = crate::flow::read_pdf(&url).await?;
+        let text = crate::flow::read_pdf(&JsValue::from_str(&url)).await?;
         if text.is_empty() {
             return Err(failure(crate::flow::SCANNED));
         }
