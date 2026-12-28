@@ -359,23 +359,21 @@ impl Matrix<'_> {
         } else {
             let requested: Vec<_> = fields.iter().map(|s| text::lower(s)).collect();
             for (n, key) in requested.iter().enumerate() {
-                let exact = keys.iter().any(|s| s.as_str() == key.as_ref());
-                let mut matches = keys
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| {
-                        if exact {
-                            s.as_str() == key.as_ref()
-                        } else {
-                            s.rsplit(" > ").next() == Some(key.as_ref())
-                        }
-                    })
-                    .map(|(i, _)| i);
-                let count = matches.clone().count();
+                // The whole path first, then the lowest heading, then any heading above it.
+                let found = [
+                    (|s, key| s == key) as fn(&str, &str) -> bool,
+                    |s, key| s.rsplit(" > ").next() == Some(key),
+                    |s, key| s.split(" > ").any(|part| part == key),
+                ]
+                .iter()
+                .map(|same| (0..keys.len()).filter(|&i| same(&keys[i], key)).collect::<Vec<_>>())
+                .find(|found| !found.is_empty())
+                .unwrap_or_default();
+                let count = found.len();
                 if count > 0 && count != requested.iter().filter(|k| *k == key).count() {
                     return Err(Ambiguous);
                 }
-                let index = matches.find(|&i| !indices.contains(&Some(i)));
+                let index = found.into_iter().find(|&i| !indices.contains(&Some(i)));
                 if let Some(i) = index {
                     result.columns.push(names[i].clone());
                 } else if count != 0 {
@@ -515,6 +513,15 @@ mod tests {
         let page = collect(&[g], &["away > team", "goals"], false).unwrap();
         assert_eq!(page.columns, ["Away > Team", "Away > Goals"]);
         assert_eq!(page.rows, [["B", "4"], ["D", "6"]]);
+    }
+
+    #[test]
+    fn an_upper_heading_names_its_only_column() {
+        let mut g = grid(&[&["Product", "Price", "#Size"], &["Item", "USD", "Width", "Height"], &["Soap", "5", "2", "3"], &["Rice", "7", "4", "6"]]);
+        g.cells.iter_mut().for_each(|c| c.style = Style { th: c.row < 2, ..Style::default() });
+        let page = collect(std::slice::from_ref(&g), &["product", "price"], false).unwrap();
+        assert_eq!(page.rows, [["Soap", "5"], ["Rice", "7"]]);
+        assert_eq!(collect(&[g], &["size"], false).err(), Some(Ambiguous));
     }
 
     #[test]
