@@ -60,6 +60,8 @@ When a scheduled task starts, metldr opens its starting address in a background 
 
 If you choose a page title trigger, metldr checks title changes at the task's starting address on this device. It saves a fingerprint of the title you enter, whether the title matched, any pending request for approval and the last automatic start time. A guessed title can be checked against its fingerprint. The trigger does not save the title text or send it to a model. Choose Ask each time or set a minimum number of minutes between automatic runs. A page can change its own title repeatedly. To prevent a task from triggering itself, metldr keeps the IDs of tabs it opens for schedules in Chrome session storage until the tab closes or the session ends.
 
+Schedule notifications are off by default. If you turn them on, metldr asks Chrome for notification permission and saves your choice on this device. While the panel is hidden, Chrome can show a result or approval request, including on the lock screen. The message omits task names, addresses, inputs and outputs. Clicking it opens the schedule without running the task. To open it in the right window, metldr briefly keeps the task name, window ID and click time in Chrome session storage.
+
 When you paste, drop or choose a picture, metldr resizes it on this device and removes camera and location metadata. When you send the question, the model you choose receives the picture without its file name. Earlier pictures can go to the selected model again with later questions while they fit in the conversation.
 
 An unsent question stays on this device until you send or clear it.

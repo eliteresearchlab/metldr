@@ -49,6 +49,7 @@ Some features are available today, and the full list is planned.
 * Run workflows and Skills manually, through slash commands or on schedules with time zones, exceptions and overlap rules.
 * Trigger a taught task when the title at its starting address matches. Ask before each run or choose how many minutes must pass between automatic runs.
 * Pause, resume or remove scheduled work, recover missed and interrupted runs, and keep tasks running with the panel closed.
+* See schedule results in chat and in the task history. Turn on Chrome notifications for updates while the panel is hidden.
 * Start, track and manage tasks, exceptions and run histories from a dashboard.
 * Create, share and browse built in, site and plugin Skills, and import them from URLs or ZIP files.
 * Manage context files and editable memory: inspect, edit, disable or delete it, and scope corrections to projects or workflows.
