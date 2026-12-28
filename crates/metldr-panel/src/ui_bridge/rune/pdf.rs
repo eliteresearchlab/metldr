@@ -39,7 +39,7 @@ const MESSAGE: Icon = Icon {
     body: "<path d=\"M7.9 20A9 9 0 1 0 4 16.1L2 22Z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
 };
 /// Copy: two sheets (Lucide copy).
-const COPY: Icon = Icon {
+pub(super) const COPY: Icon = Icon {
     name: "metldr-copy",
     view: 24.0,
     body: "<rect width=\"14\" height=\"14\" x=\"8\" y=\"8\" rx=\"2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\"/><path d=\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",

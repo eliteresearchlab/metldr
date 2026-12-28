@@ -524,7 +524,7 @@ pub(super) const CLOSE: Icon = Icon {
 };
 
 /// A square icon control: `size` points wide, icon `glyph` points.
-fn icon_button(icon: &'static Icon, glyph: f32, size: f32, radius: f32, p: &super::preferences::Palette) -> El {
+pub(super) fn icon_button(icon: &'static Icon, glyph: f32, size: f32, radius: f32, p: &super::preferences::Palette) -> El {
     row()
         .size(size, size)
         .radius(radius)
@@ -656,7 +656,7 @@ mod tests {
         fn view<const ROWS: bool>(state: &State, _: &mut Cx<State>) -> El {
             let (p, typography) = (state.preferences.palette(), state.preferences.typography());
             let entries = [("Saved chats", "saved-chats", true), ("Summarize page", "summarize", false), ("Stats", "stats", true)].map(|(label, key, enabled)| match ROWS {
-                true => entry(p, typography, label, key.into(), &HISTORY, enabled, |_, _| {}),
+                true => entry(p, typography, label, key.into(), &HISTORY, true, enabled, |_, _| {}),
                 false => tool(state, label, key, &HISTORY, enabled, |_, _| {}),
             });
             let bar = if ROWS { ::rune::col().w_full() } else { ::rune::row() };
@@ -768,18 +768,27 @@ fn keyed(
     if sheet { button.radius(p.action_radius()) } else { button }
 }
 
-/// A shortcut below the prompt.
+/// A shortcut below the prompt or a full row for a choice with a long name.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn entry(
     p: &super::preferences::Palette,
     typography: super::preferences::Typography,
     label: &str,
     key: String,
     icon: &'static Icon,
+    full: bool,
     enabled: bool,
     action: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    // An entry stays on the arrows' path while unavailable.
-    page_button(entry_row(p, typography, label, key, icon), enabled, true, action)
+    let button = if full {
+        row().key(key).w_full().min_h(theme::TARGET).items_center().gap(d::GAP)
+            .child(::rune::el::icon(icon, d::GLYPH).color(p.ink_2))
+            .child(typography.legend(label).font(d::label(typography)).grow(1.0).wrap_anywhere())
+            .label(label).hover(p.hover).press(p.press)
+    } else {
+        entry_row(p, typography, label, key, icon)
+    };
+    page_button(button, enabled, true, action)
 }
 
 fn entry_row(p: &super::preferences::Palette, typography: super::preferences::Typography, label: &str, key: String, icon: &'static Icon) -> El {

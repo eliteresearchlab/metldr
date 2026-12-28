@@ -47,7 +47,7 @@ pub(super) fn view(state: &State) -> El {
         .key("data-use")
         .w_full()
         .gap(16.0)
-        .child(hero(typography, "How metldr uses your data").color(p.ink).role("heading").level(1))
+        .child(hero(typography, "How metldr uses your data", false).color(p.ink).role("heading").level(1))
         .children(POINTS.map(point))
         .children(error.map(|error| typography.text(error).role("status").wrap().color(p.red)))
         .child(row().flex_wrap().items_center().gap(8.0).child(accept).child(policy))

@@ -7,9 +7,8 @@
 
 use std::cell::OnceCell;
 
-/// Approved interface files in renderer order: the Allo variable face (optical size, weight
-/// and roundness axes) and 6 JetBrains Mono subsets. The chat starts with these alone.
-pub const NAMES: [&str; 7] = [
+/// Chat and in-page frames need both Arabic faces before laying out the first draft or summary.
+pub const NAMES: [&str; 9] = [
     "AlloVariable.ttf",
     "0aa834ed78bf6d07-s.ttf",
     "67957d42bae0796d-s.ttf",
@@ -17,6 +16,8 @@ pub const NAMES: [&str; 7] = [
     "939c4f875ee75fbb-s.ttf",
     "bb3ef058b751a6ad-s.p.ttf",
     "f911b923c6adde36-s.ttf",
+    "KFGQPCUthmanicScriptHAFS.otf",
+    "UthmanTN1Ver10.otf",
 ];
 /// Approved fallbacks, added after the first frame so a cold open neither fetches nor parses
 /// them first: Allo's oblique in each weight (named into the variable face's family, so italic
@@ -39,11 +40,9 @@ pub const FALLBACKS: [&str; 16] = [
     "8e9860b6e62d6359-s.ttf",
     "e4af272ccee01ff0-s.p.ttf",
 ];
-/// Noto for other scripts, symbols and math (about 2.6 MB), added only once the chat lays out
-/// text that needs them.
-pub const SCRIPTS: [&str; 8] = [
+/// Noto for other scripts, symbols and math, loaded only on demand.
+pub const SCRIPTS: [&str; 7] = [
     "NotoSansHebrew-Regular.ttf",
-    "NotoSansArabic-Regular.ttf",
     "NotoSansDevanagari-Regular.ttf",
     "NotoSansBengali-Regular.ttf",
     "NotoSansThai-Regular.ttf",
@@ -136,6 +135,36 @@ fn leak(fonts: Vec<Vec<u8>>) -> &'static [&'static [u8]] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bilingual_lines_keep_arabic_runs_and_latin_paragraph_order() {
+        use rune::{TextStyle, text::TextSystem};
+        let latin = include_bytes!("../../metldr-panel/assets/fonts/AlloVariable.ttf");
+        let hafs = include_bytes!("../../metldr-panel/assets/fonts/KFGQPCUthmanicScriptHAFS.otf");
+        let naskh = include_bytes!("../../metldr-panel/assets/fonts/UthmanTN1Ver10.otf");
+        let mut fonts = TextSystem::new(&[latin, hafs, naskh], ("Allo", "Allo"));
+        let style = TextStyle::new(15.0, 400.0);
+        for word in ["ٱللَّهُ", "العَرَبِيَّة", "پِیشرفت"] {
+            let arabic = fonts.layout_rich(word, &[], style, 1.0, None);
+            assert!(arabic.is_rtl());
+            assert!(arabic.lines().flat_map(|line| line.runs()).all(|run| run.font_size() == 24.0));
+            for text in [format!("{word} (Q4)"), format!("Q4: {word}"), format!("{word} ١٢٬٣٤٥٫٦٧ USD {word}")] {
+                let layout = fonts.layout_rich(&text, &[], style, 1.0, Some(140.0));
+                assert!(!layout.is_rtl(), "{text}");
+                let mut joined = false;
+                for run in layout.lines().flat_map(|line| line.runs()) {
+                    let part = &text[run.text_range()];
+                    joined |= run.is_rtl() && part.contains(word);
+                    if part.contains(word) { assert_eq!(run.font_size(), 24.0); }
+                    if part.contains(['Q', 'U']) { assert_eq!(run.font_size(), 15.0); }
+                    for cluster in run.visual_clusters() {
+                        assert!(cluster.glyphs().all(|g| g.id != 0), "{text}");
+                    }
+                }
+                assert!(joined, "{text}");
+            }
+        }
+    }
 
     fn set(head: &[u8; 4]) -> Vec<Vec<u8>> {
         (0..NAMES.len())

@@ -133,6 +133,8 @@ impl TextStyle {
 
 pub mod type_ {
     use super::TextStyle;
+    /// Match the smaller letterforms of the two KFGQPC faces to the surrounding text.
+    pub const ARABIC_SCALE: f32 = 1.6;
     pub const BODY: TextStyle = TextStyle::new(13.0, 400.0);
     pub const LABEL: TextStyle = TextStyle::new(12.0, 500.0);
     pub const SECTION: TextStyle = TextStyle::new(11.5, 600.0);

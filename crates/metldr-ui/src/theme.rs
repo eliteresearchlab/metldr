@@ -559,6 +559,43 @@ pub const TARGET: f32 = 44.0;
 
 /// Geometry shared by conversations and their tools.
 pub mod chat {
+    use super::{Color, El, Palette, oklch};
+
+    /// The two glyphs share a fixed slot. Retarget from the current frame on a quick retry.
+    pub fn feedback_icon(icon: El, visible: bool) -> El {
+        let seconds = if visible { 0.16 } else { 0.10 };
+        let motion = super::Anim::new(super::Curve::tween(seconds, super::EASE_LINK));
+        icon.opacity(if visible { 1.0 } else { 0.0 }).opacity_motion(motion)
+            .scale(if visible { 1.0 } else { 0.9 }).scale_motion(motion)
+    }
+
+    pub fn row_menu(p: &Palette) -> super::Transition {
+        super::Transition::scale_anchor(0.95, super::Vec2 { x: 1.0, y: 0.0 })
+            .springs(super::SpringPair::with_exit_ratio(super::settle(p, 0.16, 0.26), 0.75))
+    }
+
+    pub const INLINE: f32 = 640.0;
+    pub const DESKTOP_TITLE: f32 = 28.0;
+    pub fn ground(p: &Palette) -> Color {
+        if p.light || p.crafted() { p.page } else { oklch(0.232, 0.002, 18.0) }
+    }
+    pub fn prompt(p: &Palette) -> Color {
+        if p.light || p.crafted() { p.surface } else { oklch(0.213, 0.0, 0.0) }
+    }
+
+    /// The prompt already draws its own edge, so only the drop shadow is needed.
+    pub fn lift(holder: El, p: &Palette, focused: bool) -> El {
+        if p.neon() {
+            holder.shadow(0.0, 18.0, p.accent.alpha(if focused { 0.25 } else { 0.0 }))
+        } else if p.retro() {
+            holder.shadow(4.0, 0.0, p.lip)
+        } else if p.molded() {
+            holder
+        } else {
+            holder.shadow(4.0, 12.0, Color::BLACK.alpha(if p.light { 0.065 } else { 0.22 }))
+        }
+    }
+
     pub const PILL: f32 = super::TARGET / 2.0;
     pub const PROMPT: f32 = 28.0;
     pub const BUBBLE: f32 = 20.0;

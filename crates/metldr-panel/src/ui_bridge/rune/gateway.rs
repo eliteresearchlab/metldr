@@ -57,6 +57,14 @@ struct PendingFollow {
     url: String,
 }
 
+/// What Stop must keep before a question reaches the streaming port.
+enum Preparation {
+    Draft,
+    Queued(String),
+    Shown,
+    Summary,
+}
+
 /// A preview belongs to one Chrome document, even when two tabs have the same URL.
 struct Selection {
     tab: f64,
@@ -155,8 +163,8 @@ pub(super) struct Gateway {
     sections: RefCell<metldr_core::page::Sections>,
     /// Citations by answer message id.
     citations: RefCell<std::collections::HashMap<String, Rc<Vec<Citation>>>>,
-    /// A page summary or a search answer is on its way.
-    waiting: Cell<bool>,
+    /// Each preparation has its own id, even on an immediate retry in the same chat.
+    waiting: RefCell<Option<(u64, Preparation)>>,
     /// The page's automatic summary is being written; a question does not wait for it.
     summarizing: Cell<bool>,
     /// Questions go to everything the reader has read and saved, not the page.
@@ -252,7 +260,7 @@ impl Gateway {
             asked_page: RefCell::default(),
             shown: RefCell::default(),
             shown_ids: RefCell::default(),
-            waiting: Cell::new(false),
+            waiting: RefCell::default(),
             summarizing: Cell::new(false),
             everywhere: Cell::new(false),
             searches: RefCell::default(),
@@ -418,22 +426,22 @@ impl Gateway {
     /// Asks `text` of everything the reader has read and saved, through the extension's search;
     /// the sources the answer cites open their pages.
     async fn search(&self, text: &str, updates: &Updates) -> Result<(), FlowError> {
-        push_bounded(&mut self.searches.borrow_mut(), ("user", text.to_owned()));
-        let reply = self.search_reply().await;
+        let reply = self.search_reply(text).await;
         let Some(answer) = reply["content"].as_str().filter(|_| reply["ok"] == true) else {
-            self.searches.borrow_mut().pop();
             let error = reply["error"].as_str().unwrap_or("Search could not answer.");
             return Err(FlowError::Host(error.to_owned()));
         };
+        push_bounded(&mut self.searches.borrow_mut(), ("user", text.to_owned()));
         push_bounded(&mut self.searches.borrow_mut(), ("assistant", answer.to_owned()));
         self.settle(answer, search_citations(answer, &reply["sources"]), updates);
         Ok(())
     }
 
     /// The extension's search reply to the search chat so far.
-    async fn search_reply(&self) -> Value {
+    async fn search_reply(&self, text: &str) -> Value {
         let message = |(role, content): &(&str, String)| json!({"role":role,"content":content});
-        let messages: Vec<Value> = self.searches.borrow().iter().map(message).collect();
+        let mut messages: Vec<Value> = self.searches.borrow().iter().map(message).collect();
+        push_bounded(&mut messages, json!({"role":"user","content":text}));
         let mut request = json!({"type":"GLOBAL_CHAT"});
         request["messages"] = Value::Array(messages);
         ask_extension(&request).await.unwrap_or_default()
@@ -468,7 +476,32 @@ impl Gateway {
     }
 
     pub(super) fn streaming(&self) -> bool {
-        self.generation().is_none() || self.streaming.get().is_some() || self.waiting.get()
+        self.generation().is_none() || self.streaming.get().is_some() || self.waiting.borrow().is_some()
+    }
+
+    pub(super) fn restoring(&self) -> bool {
+        self.generation().is_none() && self.waiting.borrow().is_none()
+    }
+
+    fn begin(&self, stage: Preparation, updates: &Updates) -> u64 {
+        let id = self.next_id();
+        self.waiting.replace(Some((id, stage)));
+        updates.changed();
+        id
+    }
+
+    fn preparing(&self, id: u64) -> bool {
+        self.waiting.borrow().as_ref().is_some_and(|(current, _)| *current == id)
+    }
+
+    /// Check before each continuation, including permission requests inside page capture.
+    /// Never drop an in_line future: its successor needs it to release the save queue.
+    async fn until_stopped<T>(&self, id: u64, work: impl Future<Output = T>) -> Option<T> {
+        let mut work = std::pin::pin!(work);
+        std::future::poll_fn(|cx| {
+            if !self.preparing(id) { return Poll::Ready(None); }
+            work.as_mut().poll(cx).map(Some)
+        }).await
     }
 
     pub(super) fn answering(&self) -> bool {
@@ -502,27 +535,20 @@ impl Gateway {
         if !manual && (!self.shown.borrow().is_empty() || updates.collection.borrow().is_some()) {
             return Ok(());
         }
-        let busy = if manual { &self.waiting } else { &self.summarizing };
         let before = (self.key.borrow().clone(), self.shown.borrow().len());
-        busy.set(true);
-        updates.changed();
-        // The page is read as the chat reads it (a PDF tab's file included), then summarized.
-        let reply = match capture(true, manual).await {
-            Ok(page) if self.generation() == Some(generation) => {
-                let trigger = if manual { "manual" } else { "auto" };
-                let mut about = page.about;
-                about["title"] = Value::String(page.title);
-                about["content"] = Value::String(page.text.combined());
-                if page.pdf {
-                    about["contentType"] = "application/pdf".into();
-                }
-                let request = json!({"type":"SUMMARIZE_PAGE","tabId":page.tab,"force":manual,"trigger":trigger,"page":about});
-                ask_extension(&request).await.unwrap_or_default()
-            }
-            Ok(_) => Value::Null,
-            Err(error) => json!({"error": error.to_string()}),
+        let request = self.summary_reply(generation, manual);
+        let reply = if manual {
+            let id = self.begin(Preparation::Summary, &updates);
+            let Some(reply) = self.until_stopped(id, request).await else { return Ok(()) };
+            self.waiting.take();
+            reply
+        } else {
+            self.summarizing.set(true);
+            updates.changed();
+            let reply = request.await;
+            self.summarizing.set(false);
+            reply
         };
-        busy.set(false);
         updates.changed();
         if self.generation() != Some(generation) { return Ok(()); }
         // The reader asked something meanwhile: their question stands, and the summary stays kept.
@@ -545,6 +571,25 @@ impl Gateway {
         Ok(())
     }
 
+    async fn summary_reply(&self, generation: u64, manual: bool) -> Value {
+        // The page is read as the chat reads it (a PDF tab's file included), then summarized.
+        match capture(true, manual).await {
+            Ok(page) if self.generation() == Some(generation) => {
+                let trigger = if manual { "manual" } else { "auto" };
+                let mut about = page.about;
+                about["title"] = Value::String(page.title);
+                about["content"] = Value::String(page.text.combined());
+                if page.pdf {
+                    about["contentType"] = "application/pdf".into();
+                }
+                let request = json!({"type":"SUMMARIZE_PAGE","tabId":page.tab,"force":manual,"trigger":trigger,"page":about});
+                ask_extension(&request).await.unwrap_or_default()
+            }
+            Ok(_) => Value::Null,
+            Err(error) => json!({"error": error.to_string()}),
+        }
+    }
+
     fn append(&self, updates: &Updates, text: String, answer: String) {
         let id = format!("gateway-{}", self.next_id());
         show(updates, &id, text.clone(), answer.clone());
@@ -557,59 +602,64 @@ impl Gateway {
     /// A new question follows the active tab. A retry belongs to the original
     /// page and cannot transfer its pictures to another chat.
     pub(super) async fn ask(self: Rc<Self>, question: Question, updates: Rc<Updates>) -> Result<(), FlowError> {
+        if self.streaming() {
+            if let Question::Draft(text, _, Some(_)) = question { cancel_queued_boundary(text); }
+            return Ok(());
+        }
+        let stage = match &question {
+            Question::Draft(text, _, Some(_)) => Preparation::Queued(text.clone()),
+            Question::Retry(_) if !self.unanswered() => return Ok(()),
+            _ => Preparation::Draft,
+        };
+        let id = self.begin(stage, &updates);
+        let result = self.prepare(id, question, &updates).await;
+        if self.preparing(id) {
+            if let Some((_, Preparation::Queued(text))) = self.waiting.take() {
+                cancel_queued_boundary(text);
+            }
+            updates.changed();
+        }
+        result
+    }
+
+    async fn prepare(&self, id: u64, question: Question, updates: &Updates) -> Result<(), FlowError> {
         let retry = matches!(question, Question::Retry(_));
         if let Question::Retry(generation) = &question {
             // Finish the switches already queued before checking the displayed question.
             in_line(&SAVES, async {}).await;
-            if self.generation() != Some(*generation) || !self.unanswered() { return Ok(()); }
-        }
-        if self.streaming() {
-            if let Question::Draft(text, _, Some(_)) = &question { cancel_queued_boundary(text); }
-            return Ok(());
+            if !self.preparing(id) || self.generation() != Some(*generation) { return Ok(()); }
         }
         let retry_picture = retry && self.pictures.history.borrow().last()
             .is_some_and(|batch| batch.shown + 1 == self.shown.borrow().len());
         let everywhere = self.everywhere.get() && !retry_picture;
-        self.waiting.set(true);
         let needs_tab = !everywhere && self.document.borrow().is_none();
         let tab = if needs_tab { active_tab().await.ok() } else { None };
+        if !self.preparing(id) { return Ok(()); }
         let project = is_project_key(&self.key.borrow());
         let (text, with_pictures) = if let Question::Retry(generation) = question {
             // Neither the displayed chat nor the page may have changed since the
             // reader pressed Try again. Leave the original question in place.
             let same_page = tab.as_ref().is_some_and(|(_, url)| self.shows(url));
             if self.generation() != Some(generation) || (needs_tab && !same_page) {
-                self.waiting.set(false);
                 return Err(FlowError::Host("Return to the original page to retry this question.".into()));
             }
-            let text = self.retry_text().inspect_err(|_| self.waiting.set(false))?;
-            (text, retry_picture)
+            (self.retry_text()?, retry_picture)
         } else {
-            if let Question::Draft(text, _, Some(fence)) = &question {
-                if !fence.completed(&self) || (needs_tab && tab.as_ref().is_none_or(|(_, url)| !self.shows(url))) {
-                    cancel_queued_boundary(text);
-                    self.waiting.set(false);
+            if let Question::Draft(_, _, Some(fence)) = &question {
+                if !fence.completed(self) || (needs_tab && tab.as_ref().is_none_or(|(_, url)| !self.shows(url))) {
                     return Ok(());
                 }
-            } else if project && let Some((_, url)) = &tab {
-                *self.asked_page.borrow_mut() = Some(url.clone());
-            } else if let Some((_, url)) = &tab {
-                in_line(&SAVES, self.switch(&page_key(url), &updates)).await;
+            } else if !project && let Some((_, url)) = &tab {
+                in_line(&SAVES, async {
+                    if self.preparing(id) { self.switch(&page_key(url), updates).await; }
+                }).await;
+                if !self.preparing(id) { return Ok(()); }
             }
             let (text, files) = if let Question::Draft(text, sent, fence) = question {
                 if self.pictures.ids() != sent {
-                    if fence.is_some() { cancel_queued_boundary(&text); }
-                    self.waiting.set(false);
                     return Err(FlowError::Host(pictures::CHANGED.into()));
                 }
-                let files = match self.pictures.take() {
-                    Ok(files) => files,
-                    Err(error) => {
-                        if fence.is_some() { cancel_queued_boundary(&text); }
-                        self.waiting.set(false);
-                        return Err(error);
-                    }
-                };
+                let files = self.pictures.take()?;
                 let queued = fence.is_some();
                 let submitted = text.clone();
                 HOST.with_borrow(|host| {
@@ -626,18 +676,23 @@ impl Gateway {
             if with_pictures {
                 self.pictures.history.borrow_mut().push(pictures::Batch { shown, turn: None, files });
             }
-            self.append(&updates, text.clone(), String::new());
+            if project {
+                *self.asked_page.borrow_mut() = tab.as_ref().map(|(_, url)| page_key(url));
+            }
+            self.append(updates, text.clone(), String::new());
             (text, with_pictures)
         };
+        self.waiting.replace(Some((id, Preparation::Shown)));
         updates.presentation.borrow_mut().error = None;
         updates.changed();
         let generation = self.generation();
-        let asked = if everywhere { self.search(&text, &updates).await } else { self.question(&text, tab).await };
-        self.waiting.set(false);
+        let request = async {
+            if everywhere { self.search(&text, updates).await } else { self.question(&text, tab).await }
+        };
+        let Some(asked) = self.until_stopped(id, request).await else { return Ok(()) };
         if generation == self.generation() && (asked.is_err() || with_pictures) {
             self.persist();
         }
-        updates.changed();
         asked
     }
 
@@ -780,11 +835,17 @@ impl Gateway {
         self.ask(Question::Document, updates).await
     }
 
-    pub(super) fn stop(&self) -> Result<(), FlowError> {
-        match self.streaming.get() {
-            Some(id) => self.post(&json!({"id":id,"op":"stop"})),
-            None => Ok(()),
+    pub(super) fn stop(&self, updates: &Updates) -> Result<(), FlowError> {
+        self.answered.set(None);
+        match self.waiting.take() {
+            Some((_, Preparation::Queued(text))) => cancel_queued_boundary(text),
+            Some((_, Preparation::Shown)) => self.persist(),
+            _ => {}
         }
+        let Some(id) = self.streaming.get() else { return Ok(()) };
+        // Retire the id before a queued delta or done can settle this answer.
+        self.fail(None, updates);
+        self.post(&json!({"id":id,"op":"stop"}))
     }
 
     fn next_id(&self) -> u64 {
@@ -1021,6 +1082,7 @@ impl Gateway {
     }
 
     fn clear_chat(&self, updates: &Updates) {
+        updates.copy.take();
         self.turns.borrow_mut().clear();
         self.shown.borrow_mut().clear();
         self.shown_ids.borrow_mut().clear();
@@ -1063,6 +1125,9 @@ impl Gateway {
             let loaded = locked(load(key.clone()))
                 .await
                 .map_err(|_| FlowError::Host("Chrome could not load this chat.".into()))?;
+            if self.busy() || updates.collecting() {
+                return Err(FlowError::Host("Wait for the current answer to finish before switching chats.".into()));
+            }
             if loaded.is_none() {
                 return Err(FlowError::Host("This project chat is no longer here.".into()));
             }
@@ -1174,8 +1239,19 @@ impl Gateway {
         let start = shown.len().saturating_sub(KEPT_SHOWN);
         let citations = self.citations.borrow();
         let (page, sections) = (self.page.borrow(), self.sections.borrow());
+        // A project may stop before capture. Its last question still belongs to the
+        // requested page, but that page cannot inherit another page's sent sections.
+        let asked = self.asked_page.borrow();
+        let uncaptured = is_project_key(&self.key.borrow())
+            && shown.last().is_some_and(|(_, answer)| answer.is_empty())
+            && asked.as_deref() != page.as_deref();
+        let empty = metldr_core::page::Sections::default();
         let chat = Saved {
-            page: page.as_deref(),
+            page: if uncaptured {
+                asked.as_deref().filter(|url| crate::site::permission(url).is_ok())
+            } else {
+                page.as_deref()
+            },
             turns,
             shown: shown[start..].iter().map(|(q, a)| (q.as_str(), a.as_str())).collect(),
             pictures: self.pictures.history.borrow().iter().cloned().map(|mut b| {
@@ -1183,7 +1259,7 @@ impl Gateway {
                 b.turn = b.kept_turn(&omitted);
                 b
             }).collect(),
-            sections: &*sections,
+            sections: if uncaptured { &empty } else { &*sections },
             cited: ids[start..].iter()
                 .map(|id| citations.get(id).map_or(&[][..], |rows| rows.as_slice()))
                 .collect(),
@@ -1216,14 +1292,17 @@ impl Gateway {
         };
         let turns = saved.turns.into_iter().map(|(name, text)| Some((role(&name)?, text)));
         let Some(turns) = turns.collect::<Option<Vec<_>>>() else { return };
-        let asked = saved.page.clone();
+        // For an unanswered project question the saved URL binds Retry. It
+        // does not establish that the model has already seen the page.
+        let pending = is_project_key(&self.key.borrow())
+            && saved.shown.last().is_some_and(|(_, answer)| answer.is_empty());
         *self.turns.borrow_mut() = turns;
-        *self.page.borrow_mut() = saved.page;
-        *self.asked_page.borrow_mut() = asked;
+        *self.page.borrow_mut() = if pending { None } else { saved.page.clone() };
+        *self.asked_page.borrow_mut() = saved.page;
         let mut citations = self.citations.borrow_mut();
         let mut cited = saved.cited.into_iter();
-        for (n, (question, answer)) in saved.shown.iter().enumerate() {
-            let id = format!("gateway-saved-{n}");
+        for (question, answer) in &saved.shown {
+            let id = format!("gateway-{}", self.next_id());
             show(updates, &id, question.clone(), answer.clone());
             citations.insert(id.clone(), Rc::new(cited.next().unwrap_or_default()));
             self.shown_ids.borrow_mut().push(id);
@@ -1666,7 +1745,7 @@ fn search_citations(answer: &str, sources: &Value) -> Vec<Citation> {
 }
 
 /// Adds `turn` to the search chat, which keeps only what the extension reads.
-fn push_bounded(searches: &mut Vec<(&'static str, String)>, turn: (&'static str, String)) {
+fn push_bounded<T>(searches: &mut Vec<T>, turn: T) {
     if searches.len() == SEARCH_TURNS {
         searches.remove(0);
     }
@@ -1821,8 +1900,7 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Resu
     Ok(Captured { tab: id, document, url, title, text, pdf, about: described })
 }
 
-fn cancel_queued_boundary(submitted: &str) {
-    let submitted = submitted.to_owned();
+fn cancel_queued_boundary(submitted: String) {
     HOST.with_borrow(|host| {
         if let Some(host) = host {
             host.update(move |state, _| state.cancel_queued_sent(&submitted));

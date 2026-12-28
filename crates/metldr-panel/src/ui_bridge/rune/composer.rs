@@ -188,6 +188,10 @@ fn sources(state: &mut State, _: &mut Tx) {
 
 /// The keys of the model menu's first and last items, in the order the menu shows them.
 fn model_ends(state: &State) -> (String, String) {
+    if let Some(gateway) = state.gateway() {
+        let first = if gateway.routes.borrow().is_empty() { "gateway-setup" } else { "gateway-route:0" };
+        return (first.into(), "gateway-setup".into());
+    }
     let all = state.choices();
     let total = all.len();
     let mut choices: Vec<_> = all.into_iter().filter(|choice| choice.enabled).collect();
@@ -275,7 +279,11 @@ fn capture(state: &mut State, tx: &mut Tx) {
 }
 
 fn control(key: impl Into<String>, p: &Palette) -> El {
-    row().key(key).h(TARGET).pt(GAP).pb(BELOW).paint_inside_padding().radius(key_radius(p))
+    row().key(key).h(TARGET).py(GAP).paint_inside_padding().radius(key_radius(p))
+}
+
+pub(super) fn inline(state: &State, cx: &Cx<State>) -> bool {
+    !palette(state).crafted() && cx.layout_size("rune-composer").is_some_and(|[w, _]| w >= chat::INLINE)
 }
 
 /// An icon-only composer key keyed `key`, named and tipped `label`.
@@ -331,7 +339,7 @@ pub(super) fn key_radius(p: &Palette) -> f32 {
 
 /// The composer's frame on the theme's material: a neon frame's hairline lights while focused,
 /// and the others keep a hairline that darkens while focused. It clips what it holds to its
-/// corners, so its shadows go on [`lift`].
+/// corners, so its shadows go on [`chat::lift`].
 fn frame(el: El, p: &Palette, focused: bool) -> El {
     let line = match (p.neon(), p.retro(), focused) {
         (true, _, true) => p.accent.alpha(0.7),
@@ -340,21 +348,6 @@ fn frame(el: El, p: &Palette, focused: bool) -> El {
         _ => p.line,
     };
     el.border(BORDER, line).radius(radius(p)).clip_rounded(radius(p))
-}
-
-/// The composer lifted off the page on an unclipped holder of its shape: a neon one glows while
-/// focused, a retro one is stamped on its hard shadow, a flat one takes the reference's card
-/// elevation. The frame's own clip would cut its outer shadows off.
-fn lift(composer: El, p: &Palette, focused: bool) -> El {
-    let holder = col().w_full().radius(radius(p));
-    let holder = if p.neon() {
-        holder.shadow(0.0, 18.0, p.accent.alpha(if focused { 0.25 } else { 0.0 }))
-    } else if p.retro() {
-        holder.shadow(4.0, 0.0, p.lip)
-    } else {
-        super::theme::card_shadow(holder, p)
-    };
-    holder.child(composer)
 }
 
 /// The sound a key makes in the composer: a switch going down (deeper for the space bar,
@@ -471,8 +464,8 @@ fn selection_chip(state: &State) -> Option<El> {
         .key("rune-selection")
         .shrink()
         .center_y()
-        .min_h(44.0)
-        .min_w(44.0)
+        .min_h(TARGET)
+        .min_w(TARGET)
         .px(10.0)
         .gap(6.0)
         .radius(key_radius(p))
@@ -782,7 +775,9 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         }
         send
     };
-    let composer = frame(col().key("rune-composer").w_full().gap(GAP).padding(INSET).fill(p.surface), p, state.draft.focused)
+    let inline = inline(state, cx);
+    let add = if p.crafted() { add } else { add.fill(p.field) };
+    let mut frame_body = col().key("rune-composer").w_full().gap(GAP).padding(INSET).fill(chat::prompt(p))
         .child(
             ::rune::el::el()
                 .absolute(0.0, 0.0)
@@ -799,26 +794,21 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         .child(add.pl(edge).pr(2.0 * SIDE - edge).pin(Some(INSET - edge), None, None, Some(INSET - BELOW)))
         .children(selection_chip(state))
         .children(state.gateway().map(|g| g.pictures.pending(state)).unwrap_or_default())
-        .children(super::dictation::notice(state))
-        .child(field)
-        .children(next_chip(state))
-        .child(
-            row()
-                .self_stretch()
-                .mx(-edge)
-                .mt(-GAP)
-                .mb(-BELOW)
-                .center_y()
-                .child(row().size(TARGET, TARGET))
-                .children(new_tab)
-                .child(model)
-                .child(row().grow(1.0))
-                .child(dictate)
-                .children(correction)
-                .child(action),
-        );
+        .children(super::dictation::notice(state));
+    let mut keys = row().self_stretch().mx(-edge).mt(-GAP).mb(-BELOW).items_end()
+        .child(row().size(TARGET, TARGET));
+    if inline {
+        frame_body = frame_body.children(next_chip(state));
+        keys = keys.child(field.min_w(0.0).grow(1.0)).children(new_tab).child(model);
+    } else {
+        frame_body = frame_body.child(field).children(next_chip(state));
+        keys = keys.children(new_tab).child(model).child(row().grow(1.0));
+    }
+    let keys = keys.child(dictate).children(correction).child(action);
+    let composer = frame(frame_body.child(keys), p, state.draft.focused);
+    let holder = chat::lift(col().w_full().radius(radius(p)), p, state.draft.focused);
     let composer = col().w_full().max_w(super::COLUMN)
-        .child(lift(composer, p, state.draft.focused))
+        .child(holder.child(composer))
         .children(menu(state, running));
     (composer, can_start)
 }
@@ -1084,7 +1074,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_targets_fit_below_the_field_without_overlap() {
+    fn composer_targets_leave_the_field_clear_in_both_layouts() {
         use ::rune::{Env, Runtime};
 
         fn tree<const RUNNING: bool>(state: &State, cx: &mut Cx<State>) -> El {
@@ -1106,8 +1096,9 @@ mod tests {
                     let nodes = rt.elements();
                     let rect = |key| nodes.iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
                     let [left, top, w, h] = rect("rune-composer");
-                    let [_, field, _, height] = rect("rune-composer-field");
-                    assert_eq!(h, 106.0);
+                    let [field_x, field, field_w, height] = rect("rune-composer-field");
+                    let inline = width == 1280.0 && matches!(theme, "light" | "dark");
+                    assert_eq!(h, if inline { 56.0 } else { 106.0 });
                     let face = [left + w - INSET - CONTROL, top + h - INSET - CONTROL, CONTROL, CONTROL];
                     assert!(rt.instances.iter().any(|item| item.rect == face), "{theme} {width} {face:?}");
                     if !running {
@@ -1126,8 +1117,9 @@ mod tests {
                     let end = if running { &["correction", "rune-stop"][..] } else { &["rune-send"][..] };
                     for key in keys.into_iter().chain(end.iter().copied()) {
                         let [x, y, bw, bh] = rect(key);
+                        let separate = y >= field + height || x + bw <= field_x || x >= field_x + field_w;
                         assert!(bw >= 44.0 && bh >= 44.0 && x >= edge && x + bw <= left + w
-                            && y >= field + height && y + bh <= top + h, "{theme} {width} {key} {:?}", rect(key));
+                            && separate && y + bh <= top + h, "{theme} {width} {key} {:?}", rect(key));
                         edge = x + bw;
                     }
                 }

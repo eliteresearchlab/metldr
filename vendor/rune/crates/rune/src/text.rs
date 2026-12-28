@@ -52,6 +52,7 @@ mod hash;
 mod hidden_axes;
 mod icon;
 mod layout_cache;
+pub use fallback::mixed_arabic_latin;
 mod macos;
 pub use macos::smoothing::ApplePipeline;
 mod measure;
@@ -623,8 +624,16 @@ impl TextSystem {
         // Each of the four {math, emoji} × {sans, mono} stacks is built at most once.
         let mut stacks: [Option<Vec<FontFamilyName<'_>>>; 4] = Default::default();
         let mut routed = Vec::new();
+        let mut arabic = Vec::new();
         for (range, route) in routes {
-            let fonts = match route { Route::Math => math, Route::Emoji => emoji };
+            let fonts = match route {
+                Route::Math => math,
+                Route::Emoji => emoji,
+                Route::Arabic | Route::Naskh => {
+                    arabic.push((range, route));
+                    continue;
+                }
+            };
             if fonts.is_empty() {
                 continue;
             }
@@ -636,6 +645,18 @@ impl TextSystem {
             });
             routed.push((range, stack));
         }
+        const HAFS: &str = "KFGQPC Uthmanic Script HAFS";
+        const NASKH: &str = "KFGQPC Uthman Taha Naskh";
+        let mixed = mixed_arabic_latin(text);
+        if !arabic.is_empty() && self.font_cx.collection.family_id(NASKH).is_none() {
+            arabic.clear();
+        }
+        // Neither KFGQPC face draws the two numeric separators. Use Naskh's comma
+        // low for decimals and raised for groups, in a shaping copy only. All three
+        // characters take two bytes, so caret, selection and span offsets stay exact.
+        let digits = (!arabic.is_empty() && text.contains(['٫', '٬']))
+            .then(|| zeroize::Zeroizing::new(text.replace(['٫', '٬'], "،")));
+        let shaped_text = digits.as_ref().map_or(text, |s| s.as_str());
         let span_range = |s: &Span| (s.start as usize).min(text.len())..(s.end as usize).min(text.len());
         // `exact` overrides the predicted spacing with each run's own, by byte range.
         // Code never takes ligatures (`->` stays two characters); later features override earlier.
@@ -643,7 +664,8 @@ impl TextSystem {
         let unligated: Vec<parley::FontFeature> = features.iter().chain(&off).copied().collect();
         type Spacings = [(std::ops::Range<usize>, f32)];
         let build = |lcx: &mut LayoutContext<Ink>, fcx: &mut FontContext, exact: &Spacings, widen: &Spacings| {
-            let mut b = lcx.ranged_builder(fcx, text, scale, true);
+            let mut b = lcx.ranged_builder(fcx, shaped_text, scale, true);
+            if mixed { b.set_base_direction(parley::BaseDirection::Ltr); }
             b.push_default(FontFamily::from(sans.as_slice()));
             b.push_default(StyleProperty::Locale(language));
             b.push_default(StyleProperty::FontSize(style.size));
@@ -713,6 +735,22 @@ impl TextSystem {
             for (range, v) in exact {
                 b.push(StyleProperty::LetterSpacing(*v), range.clone());
             }
+            // Leave the paragraph's other scripts at their requested size. Reserve room
+            // for vowel marks only on lines that actually contain Arabic.
+            let arabic_size = style.size * crate::tok::type_::ARABIC_SCALE;
+            for (range, route) in &arabic {
+                let family = if *route == Route::Arabic { HAFS } else { NASKH };
+                b.push(FontFamily::from(family), range.clone());
+                b.push(StyleProperty::FontSize(arabic_size), range.clone());
+                b.push(LineHeight::Absolute(style.line_px().max(arabic_size * 1.125)), range.clone());
+                b.push(StyleProperty::LetterSpacing(0.0), range.clone());
+                b.push(StyleProperty::FontFeatures(parley::FontFeatures::empty()), range.clone());
+            }
+            if digits.is_some() {
+                for (start, mark) in text.match_indices('٬') {
+                    b.push(parley::VerticalAlign::length(arabic_size * 0.3125), start..start + mark.len());
+                }
+            }
             for (range, v) in widen {
                 b.push(StyleProperty::WordSpacing(*v), range.clone());
             }
@@ -732,7 +770,7 @@ impl TextSystem {
                     });
                 }
             }
-            let mut layout: Layout<Ink> = b.build(text);
+            let mut layout: Layout<Ink> = b.build(shaped_text);
             break_lines(&mut layout);
             layout
         };

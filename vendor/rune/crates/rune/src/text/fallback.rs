@@ -15,6 +15,8 @@ pub(super) enum Route {
     /// A grapheme asking for emoji presentation with `U+FE0F` (`❤️`, `☀️`, `✔️`): the colour
     /// emoji font first, so a text font with a plain `❤` doesn't take it.
     Emoji,
+    Arabic,
+    Naskh,
 }
 
 // Math alphanumerics and other symbol blocks. Loaded only when a text has a character in
@@ -49,6 +51,24 @@ impl ScriptFonts {
 
 const HEBREW: &[(u32, u32)] = &[(0x0590, 0x05FF), (0xFB1D, 0xFB4F)];
 const ARABIC: &[(u32, u32)] = &[(0x0600, 0x06FF), (0x0750, 0x077F), (0x0870, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF)];
+
+/// Use a Latin paragraph for bilingual text, even when an Arabic word comes first.
+/// The shaping engine still orders the letters within each run.
+pub fn mixed_arabic_latin(text: &str) -> bool {
+    if text.is_ascii() { return false; }
+    let mut arabic = false;
+    let mut latin = false;
+    for ch in text.chars() {
+        match ch as u32 {
+            0x41..=0x5a | 0x61..=0x7a => latin = true,
+            0xc0..=0x24f | 0x1e00..=0x1eff if ch.is_alphabetic() => latin = true,
+            0x600..=0x6ff | 0x750..=0x77f | 0x870..=0x8ff | 0xfb50..=0xfdff | 0xfe70..=0xfefc => arabic = true,
+            _ => continue,
+        }
+        if arabic && latin { return true; }
+    }
+    false
+}
 const DEVANAGARI: &[(u32, u32)] = &[(0x0900, 0x097F), (0xA8E0, 0xA8FF)];
 const BENGALI: &[(u32, u32)] = &[(0x0980, 0x09FF)];
 const THAI: &[(u32, u32)] = &[(0x0E00, 0x0E7F)];
@@ -110,10 +130,29 @@ pub(super) fn routes(text: &str) -> Vec<(Range<usize>, Route)> {
             push(i..i + g.len(), Route::Emoji);
             continue;
         }
+        // Keep the marks on a letter in its font. HAFS treats ordinary digits as verse numbers.
+        if let Some(ch @ '\u{0600}'..='\u{06ff}') = g.chars().next() {
+            let route = if matches!(ch as u32, 0x60c | 0x610..=0x613 | 0x61b | 0x61e | 0x61f | 0x660..=0x66c | 0x6f0..=0x6f9) {
+                Route::Naskh
+            } else {
+                Route::Arabic
+            };
+            push(i..i + g.len(), route);
+            continue;
+        }
         for (j, ch) in g.char_indices() {
             if is_math_alphanumeric(ch) {
                 push(i + j..i + j + ch.len_utf8(), Route::Math);
             }
+        }
+    }
+    // HAFS maps these letters to a placeholder. Keep the whole joining run in
+    // Uthman Taha so a different face never breaks connections within a word.
+    for (range, route) in &mut out {
+        if *route == Route::Arabic && text[range.clone()].chars().any(|c| {
+            matches!(c, 'ؐ'..='ؓ' | 'ٹ' | 'پ' | 'چ' | 'ڈ' | 'ڑ' | 'ژ' | 'ک' | 'گ' | 'ں' | 'ھ' | 'ہ' | 'ی' | 'ے')
+        }) {
+            *route = Route::Naskh;
         }
     }
     out

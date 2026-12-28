@@ -1,9 +1,9 @@
 //! Save a table from its cells, including any rows beyond the visible preview.
-use super::super::{FlowError, Menu, activities, collect, composer, theme};
-use super::{El, Inline, Palette, State, Tables, Typography, row};
+use super::super::{FlowError, Menu, activities, composer, copy::{self, Target}, theme};
+use super::{El, Event, Palette, State, Tables, TagEnd, Typography, row};
 use metldr_ui::menu;
 use serde::Serializer;
-use std::{collections::HashMap, io::Write, rc::Rc};
+use std::{collections::HashMap, io::Write};
 
 const LIMIT: usize = 1_048_576;
 
@@ -14,13 +14,13 @@ enum Format {
     Json,
 }
 
-pub(super) fn actions(tables: Tables<'_>, index: usize, rows: &[Vec<Inline>], t: Typography, p: &Palette) -> El {
+pub(super) fn actions(tables: Tables<'_>, index: usize, t: Typography, p: &Palette) -> El {
     let id = tables.id.to_owned();
     let key = format!("save-table:{index}:{id}");
     let open = tables.open == Some(index);
     let button = row()
         .key(&key)
-        .min_h(44.0)
+        .min_h(theme::TARGET)
         .px(8.0)
         .gap(6.0)
         .items_center()
@@ -34,7 +34,7 @@ pub(super) fn actions(tables: Tables<'_>, index: usize, rows: &[Vec<Inline>], t:
         button,
         "table-formats",
         open,
-        |_| ("table-csv".into(), "table-copy".into()),
+        |_| ("table-csv".into(), "table-json".into()),
         move |state: &mut State, open, tx| {
             state.sound(crate::interaction_audio::Cue::Press);
             state.source_engaged = false;
@@ -44,46 +44,89 @@ pub(super) fn actions(tables: Tables<'_>, index: usize, rows: &[Vec<Inline>], t:
             }
         },
     );
-    let actions = row().w_full().justify_end().child(trigger);
+    let target = tables.table;
+    let actions = row().w_full().justify_end().child(copy::button(tables, target, p)).child(trigger);
     if !open {
         return actions;
     }
-    // A collection already holds the full text. Only copy cells drawn from Markdown.
-    let cells = (tables.id != collect::KEY).then(|| {
-        let text = rows.iter().map(|row| row.iter().map(|cell| cell.text.clone()).collect());
-        text.collect::<Rc<[Vec<String>]>>()
-    });
     let item = |key: &str, label: &str, format| {
-        let cells = cells.clone();
+        let id = tables.id.to_owned();
         let option = composer::menu_row(t, p, key.into(), label.into(), "", false)
-            .h(44.0)
+            .h(theme::TARGET)
             .label(label)
             .press(p.hover_2);
-        menu::item(option, false, move |state: &mut State, _| save(state, cells.as_deref(), format), composer::close_menu)
+        menu::item(option, false, move |state: &mut State, _| save(state, &id, target, format), composer::close_menu)
     };
     let options = composer::menu_panel(p)
         .key("table-formats")
         .w(132.0)
         .child(item("table-csv", "CSV", Format::Csv))
-        .child(item("table-json", "JSON", Format::Json))
-        .child(item("table-copy", "Copy", Format::Copy));
+        .child(item("table-json", "JSON", Format::Json));
     actions.child(menu::popup(options, "Save table as", &key, ::rune::Side::Top, theme::pop_in(p), composer::close_menu))
 }
 
-fn save(state: &State, cells: Option<&[Vec<String>]>, format: Format) {
+pub(in super::super) fn clipboard(state: &State, id: &str, target: Target) -> Option<String> {
+    data(state, id, target, None, Format::Copy)
+}
+
+fn data(state: &State, id: &str, target: Target, text: Option<&str>, format: Format) -> Option<String> {
+    match target {
+        Target::Table(_) => markdown(super::block(text?, target)?.1, format),
+        Target::ActivityTable(token) => state.activities.with_table(id, token, |table| {
+            encode(table.columns(), table.rows(), format, LIMIT)
+        }),
+        Target::Collection(..) => {
+            let saved = state.updates.as_ref()?.collection.borrow();
+            let collection = saved.as_ref()?;
+            // Collections bound the text and headings at capture. Export beyond the preview.
+            encode(&collection.columns, &collection.rows, format, usize::MAX)
+        }
+        _ => None,
+    }
+}
+
+pub(in super::super) fn copy_rows<'a>(events: impl Iterator<Item = Event<'a>>) -> Option<String> {
+    markdown(events, Format::Copy)
+}
+
+// Feed one row at a time to the bounded writer. Reject oversized text before copying it.
+fn markdown<'a>(mut events: impl Iterator<Item = Event<'a>>, format: Format) -> Option<String> {
+    let mut remaining = LIMIT;
+    let mut finished = false;
+    let rows = std::iter::from_fn(|| {
+        let mut row = Vec::new();
+        let mut cell = String::new();
+        for event in events.by_ref() {
+            match event {
+                Event::End(TagEnd::TableCell) => row.push(std::mem::take(&mut cell)),
+                Event::End(TagEnd::TableHead | TagEnd::TableRow) => return Some(row),
+                Event::End(TagEnd::Table) => {
+                    finished = true;
+                    break;
+                }
+                event => {
+                    let text = super::plain(&event);
+                    remaining = remaining.checked_sub(text.len())?;
+                    cell.push_str(text);
+                }
+            }
+        }
+        None
+    });
+    let text = encode_rows(rows, format, LIMIT)?;
+    finished.then_some(text)
+}
+
+fn save(state: &State, id: &str, target: Target, format: Format) {
     let (extension, mime) = match format {
         Format::Copy | Format::Csv => ("csv", "text/csv"),
         Format::Json => ("json", "application/json"),
     };
-    let text = if let Some(rows) = cells {
-        let Some((columns, rows)) = rows.split_first() else { return };
-        encode(columns, rows, format, LIMIT)
-    } else {
-        let Some(updates) = &state.updates else { return };
-        let saved = updates.collection.borrow();
-        let Some(collection) = saved.as_ref() else { return };
-        // Both the text and the number and length of the repeated JSON headings are bounded.
-        encode(&collection.columns, &collection.rows, format, usize::MAX)
+    let Some(updates) = &state.updates else { return };
+    let text = {
+        let presentation = updates.presentation.borrow();
+        let source = presentation.messages.messages.iter().find(|m| m.id() == id).and_then(|m| m.text());
+        data(state, id, target, source, format)
     };
     let Some(text) = text else {
         state.fail(FlowError::Host("This table is too large to save. The file limit is 1 MiB.".into()));
@@ -93,12 +136,6 @@ fn save(state: &State, cells: Option<&[Vec<String>]>, format: Format) {
     let gateway = state.gateway().cloned();
     let updates = state.updates.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        if matches!(format, Format::Copy) {
-            if activities::copy_text(&text).await.is_err() && let Some(updates) = updates {
-                updates.finish(Err(FlowError::Host("The table could not be copied.".into())));
-            }
-            return;
-        }
         let title = match gateway {
             Some(chat) => chat.file_title().await,
             None => title,
@@ -115,10 +152,14 @@ pub(in super::super) fn ledger(columns: &[String], rows: &[Vec<String>]) -> Opti
 }
 
 fn encode(columns: &[String], rows: &[Vec<String>], format: Format, limit: usize) -> Option<String> {
+    encode_rows(std::iter::once(columns).chain(rows.iter().map(Vec::as_slice)), format, limit)
+}
+
+fn encode_rows(rows: impl Iterator<Item = impl AsRef<[String]>>, format: Format, limit: usize) -> Option<String> {
     let mut out = Output(Vec::with_capacity(256), limit);
     match format {
-        Format::Copy | Format::Csv => delimited(&mut out, columns, rows, matches!(format, Format::Copy)).ok()?,
-        Format::Json => json(&mut out, columns, rows).ok()?,
+        Format::Copy | Format::Csv => delimited(&mut out, rows, matches!(format, Format::Copy)).ok()?,
+        Format::Json => json(&mut out, rows).ok()?,
     }
     String::from_utf8(out.0).ok()
 }
@@ -139,15 +180,15 @@ impl Write for Output {
     }
 }
 
-fn delimited(out: &mut impl Write, columns: &[String], rows: &[Vec<String>], copy: bool) -> std::io::Result<()> {
+fn delimited(out: &mut impl Write, rows: impl Iterator<Item = impl AsRef<[String]>>, copy: bool) -> std::io::Result<()> {
     if !copy {
         out.write_all(b"\xef\xbb\xbf")?;
     }
-    for (i, row) in std::iter::once(columns).chain(rows.iter().map(Vec::as_slice)).enumerate() {
+    for (i, row) in rows.enumerate() {
         if i != 0 {
             out.write_all(if copy { b"\n" } else { b"\r\n" })?;
         }
-        for (n, cell) in row.iter().enumerate() {
+        for (n, cell) in row.as_ref().iter().enumerate() {
             if n > 0 {
                 out.write_all(if copy { b"\t" } else { b"," })?;
             }
@@ -200,14 +241,14 @@ fn headings(columns: &[String]) -> Vec<String> {
     }).collect()
 }
 
-fn json(out: &mut impl Write, columns: &[String], rows: &[Vec<String>]) -> std::io::Result<()> {
+fn json(out: &mut impl Write, mut rows: impl Iterator<Item = impl AsRef<[String]>>) -> std::io::Result<()> {
     out.write_all(b"[")?;
-    let keys = headings(columns);
-    for (n, row) in rows.iter().enumerate() {
+    let keys = headings(rows.next().ok_or(std::io::ErrorKind::InvalidData)?.as_ref());
+    for (n, row) in rows.enumerate() {
         if n > 0 {
             out.write_all(b",")?;
         }
-        serde_json::Serializer::new(&mut *out).collect_map(keys.iter().zip(row))?;
+        serde_json::Serializer::new(&mut *out).collect_map(keys.iter().zip(row.as_ref()))?;
     }
     out.write_all(b"]")
 }
