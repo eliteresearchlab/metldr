@@ -63,21 +63,21 @@ impl Dense {
             return;
         }
         let dim = model.dim();
-        let scale = match self
+        let (owner, scale) = match self
             .restored
-            .remove(id)
-            .filter(|(h, _, v)| *h == hash && v.len() == dim)
+            .remove_entry(id)
+            .filter(|(_, (h, _, v))| *h == hash && v.len() == dim)
         {
-            Some((_, scale, vector)) => {
+            Some((owner, (_, scale, vector))) => {
                 self.quantized.clear();
                 self.quantized.extend_from_slice(&vector);
-                scale
+                (owner, scale)
             }
             None => {
                 self.floats.resize(dim, 0.0);
                 model.embed(text, &mut self.ids, &mut self.floats);
                 self.embedded = true;
-                quantize(&self.floats, &mut self.quantized)
+                (id.into(), quantize(&self.floats, &mut self.quantized))
             }
         };
         self.remove(id);
@@ -88,7 +88,7 @@ impl Dense {
             self.owners.len() - 1
         });
         self.vectors[slot * dim..][..dim].copy_from_slice(&self.quantized);
-        self.owners[slot] = Some(id.into());
+        self.owners[slot] = Some(owner);
         self.scales[slot] = scale;
         self.entries.insert(id.into(), Entry { hash, scale, slot });
     }
