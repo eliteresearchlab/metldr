@@ -381,6 +381,9 @@ pub(super) fn total(s: &str) -> bool {
         || matches!(s, "計" | "计" | "계" | "ensemble")
         || CJK_TOTAL.iter().chain(["平均", "평균"].iter()).any(|w| s.starts_with(w) || s.ends_with(w))
 }
+pub(super) fn only_total(s: &str) -> bool {
+    TOTAL.contains(&lower(s).trim().trim_end_matches(':'))
+}
 pub(super) fn total_word(s: &str) -> bool {
     total(s) || starts(s, &["net", "all", "overall", "average", "avg", "mean", "median"])
 }

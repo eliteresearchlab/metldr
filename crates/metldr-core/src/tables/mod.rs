@@ -138,9 +138,10 @@ struct Matrix<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// In rising order: a readable table without the asked columns says more than a layout table.
 pub enum CollectError {
-    Mismatch,
     Rejected,
+    Mismatch,
     Limit,
     Ambiguous,
 }
@@ -280,9 +281,11 @@ impl Matrix<'_> {
                 if repeated(r) {
                     continue;
                 }
-                let cells =
+                let cells: Vec<_> =
                     (0..w).map(|k| Cow::Borrowed(self.get(r, k).map_or("", |c| c.cell.text.as_str()))).collect();
-                records.push(Record { path: Vec::new(), cells, total: false })
+                let total =
+                    r + 1 == g.n_rows && cells.iter().find(|s| !s.is_empty()).is_some_and(|s| text::only_total(s));
+                records.push(Record { path: Vec::new(), cells, total })
             }
             let columns = (0..w)
                 .map(|k| {
@@ -389,11 +392,12 @@ impl Matrix<'_> {
             result.digest = self.digest(header);
             let mut budget = MAX_BYTES;
             for record in table.records {
+                // Without its label a total would read as one more item. Any other row stays.
                 if record.total && !fields.is_empty() {
-                    let label = record.cells.iter().position(|s| text::total(&text::lower(s))).or_else(|| {
-                        record.cells.iter().position(|s| !s.is_empty() && s.contains(char::is_alphabetic))
-                    });
-                    if !label.is_some_and(|i| indices.contains(&Some(i + usize::from(section)))) {
+                    let label = record.cells.iter().position(|s| !s.is_empty());
+                    if label.is_some_and(|i| {
+                        text::only_total(&record.cells[i]) && !indices.contains(&Some(i + usize::from(section)))
+                    }) {
                         continue;
                     }
                 }
@@ -429,7 +433,7 @@ pub fn collect(grids: &[Grid], fields: &[&str], continuing: bool) -> Result<Coll
     if fields.len() > 12 || fields.iter().any(|f| f.encode_utf16().count() > 200) {
         return Err(Limit);
     }
-    let mut best = Err(Mismatch);
+    let mut best = Err(if grids.is_empty() { Mismatch } else { Rejected });
     let mut score = 0;
     for grid in grids {
         match grid.expand().and_then(|m| m.read(fields, continuing)) {
@@ -504,6 +508,17 @@ mod tests {
         let page = collect(&[g], &["away > team", "goals"], false).unwrap();
         assert_eq!(page.columns, ["Away > Team", "Away > Goals"]);
         assert_eq!(page.rows, [["B", "4"], ["D", "6"]]);
+    }
+
+    #[test]
+    fn a_price_without_its_label_is_never_a_total() {
+        let g = grid(&[&["Product", "Price"], &["Total Care", "9"], &["Soap", "5"], &["Total", "14"]]);
+        assert_eq!(collect(std::slice::from_ref(&g), &["price"], false).unwrap().rows, [["9"], ["5"]]);
+        assert_eq!(collect(std::slice::from_ref(&g), &[], false).unwrap().rows.len(), 3);
+        let mut menu = grid(&[&["Home", "Shop"], &["1", "2"]]);
+        menu.attrs.class = "menu".into();
+        assert_eq!(collect(std::slice::from_ref(&menu), &["team"], false).err(), Some(Rejected));
+        assert_eq!(collect(&[menu, g], &["team"], false).err(), Some(Mismatch));
     }
 
     #[test]
