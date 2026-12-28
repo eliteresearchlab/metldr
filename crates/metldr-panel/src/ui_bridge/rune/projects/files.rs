@@ -329,27 +329,22 @@ pub(super) fn member(state: &State) -> bool {
     p.selected.is_some() && current(state).and_then(|link| p.catalog.chat(&link)?.project.as_ref()) == p.selected.as_ref()
 }
 
-fn share(state: &mut State, _: &mut Tx) {
+fn share(state: &mut State, tx: &mut Tx) {
     if !member(state) || !idle(state) || state.projects.busy { return; }
     let Some(e) = state.projects.files.as_ref().and_then(|v| v.editor.as_ref()) else { return };
-    if e.text.preedit.is_some() { return; }
+    if e.text.preedit.is_some() || e.path.preedit.is_some() { return; }
+    if e.dirty {
+        state.projects.error = "Save this file before adding it to the prompt.".into();
+        tx.focus("file-save");
+        return;
+    }
     let Some(blob) = e.source.clone() else { return insert(state, e.text.text.clone()) };
     let Some((kind, _)) = &e.image else { return };
     let kind = kind.clone();
     let path = e.path.text.clone();
-    let target = current(state);
-    let previous = state.projects.raw.clone();
-    let version = state.draft_version;
-    state.projects.busy = true;
-    spawn_local(async move {
+    edit_prompt(state, async move {
         let result = crate::flow::project_picture(&blob, &kind, true).await;
-        let valid = stored().await.is_ok_and(|raw| raw == previous);
-        update(move |s, tx| {
-            if !valid || !member(s) || current(s) != target || !idle(s) || s.draft_version != version
-                || s.gateway().and_then(|g| g.generation()) != s.projects.generation {
-                s.projects.error = "The chat or project changed. Open Projects again.".into();
-                return;
-            }
+        move |s: &mut State, tx: &mut Tx| {
             let converted = result.and_then(|v| Ok((crate::string_property(&v, "data")?, crate::string_property(&v, "preview")?)));
             match converted {
                 Ok((data, thumb)) => {
@@ -361,7 +356,7 @@ fn share(state: &mut State, _: &mut Tx) {
                 }
                 Err(e) => s.projects.error = e.as_string().unwrap_or_else(|| "Could not attach this picture.".into()),
             }
-        });
+        }
     });
 }
 

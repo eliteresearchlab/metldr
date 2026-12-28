@@ -391,23 +391,54 @@ fn insert(state: &mut State, content: String) {
         state.projects.error = "This text won’t fit. Shorten it or make room in the prompt.".into();
         return;
     }
-    let target = current(state);
-    let previous = state.projects.raw.clone();
-    let version = state.draft_version;
-    state.projects.busy = true;
-    spawn_local(async move {
-        let valid = stored().await.is_ok_and(|raw| raw == previous);
-        update(move |s, tx| {
-            if !valid || current(s) != target || !idle(s) || s.draft_version != version
-                || s.gateway().and_then(|g| g.generation()) != s.projects.generation {
-                s.projects.error = "The chat or project changed. Open Projects again.".into();
-                return;
-            }
+    edit_prompt(state, async move {
+        move |s: &mut State, tx: &mut Tx| {
             let mut text = s.draft.text.clone();
             text.push_str(&suffix);
             s.replace_draft(text);
             finish(s, tx);
-        });
+        }
+    });
+}
+
+// Prepare pictures before taking the writer lock. Hold it from the catalog read until
+// Rune applies the edit, so another panel cannot revoke membership in between.
+fn edit_prompt<F>(state: &mut State, prepare: impl Future<Output = F> + 'static)
+where F: FnOnce(&mut State, &mut Tx) + Send + 'static {
+    let target = current(state);
+    let previous = state.projects.raw.clone();
+    let version = state.draft_version;
+    state.projects.busy = true;
+    state.projects.error.clear();
+    spawn_local(async move {
+        let edit = prepare.await;
+        let result = gateway::locked(async move {
+            if stored().await? != previous { return Ok(false); }
+            // A hidden panel may stop drawing. Expire the queued edit as well as the lock.
+            let signal = crate::call(&crate::get(&js_sys::global(), "AbortSignal")?, "timeout", &[10_000.into()])?;
+            let mut callbacks = None;
+            let applied = js_sys::Promise::new(&mut |done, reject| callbacks = Some((done, reject)));
+            let (done, reject) = callbacks.ok_or(JsValue::NULL)?;
+            if !js_sys::Reflect::set(&signal, &"onabort".into(), &reject)? { return Err(JsValue::NULL); }
+            update(move |s, tx| {
+                if crate::get(&signal, "aborted").ok() != Some(JsValue::FALSE) { return; }
+                if current(s) != target || !files::member(s) || !idle(s) || s.draft_version != version
+                    || s.draft.preedit.is_some() || s.gateway().and_then(|g| g.generation()) != s.projects.generation {
+                    s.projects.error = "The chat or project changed. Open Projects again.".into();
+                } else {
+                    edit(s, tx);
+                }
+                let _ = done.call0(&JsValue::NULL);
+            });
+            wasm_bindgen_futures::JsFuture::from(applied).await?;
+            Ok(true)
+        }).await;
+        let message = match result {
+            Ok(true) => return,
+            Ok(false) => CHANGED,
+            Err(_) => "Could not verify the project. Try again.",
+        };
+        update(move |s, _| s.projects.error = message.into());
     });
 }
 
