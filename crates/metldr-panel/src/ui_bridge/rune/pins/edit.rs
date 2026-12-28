@@ -144,7 +144,6 @@ impl Editor {
 
     pub(super) fn view(&self, s: &State, file: &Preview, table: &cells::Grid) -> El {
         let mut body = col().w_full().gap(d::EDGE).child(header(s, &file.name));
-        let replacements = self.replacements(table);
         let width = table.columns.len() - 1;
         let mut changed = false;
         const PAGE: usize = 8;
@@ -168,6 +167,7 @@ impl Editor {
                 body = body.child(rows::field(s, &label, input, d::TARGET, None, None));
             }
         }
+        let replacements = if changed { self.replacements(table) } else { None };
         if self.review.is_none() {
             if self.fields.len() > PAGE {
                 let page = |key, label, enabled, first| rows::action(s, key, label, false, enabled, Cue::Press, move |s, tx| {
