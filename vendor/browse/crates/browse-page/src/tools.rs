@@ -24,6 +24,7 @@ use crate::target::{self, ResolveOptions, Spec};
 type Future_<'a> = Pin<Box<dyn Future<Output = Result<ToolOutput>> + Send + 'a>>;
 type Handler = fn(ToolContext, Value) -> Future_<'static>;
 
+#[derive(Clone)]
 struct PageTool {
     name: &'static str,
     description: &'static str,
@@ -54,8 +55,8 @@ impl Tool for PageTool {
     }
 }
 
-pub fn tools() -> Vec<Arc<dyn Tool>> {
-    let list: Vec<PageTool> = vec![
+fn registry() -> &'static [PageTool] {
+    static TOOLS: &[PageTool] = &[
         PageTool { name: "navigate", description: NAVIGATE, schema: navigate_schema, handler: |c, a| Box::pin(navigate(c, a)) },
         PageTool { name: "snapshot", description: SNAPSHOT, schema: snapshot_schema, handler: |c, a| Box::pin(snapshot_tool(c, a)) },
         PageTool { name: "click", description: CLICK, schema: click_schema, handler: |c, a| Box::pin(click(c, a)) },
@@ -73,7 +74,16 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
         PageTool { name: "emulate", description: EMULATE, schema: emulate_schema, handler: |c, a| Box::pin(emulate(c, a)) },
         PageTool { name: "webmcp", description: WEBMCP, schema: webmcp_schema, handler: |c, a| Box::pin(webmcp(c, a)) },
     ];
-    list.into_iter().map(|tool| Arc::new(tool) as Arc<dyn Tool>).collect()
+    TOOLS
+}
+
+/// Dispatch by name without constructing descriptions and schemas.
+pub fn tool(name: &str) -> Option<&'static dyn Tool> {
+    registry().iter().find(|tool| tool.name == name).map(|tool| tool as &dyn Tool)
+}
+
+pub fn tools() -> Vec<Arc<dyn Tool>> {
+    registry().iter().map(|tool| Arc::new(tool.clone()) as Arc<dyn Tool>).collect()
 }
 
 // Shared argument handling.
