@@ -204,26 +204,21 @@ function documents(chat) {
     if (!files.length) return;
     const refuse = reason => chat.rune_chat_picture("", "", "", reason);
     if (busy) return refuse("Wait for the pictures to finish loading.");
-    if (files.length > 4) return refuse("Attach up to four pictures at a time.");
     if (!chat.rune_picture_loading(true)) return;
     busy = true;
     try {
+      const types = await chat.rune_attachment_types(files, paste);
+      if (types[0] === "application/pdf") return await attach(files[0], chat);
+      const pictures = [];
       let room = chat.rune_picture_room(files.length);
       for (const [index, file] of files.entries()) {
-        const type = chat.rune_picture_type(new Uint8Array(await file.slice(0, 12).arrayBuffer()));
-        const pdf = type === "application/pdf" || (!type && (file.type === "application/pdf" || /\.pdf$/i.test(file.name)));
-        if (!paste && pdf) {
-          if (files.length !== 1) return refuse("Choose one PDF by itself.");
-          await attach(file, chat);
-        } else if (type.startsWith("image/")) {
-          const remaining = files.length - index;
-          const result = await picture(file, type, chat, Math.floor(room / remaining));
-          chat.rune_chat_picture(file.name || "Screenshot", result.data, result.preview);
-          room -= result.data.length;
-        } else {
-          refuse("Choose a PNG, JPEG, WebP or GIF picture.");
-        }
+        const budget = Math.floor(room / (files.length - index));
+        const image = await picture(file, types[index], chat, budget);
+        room -= image.data.length;
+        pictures.push({ name: file.name || "Screenshot", ...image });
       }
+      // A failed decode leaves the whole selection out of the draft.
+      for (const { name, data, preview } of pictures) chat.rune_chat_picture(name, data, preview);
     } catch (error) {
       refuse(typeof error === "string" ? error : "The picture could not be read.");
     } finally {
