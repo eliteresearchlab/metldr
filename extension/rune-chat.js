@@ -1,7 +1,6 @@
 import { dictation } from "./dictation.js";
 import { taskBridge } from "./tasks.js";
 import { capturePage } from "./page-capture.js";
-import { addressBarDraft } from "../src/omnibox";
 
 if (globalThis.chrome?.runtime?.onMessage) {
   chrome.runtime.onMessage.addListener((message, _sender, respond) => {
@@ -16,7 +15,7 @@ function listenForDrafts(chat) {
   async function take() {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (document.hidden || tab?.id === undefined) return;
-    const draft = await addressBarDraft(tab.id);
+    const draft = await chat.address_bar_draft(tab.id);
     if (draft) chat.rune_chat_draft(draft);
   }
   chrome.storage.session.onChanged.addListener(changes => {
