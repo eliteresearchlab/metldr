@@ -2,7 +2,7 @@ import { capturePage } from "./page-capture.js";
 
 // Chrome runs this function in the isolated world of one top-level document.
 // A reader's run acts on the page in front of them; a scheduled one only on its own hidden tab.
-function taskPage({ listen, origin, hidden = false, action, label, role, choice, apply, fields, key, approved }) {
+function taskPage({ listen, origin, hidden = false, action, label: wanted, role: expected, choice, apply, fields, key, approved }) {
   if (document.hidden !== hidden || location.origin !== origin) return null;
   const controls = "button,a[href],input,textarea,select,[role=button],[role=link]";
   const clean = text => text?.replace(/[\u202a-\u202e\u2066-\u2069]/g, "")
@@ -37,7 +37,12 @@ function taskPage({ listen, origin, hidden = false, action, label, role, choice,
     const field = el.matches("input,textarea,select");
     // Classify before touching a field value, including when a password has been revealed.
     if (field && masked(el)) passwords.add(el);
+    let role = field ? el.type : el.localName;
+    if (!field && role !== "button") role = el.getAttribute("role") || role;
+    if (!listen && role !== expected) return null;
     const label = name(el);
+    const targetLabel = label || el.type || el.localName;
+    if (!listen && targetLabel !== wanted) return null;
     const hint = [el.dataset.testid, el.name, el.id].find(s => s && /^[a-z][\w-]{0,63}$/i.test(s) && !/\d{3}/.test(s)) || "";
     const secret = field && (passwords.has(el) || el.type === "file" || el.type === "hidden"
       || [el.autocomplete, el.name, el.id, el.placeholder, label, hint].some(s => s && sensitive(s)));
@@ -59,10 +64,8 @@ function taskPage({ listen, origin, hidden = false, action, label, role, choice,
     const fieldForm = field && !form && el.form;
     const route = fieldForm ? URL.parse(read(fieldForm, "action"), location.href) : url;
     const verb = fieldForm ? read(fieldForm, "method") : method || "";
-    let role = field ? el.type : el.localName;
-    if (!field && role !== "button") role = el.getAttribute("role") || role;
     const target = {
-      role, label: label || el.type || el.localName,
+      role, label: targetLabel,
       hint, private: secret, submit, get, control,
       destination: dest ? url?.origin ?? "null" : "",
       fingerprint: !secret && cleanAddress(new URL(location.href)) && (!(dest || fieldForm) || cleanAddress(route))
@@ -109,7 +112,7 @@ function taskPage({ listen, origin, hidden = false, action, label, role, choice,
   for (const el of document.querySelectorAll(controls)) {
     if (el.matches(":disabled,[aria-disabled=true],[readonly]") || !el.checkVisibility({visibilityProperty:true,opacityProperty:true})) continue;
     const target = describe(el, action);
-    if (target.role === role && target.label === label) found.push({el, target});
+    if (target) found.push({el, target});
     if (found.length > 100) return null;
   }
   const same = last && action === "Click" && found.find(item => item.el === last.node.deref());
