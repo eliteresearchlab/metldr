@@ -239,6 +239,8 @@ mod tests {
 
     #[test]
     fn measures_text_and_wraps() {
+        let _families = with_families("Inter", "Inter");
+        let _ = TextSystem::new(&[], ("Inter", "Inter"));
         let style = TextStyle::new(14.0, 400.0);
         let (w, h) = measure("Hello world", &[], style, None);
         assert!(w > 50.0 && h >= 17.0, "{w} {h}");

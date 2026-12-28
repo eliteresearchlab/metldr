@@ -27,7 +27,7 @@ fn layered(instances: &[Instance]) -> bool {
 fn pixels(gpu: &Gpu, rt: &mut Runtime<State>) -> Vec<u8> {
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, SIZE.0, SIZE.1);
-    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, SIZE);
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.core.text.atlas, &rt.core.instances, SIZE);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     renderer.draw(&mut encoder, &target.view, [0.0; 4]);
     target.copy(&mut encoder);
@@ -50,12 +50,12 @@ fn corner() -> Shape {
 #[test]
 fn only_a_fading_shape_of_several_pieces_paints_through_a_layer() {
     for shape in [cross(), corner()] {
-        assert!(!layered(&frame(shape.clone(), 1.0).instances), "at rest it paints straight to the window");
-        assert!(layered(&frame(shape.clone(), 0.5).instances), "mid-fade it takes its opacity once");
-        assert!(!layered(&frame(shape, 0.0).instances), "faded out");
+        assert!(!layered(&frame(shape.clone(), 1.0).core.instances), "at rest it paints straight to the window");
+        assert!(layered(&frame(shape.clone(), 0.5).core.instances), "mid-fade it takes its opacity once");
+        assert!(!layered(&frame(shape, 0.0).core.instances), "faded out");
     }
     let line = Shape::new().line([0.0, 20.0], [40.0, 20.0], 8.0, rune::LineCap::Round, Color::WHITE);
-    assert!(!layered(&frame(line, 0.5).instances), "one segment can't overlap itself");
+    assert!(!layered(&frame(line, 0.5).core.instances), "one segment can't overlap itself");
 }
 
 #[test]

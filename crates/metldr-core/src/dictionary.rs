@@ -137,6 +137,12 @@ pub fn records(body: &[u8]) -> Option<(BTreeMap<u32, Vec<u8>>, usize)> {
     Some((groups, records.len()))
 }
 
+/// One letter file's records; a file that is not an array of entries is an error, so a download
+/// stops at that letter instead of advancing past it with zero words.
+pub fn letter_records(body: &[u8]) -> Result<(BTreeMap<u32, Vec<u8>>, usize), &'static str> {
+    records(body).ok_or("The dictionary download stopped on a letter file that was not a word list.")
+}
+
 /// `word` as lookups key it, borrowed when it already is: most dictionary words are.
 fn lower(word: &str) -> Cow<'_, str> {
     let word = word.trim();
@@ -175,5 +181,16 @@ mod checks {
             format!("{BASE}/Norwegian%20(Bokm%C3%A5l)/z.json")
         );
         assert!(letter_url("xx", 0).is_none() && letter_url("en", 26).is_none());
+    }
+
+    #[test]
+    fn a_letter_file_must_be_a_word_list() {
+        assert_eq!(letter_records(b"[]").unwrap().1, 0);
+        assert!(letter_records(b"{}").is_err());
+        assert!(letter_records(b"not json").is_err());
+        assert_eq!(
+            letter_records(br#"[{"word":"a","definition":"1. First."}]"#).unwrap().1,
+            1
+        );
     }
 }

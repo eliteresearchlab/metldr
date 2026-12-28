@@ -1,21 +1,10 @@
-use super::{History, Selection, fixture::{self, Directory}, schema::*};
+use super::{History, Selection, fixture::{self, Directory, profile}, schema::*};
 use crate::{
     Result,
     agent_model::Launch,
     model::{Run, Status, Store},
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
-
-fn profile(history: &History) -> Result<Profile> {
-    let read = history.db.begin_read()?;
-    let table = read.open_table(META)?;
-    decode(
-        table
-            .get("profile")?
-            .ok_or("missing history profile")?
-            .value(),
-    )
-}
 
 fn run_id(store: &str, number: u64) -> String {
     format!("{store}:{number:02}")

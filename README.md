@@ -29,6 +29,7 @@ Some features are available today, and the full list is planned.
 * Review plans, set scoped approval rules and automatic approvals for each session, and see when browser control is active.
 * Stop, pause and resume tasks, and verify results, redirects and dead links.
 * Keep and restore chats, attachments, live activity and interrupted results, and continue work across conversations.
+* Queue follow up questions while a reply or task is in progress. Use Send after task to save a question for later when Enter sends a correction.
 * Send selected content and website prompts to the sidebar, and get contextual suggestions while browsing.
 * Organize projects, goals and working directories.
 
@@ -113,7 +114,7 @@ npm run build
 
 In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select `dist`. Press Alt+Shift+M to open the chat.
 
-Provider and agent tasks need the native companion. Run `make dev-install` after each change: it builds the extension and the companion and registers the companion with Chrome, Chromium, Brave and Edge. If `chrome://extensions` shows a different extension ID, run `metldr-companion install <id>`. `metldr-companion uninstall` disconnects your desktop apps, removes the registration and keeps saved history.
+Provider and agent tasks need the native companion. Run `make dev-install` after each change to build the extension and register the companion with Chrome, Chromium, Brave and Edge. On Linux, this also registers Brave Origin. Open the browser once before installing so it can create its profile. If `chrome://extensions` shows a different extension ID, run `metldr-companion install <id>`. `metldr-companion uninstall` disconnects your desktop apps, removes the registration and keeps saved history.
 
 To let a desktop app work in your browser, open **Settings**, then **Desktop apps**, and choose **Connect** beside Claude Desktop, Codex app, OpenCode or Cursor. Restart the app and ask it to use metldr. The chat asks you to allow the app once, and to lend it a tab each time. Press Stop or close the side panel to end the loan.
 

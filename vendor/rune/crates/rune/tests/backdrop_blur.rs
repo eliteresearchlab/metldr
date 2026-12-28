@@ -9,7 +9,7 @@ const BLUE: Color = Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
 fn pixels<S: 'static>(gpu: &Gpu, rt: &mut Runtime<S>, size: (u32, u32)) -> Vec<u8> {
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, size.0, size.1);
-    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.core.text.atlas, &rt.core.instances, size);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     renderer.draw(&mut encoder, &target.view, [0.0, 0.0, 0.0, 1.0]);
     target.copy(&mut encoder);
@@ -106,7 +106,7 @@ fn without_backdrop_blur_the_frame_is_unchanged() {
     let (rt, zero) = render(Scene { bars: vec![off], blur: true }, 1.0);
     let (plain_rt, plain) = render(Scene { bars: vec![off], blur: false }, 1.0);
     assert_eq!(records(&rt), 0);
-    assert_eq!(bytemuck::cast_slice::<_, u8>(&rt.instances), bytemuck::cast_slice::<_, u8>(&plain_rt.instances));
+    assert_eq!(bytemuck::cast_slice::<_, u8>(&rt.core.instances), bytemuck::cast_slice::<_, u8>(&plain_rt.instances));
     assert_eq!(zero, plain);
 }
 

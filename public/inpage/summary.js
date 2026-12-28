@@ -6,6 +6,11 @@ const post = message => parent.postMessage({ metldr: 'summary', ...message }, '*
 const phase = report => summary_phase(JSON.stringify(report))
 let job = null
 let asked = 0
+let deferred = false
+
+document.addEventListener('visibilitychange', () => {
+  if (deferred && !document.hidden) pull()
+})
 
 async function fonts() {
   const manifest = await (await fetch('/chat/fonts/manifest.json')).json()
@@ -17,6 +22,7 @@ async function fonts() {
 async function summarize(fresh) {
   if (!job) return
   const ask = ++asked
+  deferred = false
   phase({ phase: 'summarizing' })
   const request = { type: 'SUMMARIZE_EMAIL', emailContent: job.content, emailId: job.thread, metadata: job.metadata, forceRegenerate: fresh }
   const reply = await chrome.runtime.sendMessage(request).catch(error => ({ error: error.message }))
@@ -25,23 +31,20 @@ async function summarize(fresh) {
   else phase({ phase: 'failed', error: reply?.error || 'The summary failed.' })
 }
 
-// A kept summary shows at once; one written before the thread grew is written again.
-async function open() {
+// Read the current thread and its cache again before a deferred refresh.
+async function pull() {
   const ask = ++asked
+  deferred = false
+  const next = await chrome.runtime.sendMessage({ type: 'INPAGE_PULL' }).catch(() => null)
+  if (ask !== asked || !next?.thread || typeof next.content !== 'string') return
+  job = next
   const kept = await chrome.runtime.sendMessage({ type: 'GET_EMAIL_CACHE', emailId: job.thread }).catch(() => null)
   if (ask !== asked) return
   if (!kept?.cached) return phase({ phase: 'offer' })
-  const grew = kept.emailCount > 0 && job.count > 0 && kept.emailCount !== job.count
-  if (grew) summarize(true)
-  else phase({ phase: 'ready', summary: kept.cached })
-}
-
-// The current job, read from the Gmail tab's script through the extension.
-async function pull() {
-  const next = await chrome.runtime.sendMessage({ type: 'INPAGE_PULL' }).catch(() => null)
-  if (!next?.thread || typeof next.content !== 'string') return
-  job = next
-  open()
+  const changed = kept.emailCount > 0 && job.count > 0 && kept.emailCount !== job.count
+  if (changed && !document.hidden) return summarize(true)
+  deferred = changed
+  phase({ phase: 'ready', summary: kept.cached })
 }
 
 const actions = { summarize: () => summarize(false), again: () => summarize(true) }

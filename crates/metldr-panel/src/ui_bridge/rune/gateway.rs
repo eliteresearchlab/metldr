@@ -101,9 +101,24 @@ pub(super) struct RouteChoice {
 
 pub(super) enum Question {
     /// The text and the ids of the pictures attached when the reader pressed Send.
-    Draft(String, Vec<String>),
+    Draft(String, Vec<String>, Option<FollowUp>),
     Retry(u64),
     Document,
+}
+
+/// A queued draft belongs to one answer, chat and destination.
+#[derive(Clone)]
+pub(super) struct FollowUp {
+    stream: u64,
+    generation: u64,
+    route: usize,
+    pictures: Vec<String>,
+}
+
+impl FollowUp {
+    pub(super) fn completed(&self, gateway: &Gateway) -> bool {
+        gateway.completed(self)
+    }
 }
 
 pub(super) struct Gateway {
@@ -119,6 +134,7 @@ pub(super) struct Gateway {
     chosen: Cell<usize>,
     next: Cell<u64>,
     streaming: Cell<Option<u64>>,
+    answered: Cell<Option<u64>>,
     /// What the model has seen so far: role and content, the page source in the first turn.
     turns: RefCell<Vec<(&'static str, String)>>,
     /// The page the conversation is about, by URL.
@@ -221,6 +237,7 @@ impl Gateway {
             chosen: Cell::new(chosen),
             next: Cell::new(DETECT + 1),
             streaming: Cell::new(None),
+            answered: Cell::new(None),
             turns: RefCell::default(),
             page: RefCell::default(),
             shown: RefCell::default(),
@@ -415,6 +432,24 @@ impl Gateway {
         self.generation().is_none() || self.streaming.get().is_some() || self.waiting.get()
     }
 
+    pub(super) fn answering(&self) -> bool {
+        self.streaming.get().is_some() && !self.everywhere() && self.pictures.ready()
+    }
+
+    pub(super) fn follow_up(&self) -> Option<FollowUp> {
+        Some(FollowUp {
+            stream: self.streaming.get()?,
+            generation: self.generation()?,
+            route: self.chosen.get(),
+            pictures: self.pictures.ids(),
+        })
+    }
+
+    pub(super) fn completed(&self, next: &FollowUp) -> bool {
+        self.answered.get() == Some(next.stream) && self.generation() == Some(next.generation)
+            && self.chosen.get() == next.route && !self.everywhere() && self.pictures.ids() == next.pictures
+    }
+
     /// The active tab's summary from the extension's page tools: cached per page and, when not
     /// `manual`, only where the summary settings call for one. It joins the chat as an exchange.
     pub(super) async fn summarize(
@@ -489,7 +524,10 @@ impl Gateway {
             in_line(&SAVES, async {}).await;
             if self.generation() != Some(*generation) || !self.unanswered() { return Ok(()); }
         }
-        if self.streaming() { return Ok(()); }
+        if self.streaming() {
+            if let Question::Draft(text, _, Some(_)) = &question { cancel_queued_boundary(text); }
+            return Ok(());
+        }
         let retry_picture = retry && self.pictures.history.borrow().last()
             .is_some_and(|batch| batch.shown + 1 == self.shown.borrow().len());
         let everywhere = self.everywhere.get() && !retry_picture;
@@ -508,21 +546,34 @@ impl Gateway {
             let text = self.retry_text().inspect_err(|_| self.waiting.set(false))?;
             (text, retry_picture)
         } else {
-            if let Some((_, url)) = &tab {
+            if let Question::Draft(text, _, Some(fence)) = &question {
+                if !fence.completed(&self) || (needs_tab && tab.as_ref().is_none_or(|(_, url)| !self.shows(url))) {
+                    cancel_queued_boundary(text);
+                    self.waiting.set(false);
+                    return Ok(());
+                }
+            } else if let Some((_, url)) = &tab {
                 in_line(&SAVES, self.switch(&page_key(url), &updates)).await;
             }
-            let (text, files) = if let Question::Draft(text, sent) = question {
+            let (text, files) = if let Question::Draft(text, sent, fence) = question {
                 if self.pictures.ids() != sent {
+                    if fence.is_some() { cancel_queued_boundary(&text); }
                     self.waiting.set(false);
                     return Err(FlowError::Host(pictures::CHANGED.into()));
                 }
-                let files = self.pictures.take().inspect_err(|_| self.waiting.set(false))?;
+                let files = match self.pictures.take() {
+                    Ok(files) => files,
+                    Err(error) => {
+                        if fence.is_some() { cancel_queued_boundary(&text); }
+                        self.waiting.set(false);
+                        return Err(error);
+                    }
+                };
+                let queued = fence.is_some();
                 let submitted = text.clone();
                 HOST.with_borrow(|host| {
                     if let Some(host) = host {
-                        host.update(move |state, _| {
-                            if state.draft.text.trim() == submitted { state.clear_draft(); }
-                        });
+                        host.update(move |state, _| state.settle_sent(&submitted, queued));
                     }
                 });
                 (text, files)
@@ -711,7 +762,7 @@ impl Gateway {
                 updates.changed();
             }
             Some("done") => {
-                self.streaming.set(None);
+                self.answered.set(self.streaming.take());
                 self.answer(value["text"].as_str().unwrap_or_default(), updates);
                 updates.changed();
             }
@@ -888,6 +939,10 @@ impl Gateway {
 
     fn busy(&self) -> bool {
         self.streaming() || self.summarizing.get()
+    }
+
+    pub(super) fn shows(&self, url: &str) -> bool {
+        *self.key.borrow() == page_key(url)
     }
 
     /// The page the reader moved to while busy, once the answer is in.
@@ -1466,6 +1521,20 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool) -> Resu
         crate::flow::read_page(&observed, &url, crate::reading::FULL_PAGE).await?
     };
     Ok(Captured { tab: id, document, url, title, text, pdf, about: described })
+}
+
+fn cancel_queued_boundary(submitted: &str) {
+    let submitted = submitted.to_owned();
+    HOST.with_borrow(|host| {
+        if let Some(host) = host {
+            host.update(move |state, _| state.cancel_queued_sent(&submitted));
+        }
+    });
+}
+
+#[cfg(test)]
+pub(super) fn test_follow() -> FollowUp {
+    FollowUp { stream: 1, generation: 1, route: 0, pictures: Vec::new() }
 }
 
 #[cfg(test)]

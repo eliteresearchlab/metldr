@@ -1,15 +1,5 @@
 use super::*;
 
-fn binding() -> Binding {
-    Binding::new(
-        "0123456789abcdef0123456789abcdef".into(),
-        "thread".into(),
-        "run".into(),
-        "answer".into(),
-    )
-    .unwrap()
-}
-
 fn escaped_binding() -> Binding {
     Binding::new(
         "0123456789abcdef0123456789abcdef".into(),

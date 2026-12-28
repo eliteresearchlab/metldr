@@ -312,15 +312,6 @@ struct Target {
     key: Option<String>,
 }
 
-fn base(route: &Route, settings: &Value) -> Option<String> {
-    match (route.kind, route.id) {
-        (_, "chat") | (Kind::Local, _) => saved(settings, route.id, "endpoint")
-            .map(str::to_owned)
-            .or_else(|| (!route.base.is_empty()).then(|| route.base.into())),
-        _ => Some(route.base.into()),
-    }
-}
-
 fn auth_headers(route: &Route, key: Option<&str>) -> Vec<(&'static str, String)> {
     let Some(key) = key else { return Vec::new() };
     match route.protocol {
@@ -415,18 +406,33 @@ async fn chrome_ai_state(options: &JsValue) -> &'static str {
     let Some(model) = language_model() else {
         return "absent";
     };
-    let Ok(check) = js_sys::Reflect::get(&model, &"availability".into())
-        .and_then(|f| f.unchecked_into::<js_sys::Function>().call1(&model, options))
+    availability(&model, options, None).await
+}
+
+async fn availability(
+    api: &JsValue,
+    options: &JsValue,
+    signal: Option<&web_sys::AbortSignal>,
+) -> &'static str {
+    let Ok(check) = get(api, "availability")
+        .dyn_into::<js_sys::Function>()
+        .and_then(|f| f.call1(api, options))
     else {
         return "absent";
     };
-    let check = js_sys::Promise::race(&js_sys::Array::of2(&check, &timer(CHROME_PROBE_MS)));
-    match JsFuture::from(check)
-        .await
-        .ok()
-        .and_then(|v| v.as_string())
-        .as_deref()
-    {
+    let waits = js_sys::Array::of2(&check, &timer(CHROME_PROBE_MS));
+    // availability() has no signal parameter. Stop must also wake this wait.
+    if let Some(signal) = signal {
+        if signal.aborted() {
+            return "absent";
+        }
+        waits.push(&js_sys::Promise::new(&mut |resolve, _| signal.set_onabort(Some(&resolve))));
+    }
+    let state = JsFuture::from(js_sys::Promise::race(&waits)).await;
+    if let Some(signal) = signal {
+        signal.set_onabort(None);
+    }
+    match state.ok().and_then(|v| v.as_string()).as_deref() {
         Some("available") => "ready",
         Some("downloadable") => "downloadable",
         Some("downloading") => "downloading",
@@ -460,19 +466,20 @@ fn default_model(route: &Route, models: &[String]) -> Option<String> {
 }
 
 async fn state(route: &'static Route, settings: &Value) -> RouteState {
-    let base = base(route, settings);
+    let saved_endpoint = saved(settings, route.id, "endpoint");
+    let base = super::route_base(route, saved_endpoint).ok();
     let mut state = RouteState {
         route: route.id,
         kind: route.kind,
         state: "absent",
-        destination: super::destination(route, base.as_deref().unwrap_or_default()),
+        destination: super::destination(route, base.as_deref().or(saved_endpoint).unwrap_or_default()),
         endpoint: base.clone().filter(|_| route.kind != Kind::Builtin),
         models: Vec::new(),
         model: saved(settings, route.id, "model").map(str::to_owned),
     };
     state.state = match route.kind {
         Kind::Builtin => chrome_ai_state(&JsValue::UNDEFINED).await,
-        Kind::Local => {
+        Kind::Local if base.is_some() => {
             match models(route, base.as_deref().unwrap_or_default(), None, PROBE_MS).await {
                 Ok(found) => {
                     state.models = found;
@@ -481,6 +488,7 @@ async fn state(route: &'static Route, settings: &Value) -> RouteState {
                 Err(_) => "absent",
             }
         }
+        Kind::Local => "absent",
         Kind::Key if base.is_none() => "needs-key",
         Kind::Key if route.id == "chat" || keys::has(route.id).await => "ready",
         Kind::Key => "needs-key",
@@ -558,13 +566,10 @@ async fn connect(
 ) -> Result<RouteState, Error> {
     let route = super::route(id).ok_or("Unknown route.")?;
     let mut settings = settings().await;
-    let base = match (route.kind, endpoint.as_deref()) {
-        (Kind::Builtin, _) => String::new(),
-        (_, Some(endpoint)) if route.id == "chat" || route.kind == Kind::Local => {
-            super::custom_base(endpoint)?
-        }
-        _ => base(route, &settings).ok_or("Add the address of your endpoint.")?,
-    };
+    let base = super::route_base(
+        route,
+        endpoint.as_deref().or_else(|| saved(&settings, route.id, "endpoint")),
+    )?;
     let key = key
         .map(|key| key.trim().to_owned())
         .filter(|key| !key.is_empty());
@@ -578,8 +583,8 @@ async fn connect(
         return Err("That key has characters a key cannot have.".into());
     }
     let listed = match route.kind {
-        Kind::Builtin if chrome_ai_state(&JsValue::UNDEFINED).await == "absent" => {
-            return Err("Chrome's built-in AI is not available in this browser.".into());
+        Kind::Builtin if chrome_ai_state(&JsValue::UNDEFINED).await != "ready" => {
+            return Err(CHROME_NOT_READY.into());
         }
         Kind::Builtin => Vec::new(),
         _ => match models(route, &base, key.as_deref(), CONNECT_MS).await {
@@ -655,6 +660,7 @@ async fn target(id: Option<&str>, model: Option<String>) -> Result<Target, Error
         Some(id) => (super::route(id).ok_or("Unknown route.")?, None),
         None => first_ready().await.ok_or(NO_ROUTE)?,
     };
+    let base = super::route_base(route, saved(&settings, route.id, "endpoint"))?;
     let model = model
         .or(listed)
         .or_else(|| saved(&settings, route.id, "model").map(str::to_owned))
@@ -663,7 +669,6 @@ async fn target(id: Option<&str>, model: Option<String>) -> Result<Target, Error
                 .then(|| settings["preferred"]["model"].as_str().map(str::to_owned))
                 .flatten()
         });
-    let base = base(route, &settings).unwrap_or_default();
     let model = match (route.kind, model) {
         (Kind::Builtin, _) => String::new(),
         (_, Some(model)) => model,
@@ -699,12 +704,23 @@ async fn reply(
     system: &str,
     messages: &[Message],
     schema: Option<&Value>,
-    stop: &AtomicBool,
+    cancel: &StreamCancel,
     emit: &mut dyn FnMut(&str),
 ) -> Result<(String, Value), Error> {
+    // A trimmed history can open with a reply; providers such as Anthropic refuse that.
+    let messages = &messages[messages
+        .iter()
+        .position(|m| m.role == Role::User)
+        .unwrap_or(0)..];
+    cancel.check()?;
+    if target.route.protocol == Protocol::ChromeAi {
+        let text = chrome_ai(system, messages, schema, cancel, emit).await?;
+        return Ok((text, Value::Null));
+    }
+    let stop = &cancel.stopped;
     let stated;
     let system = match schema {
-        Some(schema) if target.route.protocol != Protocol::ChromeAi => {
+        Some(schema) => {
             stated = format!(
                 "{system}\n\nRespond with only JSON that matches this JSON schema:\n{schema}"
             );
@@ -712,18 +728,12 @@ async fn reply(
         }
         _ => system,
     };
-    // A trimmed history can open with a reply; providers such as Anthropic refuse that.
-    let messages = &messages[messages
-        .iter()
-        .position(|m| m.role == Role::User)
-        .unwrap_or(0)..];
     let supported = if messages.iter().any(|m| !m.pictures.is_empty()) {
         pictures::supported(&target, stop).await
     } else {
         None
     };
-    let name = if target.route.kind == Kind::Builtin { "Chrome built-in AI" } else { &target.model };
-    let pictures = super::send_pictures(messages, supported, name)?;
+    let pictures = super::send_pictures(messages, supported, &target.model)?;
     if stop.load(Ordering::Acquire) {
         return Err("stopped".into());
     }
@@ -744,6 +754,9 @@ async fn reply(
     let mut on_event = |event: TextEvent| -> metldr_sse::Result<()> {
         match event {
             TextEvent::Delta(delta) => {
+                if stop.load(Ordering::Acquire) {
+                    return Err("stopped".into());
+                }
                 text.push_str(&delta);
                 emit(&delta);
             }
@@ -760,26 +773,23 @@ async fn reply(
     let url = format!("{base}{}", route.stream);
     let usage = match route.protocol {
         Protocol::SystemOne => return Err("A decision route cannot answer.".into()),
-        Protocol::ChromeAi => {
-            chrome_ai(system, messages, pictures, schema, stop, &mut on_event).await?;
-            None
-        }
+        Protocol::ChromeAi => unreachable!("handled before preparing network turns"),
         Protocol::ChatCompletions => {
-            Some(provider_reply::<Chat>(&url, &model, key, system, &turns, stop, &mut on_event).await?)
+            provider_reply::<Chat>(&url, &model, key, system, &turns, stop, &mut on_event).await
         }
         Protocol::Messages => {
-            Some(provider_reply::<Messages>(&url, &model, key, system, &turns, stop, &mut on_event).await?)
+            provider_reply::<Messages>(&url, &model, key, system, &turns, stop, &mut on_event).await
         }
         Protocol::Responses => {
-            Some(provider_reply::<Responses>(&url, &model, key, system, &turns, stop, &mut on_event).await?)
+            provider_reply::<Responses>(&url, &model, key, system, &turns, stop, &mut on_event).await
         }
-        Protocol::GoogleInteractions => Some(
-            provider_reply::<Interactions>(&url, &model, key, system, &turns, stop, &mut on_event).await?,
-        ),
-    };
+        Protocol::GoogleInteractions => {
+            provider_reply::<Interactions>(&url, &model, key, system, &turns, stop, &mut on_event).await
+        }
+    }?;
     drop(on_event);
     // Every count, cached and written prompt tokens too, so the stats can price the answer.
-    Ok((text, usage.map_or(Value::Null, |usage| json!(usage))))
+    Ok((text, json!(usage)))
 }
 
 /// Streams the provider's reply to `turns`.
@@ -804,18 +814,38 @@ async fn provider_reply<W: Wire>(
     })
 }
 
-/// Chrome's built-in model, streamed in this worker; stop destroys the session.
+const CHROME_NOT_READY: &str = "Chrome's built-in AI is not ready. Check the model in setup.";
+
+/// Only the explicit download action may ask Chrome to install a model.
 async fn chrome_ai(
     system: &str,
     messages: &[Message],
-    pictures: bool,
     schema: Option<&Value>,
-    stop: &AtomicBool,
-    emit: &mut impl FnMut(TextEvent) -> metldr_sse::Result<()>,
-) -> Result<(), Error> {
+    cancel: &StreamCancel,
+    emit: &mut dyn FnMut(&str),
+) -> Result<String, Error> {
     let model = language_model().ok_or("Chrome's built-in AI is not available in this browser.")?;
     let (last, earlier) = messages.split_last().ok_or("Nothing to answer.")?;
-    let options = pictures::chrome_options(pictures);
+    let controller = web_sys::AbortController::new().map_err(err)?;
+    let signal = controller.signal();
+    cancel.abort.set(controller).map_err(|_| "The model session already started.")?;
+    let mut pictures = messages.iter().any(|m| !m.pictures.is_empty());
+    let mut options = pictures::chrome_options(pictures);
+    let state = availability(&model, &options, Some(&signal)).await;
+    if state != "ready" {
+        cancel.check()?;
+        // A text question can follow a picture from an earlier model.
+        if !pictures || (!last.pictures.is_empty() && state != "absent") {
+            return Err(CHROME_NOT_READY.into());
+        }
+        pictures = super::send_pictures(messages, Some(false), "Chrome built-in AI")?;
+        options = pictures::chrome_options(pictures);
+        if availability(&model, &options, Some(&signal)).await != "ready" {
+            return Err(CHROME_NOT_READY.into());
+        }
+    }
+    cancel.check()?;
+    js_sys::Reflect::set(&options, &"signal".into(), &signal).map_err(err)?;
     let prompts = js_sys::Array::of1(&to_js(&json!({"role":"system","content":system})));
     for message in earlier {
         prompts.push(&pictures::prompt(message, pictures)?);
@@ -836,27 +866,28 @@ async fn chrome_ai(
     .await
     .map_err(|_| "Chrome's built-in AI could not start.")?;
     let result = async {
+        cancel.check()?;
         let stream: js_sys::Function = get(&session, "promptStreaming").unchecked_into();
         let options =
             to_js(&schema.map_or(json!({}), |schema| json!({"responseConstraint": schema})));
+        js_sys::Reflect::set(&options, &"signal".into(), &signal).map_err(err)?;
         let readable: web_sys::ReadableStream = stream
             .call2(&session, &input, &options)
             .map_err(err)?
             .unchecked_into();
         let reader: web_sys::ReadableStreamDefaultReader = readable.get_reader().unchecked_into();
+        let mut text = String::new();
         loop {
-            if stop.load(Ordering::Acquire) {
-                let _ = reader.cancel();
-                return Err("stopped".to_string());
-            }
             let read = JsFuture::from(reader.read())
                 .await
                 .map_err(|_| "Chrome's built-in AI stopped answering.")?;
+            cancel.check()?;
             if get(&read, "done").is_truthy() {
-                return Ok(());
+                return Ok(text);
             }
             if let Some(piece) = get(&read, "value").as_string() {
-                emit(TextEvent::Delta(piece)).map_err(|e| e.to_string())?;
+                text.push_str(&piece);
+                emit(&piece);
             }
         }
     }
@@ -869,16 +900,51 @@ async fn chrome_ai(
 
 // ---------- the port ----------
 
+#[derive(Default)]
+struct StreamCancel {
+    stopped: AtomicBool,
+    abort: std::cell::OnceCell<web_sys::AbortController>,
+}
+
+impl StreamCancel {
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        if let Some(abort) = self.abort.get() {
+            abort.abort();
+        }
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if self.is_stopped() { Err("stopped".into()) } else { Ok(()) }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+}
+
 struct Connection {
     port: Port,
     transcription: Option<web_sys::AbortController>,
-    streams: HashMap<u64, Rc<AtomicBool>>,
+    streams: HashMap<u64, Rc<StreamCancel>>,
     _listeners: Vec<Closure<dyn FnMut(JsValue)>>,
 }
 
 thread_local! {
     static CONNECTIONS: RefCell<HashMap<u32, Connection>> = RefCell::new(HashMap::new());
     static NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn register_stream(connection: u32, id: u64) -> Option<Rc<StreamCancel>> {
+    CONNECTIONS.with_borrow_mut(|all| {
+        let streams = &mut all.get_mut(&connection)?.streams;
+        let std::collections::hash_map::Entry::Vacant(entry) = streams.entry(id) else {
+            return None;
+        };
+        let cancel = Rc::new(StreamCancel::default());
+        entry.insert(cancel.clone());
+        Some(cancel)
+    })
 }
 
 fn send(connection: u32, message: Value) {
@@ -904,8 +970,8 @@ pub fn gateway_accept(port: Port, early: js_sys::Array) {
     let on_disconnect = Closure::<dyn FnMut(JsValue)>::new(move |_| {
         if let Some(gone) = CONNECTIONS.with_borrow_mut(|all| all.remove(&connection)) {
             if let Some(upload) = gone.transcription { upload.abort(); }
-            for stop in gone.streams.values() {
-                stop.store(true, Ordering::Release);
+            for cancel in gone.streams.values() {
+                cancel.stop();
             }
         }
     });
@@ -934,12 +1000,18 @@ fn handle(connection: u32, message: Value) {
         );
     };
     let id = request.id();
-    if let Request::Stop { id } = request {
-        CONNECTIONS.with_borrow(|all| {
-            if let Some(stop) = all.get(&connection).and_then(|c| c.streams.get(&id)) {
-                stop.store(true, Ordering::Release);
-            }
-        });
+    if let Request::Stop { .. } = request {
+        let cancel = CONNECTIONS.with_borrow(|all| all.get(&connection)?.streams.get(&id).cloned());
+        if let Some(cancel) = cancel {
+            cancel.stop();
+        }
+        return;
+    }
+    if let Request::Stream { route, model, system, messages, .. } = request {
+        // The next buffered message can be Stop, before the first poll of this stream.
+        if let Some(cancel) = register_stream(connection, id) {
+            spawn_local(stream(connection, id, cancel, route, model, system, messages));
+        }
         return;
     }
     spawn_local(async move {
@@ -965,14 +1037,7 @@ fn handle(connection: u32, message: Value) {
             Request::Forget { route, .. } => forget(&route).await.map(|()| json!({})),
             Request::Prefer { route, model, .. } => prefer(&route, model).await.map(|()| json!({})),
             Request::Test { route, model, .. } => test(&route, model).await,
-            Request::Stream {
-                route,
-                model,
-                system,
-                messages,
-                ..
-            } => return stream(connection, id, route, model, system, messages).await,
-            Request::Stop { .. } => return,
+            Request::Stream { .. } | Request::Stop { .. } => return,
         };
         let mut reply = match answer {
             Ok(fields) => fields,
@@ -1000,7 +1065,7 @@ async fn test(route: &str, model: Option<String>) -> Result<Value, Error> {
         "You answer in one word.",
         &ask,
         None,
-        &AtomicBool::new(false),
+        &StreamCancel::default(),
         &mut |_| {},
     )
     .await?;
@@ -1010,28 +1075,21 @@ async fn test(route: &str, model: Option<String>) -> Result<Value, Error> {
 async fn stream(
     connection: u32,
     id: u64,
+    stop: Rc<StreamCancel>,
     route: Option<String>,
     model: Option<String>,
     system: String,
     messages: Vec<Message>,
 ) {
-    let stop = Rc::new(AtomicBool::new(false));
-    let registered = CONNECTIONS.with_borrow_mut(|all| {
-        all.get_mut(&connection)
-            .map(|c| c.streams.insert(id, stop.clone()))
-            .is_some()
-    });
-    if !registered {
-        return;
-    }
     // Deltas that arrive together (one network read can hold hundreds) leave as one message,
     // flushed in a microtask, so a fast local model does not cost one port message per token.
     let pending = Rc::new(RefCell::new(String::new()));
     let flush = {
         let pending = pending.clone();
+        let stop = stop.clone();
         move || {
             let text = std::mem::take(&mut *pending.borrow_mut());
-            if !text.is_empty() {
+            if !text.is_empty() && !stop.is_stopped() {
                 send(connection, json!({"id": id, "type": "delta", "text": text}));
             }
         }
@@ -1040,11 +1098,13 @@ async fn stream(
     let mut used = String::new();
     let mut remote = false;
     let result = async {
+        stop.check()?;
         let system = crate::page::with_notes(&system, &notes().await);
+        stop.check()?;
         super::check_conversation(&system, &messages).map_err(str::to_owned)?;
         let target = target(route.as_deref(), model).await?;
         used.clone_from(&target.model);
-        remote = target.route.kind != Kind::Local && target.base.starts_with("https://");
+        remote = target.route.kind != Kind::Builtin && !super::loopback_base(&target.base);
         reply(target, &system, &messages, None, &stop, &mut |delta| {
             let first = pending.borrow().is_empty();
             pending.borrow_mut().push_str(delta);
@@ -1058,15 +1118,16 @@ async fn stream(
     .await;
     flush();
     CONNECTIONS.with_borrow_mut(|all| all.get_mut(&connection).map(|c| c.streams.remove(&id)));
-    if let Ok((_, usage)) = &result {
-        // Counted off the answer's path: the done message never waits on the store.
-        let (usage, ms) = (usage.clone(), js_sys::Date::now() - started);
-        spawn_local(async move { stats::record_chat(&usage, ms, &used, remote).await });
+    if stop.is_stopped() {
+        return send(connection, json!({"id": id, "type": "error", "message": "stopped"}));
     }
     let end = match result {
-        Ok((text, usage)) => json!({"id": id, "type": "done", "text": text, "usage": usage}),
-        Err(_) if stop.load(Ordering::Acquire) => {
-            json!({"id": id, "type": "error", "message": "stopped"})
+        Ok((text, usage)) => {
+            // Recording the answer must not delay delivery.
+            let ms = js_sys::Date::now() - started;
+            let done = json!({"id": id, "type": "done", "text": text, "usage": usage});
+            spawn_local(async move { stats::record_chat(&usage, ms, &used, remote).await });
+            done
         }
         Err(message) => json!({"id": id, "type": "error", "message": message}),
     };
@@ -1109,8 +1170,7 @@ async fn ask(target: Target, system: &str, input: String) -> Result<String, Erro
         content: input,
     }];
     super::check_conversation(system, &messages).map_err(str::to_owned)?;
-    let stop = AtomicBool::new(false);
-    Ok(reply(target, system, &messages, None, &stop, &mut |_| {})
+    Ok(reply(target, system, &messages, None, &StreamCancel::default(), &mut |_| {})
         .await?
         .0)
 }
@@ -1121,6 +1181,9 @@ async fn chrome_summary(content: &str, title: &str) -> Option<String> {
     let options = to_js(
         &json!({"type": "key-points", "length": "medium", "format": "markdown", "outputLanguage": "en"}),
     );
+    if availability(&summarizer, &options, None).await != "ready" {
+        return None;
+    }
     let create: js_sys::Function = get(&summarizer, "create").dyn_into().ok()?;
     let session = JsFuture::from(
         create

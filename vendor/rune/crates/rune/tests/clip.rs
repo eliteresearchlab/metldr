@@ -4,7 +4,7 @@ use rune::{Color, Cx, El, Env, Runtime, ScrollSpec, col, el, text};
 fn pixels<S: 'static>(gpu: &Gpu, rt: &mut Runtime<S>, size: (u32, u32)) -> Vec<u8> {
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, size.0, size.1);
-    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
+    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.core.text.atlas, &rt.core.instances, size);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     renderer.draw(&mut encoder, &target.view, [0.0; 4]);
     target.copy(&mut encoder);
@@ -43,7 +43,7 @@ fn overflowing_scroll_content_stays_inside_the_box_as_it_scrolls() {
     let px = pixels(&gpu, &mut rt, size);
     assert_eq!(alpha(&px, 100, 50, 130), 255, "inside the box");
     assert_eq!(alpha(&px, 100, 50, 160), 0, "overflow below the box isn't drawn");
-    assert!(rt.instances.iter().all(|i| i.fade[3] == 0), "clip-radius lane stays reserved");
+    assert!(rt.core.instances.iter().all(|i| i.fade[3] == 0), "clip-radius lane stays reserved");
 
     // Scrolled to the end, the content moves under a clip that stays put.
     rt.wheel(50.0, 90.0, -40.0);
@@ -84,7 +84,7 @@ fn an_explicit_soft_clip_still_wins() {
     let edge = alpha(&px, 100, 50, 136);
     assert!(edge > 0 && edge < 128, "16 pt fade at the bottom edge: {edge}");
     assert_eq!(alpha(&px, 100, 50, 160), 0);
-    assert!(rt.instances.iter().all(|i| i.fade[3] == 0));
+    assert!(rt.core.instances.iter().all(|i| i.fade[3] == 0));
 }
 
 #[test]
@@ -106,9 +106,9 @@ fn packed_fades_survive_group_layer_projection_without_double_application() {
         let mut plain = Runtime::new((1.0, rounded), layered, (128.0, 128.0), env);
         let mut isolated = Runtime::new((0.5, rounded), layered, (128.0, 128.0), env);
         plain.frame(0.0); isolated.frame(0.0);
-        assert!(isolated.instances.iter().any(|i| i.params[1] == rune::render::KIND_LAYER));
-        assert!(isolated.instances.iter().any(|i| i.fade[2] != 0), "exercise inherited origin offsets");
-        assert_eq!(isolated.instances.iter().any(|i| i.fade[3] != 0), rounded);
+        assert!(isolated.core.instances.iter().any(|i| i.params[1] == rune::render::KIND_LAYER));
+        assert!(isolated.core.instances.iter().any(|i| i.fade[2] != 0), "exercise inherited origin offsets");
+        assert_eq!(isolated.core.instances.iter().any(|i| i.fade[3] != 0), rounded);
         let a = pixels(&gpu, &mut plain, size);
         let b = pixels(&gpu, &mut isolated, size);
         assert!(a.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
@@ -151,7 +151,7 @@ fn narrower_nested_edge_and_streaming_mask_survive_outer_fades() {
             rt.frame(0.0);
             rt.update(|s, _| s.1 = 80.0);
             rt.frame(1.0 / 60.0);
-            let instance = rt.instances.iter().find(|i| i.fill[3] == 1.0).unwrap();
+            let instance = rt.core.instances.iter().find(|i| i.fill[3] == 1.0).unwrap();
             let (width, offset) = unpack_fade(instance.fade);
             assert!(width[3] > 0.0 && width[3] < 24.0 * scale);
             assert_eq!(offset[3], 0.0, "row_mask belongs to the growing row's bottom");
@@ -179,9 +179,9 @@ fn nested_row_text_keeps_full_alpha_in_the_middle_of_a_faded_list() {
             let mut rt = Runtime::new(faded, faded_rows, (120.0, 100.0), Env::new(true, scale));
             rt.frame(0.0);
             if old_bug {
-                for instance in &mut rt.instances { instance.fade[2] = 0; }
+                for instance in &mut rt.core.instances { instance.fade[2] = 0; }
             }
-            renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (w, h));
+            renderer.prepare(&gpu.device, &gpu.queue, &mut rt.core.text.atlas, &rt.core.instances, (w, h));
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             renderer.draw(&mut encoder, &target.view, [0.0; 4]);
             target.copy(&mut encoder);
@@ -212,7 +212,7 @@ fn a_linear_fade_falls_in_proportion_to_distance_from_the_edge() {
     let mut linear = Runtime::new(true, faded, (100.0, 100.0), Env::new(true, 1.0));
     let mut smooth = Runtime::new(false, faded, (100.0, 100.0), Env::new(true, 1.0));
     linear.frame(0.0); smooth.frame(0.0);
-    let bottom = |rt: &Runtime<bool>| rt.instances.iter().map(|i| rune::render::unpack_fade(i.fade).0[3]).find(|&w| w != 0.0);
+    let bottom = |rt: &Runtime<bool>| rt.core.instances.iter().map(|i| rune::render::unpack_fade(i.fade).0[3]).find(|&w| w != 0.0);
     assert_eq!((bottom(&linear), bottom(&smooth)), (Some(-40.0), Some(40.0)), "a linear width packs negative");
     let (lin, eased) = (pixels(&gpu, &mut linear, (100, 100)), pixels(&gpu, &mut smooth, (100, 100)));
     // Row `y` has its centre 99.5 - y in from the bottom edge.

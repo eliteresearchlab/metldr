@@ -65,6 +65,7 @@ pub struct UiRunRequest {
     /// A summary of the saved page: a page text route gets its summary prompt, every other
     /// route the request text.
     summary: bool,
+    queued: Option<Box<dyn Fn(&PageView, &FlowClient, &composer::Destination) -> bool>>,
 }
 
 pub struct UiBridge {

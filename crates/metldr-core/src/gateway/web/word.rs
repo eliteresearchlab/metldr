@@ -67,7 +67,7 @@ async fn model(word: &str, language: &str, context: &Context) -> Option<Lookup> 
         role: Role::User,
         content: word::prompt(word, language, context),
     }];
-    let stop = AtomicBool::new(false);
+    let stop = StreamCancel::default();
     let (text, _) = reply(
         target,
         word::SYSTEM,
