@@ -15,9 +15,7 @@ const SETTLE_MS = 250
 const IDLE_MS = 60_000
 
 interface ContextData {
-  contextBefore?: string
-  contextAfter?: string
-  fullSentence?: string
+  fullSentence: string
   pageLang?: string
 }
 
@@ -119,8 +117,6 @@ export class WordFrame {
       if (SENTENCE_END_REGEX.test(text[i])) { end = i + 1; break }
     }
     const context: ContextData = {
-      contextBefore: text.substring(start, offset).trim(),
-      contextAfter: text.substring(offset + word.length, end).trim(),
       fullSentence: text.substring(start, end).trim(),
       pageLang: this.pageLanguage()
     }
