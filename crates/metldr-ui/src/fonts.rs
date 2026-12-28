@@ -144,10 +144,10 @@ mod tests {
         let naskh = include_bytes!("../../metldr-panel/assets/fonts/UthmanTN1Ver10.otf");
         let mut fonts = TextSystem::new(&[latin, hafs, naskh], ("Allo", "Allo"));
         let style = TextStyle::new(15.0, 400.0);
-        for word in ["ٱللَّهُ", "العَرَبِيَّة", "پِیشرفت"] {
+        for word in ["ٱللَّهُ", "العَرَبِيَّة", "پِیشرفت", "ﷲ", "ﷺ", "ﻻ"] {
             let arabic = fonts.layout_rich(word, &[], style, 1.0, None);
             assert!(arabic.is_rtl());
-            assert!(arabic.lines().flat_map(|line| line.runs()).all(|run| run.font_size() == 24.0));
+            assert!(arabic.lines().flat_map(|line| line.runs()).all(|run| run.font_size() == 24.0), "{word}");
             for text in [format!("{word} (Q4)"), format!("Q4: {word}"), format!("{word} ١٢٬٣٤٥٫٦٧ USD {word}")] {
                 let layout = fonts.layout_rich(&text, &[], style, 1.0, Some(140.0));
                 assert!(!layout.is_rtl(), "{text}");

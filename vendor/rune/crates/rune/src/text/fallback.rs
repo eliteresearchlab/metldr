@@ -130,8 +130,15 @@ pub(super) fn routes(text: &str) -> Vec<(Range<usize>, Route)> {
             push(i..i + g.len(), Route::Emoji);
             continue;
         }
+        // Text copied from a PDF may already contain a ligature such as ﷺ.
+        // Only the Naskh face provides the Arabic presentation forms.
+        let first = g.chars().next();
+        if matches!(first, Some('\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}')) {
+            push(i..i + g.len(), Route::Naskh);
+            continue;
+        }
         // Keep the marks on a letter in its font. HAFS treats ordinary digits as verse numbers.
-        if let Some(ch @ '\u{0600}'..='\u{06ff}') = g.chars().next() {
+        if let Some(ch @ '\u{0600}'..='\u{06ff}') = first {
             let route = if matches!(ch as u32, 0x60c | 0x610..=0x613 | 0x61b | 0x61e | 0x61f | 0x660..=0x66c | 0x6f0..=0x6f9) {
                 Route::Naskh
             } else {
