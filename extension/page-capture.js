@@ -60,7 +60,7 @@ export function capturePage(find, about) {
   // A PDF tab shows the browser's viewer, not the document; the chat reads the file instead.
   const pdf = document.contentType === "application/pdf";
   if (pdf && !find?.collect) {
-    return { title: document.title || decodeURIComponent(location.pathname.split("/").pop() ?? ""), pdf: true };
+    return { url: location.href, title: document.title || decodeURIComponent(location.pathname.split("/").pop() ?? ""), pdf: true };
   }
   const BLOCK_LIMIT = 4000;
   const TEXT_LIMIT = 65536;

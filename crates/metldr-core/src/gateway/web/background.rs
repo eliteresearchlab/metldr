@@ -14,6 +14,8 @@ extern "C" {
     fn tabs_get(tab: i32) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(catch, js_namespace = ["chrome", "tabs"], js_name = query)]
     fn tabs_query(query: &JsValue) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_namespace = ["chrome", "webNavigation"], js_name = getFrame)]
+    fn get_frame(target: &JsValue) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(js_namespace = console, js_name = warn)]
     fn console_warn(message: &str, error: &JsValue);
 }
@@ -188,10 +190,11 @@ async fn inpage_pull(sender: &Value, tab: Option<i32>) -> JsValue {
     let url = sender["url"].as_str().unwrap_or_default();
     let frame = url.rfind("/inpage/").map_or("", |at| &url[at..]);
     match (tab, frame) {
-        (Some(_), "/inpage/pdf.html") => to_js(&json!({
-            "url": sender["tab"]["url"].as_str().unwrap_or_default(),
-            "title": sender["tab"]["title"].as_str().unwrap_or_default(),
-        })),
+        (Some(tab), "/inpage/pdf.html") => {
+            let Some(url) = sender["tab"]["url"].as_str() else { return JsValue::NULL };
+            let Some(document) = main_document(tab, url).await else { return JsValue::NULL };
+            to_js(&json!({"url":url, "title":sender["tab"]["title"], "documentId":document}))
+        }
         (Some(tab), "/inpage/word.html" | "/inpage/replies.html" | "/inpage/summary.html") => {
             // Each frame's script answers only for its own frame.
             let kind = frame.trim_start_matches("/inpage/").trim_end_matches(".html");
@@ -239,8 +242,13 @@ async fn global_chat_answer(msg: &Value) -> Value {
 async fn summarize(tab: i32, mut msg: Value) -> Value {
     let force = msg["force"].as_bool().unwrap_or(false);
     let manual = force || msg["trigger"].as_str() == Some("manual");
-    let Some(page) = page_of(tab, msg["page"].take()).await else {
-        return json!({"success": false, "error": "That page is not valid."});
+    let Some(page) = page_of(tab, msg["page"].take(), &msg["source"]).await else {
+        let error = if msg["source"].is_null() {
+            "That page is not valid."
+        } else {
+            "The page changed or closed. Return to the page and try again."
+        };
+        return json!({"success": false, "error": error});
     };
     let gate = summary_gate::summary_gate(&page, manual).await;
     match gate.action {
@@ -276,12 +284,36 @@ async fn index(task: impl std::future::Future<Output = Result<(), JsValue>>) {
     }
 }
 
+async fn main_document(tab: i32, url: &str) -> Option<String> {
+    let target = to_js(&json!({"tabId":tab, "frameId":0}));
+    let frame = from_js(&promise(get_frame(&target)).await.ok()?);
+    if frame["url"] != url || frame["errorOccurred"] == true {
+        return None;
+    }
+    frame["documentId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
 /// `page` as tab `tab` shows it: its address from the tab, its title from the page or else the
 /// tab (a PDF's file name at worst), and its word count and reading time.
-async fn page_of(tab: i32, mut page: Value) -> Option<Value> {
+async fn page_of(tab: i32, mut page: Value, source: &Value) -> Option<Value> {
+    // The summary may have waited behind another request. Never relabel old text with a new URL.
+    let tab = if !source.is_null() || page["contentType"] == "application/pdf" {
+        let url = source["url"].as_str()?;
+        let document = source["documentId"].as_str()?;
+        let active = to_js(&json!({"active":true, "lastFocusedWindow":true}));
+        let current = from_js(&promise(tabs_query(&active)).await.ok()?).get_mut(0)?.take();
+        if current["id"] != tab || current["url"] != url
+            || current["pendingUrl"].as_str().is_some_and(|u| !u.is_empty())
+            || main_document(tab, url).await? != document
+        {
+            return None;
+        }
+        current
+    } else {
+        from_js(&promise(tabs_get(tab)).await.ok()?)
+    };
+    let url = tab["url"].as_str()?;
     let words = page["content"].as_str()?.split_whitespace().count();
-    let tab = promise(tabs_get(tab)).await.map(|t| from_js(&t)).unwrap_or_default();
-    let url = tab["url"].as_str().unwrap_or_default();
     if page["title"].as_str().is_none_or(str::is_empty) {
         let file = url.split(['?', '#']).next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
         let named = js_sys::decode_uri_component(file).ok().and_then(|f| f.as_string()).unwrap_or_else(|| file.to_owned());
