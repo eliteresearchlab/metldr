@@ -28,6 +28,12 @@ use super::{Menu, Mode, State};
 use ::rune::{Cx, El, Icon, Key, KeyEvent, Side, TextStyle, Tx, col, row};
 
 const CONTROL: f32 = 28.0;
+const TARGET: f32 = 44.0;
+const MODEL_WIDTH: f32 = 160.0;
+const SIDE: f32 = (TARGET - CONTROL) / 2.0;
+// The target starts at the bottom of the field. Take the remaining space from the frame.
+const GAP: f32 = 6.0;
+const BELOW: f32 = TARGET - CONTROL - GAP;
 const BORDER: f32 = 1.0;
 // Rune's border takes no layout space. Include it in the inset from the outer curve.
 const INSET: f32 = 14.0 + BORDER;
@@ -270,17 +276,39 @@ fn capture(state: &mut State, tx: &mut Tx) {
     state.capture(tx);
 }
 
+fn control(key: impl Into<String>, p: &Palette) -> El {
+    row().key(key).h(TARGET).pt(GAP).pb(BELOW).paint_inside_padding().radius(key_radius(p))
+}
+
 /// An icon-only composer key keyed `key`, named and tipped `label`.
 fn button(key: &'static str, label: &'static str, icon: &'static Icon, color: ::rune::Color, state: &State) -> El {
-    let key_el = row()
-        .key(key)
-        .size(CONTROL, CONTROL)
-        .radius(key_radius(palette(state)))
+    let key_el = control(key, palette(state))
+        .w(TARGET)
+        .px(SIDE)
         .center()
         .child(::rune::el::icon(icon, 16.0).color(color))
         .role("button")
         .focusable(true);
     super::theme::tip(key_el, key, label, state)
+}
+
+/// Keep Stop in the corner even when a running task offers a correction beside it.
+pub(super) fn correction(state: &State, cx: &Cx<State>, key: String, enabled: bool) -> El {
+    let p = palette(state);
+    let typography = state.preferences.typography();
+    let label = "Send correction";
+    // Reserve the full model label and the four fixed keys before spelling out the action.
+    let room = cx.layout_size("rune-composer").map_or(0.0, |[w, _]| w)
+        - 2.0 * (INSET - SIDE) - 4.0 * TARGET - MODEL_WIDTH;
+    let send = control(key, p).center().fill(p.ink).role("button")
+        .focusable(enabled).disabled(!enabled).opacity(if enabled { 1.0 } else { 0.5 });
+    if room >= 28.0 + 120.0 * typography.scale {
+        let legend = typography.legend(label).font(typography.font(12.5, 500.0)).color(p.page).mx(14.0);
+        return send.pt(GAP - 2.0).pb(BELOW - 2.0).radius(16.0).child(legend).label(label);
+    }
+    let anchor = "rune-correction-icon";
+    let face = row().key(anchor).size(CONTROL, CONTROL).center().child(::rune::el::icon(&SEND, 16.0).color(p.page));
+    super::theme::tip(send.w(TARGET).px(SIDE).child(face), anchor, label, state)
 }
 
 /// The prompt is the sources list's combobox: while the list is open it names it and, once the
@@ -467,6 +495,11 @@ fn selection_chip(state: &State) -> Option<El> {
 }
 
 pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
+    let correction = if running { super::corrections::control(state, cx) } else { None };
+    prompt_box(state, cx, running, state.supports_task_tab(), correction)
+}
+
+fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, correction: Option<El>) -> (El, bool) {
     let selected = state.selected_choice();
     let can_start = state.can_start_with(running, |_| selected.as_ref().is_some_and(|choice| choice.enabled));
     let p = palette(state);
@@ -600,7 +633,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
     .has_popup("listbox")
     .expanded(state.menu == Some(Menu::Sources));
     let add = if state.menu == Some(Menu::Sources) { add.controls("rune-source-menu") } else { add };
-    let new_tab = state.supports_task_tab().then(|| {
+    let new_tab = task_tab.then(|| {
         let on = state.task_tab.enabled;
         let disabled = state.capture_disabled();
         let key = button("rune-task-tab", "Start task in a new tab", &NEW_TAB, if on { p.surface } else { p.ink_2 }, state);
@@ -613,23 +646,21 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
             tx.focus("rune-composer-field");
         })
     });
-    let model = row()
-        .key("rune-model-trigger")
-        .h(CONTROL)
-        .gap(4.0)
+    let model = control("rune-model-trigger", p)
         .center_y()
-        .px(6.0)
-        .max_w(160.0)
+        .gap(4.0)
+        .max_w(MODEL_WIDTH)
         .shrink()
-        .radius(key_radius(p))
+        .min_w(TARGET)
         .child(
             typography
                 .legend(model_label.clone())
+                .ml(6.0)
                 .font(typography.font(12.0, 500.0))
                 .color(p.ink_2)
                 .truncate(),
         )
-        .child(::rune::el::icon(&CHEVRON, 11.0).color(p.ink_3))
+        .child(::rune::el::icon(&CHEVRON, 11.0).color(p.ink_3).mr(6.0))
         .hover(p.hover)
         .press(p.line_strong)
         .press_scale(super::theme::PRESS_SCALE)
@@ -654,6 +685,13 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
         if recording { p.red } else { p.ink_2 }, state)
         .hover(p.hover).press(p.press).press_scale(super::theme::PRESS_SCALE);
     let dictate = metldr_ui::button::button(dictate, Default::default(), super::dictation::press);
+    // Six targets just fit at 320 px. Move only the outer hit edges into the frame padding.
+    let edge = if correction.is_some() && task_tab {
+        let width = cx.layout_size("rune-composer").map_or(0.0, |[w, _]| w);
+        (INSET - (width - 6.0 * TARGET) / 2.0).clamp(SIDE, INSET - 2.0)
+    } else {
+        SIDE
+    };
     let action = if running {
         let stop = button("rune-stop", "Stop", &STOP, p.surface, state)
             .fill(p.ink)
@@ -661,11 +699,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
             .press_scale(super::theme::PRESS_SCALE)
             .on_press_tx(|state: &mut State, tx| state.stop(tx))
             .on_key(|state: &mut State, key, tx| enter(state, key, tx, State::stop));
-        if let Some(correction) = super::corrections::control(state) {
-            row().gap(4.0).center_y().child(correction).child(stop)
-        } else {
-            stop
-        }
+        stop.pl(2.0 * SIDE - edge).pr(edge)
     } else {
         let can_send = can_start && !state.dictation.active() && !state.draft.text.trim().is_empty();
         // A molded or neon send is the primary key, in the accent with its legend in `on_accent`.
@@ -695,7 +729,7 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
         }
         send
     };
-    let composer = frame(col().key("rune-composer").w_full().gap(6.0).padding(INSET).fill(p.surface), p, state.draft.focused)
+    let composer = frame(col().key("rune-composer").w_full().gap(GAP).padding(INSET).fill(p.surface), p, state.draft.focused)
         .child(
             ::rune::el::el()
                 .absolute(0.0, 0.0)
@@ -709,20 +743,23 @@ pub(super) fn view(state: &State, cx: &Cx<State>, running: bool) -> (El, bool) {
                     0.0,
                 ]),
         )
-        .child(add.pin(Some(INSET), None, None, Some(INSET)))
+        .child(add.pl(edge).pr(2.0 * SIDE - edge).pin(Some(INSET - edge), None, None, Some(INSET - BELOW)))
         .children(selection_chip(state))
         .children(super::dictation::notice(state))
         .child(field)
         .child(
             row()
-                .w_full()
-                .gap(4.0)
+                .self_stretch()
+                .mx(-edge)
+                .mt(-GAP)
+                .mb(-BELOW)
                 .center_y()
-                .child(row().size(CONTROL, CONTROL))
+                .child(row().size(TARGET, TARGET))
                 .children(new_tab)
                 .child(model)
                 .child(row().grow(1.0))
                 .child(dictate)
+                .children(correction)
                 .child(action),
         );
     let composer = col().w_full().max_w(super::COLUMN)
@@ -1013,6 +1050,58 @@ mod tests {
         state.clear_draft();
         assert!(state.draft.text.is_empty());
         assert_ne!(state.draft_version, restored_version);
+    }
+
+    #[test]
+    fn composer_targets_fit_below_the_field_without_overlap() {
+        use ::rune::{Env, Runtime};
+
+        fn tree<const RUNNING: bool>(state: &State, cx: &mut Cx<State>) -> El {
+            let correction = RUNNING.then(|| correction(state, cx, "correction".into(), true));
+            let composer = prompt_box(state, cx, RUNNING, true, correction).0;
+            col().w_full().px(26.0).items_center().child(composer)
+        }
+
+        for theme in ["light", "dark", "hardware", "gruvbox"] {
+            for width in [320.0, 390.0, 434.0, 440.0, 1280.0] {
+                let mut model_width = 0.0;
+                for running in [false, true] {
+                    let mut state = State::default();
+                    state.preferences.set_theme(theme);
+                    let draw = if running { tree::<true> } else { tree::<false> };
+                    let mut rt = Runtime::new(state, draw, (width, 300.0), Env::default());
+                    rt.frame(0.0);
+                    rt.frame(0.2);
+                    let nodes = rt.elements();
+                    let rect = |key| nodes.iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
+                    let [left, top, w, h] = rect("rune-composer");
+                    let [_, field, _, height] = rect("rune-composer-field");
+                    assert_eq!(h, 132.0);
+                    let face = [left + w - INSET - CONTROL, top + h - INSET - CONTROL, CONTROL, CONTROL];
+                    assert!(rt.instances.iter().any(|item| item.rect == face), "{theme} {width} {face:?}");
+                    if !running {
+                        model_width = rect("rune-model-trigger")[2];
+                    } else if width >= 434.0 {
+                        assert_eq!(rect("rune-model-trigger")[2], model_width);
+                        let [x, y, bw, _] = rect("correction");
+                        if width == 1280.0 {
+                            assert!(bw > TARGET);
+                        } else {
+                            assert_eq!(rect("rune-correction-icon"), [x + SIDE, y + GAP, CONTROL, CONTROL]);
+                        }
+                    }
+                    let mut edge = left;
+                    let keys = ["rune-source-trigger", "rune-task-tab", "rune-model-trigger", "rune-dictate"];
+                    let end = if running { &["correction", "rune-stop"][..] } else { &["rune-send"][..] };
+                    for key in keys.into_iter().chain(end.iter().copied()) {
+                        let [x, y, bw, bh] = rect(key);
+                        assert!(bw >= 44.0 && bh >= 44.0 && x >= edge && x + bw <= left + w
+                            && y >= field + height && y + bh <= top + h, "{theme} {width} {key} {:?}", rect(key));
+                        edge = x + bw;
+                    }
+                }
+            }
+        }
     }
 
     #[test]

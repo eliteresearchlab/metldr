@@ -55,6 +55,7 @@ Local changes:
 * When the web mirror removes a menu containing the focused item, focus goes back to the canvas so the trigger can take it.
 * On the web a focused text field leaves the browser's own shortcuts (address bar, reload, find, zoom) to the browser, as the canvas does.
 * The web accessibility mirror borrows element and parent paths from the current layout until it finishes writing each update.
+* `El::paint_inside_padding` draws a control’s face and focus ring inside its padding. Anchored overlays, including menus and tooltips, use that inset rectangle for layout and painting. Pointer input and the accessibility mirror use the full layout box.
 
 The MIT license and bundled Inter and IBM Plex Mono font licenses remain beside their source assets.
 
