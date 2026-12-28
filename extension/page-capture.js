@@ -59,7 +59,8 @@ export function capturePage(find, about) {
     return { found: true };
   }
   // A PDF tab shows the browser's viewer, not the document; the chat reads the file instead.
-  if (document.contentType === "application/pdf") {
+  const pdf = document.contentType === "application/pdf";
+  if (pdf && !find?.collect) {
     return { title: document.title || decodeURIComponent(location.pathname.split("/").pop() ?? ""), pdf: true };
   }
   const BLOCK_LIMIT = 4000;
@@ -100,14 +101,8 @@ export function capturePage(find, about) {
   };
   let detached = false;
   const detachedSkip = SKIP.replace("form,fieldset,", "") + ",[contenteditable]";
-  // Fetched pages have no computed styles. Reuse hidden classes in the same column or list.
-  let hidden;
-  const position = node => [node.closest("th,td")?.cellIndex ?? "list", node.parentElement?.tagName ?? "BODY", node.tagName].join("/");
-  const hiddenRule = node => node.classList.length && hidden.get(position(node))
-    ?.find(rule => rule.names.every(name => node.classList.contains(name)));
   const skipped = (element) => {
-    if (detached) return !!element.closest(detachedSkip) || hiddenRule(element)
-      || element.style.display === "none" || element.style.visibility === "hidden" || element.style.opacity === "0";
+    if (detached) return !!element.closest(detachedSkip);
     if (element.matches(lenient ? NEVER : SKIP) || element.isContentEditable) return true;
     // A site header or footer is chrome; a header that holds the page's h1 is its title.
     if (element.tagName === "FOOTER" && !element.closest("article")) return true;
@@ -240,9 +235,7 @@ export function capturePage(find, about) {
         ? !skipped(cell)
         : cell.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
       // Invisible cells that still occupy space leave a blank column.
-      if (!visible && (detached
-        ? cell.hidden || cell.style.display === "none" || hiddenRule(cell)?.collapsed
-        : !cell.checkVisibility())) continue;
+      if (!visible && (detached ? cell.hidden : !cell.checkVisibility())) continue;
       covered();
       const end = index + (cell.rowSpan || Infinity);
       for (let wide = 0; wide < cell.colSpan && line.length < 100; wide++) {
@@ -278,15 +271,25 @@ export function capturePage(find, about) {
     const current = URL.parse(url);
     if (location.href !== source || !allowed(current) || (!pager && path(current.pathname) !== path(URL.parse(from)?.pathname ?? ""))) return null;
     const empty = { columns: [], rows: [], table: false, full: false, next: "", instead: "" };
+    if (pdf) return { ...empty, instead: "pdf" };
     if (fields.length > 12 || fields.some(f => f.length > 200)) return { ...empty, full: true };
     const next = root => {
       const usable = a => !a.closest("[aria-disabled=true],.disabled,[download],[hidden]");
       const loose = a => usable(a) && !a.closest(":not(body):is(article,[role=article],[role=comment],[class*='comment' i],[id*='comment' i],[rel~=ugc])");
       const named = a => /^(?:(?:go to )?next(?: page)?\s*[›»>→]?|[›»>→])$/i.test(clean(a.getAttribute("aria-label") || a.textContent));
-      let link, related, best = 0, conflict = false;
+      let target, best = 0, conflict = false;
+      const consider = (a, rank) => {
+        if (rank < best) return;
+        const address = URL.parse(a.getAttribute("href"), url);
+        if (address) address.hash = "";
+        if (rank > best) {
+          target = address;
+          best = rank;
+          conflict = false;
+        } else if (target?.href !== address?.href) conflict = true;
+      };
       for (const pager of root.querySelectorAll("nav,[role=navigation],.pagination,.pager,.nav-links,[aria-label*='pagination' i]")) {
         const links = Array.from(pager.querySelectorAll("a[href]")).filter(usable);
-        related ??= links.find(a => a.relList.contains("next"));
         const current = pager.querySelector("[aria-current=page],.active,.current,strong,b")
           ?? links.find(a => URL.parse(a.getAttribute("href"), url)?.href === url)
           ?? pager.querySelector("span:not(a span)");
@@ -294,26 +297,20 @@ export function capturePage(find, about) {
         const explicit = pager.matches(".pagination,.pager,[aria-label*='pagination' i]");
         for (const a of links) {
           const numbered = Number.isInteger(number) && number > 0 && Number(a.textContent) === number + 1;
-          if (!numbered && !named(a)) continue;
-          const rank = 1 + (explicit ? 2 : 0) + (numbered || a.relList.contains("next") ? 1 : 0);
-          if (rank > best) {
-            link = a;
-            best = rank;
-            conflict = false;
-          } else if (rank === best && URL.parse(a.getAttribute("href"), url)?.href !== URL.parse(link.getAttribute("href"), url)?.href) {
-            conflict = true;
-          }
+          const related = a.relList.contains("next");
+          if (numbered || named(a)) consider(a, 2 + (explicit ? 2 : 0) + (numbered || related ? 1 : 0));
+          else if (related) consider(a, 1);
         }
       }
-      if (conflict) return { next: "" };
-      const pager = !!link;
-      link ??= related ?? Array.from(root.querySelectorAll("link[rel~=next][href],a[rel~=next][href]")).find(loose)
-        ?? Array.from(root.querySelectorAll("a[href]")).find(a => named(a) && loose(a));
-      if (!link) return { next: "" };
-      const target = URL.parse(link.getAttribute("href"), url);
+      const pager = best > 1;
+      if (!pager) {
+        for (const a of root.querySelectorAll("link[rel~=next][href],a[href]")) {
+          if ((a.relList.contains("next") || named(a)) && loose(a)) consider(a, 1);
+        }
+      }
+      if (!best || conflict) return { next: "" };
       if (!allowed(target)) return { next: null };
       if (!pager && path(target.pathname) !== path(current.pathname)) return { next: "", off_path: true };
-      target.hash = "";
       return { next: target.href, pager };
     };
     const extract = (root, code) => {
@@ -392,7 +389,7 @@ export function capturePage(find, about) {
             }));
           }
         }
-        if (!detached && requested.some(key => !matched.has(key))) return empty;
+        if (!matched.size || (!detached && requested.some(key => !matched.has(key)))) return empty;
       }
       const instead = rows.length ? (code >= 400 ? String(code) : "") : replacement(root, code, 0);
       return { columns, rows, table: !!chosen, digest: digest >>> 0, full, ...next(root), instead };
@@ -411,7 +408,9 @@ export function capturePage(find, about) {
       }
       const template = document.createElement("template");
       template.innerHTML = html + decoder.decode();
-      hidden = new Map();
+      // Fetched pages have no computed styles. Learn each class combination once per position.
+      const position = node => [node.closest("th,td")?.cellIndex ?? "list", node.parentElement?.tagName ?? "BODY", node.tagName].join("/");
+      const hidden = new Map();
       const visible = new Set();
       const combination = (key, names) => key + ":" + names.sort().join(" ");
       const check = { checkOpacity: true, checkVisibilityCSS: true };
@@ -422,18 +421,23 @@ export function capturePage(find, about) {
           visible.add(combination(key, [...node.classList]));
           for (const name of node.classList) visible.add(key + "/" + name);
         } else if (node.parentElement?.checkVisibility(check) && !node.hidden && !node.style.display && !node.style.visibility && !node.style.opacity) {
-          if (!hidden.has(key)) hidden.set(key, []);
-          hidden.get(key).push({ names: [...node.classList], collapsed: getComputedStyle(node).display === "none" });
+          const names = [...node.classList];
+          hidden.set(combination(key, names), { key, names, collapsed: getComputedStyle(node).display === "none" });
         }
       }
       // Classes can be visible separately and hidden only when combined.
-      for (const [key, rules] of hidden) {
-        hidden.set(key, rules.filter(rule => {
-          if (!rule.names.length || visible.has(combination(key, rule.names))) return false;
-          const unique = rule.names.filter(name => !visible.has(key + "/" + name));
-          if (unique.length) rule.names = unique;
-          return true;
-        }));
+      const rules = new Map();
+      for (const [signature, { key, names, collapsed }] of hidden) {
+        if (!names.length || visible.has(signature)) continue;
+        const unique = names.filter(name => !visible.has(key + "/" + name));
+        if (!rules.has(key)) rules.set(key, []);
+        rules.get(key).push({ names: unique.length ? unique : names, collapsed });
+      }
+      // Mark the inert copy so a lookup that jumps straight to a row or field also checks its parents.
+      for (const node of template.content.querySelectorAll(rules.size ? "[class],[style]" : "[style]")) {
+        const rule = node.classList.length && rules.get(position(node))?.find(r => r.names.every(name => node.classList.contains(name)));
+        if (rule?.collapsed || node.style?.display === "none") node.setAttribute("hidden", "");
+        else if (rule || node.style?.visibility === "hidden" || node.style?.opacity === "0") node.setAttribute("aria-hidden", "true");
       }
       detached = true;
       return extract(template.content, response.status);

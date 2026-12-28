@@ -39,7 +39,7 @@ The extension keeps these in your browser:
 | --- | --- |
 | Settings, saved prompts, your notes, saved chats and downloaded dictionaries | Until you remove them or the extension. Page chats keep the 50 most recent. |
 | Taught tasks | The current steps and the version number last run, until you delete the task or remove the extension. |
-| Collected rows, your request and the page addresses needed to continue | Until you clear the page chat, close the companion chat tab or start another collection |
+| Collected rows, your request and the page addresses needed to continue | Until you clear the page chat, close the companion chat tab or collect new rows |
 | Page summaries | 7 days |
 | Email summaries and suggested replies | 30 days |
 | The text of pages you summarized, with its search index | 60 days |

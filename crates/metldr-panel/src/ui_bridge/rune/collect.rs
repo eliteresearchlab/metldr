@@ -20,7 +20,7 @@ fn fields(question: &str) -> Option<Vec<String>> {
     if !matches!(preposition, "from" | "across" | "on" | "over") {
         return None;
     }
-    if matches!(names, "rows" | "all rows" | "the rows" | "the table" | "items") {
+    if matches!(names, "rows" | "all rows" | "the rows" | "table" | "the table" | "items" | "all items") {
         return Some(vec![]);
     }
     let names = names.replace(" and ", ",").replace(" & ", ",");
@@ -45,11 +45,10 @@ struct Page {
 }
 
 impl Page {
-    fn matches(&self, names: &[String]) -> bool {
-        if names.is_empty() {
-            return self.table || !self.rows.is_empty();
-        }
-        self.columns.iter().map(|s| s.to_lowercase()).eq(names.iter().map(String::as_str))
+    fn collect_locally(&self, names: &[String]) -> bool {
+        // Only a confirmed mismatch of named fields goes back to ordinary chat.
+        self.full || names.is_empty()
+            || self.columns.iter().map(|s| s.to_lowercase()).eq(names.iter().map(String::as_str))
     }
 }
 
@@ -105,7 +104,7 @@ impl Collection {
             self.next = None;
             return;
         }
-        let empty = page.rows.is_empty();
+        let missing = page.columns.is_empty();
         self.digest = page.digest;
         self.pager = page.pager;
         self.table |= page.table;
@@ -129,7 +128,7 @@ impl Collection {
             _ if self.rows.len() == MAX_ROWS => "Reached the limit of 5,000 rows.".into(),
             _ if bytes > MAX_BYTES => "Reached the 2 MB text limit.".into(),
             _ if page.full => "Reached the table size limit.".into(),
-            _ if empty && !page.table => "No matching rows were found on this page.".into(),
+            _ if missing => "No matching rows were found on this page.".into(),
             _ if page.off_path => "The next link leads to another part of this site.".into(),
             None => "The next link leaves this site or is invalid.".into(),
             Some(next) if next.is_empty() => "No next page link was found.".into(),
@@ -171,7 +170,9 @@ impl Collection {
     }
 
     fn save(&self) -> Option<()> {
-        draft::storage()?.set_item(KEY, &serde_json::to_string(self).ok()?).ok()
+        let storage = draft::storage()?;
+        if self.rows.is_empty() && storage.get_item(KEY).ok()?.is_some() { return Some(()) }
+        storage.set_item(KEY, &serde_json::to_string(self).ok()?).ok()
     }
 
     fn pause(&mut self) {
@@ -214,9 +215,18 @@ impl Updates {
     pub(super) fn stop_rows(&self) -> bool {
         let mut slot = self.collection.borrow_mut();
         let Some(c) = slot.as_mut().filter(|c| c.running.is_some()) else { return false };
-        c.pause();
+        self.pause_rows(c);
         self.changed();
         true
+    }
+
+    fn pause_rows(&self, c: &mut Collection) {
+        c.pause();
+        if c.rows.is_empty() && let Some(mut previous) = saved(&c.chat).filter(|s| !s.rows.is_empty() && s.valid()) {
+            self.presentation.borrow_mut().error = Some(c.report());
+            previous.pause();
+            *c = previous;
+        }
     }
 
     fn start_rows(self: &Rc<Self>, mut collection: Collection, mut first: Option<Page>) {
@@ -265,7 +275,7 @@ impl Updates {
                     }
                     updates.changed();
                     if !c.reason.is_empty() {
-                        c.pause();
+                        updates.pause_rows(c);
                         return;
                     }
                 }
@@ -307,12 +317,19 @@ impl State {
         let question = text.to_owned();
         spawn_local(async move {
             let first = async {
-                let (tab, url) = gateway::active_tab().await.ok()?;
-                if chat.starts_with("http") && chat != gateway::page_key(&url) { return None }
-                if pdf(&url) { return Some(None) }
-                crate::flow::check_access(&url, true).await.ok()?;
-                let page = read_page(tab, json!({"source":url,"url":url,"fields":names})).await?;
-                Some(page.matches(&names).then_some((url, page)))
+                let (tab, url) = gateway::active_tab().await?;
+                if chat.starts_with("http") && chat != gateway::page_key(&url) {
+                    return Err(FlowError::Host("Return to the original page to collect rows.".into()));
+                }
+                if pdf(&url) { return Ok(None) }
+                crate::flow::check_access(&url, true).await?;
+                let page = read_page(tab, json!({"source":url,"url":url,"fields":names})).await
+                    .ok_or_else(|| FlowError::Host("Could not read the table. Check site access and try again.".into()))?;
+                if page.instead == "pdf" { return Ok(None) }
+                if let Some(reason) = crate::reading::Capture::missing_reason(&page.instead) {
+                    return Err(FlowError::Host(reason));
+                }
+                Ok(page.collect_locally(&names).then_some((url, page)))
             }.await;
             HOST.with_borrow(|host| {
                 let Some(host) = host else { return };
@@ -320,10 +337,11 @@ impl State {
                     if state.draft.text.trim() != question || !state.can_send() || state.collection_chat().as_ref() != Some(&chat) {
                         return;
                     }
-                    let Some(probe) = first else {
-                        return state.fail(FlowError::Host("Could not read the table. Check site access and try again.".into()));
+                    let (source, page) = match first {
+                        Ok(Some(first)) => first,
+                        Ok(None) => return state.send_question(),
+                        Err(error) => return state.fail(error),
                     };
-                    let Some((source, page)) = probe else { return state.send_question() };
                     let Some(updates) = state.updates.clone() else { return };
                     let after = updates.presentation.borrow().messages.messages.len();
                     state.clear_draft();
@@ -453,16 +471,39 @@ mod tests {
     #[test]
     fn collect_only_matching_fields_on_web_pages() {
         let mut p = page("001", "two");
-        assert!(p.matches(&fields(&start().question).unwrap()));
+        assert!(p.collect_locally(&fields(&start().question).unwrap()));
         p.rows.clear();
-        assert!(p.matches(&fields(&start().question).unwrap()));
+        assert!(p.collect_locally(&fields(&start().question).unwrap()));
         for q in ["extract the dates from every page", "Extract the main arguments from all pages", "collect ID and cost from every page"] {
-            assert!(!p.matches(&fields(q).unwrap()));
+            assert!(!p.collect_locally(&fields(q).unwrap()));
         }
         assert!(pdf("https://example.org/report.PDF?q=1#page=3"));
         let mut saved = start();
         saved.accept(p);
         assert_eq!(saved.next.as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn a_blank_list_field_can_continue_but_a_size_limit_stays_local() {
+        let mut p = page("", "two");
+        p.table = false;
+        p.columns = vec!["Price".into()];
+        p.rows.clear();
+        let mut saved = start();
+        assert!(p.collect_locally(&["price".into()]));
+        saved.accept(p);
+        assert_eq!(saved.next.as_deref(), Some("two"));
+        let limit = Page { full: true, table: false, columns: vec![], rows: vec![], ..page("", "") };
+        assert!(limit.collect_locally(&[]));
+        assert!(limit.collect_locally(&["price".into()]));
+        let missing = Page { full: false, ..limit };
+        assert!(missing.collect_locally(&[]));
+        assert!(!missing.collect_locally(&["price".into()]));
+        let mut saved = start();
+        saved.accept(page("001", "two"));
+        saved.accept(missing);
+        assert_eq!(saved.rows[0][0], "001");
+        assert!(saved.reason.contains("No matching rows"));
     }
 
     #[test]
