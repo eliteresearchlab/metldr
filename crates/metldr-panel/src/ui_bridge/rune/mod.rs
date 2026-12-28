@@ -180,6 +180,8 @@ struct State {
     reconnected: f64,
     observation: Option<Rc<active::Active>>,
     draft: TextEdit,
+    /// The draft goes out by itself when the running answer ends.
+    next: Option<gateway::FollowUp>,
     dictation: dictation::Dictation,
     task_tab: crate::flow::task_tab::TaskTab,
     draft_version: u64,
@@ -238,6 +240,7 @@ impl Default for State {
             reconnected: 0.0,
             observation: None,
             draft: TextEdit::default(),
+            next: None,
             dictation: Default::default(),
             task_tab: Default::default(),
             draft_version: 0,
@@ -306,6 +309,7 @@ impl State {
             .draft_version
             .checked_add(1)
             .expect("draft version exhausted");
+        self.next = None;
         match &self.session {
             Session::Ready(core) => draft::changed((&core.scope.store, &core.scope.conversation), &self.draft.text),
             Session::Gateway(_) => draft::changed(draft::BROWSER, &self.draft.text),
@@ -702,6 +706,11 @@ impl State {
         !self.draft.text.trim().is_empty() && self.can_start()
     }
 
+    /// An answer is on its way, and the draft can follow it.
+    fn can_wait(&self) -> bool {
+        !self.draft.text.trim().is_empty() && self.gateway().is_some_and(|gateway| gateway.answering())
+    }
+
     /// A run can start now: the chat is connected, ready and idle, and the selected route can
     /// take one.
     fn can_start(&self) -> bool {
@@ -860,13 +869,24 @@ impl State {
             self.clear_draft();
             return self.open_stats(tx);
         }
+        if self.can_wait() {
+            self.sound(crate::interaction_audio::Cue::Press);
+            self.next = self.gateway().and_then(|g| g.follow_up());
+            return;
+        }
+        if let Some(follow) = &self.next && !self.gateway().is_some_and(|g| g.completed(follow)) {
+            self.next = None;
+            return;
+        }
         let with_pictures = self.gateway().is_some_and(|g| !g.pictures.draft.borrow().is_empty());
-        if self.can_send() && (with_pictures || !self.collect_rows()) {
-            self.send_question();
+        let ask = self.can_send() && (with_pictures || !self.collect_rows());
+        let next = self.next.take();
+        if ask {
+            self.send_question(next);
         }
     }
 
-    fn send_question(&mut self) {
+    fn send_question(&mut self, next: Option<gateway::FollowUp>) {
         let (Some(gateway), Some(updates)) = (self.gateway().cloned(), self.updates.clone()) else {
             return self.start_run(self.draft.text.clone(), false);
         };
@@ -877,7 +897,7 @@ impl State {
         self.sound(crate::interaction_audio::Cue::Pulse);
         let sent = gateway.pictures.ids();
         spawn_local(async move {
-            let asked = gateway.ask(gateway::Question::Draft(text, sent), Rc::clone(&updates)).await;
+            let asked = gateway.ask(gateway::Question::Draft(text, sent, next), Rc::clone(&updates)).await;
             updates.finish(asked);
         });
     }
@@ -980,6 +1000,8 @@ impl State {
         let Some(updates) = self.updates.clone() else {
             return;
         };
+        // The waiting question stays in the prompt box.
+        self.next = None;
         if updates.stop_rows() {
             tx.focus("collect-resume");
             return;
@@ -1256,6 +1278,8 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         && !updates.collecting()
         && let Some(url) = gateway.idle_pending()
     {
+        // The waiting question was for the chat of the page it was typed on.
+        if !gateway.shows(&url) { state.next = None; }
         let updates = Rc::clone(&updates);
         spawn_local(async move { gateway.follow(&url, &updates).await });
     }
@@ -1316,6 +1340,14 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     if !state.running() {
         state.observation = None;
+        // After a failed answer the question stays for the reader to decide.
+        if state.next.is_some() {
+            if updates.presentation.borrow().error.is_none() && !state.dictation.active() {
+                state.send(tx);
+            } else {
+                state.next = None;
+            }
+        }
     }
     if state.selection.is_empty()
         && let Some(choice) = state.choices().into_iter().find(|choice| choice.enabled)

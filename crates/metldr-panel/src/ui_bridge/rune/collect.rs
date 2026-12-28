@@ -349,6 +349,7 @@ impl State {
         let text = self.draft.text.trim();
         let Some(names) = fields(text) else { return false };
         let Some(chat) = self.collection_chat() else { return false };
+        let next = self.next.clone();
         let question = text.to_owned();
         spawn_local(async move {
             let first = async {
@@ -378,7 +379,7 @@ impl State {
                         Ok(None) if state.gateway().is_some_and(|g| !g.pictures.ids().is_empty()) => {
                             return state.fail(FlowError::Host(pictures::CHANGED.into()));
                         }
-                        Ok(None) => return state.send_question(),
+                        Ok(None) => return state.send_question(next),
                         Err(error) => return state.fail(error),
                     };
                     let Some(updates) = state.updates.clone() else { return };
