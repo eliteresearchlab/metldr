@@ -108,10 +108,15 @@ fn chrome_api(name: &str) -> Result<JsValue, JsValue> {
 }
 
 #[cfg(any(feature = "rune-ui", feature = "worker", test))]
+async fn notification_permission(method: &str) -> Result<bool, JsValue> {
+    let permissions = chrome_api("permissions")?;
+    let query = object(&[("permissions", Array::of1(&"notifications".into()).into())])?;
+    Ok(await_call(&permissions, method, &[query]).await? == true)
+}
+
+#[cfg(any(feature = "rune-ui", feature = "worker", test))]
 async fn notifications_allowed() -> bool {
-    let Ok(permissions) = chrome_api("permissions") else { return false };
-    let Ok(query) = js_sys::JSON::parse(r#"{"permissions":["notifications"]}"#) else { return false };
-    await_call(&permissions, "contains", &[query]).await.is_ok_and(|value| value == true)
+    notification_permission("contains").await.unwrap_or(false)
 }
 
 fn object(fields: &[(&str, JsValue)]) -> Result<JsValue, JsValue> {

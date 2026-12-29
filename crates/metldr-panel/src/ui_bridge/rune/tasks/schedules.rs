@@ -101,17 +101,9 @@ async fn notifications_enabled() -> bool {
     opted_in && crate::notifications_allowed().await
 }
 
-async fn request_notifications() -> Result<bool, wasm_bindgen::JsValue> {
-    let query = js_sys::JSON::parse(r#"{"permissions":["notifications"]}"#)?;
-    let permissions = crate::chrome_api("permissions")?;
-    let pending = crate::promise(crate::call(&permissions, "request", &[query])?)?;
-    let granted = pending.await?;
-    Ok(granted.as_bool() == Some(true))
-}
-
 async fn change_notifications(on: bool) -> Result<bool, ()> {
     if on {
-        let granted = request_notifications().await.map_err(|_| ())?;
+        let granted = crate::notification_permission("request").await.map_err(|_| ())?;
         if !granted {
             return Ok(false);
         }
