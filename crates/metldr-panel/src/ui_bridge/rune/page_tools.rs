@@ -35,8 +35,24 @@ struct Language {
     name: String,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum ModelState {
+    Checking,
+    #[default]
+    Available,
+    Downloading,
+    Ready,
+    Failed,
+}
+
+const MODELS: [(&str, &str, &str, &str); 2] = [
+    ("search", "Search by meaning", "Find related wording in saved pages and emails.", "8 MB"),
+    ("languages", "Language detection", "Identify the language of a selected word from its context.", "5.2 MB"),
+];
+
 #[derive(Default)]
 struct Inbox {
+    models: [Option<ModelState>; 2],
     /// The model routes' settings changed (the setup page saved one).
     routes: Option<Value>,
     popup: Option<bool>,
@@ -48,6 +64,7 @@ struct Inbox {
 
 #[derive(Default)]
 pub(super) struct PageTools {
+    models: [ModelState; 2],
     inbox: Rc<RefCell<Inbox>>,
     wake: Option<::rune::Waker>,
     listener: Option<(JsValue, Closure<dyn FnMut(JsValue, JsValue)>)>,
@@ -163,7 +180,11 @@ impl PageTools {
     pub(super) fn poll(&mut self, tx: &mut Tx, page: Option<Destination>) -> bool {
         let forms = self.summaries.poll() | self.notes.poll() | self.prompts.poll(tx, page == Some(Destination::Prompts));
         let mut inbox = self.inbox.borrow_mut();
-        let changed = inbox.popup.is_some() || inbox.dictionaries.is_some() || inbox.cleared.is_some()
+        let models_changed = inbox.models.iter().any(Option::is_some);
+        for (state, result) in self.models.iter_mut().zip(&mut inbox.models) {
+            if let Some(next) = result.take() { *state = next; }
+        }
+        let changed = models_changed || inbox.popup.is_some() || inbox.dictionaries.is_some() || inbox.cleared.is_some()
             || inbox.popup_result.is_some() || inbox.reply.is_some();
         self.popup = inbox.popup.take().or(self.popup);
         if let Some(result) = inbox.popup_result.take() {
@@ -270,6 +291,64 @@ impl PageTools {
         col().w_full().gap(d::HINT).child(clear).children(self.cleared.map(|ok| {
             rows::status(s, if ok { "Cached summaries cleared." } else { "Couldn’t clear cached summaries. Try again." }, !ok)
         }))
+    }
+
+    pub(super) fn check_models(&mut self) {
+        if self.models.iter().any(|state| matches!(state, ModelState::Checking | ModelState::Downloading)) { return; }
+        self.models.fill(ModelState::Checking);
+        let (inbox, wake) = (Rc::clone(&self.inbox), self.wake.clone());
+        spawn_local(async move {
+            let reply = gateway::ask_extension(&json!({"type": "MODEL_STATUS"})).await;
+            inbox.borrow_mut().models = MODELS.map(|(name, ..)| {
+                Some(if reply.as_ref().is_some_and(|r| r[name] == true) {
+                    ModelState::Ready
+                } else {
+                    ModelState::Available
+                })
+            });
+            if let Some(wake) = wake { wake(); }
+        });
+    }
+
+    fn download_model(&mut self, i: usize) {
+        if !matches!(self.models[i], ModelState::Available | ModelState::Failed) { return; }
+        self.models[i] = ModelState::Downloading;
+        let (inbox, wake) = (Rc::clone(&self.inbox), self.wake.clone());
+        spawn_local(async move {
+            let request = json!({"type": "MODEL_DOWNLOAD", "model": MODELS[i].0});
+            let answer = gateway::ask_extension(&request).await;
+            inbox.borrow_mut().models[i] = Some(if answer.is_some_and(|r| r["ok"] == true) {
+                ModelState::Ready
+            } else {
+                ModelState::Failed
+            });
+            if let Some(wake) = wake { wake(); }
+        });
+    }
+
+    pub(super) fn offline_models(&self, s: &State) -> El {
+        use ModelState::*;
+        let mut out = col().w_full().gap(d::GROUP)
+            .child(rows::hint(s, "Downloads come from huggingface.co. Both models run on this device."));
+        for (i, (name, title, detail, size)) in MODELS.into_iter().enumerate() {
+            let state = self.models[i];
+            let label = match state {
+                Checking => "Checking…".into(),
+                Downloading => "Downloading…".into(),
+                Ready => "Installed".into(),
+                Failed => format!("Retry download · {size}"),
+                Available => format!("Download · {size}"),
+            };
+            let enabled = matches!(state, Available | Failed);
+            let button = rows::action(s, format!("offline-{name}"), &label, true, enabled, Cue::Press,
+                move |s, _| s.page_tools.download_model(i)).label(format!("{label}, {title}")).self_start();
+            let explanation = rows::hint(s, detail);
+            let body = col().w_full().gap(d::HINT).child(explanation)
+                .child(rows::pending(button, matches!(state, Checking | Downloading)))
+                .children((state == Failed).then(|| rows::status(s, "Couldn’t download or verify this model.", true)));
+            out = out.child(rows::group(s, title, 2, body));
+        }
+        out
     }
 
     pub(super) fn dictionaries(&self, s: &State) -> El {

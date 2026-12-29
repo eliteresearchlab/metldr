@@ -72,6 +72,23 @@ async fn cache_ready() -> Result<(), String> {
 
 pub(super) use idb::in_line;
 
+pub(super) fn extension_id() -> String {
+    let chrome = get(&js_sys::global(), "chrome");
+    get(&get(&chrome, "runtime"), "id").as_string().unwrap_or_default()
+}
+
+fn chat_page(sender: &Value) -> bool {
+    let id = extension_id();
+    !id.is_empty() && sender["id"] == id
+        && sender["url"] == format!("chrome-extension://{id}/chat.html")
+        && (sender["frameId"].is_null() || sender["frameId"] == 0)
+}
+
+pub(super) async fn consented() -> bool {
+    let (key, version) = crate::gateway::DATA_USE;
+    read(key).await.is_ok_and(|v| v.as_f64() == Some(version))
+}
+
 /// The answer to one message, or `None` when the worker's script handles that type.
 #[wasm_bindgen]
 pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
@@ -79,11 +96,9 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
     // Check before copying a selection or mail thread into the worker.
     let kind = get(&message, "type").as_string().unwrap_or_default();
     if matches!(kind.as_str(), "SUMMARIZE_EMAIL" | "GET_REPLY_SUGGESTIONS" | "GENERATE_REPLY_SUGGESTIONS"
-        | "SUMMARIZE_PAGE" | "INPAGE_PULL" | "WORD_LOOKUP" | "GET_EMAIL_CACHE" | "GLOBAL_CHAT") {
-        let (key, version) = crate::gateway::DATA_USE;
-        if !read(key).await.is_ok_and(|v| v.as_f64() == Some(version)) {
-            return JsValue::NULL;
-        }
+        | "SUMMARIZE_PAGE" | "INPAGE_PULL" | "WORD_LOOKUP" | "GET_EMAIL_CACHE" | "GLOBAL_CHAT"
+        | "MODEL_STATUS" | "MODEL_DOWNLOAD") && !consented().await {
+        return JsValue::NULL;
     }
     let msg = from_js(&message);
     let sender = from_js(&sender);
@@ -91,6 +106,11 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
     let text = |key: &str| msg[key].as_str().unwrap_or_default().to_owned();
     let answer = match kind.as_str() {
         "OPENROUTER_SIGN_IN" | "OPENROUTER_EXPIRE" => openrouter::request(&msg, &sender).await,
+        "MODEL_STATUS" if chat_page(&sender) => model::status().await,
+        "MODEL_DOWNLOAD" if chat_page(&sender) => match model::download_named(&text("model")).await {
+            Ok(()) => json!({"ok": true}),
+            Err(error) => json!({"ok": false, "error": error}),
+        },
         "SUMMARIZE_EMAIL" => email_summary_answer(msg).await,
         "GET_REPLY_SUGGESTIONS" => kept_replies_answer(&text("emailId")).await,
         "GENERATE_REPLY_SUGGESTIONS" => replies_answer(&msg, &sender["tab"]).await,
