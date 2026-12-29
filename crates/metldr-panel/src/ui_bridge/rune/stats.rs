@@ -4,34 +4,12 @@
 use super::preferences::{Palette, Typography};
 use super::*;
 use ::rune::{El, col, row};
+use metldr_core::stats::Summary;
 use serde_json::json;
 
 /// The periods the screen offers, in days.
 const PERIODS: [(u32, &str); 3] = [(7, "7 days"), (30, "30 days"), (90, "90 days")];
 const CHART_HEIGHT: f32 = 72.0;
-
-#[derive(Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct Summary {
-    summaries: f64,
-    chat_messages: f64,
-    lookups: f64,
-    words_read: f64,
-    time_saved_seconds: f64,
-    pages: f64,
-    pdfs: f64,
-    emails: f64,
-    tokens_input: f64,
-    tokens_output: f64,
-    cost_usd: f64,
-    avg_response_ms: Option<f64>,
-    fastest_response_ms: Option<f64>,
-    current_streak: u32,
-    longest_streak: u32,
-    per_day: Vec<f64>,
-    models: Vec<(String, f64)>,
-    top_domains: Vec<(String, f64)>,
-}
 
 pub(super) struct Stats {
     days: u32,
@@ -58,12 +36,20 @@ impl Stats {
 
     /// Reads the summary for the current period.
     pub(super) fn load(&mut self) {
-        let (inbox, wake, days) = (Rc::clone(&self.inbox), self.wake.clone(), self.days);
+        // Retire the previous request before it can overwrite a newer period.
+        if Rc::weak_count(&self.inbox) != 0 {
+            self.inbox = Rc::default();
+        }
+        self.inbox.borrow_mut().take();
+        self.summary = None;
+        let (inbox, wake, days) = (Rc::downgrade(&self.inbox), self.wake.clone(), self.days);
         spawn_local(async move {
             let reply =
                 gateway::ask_extension(&json!({"type": "STATS_SUMMARY", "days": days})).await;
+            let Some(inbox) = inbox.upgrade() else { return };
             let summary = reply
-                .and_then(|r| serde_json::from_value(r).ok())
+                .and_then(|r| serde_json::from_value::<Summary>(r).ok())
+                .filter(|s| s.days == days)
                 .unwrap_or_default();
             *inbox.borrow_mut() = Some(summary);
             if let Some(wake) = &wake {
@@ -126,6 +112,9 @@ impl Stats {
                     .role("status"),
             );
         };
+        if s.days == 0 {
+            return out.child(typography.text("Couldn’t load stats. Reopen Stats to retry.").role("status"));
+        }
         let tiles = [
             ("Summaries", count(s.summaries)),
             ("Chat messages", count(s.chat_messages)),
@@ -140,10 +129,14 @@ impl Stats {
                 format!("{}, {}, {}", count(s.pages), count(s.pdfs), count(s.emails)),
             ),
             (
-                "Tokens in, out",
-                format!("{}, {}", count(s.tokens_input), count(s.tokens_output)),
+                if s.tokens_partial { "Tokens (partial)" } else { "Tokens in, out" },
+                if s.tokens_partial && s.tokens_input == 0.0 && s.tokens_output == 0.0 {
+                    "Unknown".into()
+                } else {
+                    format!("{}, {}", count(s.tokens_input), count(s.tokens_output))
+                },
             ),
-            ("API cost", crate::run_display::usd(s.cost_usd)),
+            chat_cost(s),
             (
                 "Average answer",
                 s.avg_response_ms.map_or("None yet".into(), duration),
@@ -154,7 +147,8 @@ impl Stats {
             ),
             (
                 "Streak",
-                format!("{} days, longest {}", s.current_streak, s.longest_streak),
+                format!("{} {}, longest {}", s.current_streak,
+                    if s.current_streak == 1 { "day" } else { "days" }, s.longest_streak),
             ),
         ];
         let tiles = tiles
@@ -188,6 +182,19 @@ impl Stats {
     }
 }
 
+fn chat_cost(s: &Summary) -> (&'static str, String) {
+    match s.cost_usd {
+        Some(amount) if amount > 0.0 => {
+            let cost = crate::run_display::usd(amount);
+            let label = if s.cost_partial { "Partial estimate" } else { "Est. API cost" };
+            (label, cost)
+        }
+        Some(_) if !s.cost_partial => ("API cost", crate::run_display::usd(0.0)),
+        None if s.chat_messages == 0.0 => ("API cost", "No chats".into()),
+        _ => ("API cost", "Unpriced".into()),
+    }
+}
+
 /// One number with its label.
 fn tile(typography: Typography, palette: &Palette, label: &str, value: String) -> El {
     let label_text = format!("{label}: {value}");
@@ -202,6 +209,7 @@ fn tile(typography: Typography, palette: &Palette, label: &str, value: String) -
         .child(
             typography
                 .legend(label)
+                .wrap()
                 .font(typography.font(11.5, 500.0))
                 .color(palette.ink_2)
                 .a11y_hidden(),
@@ -209,6 +217,7 @@ fn tile(typography: Typography, palette: &Palette, label: &str, value: String) -
         .child(
             typography
                 .legend(value)
+                .wrap()
                 .font(typography.font(16.0, 600.0).features("'tnum' 1"))
                 .a11y_hidden(),
         )

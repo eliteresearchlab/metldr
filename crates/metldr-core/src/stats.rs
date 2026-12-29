@@ -23,7 +23,9 @@ pub struct Day {
     pub tokens_input: f64,
     pub tokens_output: f64,
     /// API cost in USD of the priced answers, at the time each was answered.
-    pub cost_usd: f64,
+    pub cost_usd: Option<f64>,
+    pub priced_chats: f64,
+    pub measured_chats: f64,
     pub emails_processed: f64,
     pub pages_processed: f64,
     pub pdfs_processed: f64,
@@ -50,8 +52,8 @@ impl Day {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Summary {
     pub days: u32,
     pub summaries: f64,
@@ -64,7 +66,9 @@ pub struct Summary {
     pub emails: f64,
     pub tokens_input: f64,
     pub tokens_output: f64,
-    pub cost_usd: f64,
+    pub cost_usd: Option<f64>,
+    pub cost_partial: bool,
+    pub tokens_partial: bool,
     pub avg_response_ms: Option<f64>,
     pub fastest_response_ms: Option<f64>,
     pub current_streak: u32,
@@ -116,7 +120,11 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
         out.emails += day.emails_processed;
         out.tokens_input += day.tokens_input;
         out.tokens_output += day.tokens_output;
-        out.cost_usd += day.cost_usd;
+        if let Some(cost) = day.cost_usd {
+            *out.cost_usd.get_or_insert(0.0) += cost;
+        }
+        out.cost_partial |= day.priced_chats < day.chat_messages_received;
+        out.tokens_partial |= day.measured_chats < day.chat_messages_received;
         if day.response_time_samples > 0.0 {
             weighted += day.avg_response_time_ms * day.response_time_samples;
             samples += day.response_time_samples;
@@ -197,7 +205,7 @@ pub fn day_number(date: &str) -> Option<i64> {
 /// One thing metldr did, as the day's record counts it.
 pub enum Event<'a> {
     /// An answered chat: its tokens when the route reported them, its time and model, and its API
-    /// cost when the route is a priced remote one.
+    /// cost when known, including zero for a local route.
     Chat {
         tokens: Option<(u64, u64)>,
         cost: Option<f64>,
@@ -283,10 +291,12 @@ pub fn record(day: serde_json::Value, date: &str, event: &Event) -> serde_json::
             add(&mut map, "chatMessagesSent", 1.0);
             add(&mut map, "chatMessagesReceived", 1.0);
             if let Some((input, output)) = tokens {
+                add(&mut map, "measuredChats", 1.0);
                 add(&mut map, "tokensInput", input as f64);
                 add(&mut map, "tokensOutput", output as f64);
             }
             if let Some(cost) = cost {
+                add(&mut map, "pricedChats", 1.0);
                 add(&mut map, "costUsd", cost);
             }
             timed(&mut map, ms);
@@ -388,6 +398,15 @@ mod checks {
             ),
             (Some(1.0), Some(100.0), Some(0.25))
         );
+        let totals = |entry| summarize(&[day(entry)], "2026-11-18", 7);
+        let priced = totals(new.clone());
+        assert_eq!(priced.cost_usd, Some(0.25));
+        assert!(!priced.cost_partial && !priced.tokens_partial);
+        let prior = json!({"date":"2026-11-18","chatMessagesReceived":1});
+        assert_eq!(totals(prior.clone()).cost_usd, None);
+        let mixed = totals(record(prior, "2026-11-18", &chat));
+        assert_eq!(mixed.cost_usd, Some(0.25));
+        assert!(mixed.cost_partial && mixed.tokens_partial);
         let mut old = new.clone();
         old["timeInGmail"] = json!(12);
         let summary = Event::Summary {

@@ -1203,7 +1203,7 @@ async fn stream(
             // Recording the answer must not delay delivery.
             let ms = js_sys::Date::now() - started;
             let done = json!({"id": id, "type": "done", "text": text, "usage": usage});
-            spawn_local(async move { stats::record_chat(&usage, ms, &used, remote).await });
+            spawn_local(async move { stats::record_chat(&usage, ms, &used, Some(remote)).await });
             done
         }
         Err(message) => json!({"id": id, "type": "error", "message": message}),
