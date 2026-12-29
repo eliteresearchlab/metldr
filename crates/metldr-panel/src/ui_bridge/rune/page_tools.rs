@@ -285,7 +285,9 @@ impl PageTools {
         let label = if self.clearing { "Clearing…" } else { "Clear cached summaries" };
         let clear = rows::pending(rows::danger(s, key, label, !self.clearing, move |s, _| {
             s.confirm = Some(rows::Confirm {
-                key: key.into(), title: "Clear cached summaries?".into(), detail: None, verb: "Clear",
+                key: key.into(), title: "Clear cached summaries?".into(),
+                detail: Some("This also clears the search index for pages, PDFs and Gmail. Saved chats and Gmail summaries stay."),
+                verb: "Clear",
                 run: Box::new(|s, _| s.page_tools.clear_summaries()),
             });
         }).has_popup("dialog"), self.clearing);

@@ -56,7 +56,7 @@ The extension keeps these in your browser:
 | Search index, including text from pages, PDFs and Gmail threads, source titles and addresses, summaries and email action items | 60 days for each search copy. Indexing starts when a summary is requested, even if the summary fails. |
 | Daily totals: summaries, questions, words read, tokens, models used, the names of the sites and how many actions fell in each hour | Until you remove the extension |
 
-The search index has its own copies. A search can still find text after its cached summary expires. The extension removes expired entries during cache maintenance, which requires the extension to run.
+The search index has its own copies. A search can still find text after its cached summary expires. The extension removes expired entries during cache maintenance, which requires the extension to run. In Settings, open Page summaries and choose Clear cached summaries to delete page summaries and the search index, including its copies of Gmail threads. Saved chats, Gmail summaries and suggested replies stay on your device.
 
 The totals hold site names, never page addresses or what you read or asked.
 
