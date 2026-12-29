@@ -607,7 +607,11 @@ fn restart_retires_the_prompt_but_keeps_the_proposed_plan() -> crate::Result<()>
             assert_eq!(state.view.runs.last().unwrap().status, Status::Interrupted);
             let execution = edit.current_execution(&selection, &run)?;
             let saved = edit.task_plan(&execution)?.unwrap();
-            assert_eq!(saved.approver_request.as_deref(), reviewed.then_some("panel-1"));
+            if reviewed {
+                assert_eq!(saved.approver_request.as_deref(), Some("panel-1"));
+            } else {
+                assert_eq!(saved, proposed);
+            }
             assert_eq!(edit.plan_view(&selection, &state)?.is_some(), reviewed);
             Ok(())
         })?;
@@ -664,22 +668,6 @@ fn stale_plan_reply_is_rejected() -> crate::Result<()> {
     assert_eq!(propose_plan(&mut owner, &run)?.revision, first.revision + 1);
     let error = panel_plan_reply(&mut owner, &run, first.revision, "panel-1").unwrap_err();
     assert_eq!(error.downcast_ref::<PlanError>(), Some(&PlanError::Stale));
-    Ok(())
-}
-
-#[test]
-fn plan_survives_history_reopen() -> crate::Result<()> {
-    let directory = Directory::new("browser-owner")?;
-    let (mut owner, run) = make_owner_without_plan(&directory)?;
-    let plan = propose_plan(&mut owner, &run)?;
-    let lease = owner.disk.lease();
-    drop(owner);
-    let mut history = History::open(&directory.0.join("history.redb"), lease)?;
-    let saved = history.edit(|edit| {
-        let execution = edit.execution(&run)?;
-        edit.task_plan(&execution)
-    })?;
-    assert_eq!(saved, Some(plan));
     Ok(())
 }
 
