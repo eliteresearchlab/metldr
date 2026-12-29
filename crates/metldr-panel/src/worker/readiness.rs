@@ -194,12 +194,9 @@ pub(super) fn native_message(message: JsValue) {
                 .and_then(|value| value.as_f64());
             match (kind.as_str(), stopped, failed) {
                 ("stop_all", Some(count), Some(0.0)) if count >= 0.0 => {
-                    stop_report(
-                        &format!("Companion stopped {count} runs."),
-                        &format!("{count}"),
-                    );
+                    stop_report("stopConfirmed", &count.to_string());
                 }
-                _ => stop_report("Stop did not reach every run.", "ERR"),
+                _ => stop_report("stopIncomplete", "ERR"),
             }
             return;
         }
