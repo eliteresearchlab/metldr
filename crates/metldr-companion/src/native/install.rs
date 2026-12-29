@@ -11,6 +11,8 @@ use std::{
 };
 
 const HOST: &str = "io.metldr.first_flow";
+#[cfg(target_os = "linux")]
+pub(super) mod update;
 
 /// Chrome derives an unpacked extension's id from its absolute path: the first 32 hex digits
 /// of SHA-256, each digit mapped to `a` to `p`.
@@ -240,6 +242,15 @@ fn lock_root(root: &Path) -> std::io::Result<fs::File> {
     Ok(directory)
 }
 
+// A group-writable umask must not grant other users access to installed executables.
+fn install_directory(path: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(path)?;
+    Ok(())
+}
+
 fn install(extension: &str) -> Result<()> {
     let browsers = browser_hosts()?;
     if browsers.is_empty() {
@@ -256,9 +267,9 @@ fn install_at(root: &Path, browsers: &[(&str, PathBuf)], current: &Path, id: &st
     let origin = format!("chrome-extension://{id}/");
     let bin = root.join("bin");
     let state = root.join("state");
-    fs::create_dir_all(root)?;
+    install_directory(root)?;
     let _lock = lock_root(root)?;
-    fs::create_dir_all(&bin)?;
+    install_directory(&bin)?;
     super::private_folder(&state)?;
     let executable = bin.join(BINARY);
     let mut files = Vec::with_capacity(browsers.len() + 2);
@@ -266,7 +277,8 @@ fn install_at(root: &Path, browsers: &[(&str, PathBuf)], current: &Path, id: &st
         prepare(&mut files, executable.clone(), &fs::read(current)?, 0o755, true)?;
     }
     let config = json!({"schema":1,"extension_origin":origin,"state_root":state});
-    prepare(&mut files, bin.join("metldr-companion.json"), &serde_json::to_vec_pretty(&config)?, 0o600, false)?;
+    let config_path = bin.join("metldr-companion.json");
+    prepare(&mut files, config_path.clone(), &serde_json::to_vec_pretty(&config)?, 0o600, false)?;
     let manifest = serde_json::to_vec_pretty(&json!({
         "name": HOST, "description": "metldr companion", "path": executable,
         "type": "stdio", "allowed_origins": [origin],
@@ -275,6 +287,11 @@ fn install_at(root: &Path, browsers: &[(&str, PathBuf)], current: &Path, id: &st
     for (_, hosts) in browsers {
         fs::create_dir_all(hosts)?;
         prepare(&mut files, hosts.join(&filename), &manifest, 0o644, false)?;
+    }
+    // Re-registering for another extension must not transfer permission, even on interruption.
+    #[cfg(target_os = "linux")]
+    if files.iter().any(|file| file.path == config_path) {
+        update::clear(&bin)?;
     }
     for file in files {
         file.publish()?;
@@ -337,6 +354,8 @@ fn rollback_at(root: &Path) -> Result<()> {
     if !matches!(backup_state(&directory)?, Backup::Earlier) {
         return Err("no earlier companion is kept to roll back to".into());
     }
+    #[cfg(target_os = "linux")]
+    update::clear(&bin)?;
     exchange(&directory, Path::new(PREVIOUS))?;
     println!("restored the earlier companion in {}", bin.display());
     Ok(())
@@ -358,6 +377,8 @@ fn uninstall_at(root: &Path, browsers: &[(&str, PathBuf)]) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return unregister(&bin, browsers),
         result => result?,
     };
+    #[cfg(target_os = "linux")]
+    update::clear(&bin)?;
     for (app, result) in crate::apps::disconnect_all(&root.join("state/apps")) {
         match result {
             Ok(()) => println!("disconnected {app}"),
@@ -392,10 +413,13 @@ fn unregister(bin: &Path, browsers: &[(&str, PathBuf)]) -> Result<()> {
     Ok(())
 }
 
-/// Handles `install <extension id or unpacked directory>`, `rollback` and `uninstall`; `None`
-/// for any other arguments, which belong to the browser.
+/// Handle installation and release commands before opening the native messaging stream.
 pub(crate) fn command(args: &[String]) -> Option<Result<()>> {
     match args {
+        #[cfg(target_os = "linux")]
+        [command] if command == "release-record" => Some(update::release_record()),
+        #[cfg(target_os = "linux")]
+        [command, rest @ ..] if command == "updates" => Some(update::command(rest)),
         [command, extension] if command == "install" => Some(install(extension)),
         [command] if command == "uninstall" => Some(uninstall()),
         [command] if command == "rollback" => Some(data_root().and_then(|root| rollback_at(&root))),

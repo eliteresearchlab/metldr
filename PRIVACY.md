@@ -1,6 +1,6 @@
 # Privacy
 
-Updated 27 December 2026.
+Updated 29 December 2026.
 
 metldr has no server of its own, no account and no analytics service. It reads a page, a PDF or a Gmail thread to answer you about it, to summarize it, to look up a word or to do a browser task you approved, and it sends that content only to the destinations below. Before it does any of this, metldr shows how it uses your data and waits until you accept. It asks again when that changes.
 
@@ -74,6 +74,8 @@ When you paste, drop or choose a picture, metldr resizes it on this device and r
 An unsent question stays on this device until you send or clear it. When you queue questions, metldr sends them together after the current answer or task finishes successfully. Further text stays in the draft until you send or queue it. To keep the questions as a draft, press the queue notice or stop the task.
 
 The companion saves conversations, results and recovery records on your computer. Installed agents can keep their own sessions and files.
+
+Automatic companion updates are optional. If you enable them on Linux, the companion stores your choice and update status on this device. When the installed extension provides a newer compatible release record, the companion requests that version and platform from github.com and may follow a download link to release-assets.githubusercontent.com. These requests contain no chat content, profile key or browser cookies. The companion verifies the download against the extension’s record and keeps one earlier binary for rollback.
 
 API keys you add in the extension are encrypted with a key that cannot leave this browser profile, and only the encrypted form is saved, locally and never synced. Keys you add in the companion stay in its credential store, outside page scripts. Installed agents keep their own authentication.
 

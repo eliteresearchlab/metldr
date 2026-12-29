@@ -116,6 +116,18 @@ In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unp
 
 Provider and agent tasks need the native companion. Run `make dev-install` after each change to build the extension and register the companion with Chrome, Chromium, Brave and Edge. On Linux, this also registers Brave Origin. Open the browser once before installing so it can create its profile. If `chrome://extensions` shows a different extension ID, run `metldr-companion install <id>`. `metldr-companion uninstall` disconnects your desktop apps, removes the registration and keeps saved history.
 
+**Automatic companion updates** are off by default. On GNU Linux (x86_64 or aarch64), run the installed companion to opt in for all profiles using that installation.
+
+```sh
+companion="${XDG_DATA_HOME:-$HOME/.local/share}/metldr/bin/metldr-companion"
+"$companion" updates enable
+"$companion" updates status
+```
+
+When a newer extension connects, the companion downloads its matching GitHub release and checks the platform, protocol, size and SHA-256 against the record bundled in that extension. The next launch uses the new binary. A download interrupted by closing the browser retries on a later connection. Use `"$companion" updates disable` to opt out. Use `"$companion" rollback` to restore the previous binary and turn updates off. For a protocol change or an extension built without a release record, update manually.
+
+To build a matching pair on GNU Linux, run `make release` from a clean checkout. Package `dist` as the extension and publish the separate binary from the Cargo target's `release-assets` directory under the matching version tag, such as `v0.8.0`. Regular development builds omit the record.
+
 To let a desktop app work in your browser, open **Settings**, then **Desktop apps**, and choose **Connect** beside Claude Desktop, Codex app, OpenCode or Cursor. Restart the app and ask it to use metldr. The chat asks you to allow the app once, and to lend it a tab each time. Press Stop or close the side panel to end the loan.
 
 **Upgrading the companion** starts a new local history with format 26. Earlier chats and companion settings stay in the old files and do not appear in the new history. Set up your providers and installed agents again. Later launches reopen the new history.

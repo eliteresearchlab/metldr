@@ -52,6 +52,8 @@ pub(super) enum Mode {
 }
 
 pub(super) struct Config {
+    #[cfg(target_os = "linux")]
+    pub(super) updates: Option<super::install::update::Consent>,
     pub(super) state: PathBuf,
     pub(super) fixture: Option<Fixture>,
     pub(super) extension_origin: String,
@@ -143,6 +145,8 @@ fn read_config(file: File, capacity: usize) -> Result<Vec<u8>> {
 
 impl Config {
     pub(super) fn load(args: &[String]) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        let mut updates = None;
         let (bootstrap, mode) = match args {
             [flag, path] if flag == "--owner-config" => (
                 parse_bootstrap_config(&read_bounded(Path::new(path))?)?,
@@ -155,7 +159,14 @@ impl Config {
                 let config = match std::env::var_os("METLDR_FIRST_FLOW_CONFIG") {
                     Some(path) => parse_bootstrap_config(&read_bounded(Path::new(&path))?)?,
                     None => BootstrapConfig {
-                        state: super::installation::select_state(actual)?,
+                        state: {
+                            let state = super::installation::select_state(actual)?;
+                            #[cfg(target_os = "linux")]
+                            {
+                                updates = super::install::update::enabled(actual);
+                            }
+                            state
+                        },
                         extension_origin: actual.clone(),
                         origin: None,
                         pi_profile: None,
@@ -261,6 +272,8 @@ impl Config {
             return Err("owner requires bridge configuration".into());
         }
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            updates,
             state: bootstrap.state,
             fixture,
             extension_origin: bootstrap.extension_origin,

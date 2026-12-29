@@ -132,6 +132,12 @@ pub(super) fn run() -> Result<()> {
         owner.provider_load(None)?;
     }
     owner.reply_view(None, "ready", true)?;
+    #[cfg(target_os = "linux")]
+    let mut updates = config.updates;
+    #[cfg(target_os = "linux")]
+    if updates.is_some() {
+        owner.transport.emit(install::update::query())?;
+    }
     let mut closed = false;
     let mut input_error = None;
     // The first event drained behind a streamed delta batch that was not a delta for that run.
@@ -199,6 +205,8 @@ pub(super) fn run() -> Result<()> {
                         owner.reply_view(None, "ready", true)?;
                     }
                 }
+                #[cfg(target_os = "linux")]
+                Action::Request(request) if !closed && install::update::receive(&mut updates, &request) => {}
                 Action::Request(request) if !closed => owner.request(request)?,
                 Action::Detached => {
                     owner.invalidate_history();
