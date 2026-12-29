@@ -479,18 +479,23 @@ fn default_model(route: &Route, models: &[String]) -> Option<String> {
     }
 }
 
-async fn state(route: &'static Route, settings: &Value) -> RouteState {
+fn route_details(route: &'static Route, settings: &Value) -> RouteState {
     let saved_endpoint = saved(settings, route.id, "endpoint");
     let base = super::route_base(route, saved_endpoint).ok();
-    let mut state = RouteState {
+    RouteState {
         route: route.id,
         kind: route.kind,
         state: "absent",
         destination: super::destination(route, base.as_deref().or(saved_endpoint).unwrap_or_default()),
-        endpoint: base.clone().filter(|_| route.kind != Kind::Builtin),
+        endpoint: base.filter(|_| route.kind != Kind::Builtin),
         models: Vec::new(),
         model: saved(settings, route.id, "model").map(str::to_owned),
-    };
+    }
+}
+
+async fn state(route: &'static Route, settings: &Value) -> RouteState {
+    let mut state = route_details(route, settings);
+    let base = &state.endpoint;
     state.state = match route.kind {
         Kind::Builtin => chrome_ai_state(false).await,
         Kind::Local if base.is_some() => {
@@ -637,11 +642,11 @@ async fn connect(
     if select || settings["preferred"].is_null() || settings["preferred"]["route"] == route.id {
         settings["preferred"] = json!({"route": route.id, "model": model});
     }
-    write(SETTINGS, settings.clone()).await?;
-    let mut state = state(route, &settings).await;
-    if state.models.is_empty() {
-        state.models = listed;
-    }
+    // The connection check already supplied the result, including local model names.
+    let mut state = route_details(route, &settings);
+    write(SETTINGS, settings).await?;
+    state.state = "ready";
+    state.models = listed;
     Ok(state)
 }
 
