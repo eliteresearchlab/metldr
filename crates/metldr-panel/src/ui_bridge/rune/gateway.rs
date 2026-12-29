@@ -1553,13 +1553,33 @@ pub(super) async fn locked<T: 'static>(work: impl std::future::Future<Output = R
     result.take().ok_or(JsValue::NULL)
 }
 
+pub(super) struct LiveChats(Vec<String>);
+
+impl LiveChats {
+    // Small histories fit a linear scan. Larger ones share one index across both stores.
+    const LINEAR: usize = 64;
+
+    pub(super) fn new(mut keys: Vec<String>) -> Self {
+        if keys.len() > Self::LINEAR { keys.sort_unstable(); }
+        Self(keys)
+    }
+
+    pub(super) fn contains(&self, key: &str) -> bool {
+        if self.0.len() <= Self::LINEAR {
+            self.0.iter().any(|page| page == key)
+        } else {
+            self.0.binary_search_by(|page| page.as_str().cmp(key)).is_ok()
+        }
+    }
+}
+
 /// Sweep only with positive evidence from storage, never from a panel's page list.
 async fn sweep() -> Result<(), JsValue> {
     finish_removals().await?;
     let keys = crate::await_call(&store::local()?, "getKeys", &[]).await?;
     if !js_sys::Array::is_array(&keys) { return Err(JsValue::NULL); }
-    let pages: Vec<_> = js_sys::Array::from(&keys).iter()
-        .filter_map(|key| Some(key.as_string()?.strip_prefix(SAVED)?.to_owned())).collect();
+    let pages = LiveChats::new(js_sys::Array::from(&keys).iter()
+        .filter_map(|key| Some(key.as_string()?.strip_prefix(SAVED)?.to_owned())).collect());
     let _ = super::collect::sweep_rows(&pages);
     pictures::archive::update(pictures::archive::Change::Sweep(&pages), &[]).await
 }

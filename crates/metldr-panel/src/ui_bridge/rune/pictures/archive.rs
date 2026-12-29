@@ -73,7 +73,7 @@ pub(in super::super) async fn move_chat(from: &str, to: &str) -> Result<(), JsVa
 
 pub(in super::super) enum Change<'a> {
     /// Actual chat keys found in local storage under the writer lock.
-    Sweep(&'a [String]),
+    Sweep(&'a gateway::LiveChats),
     Save(&'a str, &'a [Batch]),
     Remove,
 }
@@ -84,7 +84,7 @@ fn revise(refs: &mut Vec<String>, change: &Change<'_>, removed: &[String]) -> Op
     refs.retain(|key| {
         let Some((_, url)) = parts(key) else { return true };
         !removed.iter().any(|page| page == url)
-            && !matches!(change, Change::Sweep(live) if !live.iter().any(|page| page == url))
+            && !matches!(change, Change::Sweep(live) if !live.contains(url))
     });
     let mut new = None;
     if let Change::Save(page, batches) = *change {
@@ -212,6 +212,6 @@ fn a_full_store_evicts_the_oldest_pictures_and_sweeps_orphans_without_reading_th
     let keys: Vec<_> = pages.iter().map(|page| format!("{STORED}:id:{page}")).collect();
     let mut refs = keys.clone();
     refs.push("100:id:orphan".into());
-    revise(&mut refs, &Change::Sweep(&pages), &[]);
+    revise(&mut refs, &Change::Sweep(&gateway::LiveChats::new(pages)), &[]);
     assert_eq!(refs, keys[1..]);
 }
