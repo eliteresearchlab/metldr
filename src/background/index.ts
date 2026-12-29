@@ -183,6 +183,12 @@ function cancelNotices(): Promise<void> {
   return clearingNotices ??= clearScheduleNotifications();
 }
 
+async function mayShowNotices(epoch: number): Promise<boolean> {
+  if (!accepted || !notificationsOn || !chrome.notifications) return false;
+  if (!await notificationsAllowed() || epoch !== noticeEpoch) return false;
+  return !await schedulePanelVisible();
+}
+
 async function flushNotices(): Promise<void> {
   try {
     await preferences;
@@ -195,9 +201,8 @@ async function flushNotices(): Promise<void> {
       const epoch = noticeEpoch;
       // Check the permission and visible panels once for the whole batch.
       const batch = [...noticeWanted];
-      const show = accepted && notificationsOn && chrome.notifications
-        && batch.some(([, message]) => message !== null)
-        && await notificationsAllowed() && epoch === noticeEpoch && !await schedulePanelVisible();
+      const hasAlerts = batch.some(([, message]) => message !== null);
+      const show = hasAlerts && await mayShowNotices(epoch);
       if (epoch !== noticeEpoch) continue;
       if (show) registerNotificationClick();
       const created = new Map<string, string>();
@@ -205,7 +210,7 @@ async function flushNotices(): Promise<void> {
         if (noticeWanted.get(name) !== notice) return;
         noticeWanted.delete(name);
         const id = noticeId(name);
-        if (!show || notice === null) {
+        if (!show || notice === null || !chrome.notifications) {
           await clearNotice(id);
           return;
         }
@@ -422,7 +427,8 @@ chrome.permissions.onRemoved.addListener(removed => {
   notificationsOn = false;
   void cancelNotices();
   void chrome.storage.local.get(SCHEDULE_NOTIFICATIONS).then(saved => {
-    if (!notificationsOn && saved[SCHEDULE_NOTIFICATIONS] === true) return chrome.storage.local.set({ [SCHEDULE_NOTIFICATIONS]: false });
+    if (notificationsOn || saved[SCHEDULE_NOTIFICATIONS] !== true) return;
+    return chrome.storage.local.set({ [SCHEDULE_NOTIFICATIONS]: false });
   }).catch(() => {});
 });
 
