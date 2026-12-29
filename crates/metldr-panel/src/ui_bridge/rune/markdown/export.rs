@@ -196,7 +196,7 @@ fn delimited(out: &mut impl Write, rows: impl Iterator<Item = impl AsRef<[String
             if quote {
                 out.write_all(b"\"")?;
             }
-            if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) && !cell.parse::<f64>().is_ok_and(f64::is_finite) {
+            if metldr_core::stats::unsafe_spreadsheet_cell(cell) {
                 out.write_all(b"'")?;
             }
             let flat;
