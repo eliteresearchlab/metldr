@@ -322,9 +322,7 @@ async fn execute<W: metldr_sse::Wire>(
             .await
         {
             Ok(result) => result,
-            Err(error) if error.is::<Refusal>() => {
-                std::sync::Arc::new(json!({"error": error.to_string()}))
-            }
+            Err(error) if error.is::<Refusal>() => Arc::new(json!({"error": error.to_string()})),
             Err(error) => return Err(error),
         };
         conversation.submit_tool_result(&result)?;
