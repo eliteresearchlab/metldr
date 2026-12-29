@@ -46,7 +46,7 @@ async function pull() {
   if (ask !== asked) return
   if (!next?.thread || typeof next.content !== 'string') return post({ height: 0 })
   post({ height })
-  const cache = chrome.runtime.sendMessage({ type: 'GET_EMAIL_CACHE', emailId: next.thread }).catch(() => null)
+  const cache = chrome.runtime.sendMessage({ type: 'GET_EMAIL_CACHE', emailId: next.thread, count: next.count }).catch(() => null)
   try {
     await (renderer ??= start())
   } catch {
@@ -59,9 +59,8 @@ async function pull() {
   job = next
   post({ height })
   if (!kept?.cached) return phase({ phase: 'offer' })
-  const changed = kept.emailCount > 0 && job.count > 0 && kept.emailCount !== job.count
-  if (changed && !document.hidden) return summarize(true)
-  deferred = changed
+  deferred = kept.changed === true
+  if (deferred && !document.hidden) return summarize(true)
   phase({ phase: 'ready', summary: kept.cached })
 }
 

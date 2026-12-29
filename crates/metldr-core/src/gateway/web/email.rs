@@ -33,21 +33,28 @@ pub(super) async fn prune() {
     db.close();
 }
 
-pub(super) fn cached_field(record: &JsValue, field: &str) -> Option<Value> {
-    fresh_record(record, KEEP_MS).then(|| from_js(&get(record, field)))
+fn kept(record: &JsValue, field: &str) -> Option<JsValue> {
+    fresh_record(record, KEEP_MS).then(|| get(record, field))
 }
 
-/// One field from the record kept for `id` in `store`.
-async fn read(store: &str, id: &str, field: &str) -> Option<Value> {
+pub(super) fn cached_field(record: &JsValue, field: &str) -> Option<Value> {
+    kept(record, field).map(|value| from_js(&value))
+}
+
+async fn record(store: &str, id: &JsValue) -> Option<JsValue> {
     let db = page_summary::cache().await?;
     let found = async {
         let store = db.transaction_with_str(store).and_then(|tx| tx.object_store(store)).ok()?;
-        let record = idb::done(&store.get(&id.into()).ok()?).await.ok()?;
-        cached_field(&record, field)
+        idb::done(&store.get(id).ok()?).await.ok()
     };
     let record = found.await;
     db.close();
     record
+}
+
+/// One field from the record kept for `id` in `store`.
+async fn read(store: &str, id: &str, field: &str) -> Option<Value> {
+    cached_field(&record(store, &id.into()).await?, field)
 }
 
 /// Keeps `value` for `id` in `store` as `{emailId, value}`; `None` deletes it.
@@ -262,35 +269,39 @@ pub(super) async fn email_replies(job: &ReplyOpening<'_>, force: bool) -> Result
     Ok(replies)
 }
 
-/// The kept summary of email `id` and how many messages its thread had: `{cached, emailCount}`.
-pub(super) async fn email_cache(id: String) -> JsValue {
-    let read_count = || async { read(SESSIONS, &id, "emailCount").await.and_then(|n| n.as_u64()).unwrap_or(0) };
+/// Return the stored summary directly to the frame. A zero count means unknown.
+pub(super) async fn email_cache(id: &JsValue, current: Option<f64>) -> JsValue {
+    let session = || async { record(SESSIONS, id).await.unwrap_or(JsValue::NULL) };
     let cached = async {
         let Some(db) = page_summary::cache().await else {
-            return Some((Value::Null, read_count().await));
+            return Some((JsValue::NULL, session().await));
         };
         let names = js_sys::Array::of2(&SUMMARIES.into(), &SESSIONS.into());
         let tx = db.transaction_with_str_sequence(&names);
         db.close();
         let tx = tx.ok()?;
-        let key = id.as_str().into();
-        let summary = tx.object_store(SUMMARIES).ok()?.get(&key).ok()?;
-        let count = tx.object_store(SESSIONS).ok()?.get(&key).ok()?;
+        let summary = tx.object_store(SUMMARIES).ok()?.get(id).ok()?;
+        let count = tx.object_store(SESSIONS).ok()?.get(id).ok()?;
         // Requests finish in order, so the summary is ready when the count arrives.
         let count = idb::done(&count).await.ok()?;
-        let summary = cached_field(&summary.result().ok()?, "value").unwrap_or_default();
-        let count = cached_field(&count, "emailCount").and_then(|n| n.as_u64()).unwrap_or(0);
-        Some((summary, count))
+        Some((summary.result().ok()?, count))
     };
     let (summary, count) = match cached.await {
         Some(pair) => pair,
-        None => {
-            let summary = read(SUMMARIES, &id, "value").await.unwrap_or_default();
-            let count = read_count().await;
-            (summary, count)
-        }
+        None => (record(SUMMARIES, id).await.unwrap_or(JsValue::NULL), session().await),
     };
-    to_js(&json!({"cached": summary, "emailCount": count}))
+    let summary = kept(&summary, "value").unwrap_or(JsValue::NULL);
+    let known = |n: f64| n > 0.0 && n.fract() == 0.0;
+    let count = kept(&count, "emailCount").and_then(|v| v.as_f64()).filter(|&n| known(n)).unwrap_or(0.0);
+    let (key, value) = match current {
+        Some(n) => ("changed", JsValue::from_bool(summary.is_truthy() && count > 0.0 && known(n) && count != n)),
+        // Older frames compare the counts themselves.
+        None => ("emailCount", JsValue::from_f64(count)),
+    };
+    let reply = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&reply, &"cached".into(), &summary);
+    let _ = js_sys::Reflect::set(&reply, &key.into(), &value);
+    reply.into()
 }
 
 /// Keeps how many messages thread `id` had when it was summarized, so a thread that grew is
