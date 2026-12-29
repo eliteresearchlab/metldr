@@ -55,8 +55,33 @@ pub(crate) fn is_project_key(key: &str) -> bool {
 pub(crate) struct Project {
     pub(crate) name: String,
     pub(crate) brief: String,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, deserialize_with = "distinct", skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) files: BTreeMap<String, File>,
+}
+
+// Recovery sweeps unreferenced attachments. A duplicate project or path would hide a live revision.
+fn distinct<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<BTreeMap<String, T>, D::Error> {
+    struct Distinct<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Distinct<T> {
+        type Value = BTreeMap<String, T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object with unique keys")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut entries = BTreeMap::new();
+            while let Some(key) = map.next_key()? {
+                let std::collections::btree_map::Entry::Vacant(slot) = entries.entry(key) else {
+                    return Err(serde::de::Error::custom("duplicate project or file"));
+                };
+                slot.insert(map.next_value()?);
+            }
+            Ok(entries)
+        }
+    }
+    input.deserialize_map(Distinct(std::marker::PhantomData))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,8 +119,8 @@ impl Project {
             return Err("Shorten the brief so it fits in a prompt.");
         }
         if !self.files.is_empty() {
-            paths::validate_paths(self.files.keys())?;
             if self.files.len() > u16::MAX as usize { return Err("Too many files for a ZIP."); }
+            paths::validate_paths(self.files.keys())?;
             let mut remaining = MAX_PROJECT;
             for file in self.files.values() {
                 if file.size > MAX_FILE || !crate::ag_ui::valid_id(&file.revision) {
@@ -121,6 +146,7 @@ pub(crate) struct ChatEntry {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Catalog {
     version: u8,
+    #[serde(deserialize_with = "distinct")]
     pub(crate) projects: BTreeMap<String, Project>,
     pub(crate) chats: Vec<ChatEntry>,
 }
@@ -206,6 +232,16 @@ impl Catalog {
 #[cfg(test)]
 mod checks {
     use super::*;
+
+    #[test]
+    fn recovery_rejects_duplicate_project_ids_and_file_paths() {
+        let project = r#"{"name":"One","brief":""}"#;
+        let file = r#"{"revision":"original","size":1,"crc":0}"#;
+        let projects = format!(r#"{{"version":1,"projects":{{"p":{project},"\u0070":{project}}},"chats":[]}}"#);
+        let files = format!(r#"{{"name":"One","brief":"","files":{{"a":{file},"\u0061":{file}}}}}"#);
+        assert!(serde_json::from_str::<Catalog>(&projects).is_err());
+        assert!(serde_json::from_str::<Project>(&files).is_err());
+    }
 
     #[test]
     fn files_survive_brief_changes_and_only_replacements_reclaim_space() {
