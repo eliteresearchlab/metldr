@@ -1,8 +1,8 @@
 import '@inboxsdk/core/background';
 import initWorker, {
   accept_panel, address_bar_draft, background_message, cancel_notices,
-  ensure_welcome_tab, finish_notices, gateway_accept, inject_open_tabs, openrouter_return,
-  schedule, schedule_index, schedule_title, stop_all_runs, take_notices, withdraw_consent,
+  deliver_notices, ensure_welcome_tab, gateway_accept, inject_open_tabs, openrouter_return,
+  schedule, schedule_index, schedule_title, stop_all_runs, withdraw_consent,
 } from '../../crates/metldr-panel/pkg/metldr_panel';
 import { DATA_USE_VERSION } from '../content-ui/accepted';
 import { taskBridge } from '../../extension/tasks.js';
@@ -65,6 +65,7 @@ const SCHEDULE_TABS = 'metldr.scheduleTabs';
 const SCHEDULE_NOTIFICATIONS = 'metldr.scheduleNotifications';
 const SCHEDULE_OPEN = 'metldr.scheduleOpen';
 const SCHEDULE_NOTICE_PREFIX = 'metldr.schedule:';
+const TASK_NOTICE_PREFIX = `${SCHEDULE_NOTICE_PREFIX}task:`;
 const scheduleTabs = new Set<number>();
 const WELCOME_KEY = 'metldr.welcomePending';
 let welcomePending: boolean | undefined;
@@ -134,10 +135,6 @@ let noticeEpoch = 0;
 let flushingNotices: Promise<void> | undefined;
 let clearingNotices: Promise<void> | undefined;
 
-function noticeId(name: string): string {
-  return `${SCHEDULE_NOTICE_PREFIX}task:${name}`;
-}
-
 // A result can wake the worker before its first storage read completes.
 const preferences = chrome.storage.local.get([SCHEDULE_NOTIFICATIONS, 'dataUse']).then(saved => {
   accepted ??= saved.dataUse === DATA_USE_VERSION;
@@ -179,33 +176,10 @@ async function flushNotices(): Promise<void> {
         clearingNotices = undefined;
         continue;
       }
-      const pending = take_notices(!!(accepted && notificationsOn && chrome.notifications));
+      const enabled = !!(accepted && notificationsOn && chrome.notifications);
+      const pending = deliver_notices(enabled, TASK_NOTICE_PREFIX, registerNotificationClick, clearNotice);
       if (!pending) break;
-      const epoch = noticeEpoch;
-      const batch: [string, string | undefined][] = await pending;
-      if (epoch !== noticeEpoch) continue;
-      if (batch.some(([, notice]) => notice)) registerNotificationClick();
-      const created = await Promise.all(batch.map(async ([name, notice]) => {
-        const id = noticeId(name);
-        if (!notice || !chrome.notifications) {
-          await clearNotice(id);
-          return false;
-        }
-        const made = await chrome.notifications.create(id, {
-          type: 'basic',
-          iconUrl: chrome.runtime.getURL('icon-128.png'),
-          title: 'metldr',
-          message: notice,
-        }).catch(() => '');
-        if (!made) return false;
-        if (epoch === noticeEpoch) return true;
-        await clearNotice(id);
-        return false;
-      }));
-      // getAll may already have missed a create in flight. A panel may
-      // also have opened and shown the same result in the meantime.
-      const stale: number[] = await finish_notices(created);
-      if (stale.length) await Promise.all(stale.map(i => clearNotice(noticeId(batch[i][0]))));
+      await pending;
     }
   } finally {
     flushingNotices = undefined;
@@ -361,16 +335,17 @@ function registerNotificationClick(): void {
   if (!clicks || notificationClicks === clicks) return;
   notificationClicks = clicks;
   clicks.addListener(id => {
-    const match = /^metldr\.schedule:task:([^:]+)$/.exec(id);
-    if (!match || accepted === false || notificationsOn === false) return;
+    if (!id.startsWith(TASK_NOTICE_PREFIX) || accepted === false || notificationsOn === false) return;
+    const name = id.slice(TASK_NOTICE_PREFIX.length);
+    if (!name || name.includes(':')) return;
     const click = ++scheduleClick;
     void clearNotice(id);
     chrome.tabs.query({ active: true, lastFocusedWindow: true }, ([tab]) => {
       if (click !== scheduleClick || accepted === false || notificationsOn === false) return;
       const windowId = tab?.windowId;
       const route = windowId === undefined
-        ? { name: match[1], at: Date.now() }
-        : { name: match[1], windowId, at: Date.now() };
+        ? { name, at: Date.now() }
+        : { name, windowId, at: Date.now() };
       // Keep the click gesture for openPanel while the intent waits for the lock.
       void saveScheduleOpen(route, click).catch(() => {});
       if (tab?.id !== undefined && tab.id >= 0) {
