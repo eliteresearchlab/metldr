@@ -2553,7 +2553,8 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     let (composer, idle) = composer::view(state, cx, running && !restoring);
     let everywhere = gateway.everywhere();
     let summarize = |state: &mut State, _: &mut Tx| state.summarize_page(true);
-    let mut tools = Vec::with_capacity(6);
+    let screens = screens(state);
+    let mut tools = Vec::with_capacity(screens.len() + if empty { 0 } else { 3 });
     let mut start = None;
     if empty && gateway.generation().is_some() {
         start = Some(starters(state, cx, [
@@ -2565,7 +2566,7 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
         tools.push(conversations::tool(state, chat_labels::summarize(), "gateway-summarize", &conversations::SUMMARY, idle, summarize));
         tools.push(conversations::tool_toggle(state, chat_labels::search(), "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere));
     }
-    tools.extend(screens(state));
+    tools.extend(screens);
     let advice = state.updates.as_ref().and_then(|u| u.presentation.borrow().update_advice.clone());
     let bar = bar(state, cx, status, lamp, error.as_deref().or(advice.as_deref()), tools);
     let head = if room_for_start(cx, typography.scale) && !running && error.is_none() { None } else { start.take() };
@@ -2906,14 +2907,16 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     // builds it, and no message is copied for it.
     let p = palette;
     let summarize = |state: &mut State, tx: &mut Tx| state.summarize(tx);
-    let mut tools = vec![
+    let screens = screens(state);
+    let mut tools = Vec::with_capacity(screens.len() + if empty { 1 } else { 2 });
+    if !empty {
+        tools.push(conversations::tool(state, chat_labels::summarize(), "summarize-page", &conversations::SUMMARY, can_start, summarize));
+    }
+    tools.push(
         conversations::tool(state, chat_labels::saved(), "saved-chats-open", &conversations::HISTORY, true, |state: &mut State, tx| state.open_conversations(tx))
             .has_popup("dialog"),
-    ];
-    if !empty {
-        tools.insert(0, conversations::tool(state, chat_labels::summarize(), "summarize-page", &conversations::SUMMARY, can_start, summarize));
-    }
-    tools.extend(screens(state));
+    );
+    tools.extend(screens);
     let bar = {
         let presentation = state.updates.as_ref().map(|updates| updates.presentation.borrow());
         let error = presentation.as_ref().and_then(|presentation| presentation.error.as_deref()).or(state.conversations.error.as_deref());
