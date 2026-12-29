@@ -76,11 +76,14 @@ fn to_js(value: &Value) -> JsValue {
 }
 
 fn from_js(value: &JsValue) -> Value {
+    decode_js(value).unwrap_or(Value::Null)
+}
+
+fn decode_js<T: serde::de::DeserializeOwned>(value: &JsValue) -> Option<T> {
     js_sys::JSON::stringify(value)
         .ok()
         .and_then(|text| text.as_string())
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(Value::Null)
 }
 
 fn get(target: &JsValue, name: &str) -> JsValue {

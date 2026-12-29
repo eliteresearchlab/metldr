@@ -139,7 +139,7 @@ impl Stats {
                     format!("{}, {}", count(s.tokens_input), count(s.tokens_output))
                 },
             ),
-            chat_cost(s),
+            api_cost(s),
             (
                 "Average answer",
                 s.avg_response_ms.map_or("None yet".into(), duration),
@@ -185,7 +185,7 @@ impl Stats {
     }
 }
 
-fn chat_cost(s: &Summary) -> (&'static str, String) {
+fn api_cost(s: &Summary) -> (&'static str, String) {
     match s.cost_usd {
         Some(amount) if amount > 0.0 => {
             let cost = crate::run_display::usd(amount);
@@ -193,7 +193,7 @@ fn chat_cost(s: &Summary) -> (&'static str, String) {
             (label, cost)
         }
         Some(_) if !s.cost_partial => ("API cost", crate::run_display::usd(0.0)),
-        None if s.chat_messages == 0.0 => ("API cost", "No chats".into()),
+        None if s.chat_messages == 0.0 && s.summaries == 0.0 => ("API cost", "No usage".into()),
         _ => ("API cost", "Unpriced".into()),
     }
 }

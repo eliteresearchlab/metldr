@@ -26,12 +26,9 @@ pub(super) async fn stats_summary(days: u32) -> JsValue {
                     .map_err(err)?;
                 idb::done(&store.get_all().map_err(err)?).await
             };
-            let found = read
-                .await
-                .map(|records| from_js(&records))
-                .unwrap_or(Value::Null);
+            let found = read.await;
             db.close();
-            serde_json::from_value(found).ok()
+            found.ok().and_then(|records| decode_js(&records))
         }
         Err(_) => None,
     };

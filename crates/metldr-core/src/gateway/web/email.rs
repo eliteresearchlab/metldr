@@ -209,7 +209,8 @@ pub(super) async fn email_summary(
     }
     let facts = email::facts(&content);
     let prompt = email::summary_prompt(&metadata, &email::snippet(&content), &facts);
-    let (parsed, model, meter) = answer(email::SUMMARY_SYSTEM, prompt, &email::summary_schema(), None, stop).await?;
+    let schema = email::summary_schema();
+    let (parsed, model, meter) = answer(email::SUMMARY_SYSTEM, prompt, &schema, None, stop).await?;
     let mut summary = email::summary_from(&parsed, &facts, &model);
     let ms = (js_sys::Date::now() - started).round();
     summary["time_ms"] = json!(ms);
