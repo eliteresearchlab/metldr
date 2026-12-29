@@ -167,7 +167,7 @@ async fn dispatch(
             let summary = stats::stats_summary(&msg).await;
             return if stop.is_stopped() { JsValue::NULL } else { summary };
         }
-        "STATS_RESET" | "STATS_UNDO" if chat_page(&sender) => stats::edit(&sender, &msg, stop).await,
+        "STATS_CHAT" | "STATS_RESET" | "STATS_UNDO" if chat_page(&sender) => stats::edit(&sender, &msg, stop).await,
         "CLEAR_SUMMARY_CACHE" => match page_summary::summary_cache_clear().await {
             Ok(()) => json!({"ok": true}),
             Err(e) => json!({"ok": false, "error": err(e)}),

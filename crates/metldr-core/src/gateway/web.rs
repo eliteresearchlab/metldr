@@ -1095,10 +1095,10 @@ fn handle(connection: u32, message: Value) {
         }
         return;
     }
-    if let Request::Stream { route, model, system, messages, .. } = request {
+    if let Request::Stream { route, model, system, messages, chat, .. } = request {
         // The next buffered message can be Stop, before the first poll of this stream.
         if let Some(cancel) = register_stream(connection, id) {
-            spawn_local(stream(connection, id, cancel, route, model, system, messages));
+            spawn_local(stream(connection, id, cancel, route, model, system, messages, chat));
         }
         return;
     }
@@ -1171,6 +1171,7 @@ async fn stream(
     model: Option<String>,
     system: String,
     messages: Vec<Message>,
+    chat: Option<String>,
 ) {
     // Deltas that arrive together (one network read can hold hundreds) leave as one message,
     // flushed in a microtask, so a fast local model does not cost one port message per token.
@@ -1217,7 +1218,7 @@ async fn stream(
             // Recording the answer must not delay delivery.
             let ms = js_sys::Date::now() - started;
             let done = json!({"id": id, "type": "done", "text": text, "usage": usage});
-            spawn_local(async move { stats::record_chat(usage.unwrap_or_default(), ms, &used, Some(remote)).await });
+            spawn_local(async move { stats::record_chat(usage.unwrap_or_default(), ms, &used, Some(remote), chat.as_deref()).await });
             done
         }
         Err(message) => json!({"id": id, "type": "error", "message": message}),
