@@ -223,11 +223,10 @@ impl Sections {
     /// its outline. Returns the bytes left for sections. The summary and the chat's first question
     /// open the same way, so a model that wrote the one has already read the page for the other.
     pub fn open(&self, title: &str, url: &str, out: &mut String) -> usize {
-        let label = metldr_retrieval::source_label(title, url);
-        let address = metldr_retrieval::web_address(url);
+        let (label, address) = metldr_retrieval::source_header(title, url);
         out.push_str("Source: ");
         out.push_str(label);
-        if !address.is_empty() && address != label {
+        if !address.is_empty() {
             out.push_str(" (");
             out.push_str(address);
             out.push(')');
