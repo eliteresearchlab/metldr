@@ -397,7 +397,7 @@ async fn summarize(tab: i32, mut msg: Value, stop: &Rc<StreamCancel>) -> Value {
     if !stop.consented().await { return Value::Null; }
     let force = msg["force"].as_bool().unwrap_or(false);
     let manual = force || msg["trigger"].as_str() == Some("manual");
-    let Some(page) = page_of(tab, msg["page"].take(), &msg["source"]).await else {
+    let Some(mut page) = page_of(tab, msg["page"].take(), &msg["source"]).await else {
         let error = if msg["source"].is_null() {
             "That page is not valid."
         } else {
@@ -411,13 +411,18 @@ async fn summarize(tab: i32, mut msg: Value, stop: &Rc<StreamCancel>) -> Value {
         "prompt" => return json!({"success": false, "prompt": true, "reason": gate.reason}),
         _ => return json!({"success": false, "skip": true, "reason": gate.reason}),
     }
-    if let Err(error) = cache_ready().await {
+    // A picked file can differ from the open document. Never cache or index it under the tab.
+    let pdf = page["contentType"] == "application/pdf";
+    if pdf && (msg["source"]["picked"] == true || !crate::gateway::can_fetch_pdf(page["url"].as_str().unwrap_or_default())) {
+        page["url"] = Value::Null;
+        page["title"] = json!("Selected PDF");
+    } else if let Err(error) = cache_ready().await {
         return json!({"success": false, "error": error});
     }
     if stop.is_stopped() { return Value::Null; }
     let url = page["url"].as_str().unwrap_or_default();
     let title = page["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(url);
-    let kind = if page["contentType"] == "application/pdf" { "pdf" } else { "article" };
+    let kind = if pdf { "pdf" } else { "article" };
     let source = search_store::Source { stop: stop.clone(), id: url.into(), url: url.into(), kind, title: title.into() };
     if let Some(content) = page["content"].as_str().filter(|c| !url.is_empty() && !c.is_empty()) {
         spawn_local(index(search_store::search_index(content.to_owned(), source.clone())));

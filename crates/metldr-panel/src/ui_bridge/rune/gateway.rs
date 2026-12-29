@@ -1914,6 +1914,9 @@ async fn capture_tab((id, url): (f64, String), about: bool, asked: bool, owner: 
                 return Err(failure("Automatic summaries are off for this PDF."));
             }
         }
+        if !metldr_core::gateway::can_fetch_pdf(&url) {
+            return Err(failure("Save this PDF and attach it to the chat to read it here."));
+        }
         let text = crate::flow::read_pdf(&JsValue::from_str(&url), owner).await?;
         if text.is_empty() {
             return Err(failure(crate::flow::SCANNED));

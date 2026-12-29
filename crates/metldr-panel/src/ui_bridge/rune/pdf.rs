@@ -52,7 +52,7 @@ enum Phase {
     Idle,
     Reading,
     Summarizing,
-    /// A PDF on this computer, which only the reader can hand over.
+    /// A PDF the extension cannot fetch directly.
     Choose,
     /// `quick`: the PDF's own key sentences, picked with no model set up.
     Summary {
@@ -176,7 +176,7 @@ fn card(s: &Tools) -> Option<El> {
             col()
                 .gap(10.0)
                 .w_full()
-                .child(note(t, "This PDF is on your computer. Choose it to read it here.", p.ink_2))
+                .child(note(t, "Choose a local copy of this PDF to read it here.", p.ink_2))
                 .child(choose)
         }
         Phase::Summary { bullets, .. } => {
@@ -195,7 +195,7 @@ fn card(s: &Tools) -> Option<El> {
     let title = match s.phase {
         Phase::Summary { quick: true, .. } => "Key sentences",
         Phase::Summary { .. } => "Summary",
-        Phase::Choose => "PDF on this computer",
+        Phase::Choose => "Choose a PDF",
         _ => "PDF",
     };
     let mut head = row()

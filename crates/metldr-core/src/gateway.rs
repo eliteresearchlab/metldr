@@ -555,6 +555,22 @@ fn is_loopback(host: &str) -> bool {
         || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+// Match the extension's connect-src policy for network requests.
+fn can_connect(scheme: &str, host: &str) -> bool {
+    scheme.eq_ignore_ascii_case("https")
+        || scheme.eq_ignore_ascii_case("http") && (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1")
+}
+
+/// A PDF that the extension can fetch directly from its tab.
+#[cfg(feature = "idb")]
+pub fn can_fetch_pdf(url: &str) -> bool {
+    let address = url.split(['?', '#']).next().unwrap_or_default();
+    let Some((scheme, host)) = host_of(address) else { return false };
+    can_connect(scheme, host)
+        && !host.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        && web_sys::Url::new(url).is_ok()
+}
+
 /// Normalise and check the address before allocating the saved base.
 fn checked_base(endpoint: &str, local: bool) -> Option<&str> {
     let base = endpoint.trim().trim_end_matches('/');
@@ -563,12 +579,7 @@ fn checked_base(endpoint: &str, local: bool) -> Option<&str> {
         return None;
     }
     let (scheme, host) = host_of(base)?;
-    let allowed = if scheme.eq_ignore_ascii_case("https") {
-        !local || is_loopback(host)
-    } else {
-        scheme.eq_ignore_ascii_case("http") && (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1")
-    };
-    allowed.then_some(base)
+    (can_connect(scheme, host) && (!local || is_loopback(host))).then_some(base)
 }
 
 pub fn custom_base(endpoint: &str) -> Result<String, &'static str> {
