@@ -1,6 +1,5 @@
 //! Read-only BigQuery plans. The caller previews the plan and obtains approval before execution.
 use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
-use serde_json::{Value, json};
 use std::fmt;
 
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -11,6 +10,25 @@ pub enum Select<'a> {
     Fields(&'a [&'a str]),
     Count,
     GroupCount(&'a str),
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryBody<'a> {
+    dry_run: bool,
+    max_results: usize,
+    maximum_bytes_billed: Decimal,
+    query: &'a str,
+    use_legacy_sql: bool,
+}
+
+// BigQuery expects int64 values as decimal strings.
+struct Decimal(u64);
+
+impl serde::Serialize for Decimal {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(&self.0)
+    }
 }
 
 pub struct Plan {
@@ -130,12 +148,17 @@ impl Plan {
     pub fn url(&self) -> &str { &self.url }
     pub fn maximum_bytes_billed(&self) -> u64 { self.limit }
 
-    pub fn dry_run(&self) -> Value { self.body(true) }
-    pub fn request(&self) -> Value { self.body(false) }
+    pub fn dry_run(&self) -> QueryBody<'_> { self.body(true) }
+    pub fn request(&self) -> QueryBody<'_> { self.body(false) }
 
-    fn body(&self, dry: bool) -> Value {
-        json!({"query": self.sql, "useLegacySql": false, "dryRun": dry,
-               "maxResults": ROWS, "maximumBytesBilled": self.limit.to_string()})
+    fn body(&self, dry_run: bool) -> QueryBody<'_> {
+        QueryBody {
+            dry_run,
+            max_results: ROWS,
+            maximum_bytes_billed: Decimal(self.limit),
+            query: &self.sql,
+            use_legacy_sql: false,
+        }
     }
 
     pub fn estimate(&self, bytes: &[u8]) -> Result<u64, Error> {
