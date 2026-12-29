@@ -483,17 +483,14 @@ async function injectOpenTabs(): Promise<void> {
 
 // Installation can precede the first normal window. Keep the request through a
 // worker restart, and serialize window events so only one can open the tab.
-let welcomeWork = Promise.resolve();
+let welcomeWork: Promise<void> | undefined;
 
 function openWelcome(install = false): void {
-  if (!install && welcomePending === false) return;
-  welcomeWork = welcomeWork.then(async () => {
-    if (install) {
-      welcomePending = true;
-      await chrome.storage.session.set({ [WELCOME_KEY]: true }).catch(() => {});
-    }
-    if (welcomePending === undefined) await sessionReady;
-    welcomePending ??= (await chrome.storage.session.get(WELCOME_KEY))[WELCOME_KEY] === true;
+  if (install) welcomePending = true;
+  else if (!welcomePending) return;
+  const saved = install && chrome.storage.session.set({ [WELCOME_KEY]: true }).catch(() => {});
+  welcomeWork = (welcomeWork ?? Promise.resolve()).then(async () => {
+    if (saved) await saved;
     if (!welcomePending) return;
 
     await loadWorker();
@@ -503,8 +500,28 @@ function openWelcome(install = false): void {
   }).catch(() => console.error('metldr could not open the welcome page.'));
 }
 
+// Neither a pending startup read nor its retry may block an install.
+let readingWelcome = false;
+async function resumeWelcome(): Promise<void> {
+  readingWelcome = true;
+  try {
+    await sessionReady;
+    if (welcomePending === undefined) {
+      const saved = await chrome.storage.session.get(WELCOME_KEY);
+      welcomePending ??= saved[WELCOME_KEY] === true;
+    }
+    openWelcome();
+  } catch {
+    console.error('metldr could not check the welcome request.');
+  } finally {
+    readingWelcome = false;
+  }
+}
+
 chrome.windows.onCreated.addListener(window => {
-  if (window.type === 'normal' && !window.incognito) openWelcome();
+  if (window.type !== 'normal' || window.incognito) return;
+  if (welcomePending !== undefined) openWelcome();
+  else if (!readingWelcome) void resumeWelcome();
 });
 
 chrome.runtime.onInstalled.addListener((details) => {
