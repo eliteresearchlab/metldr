@@ -20,7 +20,8 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let mut files = Vec::new();
+    let paths = paths.into_iter();
+    let mut files = Vec::with_capacity(paths.size_hint().0);
     for path in paths {
         let path = path.as_ref();
         if path.len() > u16::MAX as usize { return Err("This file path is too long for a ZIP."); }
@@ -52,8 +53,13 @@ where
                 return Err("A file or folder name is reserved on another system.");
             }
         }
-        let folded = path.nfc().flat_map(char::to_lowercase).flat_map(char::to_uppercase);
-        files.push(folded.nfc().collect::<String>());
+        let name = if path.is_ascii() {
+            path.to_ascii_uppercase()
+        } else {
+            let folded = path.nfc().flat_map(char::to_lowercase).flat_map(char::to_uppercase);
+            folded.nfc().collect()
+        };
+        files.push(name);
     }
     // Sort by component so a file precedes its descendants even when e.g. "a.txt" exists.
     files.sort_unstable_by(|a, b| a.split('/').cmp(b.split('/')));
