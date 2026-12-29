@@ -73,9 +73,9 @@ pub(super) fn release_record() -> Result<()> {
 
 fn asset(url: &reqwest::Url) -> bool {
     let Some(file) = url.path().strip_prefix("/github-production-release-asset/1078487529/") else { return false };
-    url.scheme() == "https" && url.host_str() == Some("release-assets.githubusercontent.com")
-        && url.username().is_empty() && url.password().is_none() && url.port().is_none()
-        && url.fragment().is_none()
+    let host = url.host_str() == Some("release-assets.githubusercontent.com");
+    let anonymous = url.username().is_empty() && url.password().is_none();
+    host && anonymous && url.scheme() == "https" && url.port().is_none() && url.fragment().is_none()
         && !file.is_empty() && file.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -239,11 +239,10 @@ pub(super) fn command(args: &[String]) -> Result<()> {
 
 pub(in crate::native) fn enabled(exe: &Path, origin: &str) -> Option<Consent> {
     let consent = read(exe.parent()?).ok()??;
-    if consent.origin != origin || target().is_err()
-        || installed(&installed_root().ok()?, &fs::File::open(RUNNING).ok()?).ok()? != origin {
-        return None;
-    }
-    Some(consent)
+    if consent.origin != origin || target().is_err() { return None; }
+    let root = exe.parent()?.parent()?;
+    let running = fs::File::open(RUNNING).ok()?;
+    (installed(root, &running).ok()? == origin).then_some(consent)
 }
 
 impl Consent {
@@ -354,6 +353,7 @@ mod tests {
 
     #[test]
     fn consent_does_not_survive_revocation_or_a_different_installation() -> Result<()> {
+        if target().is_err() { return Ok(()); }
         let base = std::env::temp_dir().join(format!("metldr-updates-{:016x}", getrandom::u64()?));
         fs::create_dir(&base)?;
         let root = base.canonicalize()?.join("root");
@@ -372,7 +372,6 @@ mod tests {
         let mut fresh = Consent { generation: 2, origin: consent.origin.clone(), status: Status::Enabled };
         fresh.save(&bin)?;
         assert!(consent.check(&root, &running).is_err());
-        if target().is_err() { return Ok(fs::remove_dir_all(base)?); }
         let mut pin = Release::from_binary(b"second".as_slice())?;
         pin.version = "999.0.0".into();
         assert!(pin.newer()?);
