@@ -1,6 +1,6 @@
 import '@inboxsdk/core/background';
 import initWorker, {
-  accept_panel, address_bar_draft, background_message, begin_notices, cancel_notices,
+  accept_panel, address_bar_draft, background_message, cancel_notices,
   ensure_welcome_tab, finish_notices, gateway_accept, inject_open_tabs, openrouter_return,
   schedule, schedule_index, schedule_title, stop_all_runs, take_notices, withdraw_consent,
 } from '../../crates/metldr-panel/pkg/metldr_panel';
@@ -138,14 +138,6 @@ function noticeId(name: string): string {
   return `${SCHEDULE_NOTICE_PREFIX}task:${name}`;
 }
 
-async function notificationsAllowed(): Promise<boolean> {
-  try {
-    return await chrome.permissions.contains({ permissions: ['notifications'] });
-  } catch {
-    return false;
-  }
-}
-
 // A result can wake the worker before its first storage read completes.
 const preferences = chrome.storage.local.get([SCHEDULE_NOTIFICATIONS, 'dataUse']).then(saved => {
   accepted ??= saved.dataUse === DATA_USE_VERSION;
@@ -154,15 +146,6 @@ const preferences = chrome.storage.local.get([SCHEDULE_NOTIFICATIONS, 'dataUse']
   accepted ??= false;
   notificationsOn ??= false;
 });
-
-async function schedulePanelVisible(): Promise<boolean> {
-  try {
-    const reply = await chrome.runtime.sendMessage({ type: 'SCHEDULE_VISIBILITY_QUERY' }) as { visible?: unknown } | undefined;
-    return reply?.visible === true;
-  } catch {
-    return false;
-  }
-}
 
 function clearNotice(id: string): Promise<boolean> {
   if (!chrome.notifications) return Promise.resolve(false);
@@ -187,12 +170,6 @@ function cancelNotices(): Promise<void> {
   return clearingNotices ??= clearScheduleNotifications();
 }
 
-async function mayShowNotices(epoch: number): Promise<boolean> {
-  if (!accepted || !notificationsOn || !chrome.notifications) return false;
-  if (!await notificationsAllowed() || epoch !== noticeEpoch) return false;
-  return !await schedulePanelVisible();
-}
-
 async function flushNotices(): Promise<void> {
   try {
     await preferences;
@@ -202,17 +179,15 @@ async function flushNotices(): Promise<void> {
         clearingNotices = undefined;
         continue;
       }
-      const hasAlerts = begin_notices();
-      if (hasAlerts === undefined) break;
+      const pending = take_notices(!!(accepted && notificationsOn && chrome.notifications));
+      if (!pending) break;
       const epoch = noticeEpoch;
-      // Check the permission and visible panels once for the whole batch.
-      const show = hasAlerts && await mayShowNotices(epoch);
+      const batch: [string, string | undefined][] = await pending;
       if (epoch !== noticeEpoch) continue;
-      if (show) registerNotificationClick();
-      const batch: [string, string | undefined][] = take_notices(show);
+      if (batch.some(([, notice]) => notice)) registerNotificationClick();
       const created = await Promise.all(batch.map(async ([name, notice]) => {
         const id = noticeId(name);
-        if (!show || !notice || !chrome.notifications) {
+        if (!notice || !chrome.notifications) {
           await clearNotice(id);
           return false;
         }
@@ -229,11 +204,7 @@ async function flushNotices(): Promise<void> {
       }));
       // getAll may already have missed a create in flight. A panel may
       // also have opened and shown the same result in the meantime.
-      let stale: number[] | undefined = finish_notices(created, epoch === noticeEpoch, undefined);
-      if (stale === undefined) {
-        const visible = await schedulePanelVisible();
-        stale = finish_notices(created, epoch === noticeEpoch, visible)!;
-      }
+      const stale: number[] = await finish_notices(created);
       if (stale.length) await Promise.all(stale.map(i => clearNotice(noticeId(batch[i][0]))));
     }
   } finally {
