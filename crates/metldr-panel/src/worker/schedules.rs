@@ -81,7 +81,27 @@ pub fn schedule_index(current: Option<String>, previous: Option<String>) -> js_s
     })
 }
 
-type Notice = (String, Option<&'static str>);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Alert {
+    Approval,
+    Run(Outcome),
+}
+
+impl Alert {
+    fn message(self) -> js_sys::JsString {
+        let (key, fallback) = match self {
+            Self::Approval => ("scheduleApproval", "A schedule is waiting for your approval."),
+            Self::Run(Outcome::Done) => ("scheduleDone", "A scheduled task finished."),
+            Self::Run(Outcome::Failed) => ("scheduleFailed", "A scheduled task failed."),
+            Self::Run(Outcome::Stopped) => ("scheduleStopped", "A scheduled task stopped."),
+            Self::Run(Outcome::Missed) => ("scheduleMissed", "A scheduled task was missed."),
+            Self::Run(Outcome::Skipped) => ("scheduleSkipped", "A scheduled task was skipped."),
+        };
+        crate::locale_message(key, "").unwrap_or_else(|| fallback.into())
+    }
+}
+
+type Notice = (String, Option<Alert>);
 
 #[derive(Default)]
 struct Notices {
@@ -91,7 +111,7 @@ struct Notices {
 
 impl Notices {
     // Keep the first request's position and the most recent outcome for each task.
-    fn queue(&mut self, name: String, message: Option<&'static str>) {
+    fn queue(&mut self, name: String, message: Option<Alert>) {
         if let Some((_, wanted)) = self.pending.iter_mut().find(|(task, _)| *task == name) {
             *wanted = message;
         } else {
@@ -102,7 +122,7 @@ impl Notices {
 
 // Fold an identical request into this batch. Leave a replacement or removal
 // for the next batch, which gets its own permission and visibility checks.
-fn replacement(pending: &mut Vec<Notice>, sent: &Notice) -> Option<Option<&'static str>> {
+fn replacement(pending: &mut Vec<Notice>, sent: &Notice) -> Option<Option<Alert>> {
     let i = pending.iter().position(|(name, _)| *name == sent.0)?;
     if pending[i].1 != sent.1 { return Some(pending[i].1); }
     pending.remove(i);
@@ -126,10 +146,13 @@ pub fn cancel_notices() {
 }
 
 #[wasm_bindgen]
-pub fn take_notices() -> js_sys::Array {
+pub fn take_notices(show: bool) -> js_sys::Array {
     NOTICES.with_borrow_mut(|n| {
         n.sending.retain(|sent| replacement(&mut n.pending, sent).is_none());
-        let pair = |(name, message): &Notice| js_sys::Array::of2(&name.into(), &(*message).into());
+        let pair = |(name, alert): &Notice| {
+            let message = alert.filter(|_| show).map(Alert::message);
+            js_sys::Array::of2(&name.into(), &message.into())
+        };
         n.sending.iter().map(pair).collect()
     })
 }
@@ -156,20 +179,14 @@ pub fn finish_notices(created: &js_sys::Array, current: bool, visible: bool) -> 
 }
 
 // No change, clear the existing notification, or show a generic message.
-fn notice(old: &Schedule, next: Option<&Schedule>) -> Option<Option<&'static str>> {
+fn notice(old: &Schedule, next: Option<&Schedule>) -> Option<Option<Alert>> {
     let Some(next) = next else { return Some(None) };
     let was = old.title.as_ref().and_then(|t| t.pending.as_ref());
     let pending = next.title.as_ref().and_then(|t| t.pending.as_ref());
     let result = next.fresh_run(old);
     if pending == was && result.is_none() { return None; }
-    if pending.is_some() { return Some(Some("A schedule is waiting for your approval.")); }
-    Some(result.map(|run| match run.outcome {
-        Outcome::Done => "A scheduled task finished.",
-        Outcome::Failed => "A scheduled task failed.",
-        Outcome::Stopped => "A scheduled task stopped.",
-        Outcome::Missed => "A scheduled task was missed.",
-        Outcome::Skipped => "A scheduled task was skipped.",
-    }))
+    if pending.is_some() { return Some(Some(Alert::Approval)); }
+    Some(result.map(|run| Alert::Run(run.outcome)))
 }
 
 fn live(name: &str) -> bool {
@@ -824,7 +841,7 @@ fn reviewing_or_trimming_history_does_not_repeat_a_notice() {
     schedule.runs.push(schedule::Record { due: 1, outcome: Outcome::Done, why: String::new() });
     let old = schedule.clone();
     schedule.runs.insert(0, schedule::Record { due: 2, outcome: Outcome::Failed, why: String::new() });
-    assert_eq!(notice(&old, Some(&schedule)), Some(Some("A scheduled task failed.")));
+    assert_eq!(notice(&old, Some(&schedule)), Some(Some(Alert::Run(Outcome::Failed))));
     assert_eq!(notice(&schedule, Some(&old)), None);
     assert_eq!(notice(&schedule, Some(&schedule)), None);
     assert_eq!(notice(&schedule, None), Some(None));
