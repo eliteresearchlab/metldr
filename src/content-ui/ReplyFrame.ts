@@ -14,7 +14,7 @@ export class ReplyFrame {
   private thread: string | null = null
   private route: string | null = null
   private opening = 0
-  private size: [number, number] = [392, 152]
+  private size: [number, number] = [384, 168]
   private listening: AbortController | null = null
 
   init(sdk: InboxSDK, signal: AbortSignal): void {
@@ -123,8 +123,8 @@ export class ReplyFrame {
     if (!this.compose || !this.frame) return
     const { right, top } = this.compose.getElement().getBoundingClientRect()
     const [width, height] = this.size
-    const x = Math.min(Math.max(right - width + MARGIN, 10 - MARGIN), window.innerWidth - width + MARGIN - 10)
-    const y = Math.max(top - height + MARGIN - 8, 10 - MARGIN)
+    const x = Math.max(0, Math.min(right - width + MARGIN, window.innerWidth - width))
+    const y = Math.max(0, Math.min(top - height + MARGIN - 8, window.innerHeight - height))
     Object.assign(this.frame.style, { left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px` })
   }
 }
