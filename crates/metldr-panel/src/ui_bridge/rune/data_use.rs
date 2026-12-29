@@ -5,13 +5,14 @@ use super::*;
 
 const POLICY: &str = "https://github.com/eliteresearchlab/metldr/blob/main/PRIVACY.md";
 
-const POINTS: [(&str, &str); 6] = [
-    ("Your chosen model", "Your local model, provider or installed agent can receive questions, notes, recent messages and page or PDF text. It summarizes Gmail threads as you open them."),
-    ("Search everything", "Your model can suggest search terms even if nothing matches. It can read matching passages from saved pages, PDFs and emails."),
-    ("Word lookup", "If a word is missing locally, dictionaryapi.dev gets the word and language. If that fails, your model can read the sentence."),
-    ("Dictation", "Chrome transcribes on this device. With your approval, OpenAI, Groq or your local server can transcribe instead. metldr saves no audio."),
-    ("Local storage", "Chrome keeps chats, projects, tasks, schedules, summaries, searchable text, keys and usage counts. Removing metldr clears this data."),
-    ("Privacy", "metldr has no server. It never sells your data or uses it for ads or training."),
+const POINTS: [(&str, &str); 7] = [
+    ("Your chosen model", "Your local model, provider or installed agent can read questions, notes, recent chats, pages and PDFs."),
+    ("Gmail", "Your model reads threads on request. Saved summaries can refresh automatically when the message count changes."),
+    ("Search everything", "Your model can get your query even without matches and read matching text from saved pages, PDFs and emails."),
+    ("Word lookup", "If local lookup fails, dictionaryapi.dev gets the word and language. Your model may then get the sentence."),
+    ("Dictation", "Chrome transcribes locally. You can approve sending audio to OpenAI, Groq or a local server. metldr saves no audio."),
+    ("Local storage", "Removing metldr clears chats, projects, tasks, schedules, summaries, search text, keys and usage counts stored in Chrome."),
+    ("Privacy", "metldr has no server and never sells your data or uses it for ads or training."),
 ];
 
 fn open_policy(state: &mut State, _: &mut Tx) {
