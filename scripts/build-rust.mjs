@@ -197,7 +197,10 @@ try {
     await runPool(crates.map(crate => async () => {
       const targetDir = wasmTargetDir(crate);
       const output = crate.profile ?? profile;
-      const args = ['build', '--profile', output, ...cargoBuildArgs(crate), '--target-dir', targetDir];
+      // Only the guest needs a standalone codec. Keep the worker's library in Cargo's
+      // dependency cache so building the guest cannot replace it with a different feature set.
+      const command = crate.name === 'metldr-answer-codec' ? ['rustc', '--crate-type', 'cdylib'] : ['build'];
+      const args = [...command, '--profile', output, ...cargoBuildArgs(crate), '--target-dir', targetDir];
       const env = crate.pdfium ? await pdfiumEnv() : cargoEnv;
       await runAsync('cargo', args, `Cargo (${crate.name})`, false, env);
       if (failure) return;
