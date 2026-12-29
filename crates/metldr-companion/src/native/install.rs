@@ -271,7 +271,7 @@ fn uninstall_at(root: &Path, browsers: &[(&str, PathBuf)]) -> Result<()> {
     let filename = format!("{HOST}.json");
     for (name, hosts) in browsers {
         let path = hosts.join(&filename);
-        let ours = super::config::read_bounded(&path)
+        let ours = super::config::read_installed(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .is_some_and(|manifest| manifest["name"] == HOST && manifest["path"] == executable);
