@@ -1,15 +1,11 @@
-// The reply suggestions' frame beside a Gmail reply. It takes the thread from the extension, never
-// from the page around it, and tells the page only the size it needs, when to close, and the reply
-// the reader picked.
+// Gmail receives only size and dismissal through the page. The extension
+// routes the chosen reply to the compose view that opened this card.
 import init, { inpage_theme, replies_phase, start_replies } from '/chat/rune/metldr_panel.js'
 
 const post = message => parent.postMessage({ metldr: 'replies', ...message }, '*')
 const phase = report => replies_phase(JSON.stringify(report))
-let thread = null
-let suggestions = []
-let asked = 0
+let job = null
 let pending = null
-let opening = null
 
 async function fonts() {
   const manifest = await (await fetch('/chat/fonts/manifest.json')).json()
@@ -17,52 +13,46 @@ async function fonts() {
   return Promise.all(manifest.fonts.map(read))
 }
 
-// The thread's replies: the kept ones, or new ones the extension writes from the thread.
-async function load(fresh) {
-  if (!thread) return
-  const ask = ++asked
-  phase({ phase: 'writing' })
-  const request = { type: 'GENERATE_REPLY_SUGGESTIONS', emailId: thread, forceRegenerate: fresh }
-  const reply = await chrome.runtime.sendMessage(request).catch(error => ({ error: error.message }))
-  // A pending switch may still be the same thread. Keep its answer only if it is.
-  while (pending && ask === asked) await pending
-  if (ask !== asked) return
-  suggestions = reply?.suggestions ?? []
-  if (suggestions.length) phase({ phase: 'ready', suggestions })
-  else if (reply?.error && reply.error !== 'no valid suggestions generated') phase({ phase: 'failed', error: reply.error })
-  else phase({ phase: 'empty' })
+async function request(current, name, body) {
+  const { thread: emailId, opening } = current
+  const insert = name === 'insert'
+  current.busy = true
+  if (!insert) phase({ phase: 'writing' })
+  const message = insert
+    ? { type: 'INSERT_REPLY', emailId, opening, body }
+    : { type: 'GENERATE_REPLY_SUGGESTIONS', emailId, opening, forceRegenerate: name === 'retry' }
+  const reply = await chrome.runtime.sendMessage(message).catch(error => ({ error: error.message }))
+  while (pending && job === current) await pending
+  if (job !== current) return
+  current.busy = false
+  if (insert && reply?.success) return
+  if (reply?.error || insert) phase({ phase: 'failed', opening, error: reply?.error || 'The reply could not be inserted.' })
+  else if (reply?.suggestions?.length) phase({ phase: 'ready', opening, suggestions: reply.suggestions })
+  else phase({ phase: 'empty', opening })
 }
 
-// The current job, read from the Gmail tab's script through the extension.
-async function pull(retry = false) {
-  const request = chrome.runtime.sendMessage({ type: 'INPAGE_PULL' }).catch(() => null)
-  pending = request
-  const job = await request
-  if (pending !== request) return
+// Only repeated nudges for the very same opening share work. A reopened
+// thread may have been refreshed while the frame was hidden.
+async function pull() {
+  const next = chrome.runtime.sendMessage({ type: 'INPAGE_PULL' }).catch(() => null)
+  pending = next
+  const received = await next
+  if (pending !== next) return
   pending = null
-  if (retry) {
-    if (job?.opening === opening && job.thread === thread) load(true)
-    return
-  }
-  opening = job?.opening
-  if (job?.thread === thread) return
-  thread = job?.thread ?? null
-  suggestions = []
-  if (thread) load(false)
-  else asked++
+  if (job && job.opening === received?.opening && job.thread === received.thread) return
+  job = received?.thread && received.opening ? received : null
+  if (job) void request(job, 'open')
+  else phase({ phase: 'writing' })
 }
 
-const actions = name => {
-  if (pending || !opening) return
-  if (name === 'retry') return pull(true)
-  const index = Number(name.split(':')[1])
-  const picked = suggestions[index]
-  if (name.startsWith('insert:') && picked) post({ insert: picked.body, opening })
+const actions = (name, opening, body) => {
+  if (pending || !job || job.busy || job.opening !== opening) return
+  void request(job, name, body)
 }
 
 const [files, stored] = await Promise.all([fonts(), chrome.storage.local.get('theme'), init()])
 const sized = (width, height) => post({ size: [width, height] })
-start_replies(files, stored.theme ?? 'catppuccin', sized, () => post({ close: true, opening }), actions)
+start_replies(files, stored.theme ?? 'catppuccin', sized, () => post({ close: true, opening: job?.opening }), actions)
 chrome.storage.onChanged.addListener((changes, area) => {
   const theme = area === 'local' ? changes.theme?.newValue : undefined
   if (typeof theme === 'string') inpage_theme(theme)

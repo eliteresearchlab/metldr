@@ -2,6 +2,7 @@
 //! written by the preferred route, indexed for search and counted in stats (see `crate::email`).
 
 use super::*;
+use super::background::ReplyOpening;
 use crate::{email, stats as counts};
 use web_sys::IdbTransactionMode;
 
@@ -47,9 +48,13 @@ async fn read(store: &str, id: &str, field: &str) -> Option<Value> {
 }
 
 /// Keeps `value` for `id` in `store` as `{emailId, value}`; `None` deletes it.
-async fn write(store: &str, id: &str, value: Option<&Value>) {
-    let Some(db) = page_summary::cache().await else { return };
+async fn write(
+    store: &str, id: &str, value: Option<&Value>, edit: Option<&ReplyEdit<'_>>, job: Option<&ReplyOpening<'_>>,
+) -> Result<(), Error> {
+    let db = page_summary::cache().await.ok_or("The email cache is unavailable.")?;
     let written = async {
+        if let Some(job) = job { job.check().await?; }
+        if let Some(edit) = edit { edit.check()?; }
         let tx = db.transaction_with_str_and_mode(store, IdbTransactionMode::Readwrite).map_err(err)?;
         let files = tx.object_store(store).map_err(err)?;
         match value {
@@ -59,17 +64,28 @@ async fn write(store: &str, id: &str, value: Option<&Value>) {
         .map_err(err)?;
         idb::finished(&tx).await
     };
-    let _ = written.await;
+    let result = written.await;
     db.close();
+    result
 }
 
 /// The model's JSON answer to `prompt` on the preferred route, and the model.
-async fn answer(system: &str, prompt: String, schema: &Value) -> Result<(Value, String), Error> {
+async fn answer(
+    system: &str, prompt: String, schema: &Value,
+    reply_job: Option<(&ReplyOpening<'_>, &ReplyEdit<'_>)>,
+) -> Result<(Value, String), Error> {
+    if !background::consented().await { return Err("Data use was declined.".into()); }
     let target = target(None, None).await?;
     let model = target.model.clone();
     let system = &crate::page::with_notes(system, &notes().await);
     let messages = [Message { pictures: Vec::new(), role: Role::User, content: prompt }];
     crate::gateway::check_conversation(system, &messages).map_err(str::to_owned)?;
+    if let Some((job, edit)) = reply_job {
+        job.check().await?;
+        edit.check()?;
+    } else if !background::consented().await {
+        return Err("Data use was declined.".into());
+    }
     let stop = StreamCancel::default();
     let (text, _) = reply(target, system, &messages, Some(schema), &stop, &mut |_| {}).await?;
     let parsed = email::parse_json(&text).ok_or("The model did not answer with JSON.")?;
@@ -87,24 +103,66 @@ async fn kept_replies(id: &str) -> Option<Vec<Value>> {
     (!replies.is_empty()).then_some(replies)
 }
 
-/// Writes, keeps and counts reply suggestions for `id`; an empty list when the model gave none.
-async fn written_replies(id: &str, content: &str, summary: &Value, metadata: &Value) -> Vec<Value> {
-    let prompt = email::reply_prompt(metadata, summary, content);
-    let Ok((parsed, _)) = answer(email::REPLY_SYSTEM, prompt, &email::reply_schema()).await else {
-        return Vec::new();
-    };
-    let replies = email::replies_from(&parsed);
-    if !replies.is_empty() {
-        write(REPLIES, id, Some(&json!(replies))).await;
-        stats::record(&counts::Event::Replies(replies.len() as f64)).await;
+// Keep only outstanding edits. A refresh supersedes an older model answer,
+// including while IndexedDB opens, without blocking work on other threads.
+#[derive(PartialEq)]
+enum Edit { Summary, Replies, Insert }
+
+thread_local! {
+    static EDITS: RefCell<HashMap<String, Rc<Edit>>> = RefCell::default();
+}
+
+pub(super) struct ReplyEdit<'a> {
+    id: &'a str,
+    owner: Rc<Edit>,
+}
+
+impl<'a> ReplyEdit<'a> {
+    fn begin(id: &'a str, kind: Edit) -> Result<Self, Error> {
+        EDITS.with_borrow_mut(|edits| {
+            if let Some(old) = edits.get(id)
+                && (kind == Edit::Insert || kind != Edit::Summary && **old == Edit::Summary)
+            {
+                return Err("This thread is refreshing. Try again.".into());
+            }
+            let owner = Rc::new(kind);
+            edits.insert(id.to_owned(), owner.clone());
+            Ok(Self { id, owner })
+        })
     }
-    replies
+
+    fn current(&self) -> bool {
+        EDITS.with_borrow(|edits| edits.get(self.id).is_some_and(|owner| Rc::ptr_eq(owner, &self.owner)))
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if self.current() { Ok(()) } else { Err("The email changed.".into()) }
+    }
+}
+
+impl Drop for ReplyEdit<'_> {
+    fn drop(&mut self) {
+        if self.current() { EDITS.with_borrow_mut(|edits| edits.remove(self.id)); }
+    }
+}
+
+/// Recheck the exact text on the card even if its opening is unchanged:
+/// refreshing the summary in another tab invalidates the old suggestions.
+pub(super) async fn check_pick<'a>(job: &ReplyOpening<'a>, body: &str) -> Result<ReplyEdit<'a>, Error> {
+    let edit = ReplyEdit::begin(job.id, Edit::Insert)?;
+    let visible = email::thread::suggestions(kept_replies(job.id).await.unwrap_or_default());
+    let items = visible["suggestions"].as_array().ok_or("No reply suggestions.")?;
+    if !items.iter().any(|reply| reply["body"] == body) {
+        return Err("The reply changed.".into());
+    }
+    job.check().await?;
+    edit.check()?;
+    Ok(edit)
 }
 
 /// The summary of email `content`: `{summary, action_items, dates, key_facts, tags, domain,
 /// intent, reasoning, urgency, model, time_ms, cached}`, the kept one unless `force`. With an
-/// `id` the email and its summary are indexed for search, and replies are written in the
-/// background when none are kept.
+/// `id` the email and its summary are indexed for search.
 pub(super) async fn email_summary(
     content: String,
     id: Option<String>,
@@ -114,6 +172,10 @@ pub(super) async fn email_summary(
     let started = js_sys::Date::now();
     let id = id.filter(|id| !id.is_empty());
     let subject = metadata["subject"].as_str().filter(|s| !s.is_empty());
+    let refresh = match id.as_deref() {
+        Some(id) if force => Some(ReplyEdit::begin(id, Edit::Summary)?),
+        _ => None,
+    };
     if let Some(id) = id.as_deref().filter(|_| !content.is_empty()) {
         let (text, source) = (content.clone(), source(id, subject.unwrap_or("Email Thread")));
         spawn_local(async move {
@@ -122,14 +184,8 @@ pub(super) async fn email_summary(
     }
     if let Some(id) = id.as_deref() {
         if force {
-            write(REPLIES, id, None).await;
+            write(REPLIES, id, None, refresh.as_ref(), None).await?;
         } else if let Some(mut kept) = read(SUMMARIES, id, "value").await.filter(Value::is_object) {
-            if kept_replies(id).await.is_none() {
-                let (id, summary) = (id.to_owned(), kept.clone());
-                spawn_local(async move {
-                    written_replies(&id, &content, &summary, &metadata).await;
-                });
-            }
             kept["time_ms"] = json!((js_sys::Date::now() - started).round());
             kept["cached"] = json!(true);
             return Ok(kept);
@@ -137,28 +193,25 @@ pub(super) async fn email_summary(
     }
     let facts = email::facts(&content);
     let prompt = email::summary_prompt(&metadata, &email::snippet(&content), &facts);
-    let (parsed, model) = answer(email::SUMMARY_SYSTEM, prompt, &email::summary_schema()).await?;
+    let (parsed, model) = answer(email::SUMMARY_SYSTEM, prompt, &email::summary_schema(), None).await?;
     let mut summary = email::summary_from(&parsed, &facts, &model);
     let ms = (js_sys::Date::now() - started).round();
     summary["time_ms"] = json!(ms);
     summary["cached"] = json!(false);
     let words_in = content.split_whitespace().count() as f64;
     let text = summary["summary"].as_str().unwrap_or_default();
-    if let Some(id) = id {
-        write(SUMMARIES, &id, Some(&summary)).await;
+    if let Some(id) = id.as_deref() {
+        let _ = write(SUMMARIES, id, Some(&summary), refresh.as_ref(), None).await;
+        if let Some(refresh) = &refresh { refresh.check()?; }
         if let Some(count) = metadata["emailCount"].as_u64() {
-            keep_count(&id, count).await;
+            keep_count(id, count).await;
         }
         let actions = summary["action_items"].as_array().into_iter().flatten().filter_map(Value::as_str);
         let indexed = std::iter::once(text).filter(|t| !t.is_empty())
             .chain(actions).collect::<Vec<_>>().join("\n");
-        let source = source(&id, subject.unwrap_or("Email"));
-        let kept = summary.clone();
+        let source = source(id, subject.unwrap_or("Email"));
         spawn_local(async move {
             let _ = search_store::search_index_summary(indexed, source).await;
-            if kept_replies(&id).await.is_none() {
-                written_replies(&id, &content, &kept, &metadata).await;
-            }
         });
     }
     let event = counts::Event::Summary {
@@ -174,20 +227,32 @@ pub(super) async fn email_summary(
     Ok(summary)
 }
 
-/// Suggestions from the thread, falling back to the saved summary when the tab could not read it.
-pub(super) async fn email_replies(id: &str, content: &str, metadata: &Value, force: bool) -> Option<Vec<Value>> {
+/// Only an explicit opening or retry can send the thread for reply suggestions.
+pub(super) async fn email_replies(job: &ReplyOpening<'_>, force: bool) -> Result<Vec<Value>, Error> {
+    let id = job.id;
+    let edit = ReplyEdit::begin(id, Edit::Replies)?;
     if force {
-        write(REPLIES, id, None).await;
+        write(REPLIES, id, None, Some(&edit), Some(job)).await?;
     } else if let Some(kept) = kept_replies(id).await {
-        return Some(kept);
+        job.check().await?;
+        edit.check()?;
+        return Ok(kept);
     }
     let summary = read(SUMMARIES, id, "value").await.unwrap_or_default();
-    let content = match content.trim() {
-        "" => summary["summary"].as_str().unwrap_or_default(),
-        _ => content,
-    };
-    let replies = written_replies(id, content, &summary, metadata).await;
-    (!replies.is_empty()).then_some(replies)
+    let read = job.read().await?;
+    let content = read["content"].as_str().filter(|text| !text.trim().is_empty())
+        .or_else(|| summary["summary"].as_str()).unwrap_or_default();
+    if content.trim().is_empty() { return Ok(Vec::new()); }
+    let prompt = email::reply_prompt(&read["metadata"], &summary, content);
+    let (parsed, _) = answer(email::REPLY_SYSTEM, prompt, &email::reply_schema(), Some((job, &edit))).await?;
+    let replies = email::replies_from(&parsed);
+    if !replies.is_empty() {
+        write(REPLIES, id, Some(&json!(replies)), Some(&edit), Some(job)).await?;
+        stats::record(&counts::Event::Replies(replies.len() as f64)).await;
+    }
+    job.check().await?;
+    edit.check()?;
+    Ok(replies)
 }
 
 /// The kept summary of email `id` and how many messages its thread had: `{cached, emailCount}`.
