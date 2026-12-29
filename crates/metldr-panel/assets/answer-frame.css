@@ -9,11 +9,11 @@
 body { margin: 0; padding-block: 0.5rem; padding-inline: 0.5rem; }
 img, svg, video { max-inline-size: 100%; block-size: auto; }
 input, textarea, select { font: inherit; font-size: max(16px, 1rem); }
-button, input, select, textarea { color: inherit; }
+:where(button, [role="button"]) { min-inline-size: 44px; min-block-size: 44px; }
 button, a, [role="button"] { touch-action: manipulation; }
 button, [role="button"] { user-select: none; }
 :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
-button:active, [role="button"]:active { scale: 0.97; }
 @media (prefers-reduced-motion: no-preference) {
+  button:enabled:active, [role="button"]:active { scale: 0.97; }
   button, [role="button"] { transition: scale 120ms var(--ease-out, ease-out); }
 }

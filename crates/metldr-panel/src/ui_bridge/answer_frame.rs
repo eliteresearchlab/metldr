@@ -527,22 +527,13 @@ fn nonce() -> Result<String, JsValue> {
         .ok_or_else(|| crate::err("Secure randomness is unavailable."))?
         .crypto()?
         .get_random_values_with_u8_array(&mut bytes)?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 
 fn js_source_literal(code: &str) -> Result<String, String> {
     Ok(serde_json::to_string(code)
         .map_err(|error| error.to_string())?
         .replace('<', "\\u003c"))
-}
-
-fn escape_html_attribute(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('\'', "&#39;")
 }
 
 const ANSWER_RUNTIME_PATH: &str = "/chat/answer-frame.js";
@@ -583,7 +574,7 @@ async fn answer_runtime() -> Result<String, JsValue> {
         if Reflect::get(&result, &"done".into())?.as_bool() == Some(true) {
             break;
         }
-        let chunk = Uint8Array::new(&Reflect::get(&result, &"value".into())?);
+        let chunk = Reflect::get(&result, &"value".into())?.dyn_into::<Uint8Array>()?;
         let length = chunk.length() as usize;
         if bytes.len().saturating_add(length) > MAX_ANSWER_RUNTIME_BYTES {
             let _ = reader.cancel();
@@ -591,7 +582,9 @@ async fn answer_runtime() -> Result<String, JsValue> {
                 "Packaged answer runtime exceeds its size limit.",
             ));
         }
-        bytes.extend_from_slice(&chunk.to_vec());
+        let offset = bytes.len();
+        bytes.resize(offset + length, 0);
+        chunk.copy_to(&mut bytes[offset..]);
     }
     String::from_utf8(bytes).map_err(|_| crate::err("Packaged answer runtime is not valid UTF-8."))
 }
@@ -609,9 +602,9 @@ fn source_html(
     let inner = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'nonce-{nonce}' 'unsafe-eval' blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; media-src 'none'; font-src data:\"></head><body><script type=\"application/json\" id=\"metldr-answer-program\">{program}</script><script type=\"module\" nonce=\"{nonce}\">const style=document.createElement('style');style.textContent={base_css};document.head.append(style);const script=document.createElement('script');script.type='module';script.nonce={nonce_literal};script.textContent={runtime};document.head.append(script);</script></body></html>"
     );
-    let inner = escape_html_attribute(&inner);
+    let inner = metldr_conversation::escape_html(&inner);
     Ok(format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'nonce-{nonce}' 'unsafe-eval' blob:; img-src data: blob:; style-src 'unsafe-inline'; frame-src about:; worker-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><style>body{{margin:0}}iframe{{display:block;inline-size:100%;block-size:100dvh;border:0}}</style><title>metldr answer</title></head><body><iframe title=\"Interactive answer\" sandbox=\"allow-scripts\" srcdoc=\"{inner}\"></iframe></body></html>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'nonce-{nonce}' 'unsafe-eval' blob:; img-src data: blob:; style-src 'unsafe-inline'; frame-src about:; worker-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><style>:root{{color-scheme:light dark}}body{{margin:0}}iframe{{display:block;inline-size:100%;block-size:100dvh;border:0}}</style><title>metldr answer</title></head><body><iframe title=\"Interactive answer\" sandbox=\"allow-scripts\" srcdoc=\"{inner}\"></iframe></body></html>"
     ))
 }
 

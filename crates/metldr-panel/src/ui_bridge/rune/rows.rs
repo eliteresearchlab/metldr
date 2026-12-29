@@ -55,7 +55,7 @@ pub(super) fn status(s: &State, text: impl Into<String>, error: bool) -> El {
     if error { line.role("alert").color(s.preferences.palette().red) } else { line.role("status") }
 }
 
-fn feedback(el: El, p: &Palette, enabled: bool) -> El {
+pub(super) fn feedback(el: El, p: &Palette, enabled: bool) -> El {
     if !enabled { return el; }
     let el = el.hover(p.hover).press(p.press);
     if p.molded() || p.retro() { el.press_travel(d::FOCUS) } else { el.press_scale(theme::PRESS_SCALE) }

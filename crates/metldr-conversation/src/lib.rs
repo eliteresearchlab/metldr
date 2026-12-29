@@ -10,7 +10,7 @@ mod projection;
 mod table;
 mod usage;
 
-pub use chart::{Chart, ChartDatum, ChartKind, MAX_CHART_BYTES, MAX_CHART_EXPORT_BYTES, file_name};
+pub use chart::{Chart, ChartDatum, ChartKind, MAX_CHART_BYTES, MAX_CHART_EXPORT_BYTES, escape_html, file_name};
 pub use content::{ArtifactCompletion, ArtifactPresentation, Change, Completion, Content, Ending};
 pub use generated::{
     AnswerHeight, AnswerView, CompleteSource, GeneratedAnswer, GeneratedUpdate, MAX_GENERATED_BYTES,
