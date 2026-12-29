@@ -229,9 +229,7 @@ fn stopped() -> Result<(), &'static str> {
 /// tasks that run now, in a panel or here.
 async fn ready() -> (bool, Vec<String>) {
     let look = async {
-        let normal = js_sys::JSON::parse(r#"{"windowTypes":["normal"]}"#)?;
-        let windows = await_call(&chrome_api("windows")?, "getAll", &[normal]).await?;
-        let window = js_sys::Array::from(&windows).iter().any(|w| get(&w, "incognito").is_ok_and(|on| on == false));
+        let window = normal_windows().await?.iter().any(|w| get(&w, "incognito").is_ok_and(|on| on == false));
         let navigator = get(&js_sys::global(), "navigator")?;
         let held = get(&await_call(&get(&navigator, "locks")?, "query", &[]).await?, "held")?;
         let held = js_sys::Array::from(&held).iter().filter_map(|lock| {
