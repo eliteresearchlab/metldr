@@ -24,11 +24,10 @@ pub(crate) async fn rerank<'a>(
     previous: &[&str],
     lines: &[&'a str],
 ) -> Option<(Vec<&'a str>, Option<f32>)> {
-    let profile = route()?;
     if lines.len() < 2 {
         return None;
     }
-    let client = profile.system_one_client().ok()?;
+    let client = route()?.system_one_client().ok()?;
     order(&client, goal, previous, lines).await
 }
 
