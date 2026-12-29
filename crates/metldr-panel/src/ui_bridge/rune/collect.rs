@@ -260,9 +260,17 @@ fn saved(chat: &str) -> Option<Collection> {
 
 /// The rows go with their chat; another chat's rows stay.
 pub(super) fn forget(chat: &str) {
-    if saved(chat).is_some() && let Some(storage) = draft::storage() && let Ok(key) = slot(chat) {
-        let _ = storage.remove_item(&key);
+    if let Some(storage) = draft::storage() {
+        let _ = forget_from(&storage, chat);
     }
+}
+
+pub(super) fn forget_from(storage: &web_sys::Storage, chat: &str) -> Result<(), JsValue> {
+    let key = slot(chat)?;
+    if is_project_key(chat) || storage.get_item(&key)?.is_some_and(|raw| for_chat(&raw, chat).is_some()) {
+        storage.remove_item(&key)?;
+    }
+    Ok(())
 }
 
 /// Copies the matching source collection to the new project slot before the move commits,

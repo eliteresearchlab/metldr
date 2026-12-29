@@ -1,6 +1,6 @@
 use crate::{Result, model::Source};
 use redb::TableDefinition;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 
 pub(super) const FORMAT: u8 = 26;
@@ -153,6 +153,15 @@ pub(super) struct Conversation {
     pub source: Option<String>,
 }
 
+// Imported runs, actions and workflows can have zero-padded numbers.
+pub(super) fn record_number(profile: &Profile, id: &str) -> Result<u64> {
+    id.strip_prefix(&profile.store)
+        .and_then(|suffix| suffix.strip_prefix(':'))
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .filter(|number| *number > 0 && *number < profile.next)
+        .ok_or_else(|| "invalid saved record identity".into())
+}
+
 pub(super) fn conversation_number(profile: &Profile, id: &str) -> Result<u64> {
     let suffix = id
         .strip_prefix(profile.store.as_str())
@@ -227,7 +236,7 @@ pub(super) fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(output.0)
 }
 
-pub(super) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+pub(super) fn decode<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T> {
     if bytes.len() > RECORD_MAX {
         return Err("saved history record exceeds bound".into());
     }

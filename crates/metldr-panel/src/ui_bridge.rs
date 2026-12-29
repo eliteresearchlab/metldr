@@ -234,10 +234,13 @@ impl UiBridge {
     }
 }
 
+fn companion_owner(scope: &Scope) -> String {
+    format!("companion:{}:{}{}", scope.store.len(), scope.store, scope.conversation)
+}
+
 impl Core {
     fn chat_owner(&self) -> String {
-        let scope = &self.scope;
-        format!("companion:{}:{}{}", scope.store.len(), scope.store, scope.conversation)
+        companion_owner(&self.scope)
     }
 
     fn ensure_current(&self) -> Result<(), FlowError> {
@@ -313,7 +316,12 @@ impl Core {
         };
         let expected = match work {
             NavigationWork::Send(request) | NavigationWork::Retry(request) => {
-                match flow.change_conversation(&request).await {
+                let result = if matches!(request.change, Change::Delete) {
+                    rune::projects::delete_saved(flow.clone(), request).await
+                } else {
+                    flow.change_conversation(&request).await
+                };
+                match result {
                     Ok(receipt) => {
                         self.owner
                             .borrow_mut()

@@ -6,7 +6,7 @@ use ::rune::Icon;
 #[derive(Default)]
 pub(super) struct Tabs {
     rows: Vec<Tab>,
-    closing: Option<String>,
+    pub(super) closing: Option<String>,
     selected_title: Option<(String, String)>,
 }
 
@@ -99,10 +99,19 @@ pub(super) enum Completion {
     Search,
 }
 
+struct Deletion {
+    scope: crate::history::Scope,
+    title: String,
+    draft_version: u64,
+    consent: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Conversations {
     open: bool,
     pub(super) busy: bool,
+    deleting: Option<Deletion>,
+    pending_delete: Option<String>,
     page: Option<super::super::conversations::Page>,
     /// The title search; empty lists chats by date.
     search: TextEdit,
@@ -133,12 +142,31 @@ impl Conversations {
     /// Closes the dialog from Escape or its backdrop; the dialog returns focus to its trigger.
     pub(super) fn dismiss(&mut self) {
         self.open = false;
+        self.deleting = None;
         self.search = TextEdit::default();
         self.unfinished = false;
     }
 
     pub(super) fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub(super) fn is_deleting(&self) -> bool {
+        self.deleting.is_some()
+    }
+
+    pub(super) fn deleting_chat(&self) -> bool {
+        self.pending_delete.is_some()
+    }
+
+    pub(super) fn take_pending_delete(&mut self) -> Option<String> {
+        self.pending_delete.take()
+    }
+
+    pub(super) fn keep(&mut self, tx: &mut Tx) {
+        self.deleting = None;
+        self.error = None;
+        tx.focus("saved-chat-delete");
     }
 
     pub(super) fn set_older_cursor(&mut self, cursor: Option<String>, older: bool) {
@@ -379,8 +407,17 @@ impl Conversations {
                 typography,
                 "Close",
                 "saved-chats-close".into(),
-                true,
-                |state, tx| state.conversations.close(tx),
+                !(self.busy && self.deleting_chat()),
+                |state, tx| {
+                    if state.conversations.busy && state.conversations.deleting_chat() {
+                        return;
+                    }
+                    if state.conversations.is_deleting() {
+                        state.conversations.keep(tx);
+                    } else {
+                        state.conversations.close(tx);
+                    }
+                },
             ));
         let search = ::rune::el::text_input(&self.search, typography.input())
             .key("saved-chats-search")
@@ -421,7 +458,34 @@ impl Conversations {
                 |state, _| action(state, Action::Retry),
             ));
         }
-        if let Some(page) = &self.page {
+        if let Some(ask) = &self.deleting {
+            let title = format!("Delete \"{}\"?", ask.title);
+            let detail = rows::hint(
+                state,
+                "This removes the chat, its draft, collected rows, file links and usage counts. Original files and recovery copies stay.",
+            );
+            let keep = rows::action(
+                state,
+                "saved-chat-keep",
+                "Cancel",
+                false,
+                !self.busy,
+                Cue::Page,
+                |s, tx| s.conversations.keep(tx),
+            )
+            .self_start();
+            let confirm = rows::danger(
+                state,
+                "saved-chat-confirm",
+                "Delete",
+                !self.busy,
+                delete_chat,
+            )
+            .self_start();
+            list = list
+                .child(rows::group(state, &title, 2, detail.role("alert")))
+                .child(rows::actions(keep, confirm));
+        } else if let Some(page) = &self.page {
             if page.conversations.is_empty() {
                 list = list.child(typography.text(match (self.search.text.trim().is_empty(), self.unfinished) {
                     (true, false) => "No saved chats",
@@ -431,12 +495,13 @@ impl Conversations {
             }
             for item in &page.conversations {
                 let id = item.id.clone();
+                let current = item.id == core.scope.conversation;
                 let title = if item.title.text.is_empty() {
                     chat_labels::new()
                 } else {
                     &item.title.text
                 };
-                list = list.child(chat_row(
+                let open = chat_row(
                     p,
                     typography,
                     title,
@@ -453,7 +518,12 @@ impl Conversations {
                             action(state, Action::Select(id.clone()));
                         }
                     },
-                ));
+                );
+                list = list.child(if current && available && projects::idle(state) {
+                    deletable_chat_row(state, open, "saved-chat-delete", ask_delete)
+                } else {
+                    open
+                });
             }
         }
         let footer = row()
@@ -492,11 +562,11 @@ impl Conversations {
             .fill(p.page)
             .transition(super::theme::sheet(p))
             .child(header)
-            .child(search)
+            .children(self.deleting.is_none().then_some(search))
             .child(list.shrink().min_h(0.0).scroll(ScrollSpec {
                 stick_bottom: false,
             }))
-            .child(footer)
+            .children(self.deleting.is_none().then_some(footer))
     }
 
     /// Older and Latest messages above the thread, each only when it leads somewhere.
@@ -511,6 +581,31 @@ impl Conversations {
         });
         (older.is_some() || latest.is_some()).then(|| row().w_full().justify_center().gap(8.0).children(older).children(latest))
     }
+}
+
+pub(super) const TRASH: Icon = Icon {
+    name: "delete-chat",
+    view: 24.0,
+    body: r#"<path d="M4 6h16M9 6V3h6v3M6 6l1 14q0 1 1 1h8q1 0 1-1l1-14m-8 4v7m4-7v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// A saved chat row paired with a Delete chat icon button for the active chat.
+pub(super) fn deletable_chat_row(
+    state: &State,
+    open: El,
+    key: &'static str,
+    on_delete: fn(&mut State, &mut Tx),
+) -> El {
+    let p = state.preferences.palette();
+    let delete = icon_button(&TRASH, d::ICON, d::TARGET, theme::chat::ROW, p)
+        .key(key)
+        .label("Delete chat");
+    row()
+        .w_full()
+        .items_center()
+        .gap(d::HINT)
+        .child(open.grow(1.0).shrink().min_w(0.0))
+        .child(rows::button(state, delete, true, Cue::Press, on_delete))
 }
 
 pub(super) const CLOSE: Icon = Icon {
@@ -623,6 +718,94 @@ fn action(state: &mut State, action: Action) {
             }
         }
         Action::LatestArchive => state.conversations.load_archive(&core, &updates, None),
+    }
+}
+
+fn ask_delete(state: &mut State, tx: &mut Tx) {
+    let Some(core) = state.core() else { return };
+    if state.conversations.busy || !projects::idle(state) {
+        state.conversations.error = Some(FlowError::HistoryBusy.to_string());
+        return;
+    }
+    if state.draft.preedit.is_some() {
+        state.conversations.error = Some("Finish composing your draft first.".into());
+        return;
+    }
+    let Some(title) = state
+        .conversations
+        .page
+        .as_ref()
+        .and_then(|page| {
+            page.conversations
+                .iter()
+                .find(|item| item.id == core.scope.conversation)
+        })
+        .map(|item| {
+            if item.title.text.is_empty() {
+                chat_labels::new().to_owned()
+            } else {
+                item.title.text.clone()
+            }
+        })
+    else {
+        state.conversations.error = Some(FlowError::HistoryStale.to_string());
+        return;
+    };
+    state.conversations.deleting = Some(Deletion {
+        scope: core.scope.clone(),
+        title,
+        draft_version: state.draft_version,
+        consent: state.stats.consent.get(),
+    });
+    state.conversations.error = None;
+    tx.focus("saved-chat-keep");
+}
+
+fn delete_chat(state: &mut State, tx: &mut Tx) {
+    if state.conversations.busy {
+        return;
+    }
+    let Some(ask) = state.conversations.deleting.take() else {
+        return;
+    };
+    let (Some(core), Some(updates)) = (state.core().cloned(), state.updates.clone()) else {
+        return;
+    };
+    if !projects::idle(state) {
+        state.conversations.error = Some(FlowError::HistoryBusy.to_string());
+        tx.focus("saved-chat-delete");
+        return;
+    }
+    if state.draft.preedit.is_some() {
+        state.conversations.error = Some("Finish composing your draft first.".into());
+        tx.focus("saved-chat-delete");
+        return;
+    }
+    if core.scope != ask.scope {
+        state.conversations.error = Some("The chat changed. Check it before deleting.".into());
+        tx.focus("saved-chat-delete");
+        return;
+    }
+    if state.draft_version != ask.draft_version {
+        state.conversations.error = Some("The draft changed. Check it before deleting.".into());
+        tx.focus("saved-chat-delete");
+        return;
+    }
+    if state.stats.consent.get() != ask.consent {
+        state.conversations.error = Some("Data access changed. Reopen Saved chats.".into());
+        tx.focus("saved-chat-delete");
+        return;
+    }
+    state.tabs.closing = None;
+    state.conversations.pending_delete = Some(ask.scope.conversation);
+    state.projects.after_delete = Some(Default::default());
+    state
+        .conversations
+        .navigate(&core, &updates, Some(Change::Delete));
+    if !state.conversations.busy {
+        state.conversations.take_pending_delete();
+        state.flush_after_delete(tx);
+        tx.focus("saved-chat-delete");
     }
 }
 

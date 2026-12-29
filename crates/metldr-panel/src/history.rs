@@ -120,6 +120,8 @@ pub(crate) struct RunPage {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Change {
     Create,
+    Delete,
+    CheckDelete,
     Select { conversation: String },
 }
 
@@ -577,6 +579,10 @@ fn validate_changed(changed: &Changed, expected: &Scope, change: &Change) -> Res
             && changed.current.scope != changed.original)
         || match change {
             Change::Create => changed.original.conversation == expected.conversation,
+            Change::Delete | Change::CheckDelete => {
+                changed.original.conversation == expected.conversation
+                    || changed.current.scope.conversation == expected.conversation
+            }
             Change::Select { conversation } => changed.original.conversation != *conversation,
         }
     {

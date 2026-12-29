@@ -7,10 +7,6 @@ pub(super) use files::preview;
 pub(super) const KEY: &str = "metldr.projects";
 const CHANGED: &str = "Projects changed in another panel. Reopen Projects to load the changes.";
 const SAVE_ERROR: &str = "Chrome could not save the project. Your changes are still here.";
-const TRASH: ::rune::Icon = ::rune::Icon {
-    name: "delete-chat", view: 24.0,
-    body: r#"<path d="M4 6h16M9 6V3h6v3M6 6l1 14q0 1 1 1h8q1 0 1-1l1-14m-8 4v7m4-7v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
 pub(super) const FOLDER: ::rune::Icon = ::rune::Icon {
     name: "metldr-projects",
     view: 24.0,
@@ -162,6 +158,78 @@ async fn load() -> Result<(String, Catalog), &'static str> {
     let catalog: Catalog = serde_json::from_str(&raw).map_err(|_| invalid)?;
     catalog.validate().map_err(|_| invalid)?;
     Ok((raw, catalog))
+}
+
+
+// Keep only the request identity across a disconnect. A marker is never authority
+// to issue a delete. Recovery only asks for an existing receipt.
+fn deletion_slot(store: &str) -> String {
+    format!("metldr.pendingDeletion:{store}")
+}
+
+async fn clear_marker(slot: &str) -> Result<(), JsValue> {
+    crate::await_call(&store::local()?, "remove", &[slot.into()]).await.map(|_| ())
+}
+
+async fn finish_deletion(scope: &Scope, slot: &str) -> Result<(), JsValue> {
+    let owner = super::super::companion_owner(scope);
+    draft::forget_companion(&scope.store, &scope.conversation)?;
+    let link = ChatLink::companion(&scope.store, &scope.conversation);
+    let (_, mut catalog) = load().await.map_err(|_| JsValue::NULL)?;
+    if catalog.chat(&link).is_some() {
+        catalog.chats.retain(|chat| chat.link != link);
+        let next = serde_json::to_string(&catalog).map_err(|_| JsValue::NULL)?;
+        store::keep(&[(KEY, next.into())]).await?;
+    }
+    gateway::remove_usage(&owner, None).await?;
+    crate::pins::forget_owners(vec![owner]).await?;
+    clear_marker(slot).await
+}
+
+async fn recover_deletion(flow: &FlowClient, store_id: &str, slot: &str, retry: Option<&str>) -> Result<(), JsValue> {
+    let value = store::value(slot).await?;
+    if value.is_undefined() { return Ok(()); }
+    let raw = value.as_string().ok_or(JsValue::NULL)?;
+    let (id, scope): (String, Scope) = serde_json::from_str(&raw).map_err(|_| JsValue::NULL)?;
+    scope.validate().map_err(|_| JsValue::NULL)?;
+    if scope.store != store_id { return Err(JsValue::NULL); }
+    if retry == Some(raw.as_str()) { return Ok(()); }
+    let probe = crate::flow::ConversationRequest { id, scope, change: crate::history::Change::CheckDelete };
+    match flow.change_conversation(&probe).await {
+        Ok(_) => finish_deletion(&probe.scope, slot).await,
+        Err(FlowError::HistoryStale) => clear_marker(slot).await,
+        Err(_) => Err(JsValue::NULL),
+    }
+}
+
+pub(super) async fn recover_chat(core: &Core) -> Result<(), JsValue> {
+    let store_id = core.scope.store.clone();
+    let slot = deletion_slot(&store_id);
+    if store::value(&slot).await?.is_undefined() { return Ok(()); }
+    let flow = core.flow();
+    gateway::locked(async move {
+        recover_deletion(&flow, &store_id, &slot, None).await
+    }).await
+}
+
+pub(in crate::ui_bridge) async fn delete_saved(
+    flow: FlowClient, request: crate::flow::ConversationRequest,
+) -> Result<crate::history::Changed, FlowError> {
+    gateway::locked(async move {
+        let scope = &request.scope;
+        let slot = deletion_slot(&scope.store);
+        let marker = serde_json::to_string(&(&request.id, scope)).map_err(|_| JsValue::NULL)?;
+        recover_deletion(&flow, &scope.store, &slot, Some(&marker)).await?;
+        if !store::accepted().await { return Ok(Err(FlowError::HistoryStale)); }
+        store::keep(&[(&slot, marker.into())]).await?;
+        let result = flow.change_conversation(&request).await;
+        match &result {
+            Ok(_) => finish_deletion(scope, &slot).await?,
+            Err(FlowError::HistoryBusy | FlowError::HistoryStale) => clear_marker(&slot).await?,
+            Err(_) => {}
+        }
+        Ok(result)
+    }).await.map_err(|_| FlowError::Host("Could not finish deleting this chat. Try again to check what was saved.".into()))?
 }
 
 pub(super) fn open(state: &mut State, tx: &mut Tx) {
@@ -343,10 +411,7 @@ fn delete_chat(state: &mut State, tx: &mut Tx) {
                 s.projects.generation = s.gateway().and_then(|g| g.generation());
                 s.replace_draft(draft::restore(draft::BROWSER).unwrap_or_default());
             }
-            if let Some((text, clipped)) = s.projects.after_delete.take() {
-                if !text.is_empty() { s.address_bar_draft(text, tx); }
-                if clipped { s.draft_too_long(); }
-            }
+            s.flush_after_delete(tx);
             match result {
                 Ok(true) => finish(s, tx),
                 Ok(false) => {
@@ -568,7 +633,7 @@ pub(super) fn view(state: &State) -> El {
     } else if let Some(ask) = &panel.deleting_chat {
         let title = format!("Delete Chat {}?", ask.number);
         let detail = rows::hint(state, "This removes its draft, pictures, file links, collected rows and usage counts. Original files and recovery copies stay.");
-        body = body.child(rows::group(state, &title, 2, detail).role("alert"))
+        body = body.child(rows::group(state, &title, 2, detail.role("alert")))
             .child(rows::actions(button("Cancel", "chat-keep", keep_chat), button("Delete", "chat-confirm", delete_chat)));
     } else if let Some(files::Export::Ready { name, .. }) = &panel.export {
         body = body.child(font.text(name).wrap_anywhere().role("heading"))
@@ -635,11 +700,7 @@ pub(super) fn view(state: &State) -> El {
             let key = format!("project-chat-{}-{}", chat.project.as_deref().unwrap_or_default(), chat.number);
             let open = conversations::chat_row(p, font, &label, None, key, true, move |s, tx| select(s, Some(&link), tx));
             body = body.child(if current && !panel.deleting && matches!(chat.link, ChatLink::Gateway { .. }) {
-                let delete = conversations::icon_button(&TRASH, d::ICON, d::TARGET, theme::chat::ROW, p)
-                    .key("project-chat-delete").label("Delete chat");
-                row().w_full().items_center().gap(d::HINT)
-                    .child(open.grow(1.0).shrink().min_w(0.0))
-                    .child(rows::button(state, delete, true, Cue::Press, ask_delete_chat))
+                conversations::deletable_chat_row(state, open, "project-chat-delete", ask_delete_chat)
             } else { open });
         }
         if in_browser_chat(state) {

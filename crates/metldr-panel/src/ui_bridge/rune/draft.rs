@@ -64,29 +64,42 @@ pub(super) fn close_chat(store: &str, conversation: &str) {
 
 pub(super) fn forget_project(chat: &str) -> Result<(), wasm_bindgen::JsValue> {
     if !crate::projects::is_project_key(chat) { return Err(wasm_bindgen::JsValue::NULL); }
+    forget(BROWSER.0, chat, chat)
+}
+
+pub(super) fn forget_companion(store: &str, conversation: &str) -> Result<(), wasm_bindgen::JsValue> {
+    forget(store, conversation, &super::collect::companion_key(store, conversation))
+}
+
+fn forget(store: &str, conversation: &str, rows: &str) -> Result<(), wasm_bindgen::JsValue> {
     if let Some((timer, draft)) = PENDING.take() {
-        if draft.belongs_to(BROWSER.0, chat) {
+        if draft.belongs_to(store, conversation) {
             if let Some(window) = web_sys::window() { window.clear_timeout_with_handle(timer); }
         } else {
             PENDING.set(Some((timer, draft)));
         }
     }
     let storage = storage().ok_or(wasm_bindgen::JsValue::NULL)?;
-    storage.remove_item(&key(BROWSER.0, chat))?;
-    storage.remove_item(&super::collect::slot(chat)?)
+    remove_saved(&storage, store, conversation)?;
+    super::collect::forget_from(&storage, rows)
 }
 
 fn remove(store: &str, conversation: &str) {
     let Some(storage) = storage() else { return };
+    let _ = remove_saved(&storage, store, conversation);
+}
+
+fn remove_saved(storage: &web_sys::Storage, store: &str, conversation: &str) -> Result<(), wasm_bindgen::JsValue> {
     let slot = key(store, conversation);
     if slot != KEY {
-        let _ = storage.remove_item(&slot);
+        storage.remove_item(&slot)?;
     }
     if (slot == KEY || store != BROWSER.0)
-        && read(&storage, KEY).is_some_and(|d| d.belongs_to(store, conversation))
+        && read(storage, KEY).is_some_and(|d| d.belongs_to(store, conversation))
     {
-        let _ = storage.remove_item(KEY);
+        storage.remove_item(KEY)?;
     }
+    Ok(())
 }
 
 fn take() -> Option<Draft> {

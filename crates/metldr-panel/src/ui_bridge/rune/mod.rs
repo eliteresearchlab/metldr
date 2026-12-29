@@ -39,7 +39,7 @@ mod pictures;
 mod pins;
 mod preferences;
 mod prompts;
-mod projects;
+pub(super) mod projects;
 mod queue;
 mod replies;
 mod secrets;
@@ -363,6 +363,17 @@ impl State {
 
     fn draft_too_long(&self) {
         self.fail(FlowError::Host("The full question did not fit in the draft.".into()));
+    }
+
+    fn flush_after_delete(&mut self, tx: &mut Tx) {
+        if let Some((text, clipped)) = self.projects.after_delete.take() {
+            if !text.is_empty() {
+                self.address_bar_draft(text, tx);
+            }
+            if clipped {
+                self.draft_too_long();
+            }
+        }
     }
 
     fn address_bar_draft(&mut self, question: String, tx: &mut Tx) {
@@ -1296,7 +1307,9 @@ impl State {
 impl Drop for State {
     fn drop(&mut self) {
         self.preferences.close();
-        if let Some((waiting, _)) = self.projects.after_delete.take().filter(|(q, _)| !q.is_empty()) {
+        if self.gateway().is_some()
+            && let Some((waiting, _)) = self.projects.after_delete.take().filter(|(q, _)| !q.is_empty())
+        {
             let mut text = draft::restore(draft::BROWSER).unwrap_or_default();
             text.push_str(&crate::prompt_suffix(&text, waiting).0);
             draft::changed(draft::BROWSER, &text);
@@ -1368,6 +1381,10 @@ async fn connect(updates: &Rc<Updates>) {
         let flow = FlowClient::connect().await?;
         let view = flow.current_page().await?;
         let core = UiBridge::from_view(flow, view)?.core;
+        if projects::recover_chat(&core).await.is_err() {
+            updates.presentation.borrow_mut().error =
+                Some("Could not finish cleaning up a deleted chat. Reopen the panel to retry.".into());
+        }
         prepare_core(core, updates).await
     }
     .await;
@@ -1467,6 +1484,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
                 updates.restore_rows(&collect::companion_key(&core.scope.store, &core.scope.conversation));
                 state.session = Session::Ready(core);
                 if let Some(text) = restored { state.replace_draft(text); }
+                state.flush_after_delete(tx);
                 if let Some(core) = state.core().cloned() {
                     state.conversations.refresh_titles(&core, &updates);
                 }
@@ -1541,6 +1559,9 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         let running = state.running();
         match state.conversations.poll(&core, running, &mut state.tabs) {
             Some(conversations::Completion::Navigation(core)) => {
+                if let Some(deleted) = state.conversations.take_pending_delete() {
+                    state.tabs.closing = Some(deleted);
+                }
                 projects::arrived(state, &core, tx);
                 state.switch_core(core, &updates);
                 return true;
@@ -1563,6 +1584,12 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
             }
             None => {}
+        }
+        if !state.conversations.busy
+            && !matches!(*core.owner.borrow(), Owner::Navigating(_))
+            && state.conversations.take_pending_delete().is_some()
+        {
+            state.flush_after_delete(tx);
         }
         projects::navigation_error(state);
         if updates.titles_dirty.get()
@@ -2092,7 +2119,14 @@ fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if key.key == ::rune::Key::Escape && state.conversations.is_open() {
-        state.conversations.close(tx);
+        if state.conversations.busy && state.conversations.deleting_chat() {
+            return true;
+        }
+        if state.conversations.is_deleting() {
+            state.conversations.keep(tx);
+        } else {
+            state.conversations.close(tx);
+        }
         true
     } else if key.key == ::rune::Key::Escape && state.settings_open {
         state.settings_back(tx);
@@ -2995,7 +3029,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 None,
                 "saved-chats-open",
                 Default::default(),
-                |state: &mut State| state.conversations.dismiss(),
+                |state: &mut State| {
+                    if !(state.conversations.busy && state.conversations.deleting_chat()) {
+                        state.conversations.dismiss();
+                    }
+                },
             );
             metldr_ui::dialog::backdrop(saved, palette.scrim)
         }))

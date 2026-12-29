@@ -297,6 +297,28 @@ pub(super) fn update_index(
     Ok(())
 }
 
+pub(super) fn remove_index(
+    write: &WriteTransaction,
+    profile: &Profile,
+    conversation: &str,
+    id: &str,
+    workflow: &NativeWorkflow,
+) -> Result<()> {
+    let kind = crate::harness_model::adapter(&workflow.harness)?.kind;
+    let key = bucket(conversation, kind, &workflow.fingerprint)?;
+    let head = number(profile, workflow.last_run())?;
+    let mut order = write.open_table(NATIVE_CHOICES)?;
+    if order
+        .get((key.as_str(), head))?
+        .map(|value| value.value() == id)
+        != Some(true)
+    {
+        return Err("native choice index is absent or changed".into());
+    }
+    order.remove((key.as_str(), head))?;
+    Ok(())
+}
+
 #[cfg(test)]
 pub(in crate::history) fn backfill<'a>(
     write: &WriteTransaction,
