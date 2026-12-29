@@ -169,22 +169,22 @@ impl Sources {
         p: &super::preferences::Palette,
     ) -> El {
         let status = match self.snapshot.as_ref().map(UiSourceSnapshot::status) {
-            None => "Loading saved page",
-            Some(UiSourceStatus::Empty) => "No saved page",
-            Some(UiSourceStatus::Checking) => "Checking page",
-            Some(UiSourceStatus::Current) => "Matches current page",
-            Some(UiSourceStatus::Changed) => "Page has changed",
-            Some(UiSourceStatus::Saved) => "Saved capture",
-            Some(UiSourceStatus::Unavailable) => "Page check unavailable",
+            None => chat_labels::loading_page(),
+            Some(UiSourceStatus::Empty) => chat_labels::no_page(),
+            Some(UiSourceStatus::Checking) => chat_labels::checking_page(),
+            Some(UiSourceStatus::Current) => chat_labels::current_page(),
+            Some(UiSourceStatus::Changed) => chat_labels::changed_page(),
+            Some(UiSourceStatus::Saved) => chat_labels::capture(),
+            Some(UiSourceStatus::Unavailable) => chat_labels::unavailable_page(),
         };
         let mut result = col().key("saved-source").w_full().gap(8.0).child(cards::fold(
             p,
             "saved-source-toggle",
-            if self.expanded { "Hide saved page" } else { "Show saved page" },
+            if self.expanded { chat_labels::hide_page() } else { chat_labels::show_page() },
             None,
             self.expanded,
             [
-                typography.text("Saved page").font(typography.font(13.0, 500.0)).color(p.ink),
+                typography.text(chat_labels::page()).font(typography.font(13.0, 500.0)).color(p.ink),
                 typography
                     .text(status)
                     .font(typography.font(13.0, 400.0))
@@ -261,7 +261,7 @@ impl Sources {
             );
         }
         let enabled = !self.refreshing && self.owner.upgrade().is_some();
-        let check = if self.refreshing { "Checking page" } else { "Check page" };
+        let check = if self.refreshing { chat_labels::checking_page() } else { "Check page" };
         let url = self.snapshot.as_ref().and_then(UiSourceSnapshot::url);
         let open = url.is_some_and(|url| web(&url));
         result.child(

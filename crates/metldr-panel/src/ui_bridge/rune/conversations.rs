@@ -57,7 +57,7 @@ impl Tabs {
                     .take()
                     .filter(|(selected, _)| selected == id)
                     .map(|(_, title)| title)
-                    .unwrap_or_else(|| "New chat".into()),
+                    .unwrap_or_else(|| chat_labels::new().into()),
                 draft: String::new(),
             });
         }
@@ -184,7 +184,7 @@ impl Conversations {
             let close = metldr_ui::button::button(
                 icon_button(&CLOSE, 11.0, 24.0, 5.0, p)
                     .key(format!("chat-close-{}", tab.id))
-                    .label(format!("Close {}", tab.title))
+                    .label(format!("{} {}", chat_labels::close(), tab.title))
                     .native_activation(),
                 metldr_ui::button::Props {
                     disabled: !enabled,
@@ -220,12 +220,12 @@ impl Conversations {
         }
         let list = metldr_ui::tabs::list(
             list,
-            "Chats",
+            chat_labels::chats(),
             metldr_ui::tabs::ListProps { activation: metldr_ui::tabs::Activation::Manual, ..Default::default() },
         );
         row().gap(4.0).h(44.0).px(8.0).items_center().child(list).child(
             metldr_ui::button::button(
-                super::theme::tip(icon_button(&super::composer::PLUS, 15.0, 28.0, 7.0, p).key("chat-new"), "chat-new", "New chat", state)
+                super::theme::tip(icon_button(&super::composer::PLUS, 15.0, 28.0, 7.0, p).key("chat-new"), "chat-new", chat_labels::new(), state)
                     .ml(2.0)
                     .native_activation(),
                 metldr_ui::button::Props {
@@ -373,7 +373,7 @@ impl Conversations {
             .gap(16.0)
             .child(
                 typography
-                    .text("Saved chats")
+                    .text(chat_labels::saved())
                     .font(typography.font(16.0, 600.0))
                     .role("heading")
                     .grow(1.0),
@@ -436,7 +436,7 @@ impl Conversations {
             for item in &page.conversations {
                 let id = item.id.clone();
                 let title = if item.title.text.is_empty() {
-                    "New chat"
+                    chat_labels::new()
                 } else {
                     &item.title.text
                 };

@@ -11,6 +11,7 @@ mod answers;
 mod bigquery;
 mod cards;
 mod chart;
+mod chat_labels;
 mod collect;
 mod composer;
 mod conversations;
@@ -2304,7 +2305,7 @@ fn settings_view(s: &State, cx: &mut Cx<State>) -> El {
         .color(p.ink).focus_ring_default(d::FOCUS, d::FOCUS, p.ink).material(p);
     if wide || page.is_none() {
         let body = settings_index(s, page.map(Destination::parent), &mut popup);
-        let pane = settings_pane(s, "Settings", body, wide, true, false);
+        let pane = settings_pane(s, chat_labels::settings(), body, wide, true, false);
         root = root.child(if wide {
             let gutter = (width - d::INDEX - d::DETAIL).max(0.0) / 2.0;
             pane.w(gutter + d::INDEX).pl(gutter).fill(p.canvas)
@@ -2361,7 +2362,7 @@ async fn apply_edit(edit: impl FnOnce(&mut State, &mut Tx) + Send + 'static) -> 
 /// The stats screen.
 fn stats_view(state: &State) -> El {
     let body = state.stats.view(state.preferences.typography(), state.preferences.palette());
-    screen(state, "Stats", "stats", body, State::close_stats)
+    screen(state, chat_labels::stats(), "stats", body, State::close_stats)
 }
 
 /// The widest a chat, its prompt box and the screens over it grow, for a comfortable line.
@@ -2392,6 +2393,8 @@ fn hero(typography: preferences::Typography, line: &str, wide: bool) -> El {
 /// thread below it. A molded theme prints it on its gray LCD.
 fn readout(state: &State, status: &str, lamp: ::rune::Color, compact: bool) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
+    let ready = status == "Ready";
+    let status = if ready { chat_labels::ready() } else { status };
     let visible = match status {
         "Answering" | "Summarizing" if compact => "Busy",
         "Not answered" if compact => "Error",
@@ -2409,7 +2412,7 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color, compact: bool) -> E
         .grow(1.0)
         .key("conversation-status")
         .role("status");
-    let brand = (!compact && !p.crafted() && status == "Ready").then(|| {
+    let brand = (!compact && !p.crafted() && ready).then(|| {
         typography.text("metldr").font(typography.font(17.0, 600.0)).mr(6.0)
     });
     let readout = row().w_full().gap(6.0).items_center().children(brand).child(theme::led(lamp, p)).child(line);
@@ -2438,7 +2441,7 @@ fn bar(state: &State, cx: &Cx<State>, status: &str, lamp: ::rune::Color, problem
     // The tools end a layer as wide as the bar, over the room the status leaves them: the layer
     // never moves, so a tool that appears does not slide in across the ones already there.
     let tools = row().absolute(-edge, 0.0).w_full().h(theme::TARGET).justify_end().children(tools);
-    let tools = metldr_ui::toolbar::toolbar(tools, "Chat actions", Default::default());
+    let tools = metldr_ui::toolbar::toolbar(tools, chat_labels::actions(), Default::default());
     let line = row()
         .w_full()
         .h(theme::TARGET)
@@ -2470,13 +2473,13 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         .drawn_rect_into(&state.thread_rect)
         .grow(1.0)
         .min_h(0.0);
-    let scroll = metldr_ui::scroll_area::viewport(scroll, "Messages", true);
+    let scroll = metldr_ui::scroll_area::viewport(scroll, chat_labels::messages(), true);
     let paused = tasks::schedules::notice(state);
     // Give the lower spacer a little more room to keep the prompt above centre.
     let centered = start.is_some() && dock == "composer-dock";
     let title = centered.then(|| {
         let wide = state.thread_rect.get()[2] >= theme::chat::INLINE;
-        hero(state.preferences.typography(), "How can I help?", wide)
+        hero(state.preferences.typography(), chat_labels::greeting(), wide)
             .role("heading").level(1).self_center().mb(if wide { 30.0 } else { 22.0 })
     });
     col()
@@ -2506,11 +2509,11 @@ fn starters(state: &State, cx: &Cx<State>, entries: impl IntoIterator<Item = El>
         let p = state.preferences.palette();
         let entries = entries.into_iter().map(|el| el.border(0.0, p.line).gap(14.0).px(20.0));
         let list = col().w_full().max_w(COLUMN).gap(4.0).children(entries);
-        let rows = toolbar(list, "Start with", Props { axis: ::rune::FocusAxis::Vertical, wrap: true });
+        let rows = toolbar(list, chat_labels::start(), Props { axis: ::rune::FocusAxis::Vertical, wrap: true });
         col().w_full().px(16.0).items_center().child(rows)
     } else {
         let list = row().w_full().px(12.0).justify_center().flex_wrap().gap(8.0).children(entries);
-        toolbar(list, "Start with", Props::default())
+        toolbar(list, chat_labels::start(), Props::default())
     }
 }
 
@@ -2554,13 +2557,13 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     let mut start = None;
     if empty && gateway.generation().is_some() {
         start = Some(starters(state, cx, [
-            conversations::entry(p, typography, "Summarize page", "gateway-summarize".into(), &conversations::SUMMARY, false, idle, summarize),
-            conversations::entry_toggle(p, typography, "Search everything", "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere),
+            conversations::entry(p, typography, chat_labels::summarize(), "gateway-summarize".into(), &conversations::SUMMARY, false, idle, summarize),
+            conversations::entry_toggle(p, typography, chat_labels::search(), "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere),
         ]));
     } else if !empty {
-        tools.push(conversations::tool(state, "New chat", "gateway-new-chat", &conversations::COMPOSE, idle, projects::new_browser_chat));
-        tools.push(conversations::tool(state, "Summarize page", "gateway-summarize", &conversations::SUMMARY, idle, summarize));
-        tools.push(conversations::tool_toggle(state, "Search everything", "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere));
+        tools.push(conversations::tool(state, chat_labels::new(), "gateway-new-chat", &conversations::COMPOSE, idle, projects::new_browser_chat));
+        tools.push(conversations::tool(state, chat_labels::summarize(), "gateway-summarize", &conversations::SUMMARY, idle, summarize));
+        tools.push(conversations::tool_toggle(state, chat_labels::search(), "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere));
     }
     tools.extend(screens(state));
     let advice = state.updates.as_ref().and_then(|u| u.presentation.borrow().update_advice.clone());
@@ -2573,8 +2576,8 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
 fn screens(state: &State) -> [El; 3] {
     [
         projects::tool(state),
-        conversations::tool(state, "Stats", "stats-open", &conversations::STATS, true, |state: &mut State, tx| state.open_stats(tx)),
-        conversations::tool(state, "Settings", "settings-open", &conversations::TUNE, true, |state: &mut State, tx| state.open_settings(tx)),
+        conversations::tool(state, chat_labels::stats(), "stats-open", &conversations::STATS, true, |state: &mut State, tx| state.open_stats(tx)),
+        conversations::tool(state, chat_labels::settings(), "settings-open", &conversations::TUNE, true, |state: &mut State, tx| state.open_settings(tx)),
     ]
 }
 
@@ -2904,11 +2907,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let p = palette;
     let summarize = |state: &mut State, tx: &mut Tx| state.summarize(tx);
     let mut tools = vec![
-        conversations::tool(state, "Saved chats", "saved-chats-open", &conversations::HISTORY, true, |state: &mut State, tx| state.open_conversations(tx))
+        conversations::tool(state, chat_labels::saved(), "saved-chats-open", &conversations::HISTORY, true, |state: &mut State, tx| state.open_conversations(tx))
             .has_popup("dialog"),
     ];
     if !empty {
-        tools.insert(0, conversations::tool(state, "Summarize page", "summarize-page", &conversations::SUMMARY, can_start, summarize));
+        tools.insert(0, conversations::tool(state, chat_labels::summarize(), "summarize-page", &conversations::SUMMARY, can_start, summarize));
     }
     tools.extend(screens(state));
     let bar = {
@@ -2942,7 +2945,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     };
     let mut head = col().w_full().gap(16.0);
     let mut start = empty.then(|| starters(state, cx, [
-        conversations::entry(p, typography, "Summarize page", "summarize-page".into(), &conversations::SUMMARY, false, can_start, summarize),
+        conversations::entry(p, typography, chat_labels::summarize(), "summarize-page".into(), &conversations::SUMMARY, false, can_start, summarize),
     ]));
     if !room_for_start(cx, typography.scale) || !answers || running {
         head = head.children(start.take());
@@ -2951,13 +2954,13 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     head = head.child(state.sources.view(typography, p));
     let body = metldr_ui::tabs::panel(
         page_body(state, Some(bar), Some(composer), Some(head), thread, start),
-        state.tabs.title(&core.scope.conversation).unwrap_or("New chat"),
+        state.tabs.title(&core.scope.conversation).unwrap_or(chat_labels::new()),
     );
     card(state, vec![state.conversations.tabs(state, core), col().w_full().h(1.0).fill(p.line)], body)
         .children(state.conversations.is_open().then(|| {
             let saved = metldr_ui::dialog::dialog(
                 state.conversations.view(state),
-                "Saved chats",
+                chat_labels::saved(),
                 None,
                 "saved-chats-open",
                 Default::default(),
