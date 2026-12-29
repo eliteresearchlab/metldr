@@ -16,6 +16,152 @@ const STORES: [(&str, &str, &str); 3] = [
     ("events", "id", "timestamp"),
 ];
 
+const UNDO_MS: i32 = 30_000;
+const EXPIRED: &str = "Undo expired. The reset still applies.";
+
+struct Undo {
+    id: String,
+    document: String,
+    until: f64,
+    days: Vec<JsValue>,
+}
+
+thread_local! {
+    static UNDO: RefCell<Option<Undo>> = const { RefCell::new(None) };
+    static CHANGES: RefCell<Option<js_sys::Promise>> = const { RefCell::new(None) };
+    static ACTIVE: RefCell<Option<web_sys::IdbTransaction>> = const { RefCell::new(None) };
+}
+
+pub(super) fn clear_undo() {
+    UNDO.take();
+    if let Some(tx) = ACTIVE.take() {
+        let _ = tx.abort();
+    }
+}
+
+// Page through values in key order. Leave non-date records in place.
+async fn daily_rows(store: &web_sys::IdbObjectStore, stop: &StreamCancel) -> Result<Vec<JsValue>, Error> {
+    const BATCH: u32 = 128;
+    let mut rows = Vec::new();
+    let mut lower = JsValue::from_str("0000-01-01");
+    let mut exclusive = false;
+    let mut units = 0;
+    loop {
+        let range = IdbKeyRange::bound_with_lower_open_and_upper_open(
+            &lower, &"9999-12-31".into(), exclusive, false,
+        ).map_err(err)?;
+        let request = store.get_all_with_key_and_limit(&range, BATCH).map_err(err)?;
+        let page: js_sys::Array = idb::done(&request).await?.unchecked_into();
+        stop.check()?;
+        for row in page.iter() {
+            let Some(key) = get(&row, "date").as_string() else { continue };
+            if stats::day_number(&key).is_some() {
+                units += js_sys::JSON::stringify(&row).map_err(err)?.length() as u64;
+                if units > 2 * 1024 * 1024 || rows.len() >= stats::DAYS_KEPT as usize * 2 {
+                    return Err("Too much activity to keep an undo copy. Nothing changed.".into());
+                }
+                rows.push(row);
+            }
+        }
+        if page.length() < BATCH {
+            return Ok(rows);
+        }
+        lower = get(&page.get(BATCH - 1), "date");
+        exclusive = true;
+    }
+}
+
+fn restore(store: &web_sys::IdbObjectStore, fresh: Vec<JsValue>, document: &str, id: &str) -> Result<(), Error> {
+    let by_date = |day: JsValue| (get(&day, "date").as_string(), day);
+    let recent: HashMap<_, _> = fresh.into_iter().map(by_date).collect();
+    UNDO.with_borrow(|slot| {
+        let saved = slot.as_ref().ok_or(EXPIRED)?;
+        if saved.id != id || saved.document != document || js_sys::Date::now() >= saved.until {
+            return Err(EXPIRED.into());
+        }
+        for row in &saved.days {
+            let key = get(row, "date").as_string();
+            if let Some(new) = recent.get(&key) {
+                let combined = stats::merge_day(from_js(row), from_js(new))?;
+                store.put(&to_js(&combined)).map_err(err)?;
+            } else {
+                store.add(row).map_err(err)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+async fn change(document: &str, undo: Option<&str>, stop: &StreamCancel) -> Result<Value, Error> {
+    let db = database().await?;
+    let transaction = db.transaction_with_str_and_mode(DAYS, IdbTransactionMode::Readwrite);
+    db.close();
+    let tx = transaction.map_err(err)?;
+    ACTIVE.replace(Some(tx.clone()));
+    let work: Result<_, Error> = async {
+        stop.check()?;
+        let store = tx.object_store(DAYS).map_err(err)?;
+        let days = daily_rows(&store, stop).await?;
+        if let Some(id) = undo {
+            restore(&store, days, document, id)?;
+            return Ok(None);
+        }
+        let crypto = get(&js_sys::global(), "crypto").dyn_into::<web_sys::Crypto>().map_err(err)?;
+        let id = crypto.random_uuid();
+        for row in &days {
+            store.delete(&get(row, "date")).map_err(err)?;
+        }
+        Ok(Some((id, days)))
+    }.await;
+    let saved = match work {
+        Ok(saved) => saved,
+        Err(error) => {
+            let _ = tx.abort();
+            ACTIVE.take();
+            return Err(error);
+        }
+    };
+    let committed = idb::finished(&tx).await;
+    ACTIVE.take();
+    committed?;
+    stop.check()?;
+    let Some((id, days)) = saved else {
+        UNDO.take();
+        return Ok(json!({"ok": true}));
+    };
+    if days.is_empty() {
+        return Ok(json!({"ok": true, "removed": 0}));
+    }
+    let until = js_sys::Date::now() + f64::from(UNDO_MS);
+    let reply = json!({"ok": true, "removed": days.len(), "undoId": id, "until": until});
+    UNDO.replace(Some(Undo { id: id.clone(), document: document.into(), until, days }));
+    spawn_local(async move {
+        let _ = JsFuture::from(timer(UNDO_MS)).await;
+        UNDO.with_borrow_mut(|slot| { slot.take_if(|saved| saved.id == id); });
+    });
+    Ok(reply)
+}
+
+pub(super) async fn edit(sender: &Value, msg: &Value, stop: &StreamCancel) -> Value {
+    let Some(document) = sender["documentId"].as_str().filter(|s| !s.is_empty()) else {
+        return json!({"ok": false, "error": "Open Stats in a new panel."});
+    };
+    let undo = match msg["type"].as_str() {
+        Some("STATS_RESET") => None,
+        Some("STATS_UNDO") => Some(msg["undoId"].as_str().unwrap_or_default()),
+        _ => return Value::Null,
+    };
+    idb::in_line(&CHANGES, async {
+        if !stop.consented().await {
+            return json!({"ok": false, "error": "Data access is required."});
+        }
+        match change(document, undo, stop).await {
+            Ok(reply) => reply,
+            Err(error) => json!({"ok": false, "error": error}),
+        }
+    }).await
+}
+
 /// Keep earlier days for streaks, but exclude activity after a custom end date.
 pub(super) async fn stats_summary(request: &Value) -> JsValue {
     let hour = utc_hour();

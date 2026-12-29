@@ -376,6 +376,7 @@ impl State {
         if self.settings_open {
             self.close_settings(tx);
         }
+        self.stats.invalidate_export();
         self.stats_open = false;
         self.menu = None;
         self.source_engaged = false;
@@ -484,11 +485,13 @@ impl State {
 
     fn close_stats(&mut self, tx: &mut Tx) {
         self.sound(crate::interaction_audio::Cue::Press);
+        self.stats.invalidate_export();
         self.stats_open = false;
         tx.focus("stats-open");
     }
 
     fn close_settings(&mut self, tx: &mut Tx) {
+        self.stats.invalidate_export();
         self.sound(crate::interaction_audio::Cue::Press);
         self.settings.clear_keys();
         self.picker = None;
@@ -1327,7 +1330,7 @@ async fn prepare_core(core: Rc<Core>, updates: &Rc<Updates>) -> Result<Rc<Core>,
 
 fn setup(state: &mut State, wake: ::rune::Waker) {
     state.preferences.setup(wake.clone());
-    state.page_tools.setup(wake.clone());
+    state.page_tools.setup(wake.clone(), state.stats.consent.clone());
     state.stats.setup(wake.clone());
     let updates = Updates::new(wake, state.conversations.archive_epoch());
     state.updates = Some(Rc::clone(&updates));
@@ -1369,7 +1372,10 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
         return true;
     }
     let page = state.destination.filter(|_| state.settings_open);
-    let mut appearance_changed = state.preferences.poll() | state.page_tools.poll(tx, page) | state.stats.poll();
+    let stats_visible = state.stats_open || page == Some(Destination::Activity);
+    let mut appearance_changed = state.preferences.poll()
+        | state.page_tools.poll(tx, page)
+        | state.stats.poll(stats_visible, tx);
     if let Some(notice) = &mut state.stop_notice {
         let until = notice.expires.get_or_insert_with(|| {
             let duration = std::time::Duration::from_secs(5);
@@ -2188,6 +2194,7 @@ impl Destination {
 
     fn row(self, s: &State, selected: Option<Self>, value: &str) -> El {
         rows::value(s, self.key(), self.title(), value, selected == Some(self), move |s, tx| {
+            s.stats.invalidate_export();
             s.app_rows.get_mut().clear();
             s.setup_error = false;
             s.settings.clear_keys();
@@ -2224,6 +2231,7 @@ impl State {
             return;
         }
         self.settings.clear_keys();
+        self.stats.invalidate_export();
         self.destination = (page.parent() != page).then(|| page.parent());
         tx.focus(page.key());
     }

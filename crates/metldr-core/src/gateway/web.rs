@@ -1007,6 +1007,7 @@ thread_local! {
 pub fn withdraw_consent() {
     change_choice();
     CONTENT.take().stop();
+    stats::clear_undo();
     search_store::reset();
     let streams: Vec<_> = CONNECTIONS.with_borrow_mut(|all| {
         for c in all.values_mut() { c.query = None; }

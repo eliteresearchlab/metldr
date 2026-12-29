@@ -95,7 +95,7 @@ impl Drop for PageTools {
 impl PageTools {
     /// Reads the word popup setting and the dictionaries, and follows their changes. Reading
     /// the dictionaries resumes chosen downloads after acceptance.
-    pub(super) fn setup(&mut self, wake: ::rune::Waker) {
+    pub(super) fn setup(&mut self, wake: ::rune::Waker, consent: Rc<std::cell::Cell<u64>>) {
         self.wake = Some(wake);
         self.summaries.load(self.wake.clone());
         let Ok(event) = crate::chrome_api("storage").and_then(|s| crate::get(&s, "onChanged"))
@@ -115,6 +115,9 @@ impl PageTools {
                 }
                 let has = |key: &str| crate::get(&changes, key).is_ok_and(|v| !v.is_undefined());
                 let new_value = |key: &str| crate::get(&changes, key).and_then(|c| crate::get(&c, "newValue"));
+                if has(crate::store::ACCEPTED.0) {
+                    consent.set(consent.get().wrapping_add(1));
+                }
                 if has(POPUP) {
                     let on = new_value(POPUP);
                     inbox.borrow_mut().popup =
