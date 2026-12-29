@@ -93,7 +93,12 @@ fn screen(frame: &[u8], width: usize, height: usize, display: usize) -> (usize, 
     let step = width.checked_div(display).unwrap_or(1).min(8);
     if step < 2 { return (width, height, js_sys::Uint8Array::from(frame)); }
     let (w, h) = (width.div_ceil(step), height.div_ceil(step));
-    let mut out = Vec::with_capacity(w * h * 4);
+    let pixel_count = w * h;
+    let pixels = js_sys::Uint8Array::new_with_length((pixel_count * 4) as u32);
+    // Keep only whole rows in Wasm. The transferred array owns the full preview.
+    let mut strip = [[0u8; 4]; 16 * 1024];
+    let mut used = 0;
+    let mut offset = 0;
     let stride = width * 4;
     for rows in frame.chunks(stride * step) {
         for x in (0..width).step_by(step) {
@@ -105,10 +110,17 @@ fn screen(frame: &[u8], width: usize, height: usize, display: usize) -> (usize, 
                     for i in 0..4 { sum[i] += u16::from(pixel[i]); }
                 }
             }
-            out.extend_from_slice(&sum.map(|n| (n / count) as u8));
+            strip[used] = sum.map(|n| (n / count) as u8);
+            used += 1;
+        }
+        let end = offset + used;
+        if used + w > strip.len() || end == pixel_count {
+            pixels.subarray((4 * offset) as u32, (4 * end) as u32).copy_from(strip[..used].as_flattened());
+            offset = end;
+            used = 0;
         }
     }
-    (w, h, js_sys::Uint8Array::from(out.as_slice()))
+    (w, h, pixels)
 }
 
 /// A dedicated worker owns one PDF. Ask for a page and a viewport edge, then wait
