@@ -2918,15 +2918,19 @@ thread_local! {
     /// The page's font loader, called once with `"scripts"`, `"cjk"` and `"emoji"` when the chat
     /// first lays out text that needs each.
     static WANT_FONTS: RefCell<Option<Function>> = const { RefCell::new(None) };
-    /// The groups already asked for: scripts, CJK, emoji.
-    static ASKED: Cell<[bool; 3]> = const { Cell::new([false; 3]) };
+    static ASKED: Cell<[bool; 4]> = const { Cell::new([false; 4]) };
 }
 
 /// Asks the page for each font group the first frame text needing it was laid out.
 fn ask_for_fonts() {
     let mut asked = ASKED.get();
-    let seen = [::rune::text::scripts_seen(), ::rune::text::cjk_seen(), ::rune::text::emoji_seen()];
-    for ((group, seen), asked) in ["scripts", "cjk", "emoji"].into_iter().zip(seen).zip(&mut asked) {
+    let groups = [
+        ("fallbacks", ::rune::text::fallbacks_seen()),
+        ("scripts", ::rune::text::scripts_seen()),
+        ("cjk", ::rune::text::cjk_seen()),
+        ("emoji", ::rune::text::emoji_seen()),
+    ];
+    for ((group, seen), asked) in groups.into_iter().zip(&mut asked) {
         if seen && !*asked {
             *asked = true;
             WANT_FONTS.with_borrow(|want| want.as_ref().map(|want| want.call1(&JsValue::NULL, &JsValue::from_str(group))));
@@ -3076,9 +3080,7 @@ pub fn rune_chat_draft(question: String) {
     });
 }
 
-/// Adds a font group the page loads after start: `fallbacks` once the chat has drawn, `cjk`
-/// once the chat asks for it. Text in those scripts lays out again on the next frame. A group
-/// added before does nothing.
+/// Adds a requested font group once and lays out the affected text again on the next frame.
 #[wasm_bindgen]
 pub fn add_rune_chat_fonts(group: String, fonts: js_sys::Array) -> Result<(), JsValue> {
     let names = fonts::group(&group).ok_or_else(|| crate::err("Unknown font group."))?;

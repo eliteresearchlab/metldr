@@ -26,7 +26,7 @@ use crate::color::Color;
 use crate::tok::{Family, OpticalSize, TextStyle};
 
 mod added;
-pub use added::{add_fonts, cjk_seen, emoji_seen, scripts_seen};
+pub use added::{add_fonts, cjk_seen, emoji_seen, fallbacks_seen, scripts_seen};
 mod atlas;
 mod case;
 mod cursor;
@@ -453,7 +453,7 @@ impl TextSystem {
         wrap_anywhere: bool,
         cache: bool,
     ) -> Rc<Layout<Ink>> {
-        added::note_text(text);
+        added::note_text(text, style.italic, spans);
         self.follow_language();
         let shared = (!cache).then(|| std::mem::replace(&mut self.layout_cx, LayoutContext::new()));
         let has_indented_blocks = blocks.iter().any(|&b| b != crate::edit::Block::Paragraph);

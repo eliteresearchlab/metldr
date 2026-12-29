@@ -6,14 +6,14 @@
 use super::State;
 use super::conversations::CLOSE;
 use super::inpage::{self, MARGIN};
-use metldr_ui::theme::{Palette, Typography, card_shadow, pop_in};
+use metldr_ui::theme::{Palette, TARGET, Typography, card_shadow, pop_in};
 use ::rune::{Cx, El, Key, KeyEvent, Tx, col, row};
 use serde::Deserialize;
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 
 /// The card's width in points.
-const WIDTH: f32 = 360.0;
+const WIDTH: f32 = 352.0;
 
 #[derive(Deserialize)]
 struct Suggestion {
@@ -74,7 +74,7 @@ fn note(t: Typography, text: &str, color: ::rune::Color) -> El {
 fn retry(t: Typography, p: &Palette, opening: u32) -> El {
     let el = row()
         .key(format!("replies-retry-{opening}"))
-        .h(32.0)
+        .h(TARGET)
         .px(12.0)
         .center_y()
         .radius(8.0)
@@ -120,7 +120,7 @@ fn card(s: &Replies) -> El {
     };
     let close = row()
         .key("replies-close")
-        .size(28.0, 28.0)
+        .size(TARGET, TARGET)
         .center()
         .radius(8.0)
         .child(::rune::el::icon(&CLOSE, 14.0).color(p.ink_2))
@@ -167,6 +167,7 @@ fn key(_: &mut State, event: &KeyEvent, _: &mut Tx) -> bool {
 pub fn start_replies(
     fonts: js_sys::Array,
     theme: String,
+    want_fonts: js_sys::Function,
     sized: js_sys::Function,
     close: js_sys::Function,
     act: js_sys::Function,
@@ -180,7 +181,7 @@ pub fn start_replies(
         view,
         on_key: key,
     };
-    inpage::start(frame, fonts, theme, sized, Some(close))
+    inpage::start(frame, fonts, theme, want_fonts, sized, Some(close))
 }
 
 /// Each actionable phase carries the opening that requested it.

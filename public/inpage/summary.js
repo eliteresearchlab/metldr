@@ -1,6 +1,7 @@
 // A Gmail thread's summary card, inside the thread. It takes the thread from the extension, never
 // from the page around it, and tells the page only the height it needs.
-import init, { inpage_theme, start_summary, summary_phase } from '/chat/rune/metldr_panel.js'
+import { startFrame } from './frame.js'
+import { start_summary, summary_phase } from '/chat/rune/metldr_panel.js'
 
 const post = message => parent.postMessage({ metldr: 'summary', ...message }, '*')
 const phase = report => summary_phase(JSON.stringify(report))
@@ -13,12 +14,6 @@ let deferred = false
 document.addEventListener('visibilitychange', () => {
   if (deferred && !document.hidden) pull()
 })
-
-async function fonts() {
-  const manifest = await (await fetch('/chat/fonts/manifest.json')).json()
-  const read = async name => (await fetch(`/chat/fonts/${name}`)).arrayBuffer()
-  return Promise.all(manifest.fonts.map(read))
-}
 
 // A summary from the extension: the kept one unless `fresh`, else written now and kept.
 async function summarize(fresh) {
@@ -36,15 +31,10 @@ async function summarize(fresh) {
 // A short thread needs neither the renderer nor its fonts.
 async function start() {
   const actions = { summarize: () => summarize(false), again: () => summarize(true) }
-  const [files, stored] = await Promise.all([fonts(), chrome.storage.local.get('theme'), init()])
-  start_summary(files, stored.theme ?? 'catppuccin', (_width, size) => {
+  await startFrame(start_summary, (_width, size) => {
     height = size
     if (job) post({ height })
   }, name => actions[name]?.())
-  chrome.storage.onChanged.addListener((changes, area) => {
-    const theme = area === 'local' ? changes.theme?.newValue : undefined
-    if (typeof theme === 'string') inpage_theme(theme)
-  })
 }
 
 // Read the current thread and its cache again before a deferred refresh.
