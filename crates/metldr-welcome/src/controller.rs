@@ -147,6 +147,19 @@ pub fn mount() -> Result<(), JsValue> {
             "This webpage previews metldr. Open the installed Chrome extension to set it up.",
         );
     } else {
+        let changes = browser::get(&browser::local()?, "onChanged")?;
+        let setup = app.clone();
+        let changed = Closure::<dyn FnMut(JsValue)>::new(move |values| {
+            let (key, version) = metldr_core::gateway::DATA_USE;
+            let Ok(change) = browser::get(&values, key) else { return };
+            if change.is_object() && browser::get(&change, "newValue").ok().and_then(|v| v.as_f64()) != Some(version)
+                && setup.borrow().download.is_some()
+            {
+                handle_click(setup.clone(), "cancel-button");
+            }
+        });
+        browser::call(&changes, "addListener", &[changed.as_ref().clone()])?;
+        changed.forget();
         spawn_local(prepare_panel(app.clone()));
         spawn_local(load(app));
     }
@@ -204,30 +217,34 @@ fn open_panel(app: Shared) {
 
 /// How long setup waits for Chrome before it opens without its answer.
 const CHROME_GRACE_MS: f64 = 150.0;
-/// When a Chrome that has not answered counts as not offering its AI.
-const CHROME_WAIT_MS: f64 = 3_000.0;
+const CHROME_WAIT_MS: f64 = metldr_core::gateway::chrome::WAIT_MS as f64;
 
 /// What Chrome says about its built-in AI, when it says so within `ms`.
-async fn chrome_answer(check: Option<&JsValue>, ms: f64) -> Option<String> {
-    let Some(check) = check else {
-        return Some("missing-api".into());
-    };
-    let answer = browser::within(check, ms).ok()?;
-    wasm_bindgen_futures::JsFuture::from(answer).await.ok()?.as_string()
+fn chrome_answer(check: Option<&JsValue>, ms: f64) -> impl Future<Output = Option<String>> {
+    // Observe rejections immediately, even while setup is still finding local servers.
+    let answer = check.map(|value| browser::within(value, ms).map(wasm_bindgen_futures::JsFuture::from));
+    async move {
+        let Some(answer) = answer else { return Some("missing-api".into()) };
+        match answer.ok()?.await {
+            Ok(value) if value.is_undefined() => None,
+            Ok(value) => Some(value.as_string().unwrap_or_else(|| "unknown".into())),
+            Err(_) => Some("error".into()),
+        }
+    }
 }
 
 async fn load(shared: Shared) {
     let destination = browser::saved_destination();
     // Chrome's check starts before the gateway's, so the two run at the same time.
-    let chrome =
-        browser::summarizer().and_then(|api| browser::call(&api, "availability", &[]).ok());
+    let chrome = browser::chat_availability();
+    let early = chrome_answer(chrome.as_ref(), CHROME_GRACE_MS);
     let gateway = shared.borrow().gateway.clone();
     let detected = match &gateway {
         Some(gateway) => gateway.detect().await,
         None => Err("The gateway is not reachable.".into()),
     };
     let theme = browser::load_theme().await;
-    let answer = chrome_answer(chrome.as_ref(), CHROME_GRACE_MS).await;
+    let answer = early.await;
     let preferred = detected
         .as_ref()
         .ok()
@@ -283,7 +300,7 @@ async fn load(shared: Shared) {
     if app.alive {
         // A choice made since then stays.
         let open = app.setup.current(generation) && app.setup.choice == Choice::Chrome;
-        app.setup.settle(Some(answer.as_deref().unwrap_or("unknown")), first_visit, open);
+        app.setup.settle(Some(answer.as_deref().unwrap_or("timeout")), first_visit, open);
         app.show();
     }
 }
@@ -331,6 +348,9 @@ fn handle_click(app: Shared, id: &str) {
         let mut app = app.borrow_mut();
         if app.setup.saving {
             return;
+        }
+        if app.download.is_some() {
+            app.notice("Chrome may continue a model download shared with other pages.");
         }
         app.cancel();
         app.setup.choose(choice);
@@ -446,16 +466,11 @@ fn check(app: Shared) {
     spawn_local(async move {
         // Chrome reports its availability; a local server is found by the gateway's detect.
         let result = match (choice, gateway) {
-            (Choice::Chrome, _) => match browser::summarizer() {
-                Some(api) => browser::await_call(&api, "availability", &[])
-                    .await
-                    .map(|value| (value.as_string(), Vec::new()))
-                    .map_err(|_| {
-                        "Chrome AI could not be checked. Try again or choose another connection."
-                            .to_owned()
-                    }),
-                None => Ok((Some("missing-api".into()), Vec::new())),
-            },
+            (Choice::Chrome, _) => {
+                let check = browser::chat_availability();
+                let state = chrome_answer(check.as_ref(), CHROME_WAIT_MS).await;
+                Ok((state, Vec::new()))
+            }
             (_, Some(gateway)) => gateway.detect().await.map(|found| (None, servers(&found))),
             (_, None) => {
                 Err("metldr's model gateway did not answer. Reload this page to try again.".into())
@@ -468,7 +483,7 @@ fn check(app: Shared) {
         match (choice, result) {
             (Choice::Chrome, Ok((availability, _))) => app
                 .setup
-                .availability(availability.as_deref().unwrap_or("unknown")),
+                .availability(availability.as_deref().unwrap_or("timeout")),
             (Choice::Local(server), Ok((_, found))) => {
                 app.setup.servers = found;
                 app.setup.choose(choice);
@@ -625,6 +640,10 @@ fn finish(app: Shared) {
                 if let Some(window) = web_sys::window() {
                     let _ = window.close();
                 }
+            }
+            Err(error) if app.setup.choice == Choice::Chrome => {
+                app.setup.begin(Status::Error);
+                app.setup.detail = format!("Setup could not be saved. {error} Check again to retry.");
             }
             Err(error) => app.notice(&format!(
                 "Setup could not be saved: {error} This tab stays open. Try saving again."

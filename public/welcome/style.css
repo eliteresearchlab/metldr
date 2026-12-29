@@ -205,6 +205,7 @@ option:is(:hover, :focus-visible) { outline: 0 solid transparent; background: va
    first check is held, so nothing slides under a finger while the page looks for an AI. */
 .setup { border-radius: var(--round); background: var(--surface); box-shadow: var(--lift); }
 .choice { display: grid; grid-template-columns: 1.125rem minmax(0, 1fr) auto; align-items: start; gap: 0.1rem 0.85rem; inline-size: 100%; padding-block: 1rem; padding-inline: 1.25rem; border: 0; border-radius: var(--round); text-align: start; cursor: pointer; background: none; }
+.choices > .choice { margin-block-end: 1px; }
 .choice-text { display: contents; }
 .choice-title { font-weight: 600; }
 .choice-meta { grid-area: 2 / 2 / auto / -1; font-size: 0.875rem; color: var(--ink-2); }
@@ -317,7 +318,7 @@ footer a { display: inline-flex; align-items: center; gap: 0.25rem; min-block-si
   .window .button.button.solid { background: var(--ink); }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .button, .setup-command button, .segmented button { transition: scale var(--press) var(--ease), background-color 120ms var(--ease); }
+  .button, .setup-command button, .segmented button { transition: scale var(--press) var(--ease); }
   summary::after { transition: rotate 160ms var(--ease); }
   details::details-content { transition: block-size 200ms var(--ease), content-visibility 200ms allow-discrete; }
   h1 span { animation: reveal 800ms var(--ease-link) 80ms backwards; }

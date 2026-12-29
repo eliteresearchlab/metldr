@@ -65,10 +65,14 @@ pub async fn await_call(
     JsFuture::from(Promise::resolve(&call(object, method, args)?)).await
 }
 
+pub fn local() -> Result<JsValue, JsValue> {
+    let storage = get(&get(&js_sys::global(), "chrome")?, "storage")?;
+    get(&storage, "local")
+}
+
 /// The panel theme saved in `chrome.storage.local`, when it is one the panel has.
 pub async fn load_theme() -> Result<Option<String>, JsValue> {
-    let storage = get(&get(&js_sys::global(), "chrome")?, "storage")?;
-    let saved = await_call(&get(&storage, "local")?, "get", &["theme".into()]).await?;
+    let saved = await_call(&local()?, "get", &["theme".into()]).await?;
     Ok(get(&saved, "theme")?
         .as_string()
         .filter(|theme| valid_theme(theme)))
@@ -95,9 +99,8 @@ pub async fn save_theme(theme: &str) -> Result<(), JsValue> {
     if !valid_theme(theme) {
         return Err(JsValue::from_str("Invalid theme"));
     }
-    let storage = get(&get(&js_sys::global(), "chrome")?, "storage")?;
     let settings = object(&[("theme", theme.into())])?;
-    await_call(&get(&storage, "local")?, "set", &[settings]).await?;
+    await_call(&local()?, "set", &[settings]).await?;
     Ok(())
 }
 
@@ -121,8 +124,8 @@ pub fn within(promise: &JsValue, ms: f64) -> Result<Promise, JsValue> {
     )))
 }
 
-pub fn summarizer() -> Option<JsValue> {
-    get(&js_sys::global(), "Summarizer")
-        .ok()
-        .filter(|value| !value.is_null() && !value.is_undefined())
+pub fn chat_availability() -> Option<JsValue> {
+    use metldr_core::gateway::chrome;
+    let api = chrome::language_model()?;
+    call(&api, "availability", &[chrome::options(false)]).ok()
 }

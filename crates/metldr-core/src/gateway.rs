@@ -13,6 +13,28 @@ pub mod web;
 #[cfg(feature = "idb")]
 pub mod idb;
 
+/// Text chat and setup must ask Chrome for the same capabilities.
+#[cfg(all(target_arch = "wasm32", any(feature = "web", feature = "sign-in")))]
+pub mod chrome {
+    use wasm_bindgen::JsValue;
+
+    pub const WAIT_MS: i32 = 3_000;
+
+    pub fn language_model() -> Option<JsValue> {
+        js_sys::Reflect::get(&js_sys::global(), &"LanguageModel".into()).ok().filter(JsValue::is_function)
+    }
+
+    // Each session adds its own signal and prompts. Never reuse a mutated options object.
+    pub fn options(pictures: bool) -> JsValue {
+        let fields = if pictures {
+            r#"{"expectedInputs":[{"type":"text"},{"type":"image"}],"expectedOutputs":[{"type":"text"}]}"#
+        } else {
+            r#"{"expectedInputs":[{"type":"text"}],"expectedOutputs":[{"type":"text"}]}"#
+        };
+        js_sys::JSON::parse(fields).expect("static chat options")
+    }
+}
+
 #[cfg(any(test, feature = "sign-in", all(target_arch = "wasm32", feature = "web")))]
 mod sign_in;
 #[cfg(feature = "sign-in")]
