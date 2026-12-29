@@ -88,6 +88,13 @@ fn chrome_api(name: &str) -> Result<JsValue, JsValue> {
     let chrome = Reflect::get(&js_sys::global(), &JsValue::from_str("chrome"))?;
     Reflect::get(&chrome, &JsValue::from_str(name))
 }
+fn object(fields: &[(&str, JsValue)]) -> Result<JsValue, JsValue> {
+    let options = js_sys::Object::new();
+    for (name, value) in fields {
+        js_sys::Reflect::set(&options, &(*name).into(), value)?;
+    }
+    Ok(options.into())
+}
 fn get(object: &JsValue, key: &str) -> Result<JsValue, JsValue> {
     Reflect::get(object, &JsValue::from_str(key))
 }

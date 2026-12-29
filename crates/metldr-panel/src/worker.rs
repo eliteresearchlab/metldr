@@ -7,7 +7,7 @@ use wasm_bindgen::{closure::Closure, prelude::*};
 
 use crate::{
     MAX_FRAME, PANEL_PORT, WIRE_VERSION, browser_background, call, chrome_api, err, get,
-    js_message, listen, model::RunId, string_property,
+    js_message, listen, model::RunId, object, string_property,
 };
 
 mod profile;
@@ -80,18 +80,19 @@ pub async fn inject_open_tabs(tabs: js_sys::Array) -> Result<(), JsValue> {
 }
 
 async fn inject_document(tab: i32, address: JsValue, script: &str) -> Result<(), JsValue> {
-    let target = js_sys::JSON::parse(&json!({"tabId":tab,"frameId":0}).to_string())?;
+    let target = object(&[("tabId", tab.into()), ("frameId", 0.into())])?;
     let frame = crate::await_call(&chrome_api("webNavigation")?, "getFrame", &[target]).await?;
     if get(&frame, "url")? != address || get(&frame, "errorOccurred")? != false
         || get(&frame, "documentLifecycle")? != "active" {
         return Ok(());
     }
     // Pin the document. A navigation after getFrame must never put Gmail's script on a different site.
-    let document = string_property(&frame, "documentId")?;
-    if document.is_empty() { return Ok(()); }
-    let request = js_sys::JSON::parse(&json!({
-        "target": {"tabId": tab, "documentIds": [document]}, "files": [script]
-    }).to_string())?;
+    let document = get(&frame, "documentId")?;
+    if !document.is_string() || !document.is_truthy() { return Ok(()); }
+    let documents = js_sys::Array::of1(&document);
+    let target = object(&[("tabId", tab.into()), ("documentIds", documents.into())])?;
+    let files = js_sys::Array::of1(&script.into());
+    let request = object(&[("target", target), ("files", files.into())])?;
     crate::await_call(&chrome_api("scripting")?, "executeScript", &[request]).await?;
     Ok(())
 }
