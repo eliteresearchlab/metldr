@@ -271,11 +271,8 @@ pub(super) async fn email_replies(job: &ReplyOpening<'_>, force: bool) -> Result
 
 /// Return the stored summary directly to the frame. A zero count means unknown.
 pub(super) async fn email_cache(id: &JsValue, current: Option<f64>) -> JsValue {
-    let session = || async { record(SESSIONS, id).await.unwrap_or(JsValue::NULL) };
     let cached = async {
-        let Some(db) = page_summary::cache().await else {
-            return Some((JsValue::NULL, session().await));
-        };
+        let db = page_summary::cache().await?;
         let names = js_sys::Array::of2(&SUMMARIES.into(), &SESSIONS.into());
         let tx = db.transaction_with_str_sequence(&names);
         db.close();
@@ -288,13 +285,22 @@ pub(super) async fn email_cache(id: &JsValue, current: Option<f64>) -> JsValue {
     };
     let (summary, count) = match cached.await {
         Some(pair) => pair,
-        None => (record(SUMMARIES, id).await.unwrap_or(JsValue::NULL), session().await),
+        None => (
+            record(SUMMARIES, id).await.unwrap_or(JsValue::NULL),
+            record(SESSIONS, id).await.unwrap_or(JsValue::NULL),
+        ),
     };
     let summary = kept(&summary, "value").unwrap_or(JsValue::NULL);
     let known = |n: f64| n > 0.0 && n.fract() == 0.0;
-    let count = kept(&count, "emailCount").and_then(|v| v.as_f64()).filter(|&n| known(n)).unwrap_or(0.0);
+    let count = kept(&count, "emailCount")
+        .and_then(|v| v.as_f64())
+        .filter(|&n| known(n))
+        .unwrap_or(0.0);
     let (key, value) = match current {
-        Some(n) => ("changed", JsValue::from_bool(summary.is_truthy() && count > 0.0 && known(n) && count != n)),
+        Some(n) => {
+            let changed = summary.is_truthy() && count > 0.0 && known(n) && count != n;
+            ("changed", JsValue::from_bool(changed))
+        }
         // Older frames compare the counts themselves.
         None => ("emailCount", JsValue::from_f64(count)),
     };
