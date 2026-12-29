@@ -54,6 +54,7 @@ sign-in = ["dep:wasm-bindgen", "dep:js-sys", "dep:wasm-bindgen-futures"]
 # Without it the core is its shared tables and on-device models, for any crate to link.
 web = [
   "idb",
+  "dep:sha2",
   "dep:metldr-chat-completions",
   "dep:metldr-conversation",
   "dep:metldr-google-interactions",
@@ -63,6 +64,7 @@ web = [
 ]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+sha2 = { version = "=0.10.9", optional = true }
 metldr-chat-completions = { path = "../metldr-chat-completions", optional = true }
 metldr-conversation = { path = "../metldr-conversation", optional = true }
 metldr-google-interactions = { path = "../metldr-google-interactions", optional = true }
