@@ -322,6 +322,12 @@ struct Target {
     key: Option<String>,
 }
 
+impl Target {
+    fn remote(&self) -> bool {
+        self.route.kind != Kind::Builtin && !super::loopback_base(&self.base)
+    }
+}
+
 fn auth_headers(route: &Route, key: Option<&str>) -> Vec<(&'static str, String)> {
     let Some(key) = key else { return Vec::new() };
     match route.protocol {
@@ -745,7 +751,7 @@ async fn reply(
     schema: Option<&Value>,
     cancel: &StreamCancel,
     emit: &mut dyn FnMut(&str),
-) -> Result<(String, Value), Error> {
+) -> Result<(String, Option<Usage>), Error> {
     // A trimmed history can open with a reply; providers such as Anthropic refuse that.
     let messages = &messages[messages
         .iter()
@@ -754,7 +760,7 @@ async fn reply(
     cancel.check()?;
     if target.route.protocol == Protocol::ChromeAi {
         let text = chrome_ai(system, messages, schema, cancel, emit).await?;
-        return Ok((text, Value::Null));
+        return Ok((text, None));
     }
     let stop = &cancel.stopped;
     let stated;
@@ -829,7 +835,7 @@ async fn reply(
     cancel.check()?;
     drop(on_event);
     // Every count, cached and written prompt tokens too, so the stats can price the answer.
-    Ok((text, json!(usage)))
+    Ok((text, Some(usage)))
 }
 
 /// Streams the provider's reply to `turns`.
@@ -1181,7 +1187,7 @@ async fn stream(
         super::check_conversation(&system, &messages).map_err(str::to_owned)?;
         let target = target(route.as_deref(), model).await?;
         used.clone_from(&target.model);
-        remote = target.route.kind != Kind::Builtin && !super::loopback_base(&target.base);
+        remote = target.remote();
         reply(target, &system, &messages, None, &stop, &mut |delta| {
             let first = pending.borrow().is_empty();
             pending.borrow_mut().push_str(delta);
@@ -1203,7 +1209,7 @@ async fn stream(
             // Recording the answer must not delay delivery.
             let ms = js_sys::Date::now() - started;
             let done = json!({"id": id, "type": "done", "text": text, "usage": usage});
-            spawn_local(async move { stats::record_chat(&usage, ms, &used, Some(remote)).await });
+            spawn_local(async move { stats::record_chat(usage.unwrap_or_default(), ms, &used, Some(remote)).await });
             done
         }
         Err(message) => json!({"id": id, "type": "error", "message": message}),
@@ -1222,35 +1228,36 @@ const CHROME_SUMMARY_MAX: usize = 12_000;
 
 /// A summary of the page `content` on the preferred route, and the model that wrote it. One
 /// request, whatever the page's length: a long page goes as its outline and central sections.
-async fn summarized(content: &str, title: &str, url: &str, stop: &StreamCancel) -> Result<(String, String), Error> {
+async fn summarized(content: &str, title: &str, url: &str, stop: &StreamCancel) -> Result<(String, String, crate::stats::Meter), Error> {
     let target = target(None, None).await?;
     let notes = notes().await?;
     stop.check()?;
     let model = target.model.clone();
+    let remote = target.remote();
     // Chrome's summarizer takes no instructions, so notes need the prompt.
     if target.route.protocol == Protocol::ChromeAi
         && notes.is_empty()
         && content.len() <= CHROME_SUMMARY_MAX
         && let Some(text) = chrome_summary(content, metldr_retrieval::source_label(title, url), stop).await
     {
-        return Ok((text, model));
+        let meter = stats::meter(Usage::default(), &model, Some(remote));
+        return Ok((text, model, meter));
     }
     let page = crate::page::Sections::new(content.to_owned());
     let system = crate::page::with_notes(crate::page::ANSWER, &notes);
-    let text = ask(target, &system, page.summary_request(title, url), stop).await?;
-    Ok((text, model))
+    let (text, usage) = ask(target, &system, page.summary_request(title, url), stop).await?;
+    let meter = stats::meter(usage.unwrap_or_default(), &model, Some(remote));
+    Ok((text, model, meter))
 }
 
-async fn ask(target: Target, system: &str, input: String, stop: &StreamCancel) -> Result<String, Error> {
+async fn ask(target: Target, system: &str, input: String, stop: &StreamCancel) -> Result<(String, Option<Usage>), Error> {
     let messages = [Message {
         pictures: Vec::new(),
         role: Role::User,
         content: input,
     }];
     super::check_conversation(system, &messages).map_err(str::to_owned)?;
-    Ok(reply(target, system, &messages, None, stop, &mut |_| {})
-        .await?
-        .0)
+    reply(target, system, &messages, None, stop, &mut |_| {}).await
 }
 
 /// Chrome's Summarizer, when this browser offers it; `None` lets the prompt path answer.

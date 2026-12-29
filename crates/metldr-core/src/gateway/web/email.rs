@@ -85,10 +85,11 @@ async fn write(
 async fn answer(
     system: &str, prompt: String, schema: &Value,
     reply_job: Option<(&ReplyOpening<'_>, &ReplyEdit<'_>)>, stop: &StreamCancel,
-) -> Result<(Value, String), Error> {
+) -> Result<(Value, String, counts::Meter), Error> {
     stop.check()?;
     let target = target(None, None).await?;
     let model = target.model.clone();
+    let remote = target.remote();
     let system = &crate::page::with_notes(system, &notes().await?);
     let messages = [Message { pictures: Vec::new(), role: Role::User, content: prompt }];
     crate::gateway::check_conversation(system, &messages).map_err(str::to_owned)?;
@@ -96,9 +97,10 @@ async fn answer(
         job.check().await?;
         edit.check()?;
     }
-    let (text, _) = reply(target, system, &messages, Some(schema), stop, &mut |_| {}).await?;
+    let (text, usage) = reply(target, system, &messages, Some(schema), stop, &mut |_| {}).await?;
     let parsed = email::parse_json(&text).ok_or("The model did not answer with JSON.")?;
-    Ok((parsed, model))
+    let meter = stats::meter(usage.unwrap_or_default(), &model, Some(remote));
+    Ok((parsed, model, meter))
 }
 
 fn source(id: &str, title: &str, stop: &Rc<StreamCancel>) -> search_store::Source {
@@ -207,7 +209,7 @@ pub(super) async fn email_summary(
     }
     let facts = email::facts(&content);
     let prompt = email::summary_prompt(&metadata, &email::snippet(&content), &facts);
-    let (parsed, model) = answer(email::SUMMARY_SYSTEM, prompt, &email::summary_schema(), None, stop).await?;
+    let (parsed, model, meter) = answer(email::SUMMARY_SYSTEM, prompt, &email::summary_schema(), None, stop).await?;
     let mut summary = email::summary_from(&parsed, &facts, &model);
     let ms = (js_sys::Date::now() - started).round();
     summary["time_ms"] = json!(ms);
@@ -234,7 +236,7 @@ pub(super) async fn email_summary(
         of: counts::Read::Email,
         words_in,
         words_out: text.split_whitespace().count() as f64,
-        tokens_out: (text.len() as f64 / 4.0).round(),
+        meter,
         ms,
         model: &model,
         site: "",
@@ -263,7 +265,7 @@ pub(super) async fn email_replies(job: &ReplyOpening<'_>, force: bool) -> Result
         .or_else(|| summary["summary"].as_str()).unwrap_or_default();
     if content.trim().is_empty() { return Ok(Vec::new()); }
     let prompt = email::reply_prompt(&read["metadata"], &summary, content);
-    let (parsed, _) = answer(email::REPLY_SYSTEM, prompt, &email::reply_schema(), Some((job, &edit)), job.stop).await?;
+    let (parsed, _, _) = answer(email::REPLY_SYSTEM, prompt, &email::reply_schema(), Some((job, &edit)), job.stop).await?;
     let replies = email::replies_from(&parsed);
     if !replies.is_empty() {
         write(REPLIES, id, Some(&json!(replies)), Some(&edit), Some(job), job.stop).await?;
