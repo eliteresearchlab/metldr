@@ -95,7 +95,7 @@ async fn read(key: &str) -> Result<Value, Error> {
     let found = JsFuture::from(storage_get(&key.into()).map_err(err)?)
         .await
         .map_err(err)?;
-    Ok(from_js(&found)[key].clone())
+    Ok(from_js(&get(&found, key)))
 }
 
 /// Read the current acceptance with the notes used for each answer.
