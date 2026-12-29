@@ -37,6 +37,12 @@ pub struct Day {
     pub words_looked_up: f64,
     pub tokens_input: f64,
     pub tokens_output: f64,
+    pub tokens_cached: Option<f64>,
+    pub tokens_written: Option<f64>,
+    pub tokens_reasoning: Option<f64>,
+    pub cached_calls: f64,
+    pub written_calls: f64,
+    pub reasoning_calls: f64,
     /// API cost in USD of the priced answers, at the time each was answered.
     pub cost_usd: Option<f64>,
     pub priced_chats: f64,
@@ -88,6 +94,14 @@ pub struct Summary {
     pub emails: f64,
     pub tokens_input: f64,
     pub tokens_output: f64,
+    pub tokens_cached: Option<f64>,
+    pub tokens_written: Option<f64>,
+    pub tokens_reasoning: Option<f64>,
+    pub cached_partial: bool,
+    pub written_partial: bool,
+    pub reasoning_partial: bool,
+    pub tokens_uncached: Option<f64>,
+    pub cache_hit_percent: Option<f64>,
     pub cost_usd: Option<f64>,
     pub cost_partial: bool,
     pub tokens_partial: bool,
@@ -148,7 +162,7 @@ impl<'a> Export<'a> {
         let s = self.summary;
         let names = s.models.iter().chain(&s.top_domains);
         let extra: usize = names.map(|(name, _)| name.len() + 20).sum();
-        let mut out = String::with_capacity(768 + s.per_day.len() * 38 + s.per_hour.len() * 28 + extra);
+        let mut out = String::with_capacity(1024 + s.per_day.len() * 38 + s.per_hour.len() * 28 + extra);
         let tokens_unknown = s.unknown_tokens();
         let tokens_note = if tokens_unknown { "unknown (partial)" } else if s.tokens_partial { "partial" } else { "" };
         let cost_note = if s.cost_partial { "partial" } else { "" };
@@ -183,16 +197,39 @@ impl<'a> Export<'a> {
                 Finite(s.tokens_input), Finite(s.tokens_output),
             );
         }
+        let detail_note = |value: Option<f64>, partial: bool| match (value, partial) {
+            (Some(_), true) => "partial",
+            (Some(_), false) => "",
+            (None, true) => "missing (partial)",
+            (None, false) => "missing",
+        };
         let _ = write!(
             out,
             "metric,tokens_partial,{},\r\n\
+             metric,tokens_cached,{},{}\r\n\
+             metric,cached_partial,{},\r\n\
+             metric,tokens_written,{},{}\r\n\
+             metric,written_partial,{},\r\n\
+             metric,tokens_reasoning,{},{}\r\n\
+             metric,reasoning_partial,{},\r\n\
+             metric,tokens_uncached,{},{}\r\n\
+             metric,cache_hit_percent,{},{}\r\n\
              metric,cost_usd,{},{cost_note}\r\n\
              metric,cost_partial,{},\r\n\
              metric,avg_response_ms,{},\r\n\
              metric,fastest_response_ms,{},\r\n\
              metric,current_streak,{},{streak_note}\r\n\
              metric,longest_streak,{},\r\n",
-            s.tokens_partial, OptFinite(s.cost_usd), s.cost_partial,
+            s.tokens_partial,
+            OptFinite(s.tokens_cached), detail_note(s.tokens_cached, s.cached_partial),
+            s.cached_partial,
+            OptFinite(s.tokens_written), detail_note(s.tokens_written, s.written_partial),
+            s.written_partial,
+            OptFinite(s.tokens_reasoning), detail_note(s.tokens_reasoning, s.reasoning_partial),
+            s.reasoning_partial,
+            OptFinite(s.tokens_uncached), if s.tokens_uncached.is_some() { "" } else { "unavailable" },
+            OptFinite(s.cache_hit_percent), if s.cache_hit_percent.is_some() { "percent" } else { "unavailable" },
+            OptFinite(s.cost_usd), s.cost_partial,
             OptFinite(s.avg_response_ms), OptFinite(s.fastest_response_ms),
             s.current_streak, s.longest_streak,
         );
@@ -297,6 +334,7 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
     };
     let mut weighted = 0.0;
     let mut samples = 0.0;
+    let mut total_calls = 0.0;
     let mut hours = [0.0; 24];
     let mut domains: HashMap<&str, f64> = HashMap::new();
     let mut models: HashMap<&str, f64> = HashMap::new();
@@ -321,9 +359,23 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
         out.emails += day.emails_processed;
         out.tokens_input += day.tokens_input;
         out.tokens_output += day.tokens_output;
+        for (slot, value) in [
+            (&mut out.tokens_cached, day.tokens_cached),
+            (&mut out.tokens_written, day.tokens_written),
+            (&mut out.tokens_reasoning, day.tokens_reasoning),
+        ] {
+            if let Some(value) = value {
+                *slot.get_or_insert(0.0) += value;
+            }
+        }
         if let Some(cost) = day.cost_usd {
             *out.cost_usd.get_or_insert(0.0) += cost;
         }
+        let expected = day.chat_messages_received + day.summaries_generated + day.model_calls;
+        total_calls += expected;
+        out.cached_partial |= day.cached_calls < expected;
+        out.written_partial |= day.written_calls < expected;
+        out.reasoning_partial |= day.reasoning_calls < expected;
         out.cost_partial |= day.priced_chats < day.chat_messages_received
             || day.priced_summaries < day.summaries_generated
             || day.priced_calls < day.model_calls;
@@ -347,6 +399,14 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
         for (name, count) in &day.model_usage {
             *models.entry(name).or_default() += count;
         }
+    }
+    if total_calls > 0.0
+        && !out.tokens_partial
+        && !out.cached_partial
+        && let Some(cached) = out.tokens_cached.filter(|&c| c <= out.tokens_input)
+    {
+        out.tokens_uncached = Some(out.tokens_input - cached);
+        out.cache_hit_percent = (out.tokens_input > 0.0).then(|| cached * 100.0 / out.tokens_input);
     }
     out.time_saved_seconds = out.words_read / WORDS_PER_MINUTE * 60.0;
     out.avg_response_ms = (samples > 0.0).then(|| weighted / samples);
@@ -439,6 +499,10 @@ pub fn day_number(date: &str) -> Option<i64> {
 pub struct Meter {
     pub input: Option<u64>,
     pub output: Option<u64>,
+    pub cached: Option<u64>,
+    pub written: Option<u64>,
+    pub reasoning: Option<u64>,
+    pub partial: [bool; 3],
     pub cost: Option<f64>,
 }
 
@@ -518,6 +582,18 @@ pub fn record(day: serde_json::Value, date: &str, hour: usize, event: &Event) ->
         }
         if let Some(output) = meter.output {
             add(map, "tokensOutput", output as f64);
+        }
+        for (sum, calls, value, partial) in [
+            ("tokensCached", "cachedCalls", meter.cached, meter.partial[0]),
+            ("tokensWritten", "writtenCalls", meter.written, meter.partial[1]),
+            ("tokensReasoning", "reasoningCalls", meter.reasoning, meter.partial[2]),
+        ] {
+            if let Some(value) = value {
+                add(map, sum, value as f64);
+                if !partial {
+                    add(map, calls, 1.0);
+                }
+            }
         }
         if meter.input.is_some() && meter.output.is_some() {
             add(map, measured, 1.0);
@@ -663,7 +739,8 @@ pub(crate) fn merge_day(mut saved: serde_json::Value, fresh: serde_json::Value) 
             }
             "usedChat" | "usedSummary" | "usedWordLookup" => *prior = json!(*prior == true || value == true),
             "timeInPanel" | "summariesGenerated" | "chatMessagesSent" | "chatMessagesReceived"
-            | "wordsLookedUp" | "tokensInput" | "tokensOutput" | "measuredChats" | "pricedChats"
+            | "wordsLookedUp" | "tokensInput" | "tokensOutput" | "tokensCached" | "tokensWritten"
+            | "tokensReasoning" | "cachedCalls" | "writtenCalls" | "reasoningCalls" | "measuredChats" | "pricedChats"
             | "measuredSummaries" | "pricedSummaries" | "modelCalls" | "measuredCalls" | "pricedCalls"
             | "emailsProcessed" | "pagesProcessed" | "pdfsProcessed" | "totalWordsRead"
             | "totalWordsSummarized" | "replySuggestionsGenerated" | "responseTimeSamples" | "costUsd" => {
@@ -735,7 +812,7 @@ mod checks {
     #[test]
     fn events_add_to_the_day_and_keep_its_other_fields() {
         let chat = Event::Chat {
-            meter: Meter { input: Some(100), output: Some(20), cost: Some(0.25) },
+            meter: Meter { input: Some(100), output: Some(20), cost: Some(0.25), ..Meter::default() },
             ms: 800.0,
             model: "m",
         };
@@ -768,7 +845,7 @@ mod checks {
             of: Read::Page,
             words_in: 900.0,
             words_out: 60.0,
-            meter: Meter { input: Some(200), output: Some(80), cost: Some(0.125) },
+            meter: Meter { input: Some(200), output: Some(80), cost: Some(0.125), ..Meter::default() },
             ms: 400.0,
             model: "m",
             site: "example.com",
@@ -817,6 +894,27 @@ mod checks {
         assert!(missing_sum.cost_partial && missing_sum.tokens_partial);
         assert_eq!(site("https://user:pass@www.example.com/a?b#c"), "example.com");
         assert_eq!(site("file://host/path"), "");
+    }
+
+    #[test]
+    fn cache_share_needs_all_replies_but_zero_is_a_count() {
+        let complete = Event::Chat {
+            meter: Meter {
+                input: Some(1_000), output: Some(100),
+                cached: Some(400), written: Some(0), reasoning: Some(25), ..Default::default()
+            },
+            ms: 200.0,
+            model: "m",
+        };
+        let row = record(json!(null), "2026-12-30", 1, &complete);
+        let full = summarize(&[day(row.clone())], "2026-12-30", 1);
+        assert_eq!(full.tokens_written, Some(0.0));
+        assert_eq!((full.tokens_uncached, full.cache_hit_percent), (Some(600.0), Some(40.0)));
+        let old = json!({"date":"2026-12-30","summariesGenerated":1,"measuredSummaries":1,"tokensInput":500});
+        let mixed = summarize(&[day(merge_day(old, row).unwrap())], "2026-12-30", 1);
+        assert_eq!(mixed.tokens_cached, Some(400.0));
+        assert!(mixed.cached_partial && mixed.written_partial && mixed.reasoning_partial);
+        assert_eq!((mixed.tokens_uncached, mixed.cache_hit_percent), (None, None));
     }
 
     #[test]

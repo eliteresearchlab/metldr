@@ -521,6 +521,7 @@ fn stats_id(owner: &str) -> String {
 fn record_run(ledger: &metldr_conversation::Ledger, route: &crate::model::RunRoute, owner: &str) {
     let message = serde_json::json!({"type":"STATS_RECORD","event":{
         "kind":"run", "chat":stats_id(owner), "usage":ledger.total(), "ms":ledger.ms,
+        "partial":ledger.partial_details(),
         "model":route.model(), "remote":crate::run_display::api_remote(route)
     }});
     let sent = crate::chrome_api("runtime").and_then(|runtime| {

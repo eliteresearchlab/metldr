@@ -457,6 +457,10 @@ impl Stats {
                 .children(tiles),
         );
         out = out.child(chart(typography, palette, s));
+        if s.tokens_cached.is_some() || s.tokens_written.is_some() || s.tokens_reasoning.is_some() {
+            out = out.child(typography.text("Token details").role("heading"))
+                .child(token_details(typography, palette, s));
+        }
         for (title, list) in [("Models", &s.models), ("Sites", &s.top_domains)] {
             if list.is_empty() {
                 continue;
@@ -634,6 +638,39 @@ fn api_cost(s: &Summary) -> (&'static str, String) {
         }
         _ => ("API cost", "Unpriced".into()),
     }
+}
+
+fn token_details(t: Typography, p: &Palette, s: &Summary) -> El {
+    let value = |n: Option<f64>, partial| match n {
+        None => "Unknown".into(),
+        Some(n) if partial => format!("{} (partial)", count(n)),
+        Some(n) => count(n),
+    };
+    let hit = match s.cache_hit_percent {
+        Some(n) if n > 0.0 && n < 0.1 => "<0.1%".into(),
+        Some(n) => format!("{n:.1}%"),
+        None => "Unknown".into(),
+    };
+    let mut details = col().w_full().gap(d::HINT);
+    if let Some(percent) = s.cache_hit_percent {
+        let bar = ::rune::el().h_full().w_frac((percent / 100.0) as f32)
+            .radius(d::RADIUS).fill(p.accent);
+        let track = row().w_full().h(d::HINT).radius(d::RADIUS).fill(p.line);
+        details = details.child(track.a11y_hidden().child(bar));
+    }
+    let items = [
+        ("Cached input", value(s.tokens_cached, s.cached_partial)),
+        ("Uncached input", value(s.tokens_uncached, false)),
+        ("Cache hit", hit),
+        ("Cache writes", value(s.tokens_written, s.written_partial)),
+        ("Reasoning", value(s.tokens_reasoning, s.reasoning_partial)),
+    ];
+    details.children(items.into_iter().map(|(name, amount)| {
+        row().w_full().gap(d::GAP).justify_between().flex_wrap()
+            .label(format!("{name}: {amount}"))
+            .child(t.text(name).color(p.ink_2).a11y_hidden())
+            .child(t.text(amount).a11y_hidden())
+    }))
 }
 
 /// One number with its label.

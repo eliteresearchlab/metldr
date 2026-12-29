@@ -36,11 +36,19 @@ pub(crate) fn route(route: &RunRoute) -> String {
 
 /// Compact count: 950, 1.25K, 12.5K, 125K, 1.25M.
 pub(crate) fn tokens(value: u64) -> String {
+    let mut out = String::new();
+    write_tokens(&mut out, value);
+    out
+}
+
+fn write_tokens(out: &mut String, value: u64) {
+    use std::fmt::Write;
     let scaled = [(1e12, 'T'), (1e9, 'B'), (1e6, 'M'), (1e3, 'K')]
         .into_iter()
         .find(|(unit, _)| value as f64 >= *unit);
     let Some((unit, suffix)) = scaled else {
-        return value.to_string();
+        let _ = write!(out, "{value}");
+        return;
     };
     let value = value as f64 / unit;
     let digits = if value >= 100.0 {
@@ -50,13 +58,13 @@ pub(crate) fn tokens(value: u64) -> String {
     } else {
         2
     };
-    let text = format!("{value:.digits$}");
-    let text = if text.contains('.') {
-        text.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        &text
-    };
-    format!("{text}{suffix}")
+    let start = out.len();
+    let _ = write!(out, "{value:.digits$}");
+    if digits != 0 {
+        let number = out[start..].trim_end_matches('0').trim_end_matches('.');
+        out.truncate(start + number.len());
+    }
+    out.push(suffix);
 }
 
 /// 850 ms, 4.2 s, 3 min 12 s, 1 h 05 min.
@@ -114,15 +122,38 @@ pub(crate) fn summary(ledger: &metldr_conversation::Ledger, route: &RunRoute) ->
 /// Tokens, timings and cost of a run, each under its name; unknown counts are left out.
 pub(crate) fn ledger(ledger: &metldr_conversation::Ledger, route: &RunRoute) -> Vec<(&'static str, String)> {
     let total = ledger.total();
-    let read = total.input.map(|input| match total.cached.filter(|_| input > 0) {
-        Some(cached) => {
-            let share = cached as f64 * 100.0 / input as f64;
-            format!("{} in, {} cached ({share:.1}%)", tokens(input), tokens(cached))
-        }
-        None => format!("{} in", tokens(input)),
+    let [reads, writes, reasoning] = ledger.partial_details();
+    let detail = |n: Option<u64>, partial| n.map(|n| {
+        let mut value = tokens(n);
+        if partial { value.push_str(" (partial)"); }
+        value
     });
-    let wrote = total.output.map(|output| format!("{} out", tokens(output)));
-    let used = [read, wrote].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    let used = (total.input.is_some() || total.output.is_some()).then(|| {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(48);
+        if let Some(input) = total.input {
+            write_tokens(&mut out, input);
+            out.push_str(" in");
+            if let Some(cached) = total.cached.filter(|_| input > 0 && !reads) {
+                let share = cached as f64 * 100.0 / input as f64;
+                out.push_str(", ");
+                write_tokens(&mut out, cached);
+                if share > 0.0 && share < 0.1 {
+                    out.push_str(" cached (<0.1%)");
+                } else {
+                    let _ = write!(out, " cached ({share:.1}%)");
+                }
+            }
+        }
+        if let Some(output) = total.output {
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            write_tokens(&mut out, output);
+            out.push_str(" out");
+        }
+        out
+    });
     let steps = ledger.steps.len();
     let steps = match ledger.steps.iter().filter(|step| step.call).count() {
         0 => steps.to_string(),
@@ -131,7 +162,10 @@ pub(crate) fn ledger(ledger: &metldr_conversation::Ledger, route: &RunRoute) -> 
     };
     let first = ledger.steps.first().and_then(|step| step.first_ms);
     [
-        ("Tokens", Some(used).filter(|used| !used.is_empty())),
+        ("Tokens", used),
+        ("Cached input", detail(total.cached.filter(|_| reads || total.input.unwrap_or(0) == 0), reads)),
+        ("Cache writes", detail(total.written, writes)),
+        ("Reasoning", detail(total.reasoning, reasoning)),
         ("Requests", Some(steps)),
         ("First word", first.map(duration)),
         ("Time", Some(duration(ledger.ms))),
@@ -209,6 +243,15 @@ mod ledger_checks {
         assert_eq!(super::usd(0.004), "<$0.01");
         assert_eq!(super::duration(192_000), "3 min 12 s");
         assert_eq!(super::duration(3_900_000), "1 h 05 min");
+
+        ledger.steps[0].usage.cached = Some(6_001);
+        assert_eq!(ledger.total().cached, Some(6_000));
+        assert!(ledger.partial_details()[0]);
+        ledger.steps[0].usage.cached = None;
+        ledger.steps[0].usage.written = Some(0);
+        let partial = super::ledger(&ledger, &gpt);
+        assert!(!partial[0].1.contains('%'));
+        assert!(partial.contains(&("Cache writes", "0 (partial)".into())));
 
         // Each direction needs a count from every response, including explicit zeroes.
         ledger.steps[0].usage.output = None;
