@@ -36,12 +36,20 @@ impl Stats {
 
     /// Reads the summary for the current period.
     pub(super) fn load(&mut self) {
-        let (inbox, wake, days) = (Rc::clone(&self.inbox), self.wake.clone(), self.days);
+        // Retire the previous request before it can overwrite a newer period.
+        if Rc::weak_count(&self.inbox) != 0 {
+            self.inbox = Rc::default();
+        }
+        self.inbox.borrow_mut().take();
+        self.summary = None;
+        let (inbox, wake, days) = (Rc::downgrade(&self.inbox), self.wake.clone(), self.days);
         spawn_local(async move {
             let reply =
                 gateway::ask_extension(&json!({"type": "STATS_SUMMARY", "days": days})).await;
+            let Some(inbox) = inbox.upgrade() else { return };
             let summary = reply
-                .and_then(|r| serde_json::from_value(r).ok())
+                .and_then(|r| serde_json::from_value::<Summary>(r).ok())
+                .filter(|s| s.days == days)
                 .unwrap_or_default();
             *inbox.borrow_mut() = Some(summary);
             if let Some(wake) = &wake {
@@ -104,6 +112,9 @@ impl Stats {
                     .role("status"),
             );
         };
+        if s.days == 0 {
+            return out.child(typography.text("Couldn’t load stats. Reopen Stats to retry.").role("status"));
+        }
         let tiles = [
             ("Summaries", count(s.summaries)),
             ("Chat messages", count(s.chat_messages)),
@@ -175,7 +186,7 @@ fn chat_cost(s: &Summary) -> (&'static str, String) {
     match s.cost_usd {
         Some(amount) if amount > 0.0 => {
             let cost = crate::run_display::usd(amount);
-            let label = if s.cost_partial { "Est. API cost (partial)" } else { "Est. API cost" };
+            let label = if s.cost_partial { "Partial estimate" } else { "Est. API cost" };
             (label, cost)
         }
         Some(_) if !s.cost_partial => ("API cost", crate::run_display::usd(0.0)),
@@ -198,6 +209,7 @@ fn tile(typography: Typography, palette: &Palette, label: &str, value: String) -
         .child(
             typography
                 .legend(label)
+                .wrap()
                 .font(typography.font(11.5, 500.0))
                 .color(palette.ink_2)
                 .a11y_hidden(),
@@ -205,6 +217,7 @@ fn tile(typography: Typography, palette: &Palette, label: &str, value: String) -
         .child(
             typography
                 .legend(value)
+                .wrap()
                 .font(typography.font(16.0, 600.0).features("'tnum' 1"))
                 .a11y_hidden(),
         )

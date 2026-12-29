@@ -17,7 +17,7 @@ const STORES: [(&str, &str, &str); 3] = [
 
 /// `{days, summaries, chatMessages, ...}` for the `days` up to today; zeros before any use.
 pub(super) async fn stats_summary(days: u32) -> JsValue {
-    let all: Vec<Day> = match database().await {
+    let all: Option<Vec<Day>> = match database().await {
         Ok(db) => {
             let read = async {
                 let store = db
@@ -31,10 +31,11 @@ pub(super) async fn stats_summary(days: u32) -> JsValue {
                 .map(|records| from_js(&records))
                 .unwrap_or(Value::Null);
             db.close();
-            serde_json::from_value(found).unwrap_or_default()
+            serde_json::from_value(found).ok()
         }
-        Err(_) => Vec::new(),
+        Err(_) => None,
     };
+    let Some(all) = all else { return JsValue::NULL };
     to_js(&json!(stats::summarize(&all, &today(), days)))
 }
 
