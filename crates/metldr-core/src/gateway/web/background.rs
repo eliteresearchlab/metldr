@@ -98,7 +98,7 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
     // An already open tab can still send a message while its listeners are being removed.
     // Check before copying a selection or mail thread into the worker.
     let kind = get(&message, "type").as_string().unwrap_or_default();
-    if matches!(kind.as_str(), "SUMMARIZE_EMAIL" | "GET_REPLY_SUGGESTIONS" | "GENERATE_REPLY_SUGGESTIONS"
+    if matches!(kind.as_str(), "SUMMARIZE_EMAIL" | "GENERATE_REPLY_SUGGESTIONS"
         | "SUMMARIZE_PAGE" | "INPAGE_PULL" | "WORD_LOOKUP" | "GET_EMAIL_CACHE" | "GLOBAL_CHAT"
         | "MODEL_STATUS" | "MODEL_DOWNLOAD") && !consented().await {
         return JsValue::NULL;
@@ -115,7 +115,6 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
             Err(error) => json!({"ok": false, "error": error}),
         },
         "SUMMARIZE_EMAIL" => email_summary_answer(msg).await,
-        "GET_REPLY_SUGGESTIONS" => kept_replies_answer(&text("emailId")).await,
         "GENERATE_REPLY_SUGGESTIONS" => replies_answer(&msg, &sender["tab"]).await,
         "SUMMARIZE_PAGE" => match msg["tabId"].as_i64().map(|id| id as i32).or(tab) {
             Some(tab) => in_line(&SUMMARY_TAIL, summarize(tab, msg)).await,
@@ -162,19 +161,6 @@ async fn email_summary_answer(mut msg: Value) -> Value {
             "error": error,
             "summary": {"summary": format!("error: {error}"), "action_items": [], "dates": [], "confidence": "low"},
         }),
-    }
-}
-
-async fn kept_replies_answer(id: &str) -> Value {
-    if id.is_empty() {
-        return json!({"success": false, "error": "no emailId"});
-    }
-    if let Err(error) = cache_ready().await {
-        return json!({"success": false, "error": error});
-    }
-    match email::kept_replies(id).await {
-        Some(suggestions) => thread::suggestions(suggestions),
-        None => json!({"success": false, "error": "no suggestions available"}),
     }
 }
 

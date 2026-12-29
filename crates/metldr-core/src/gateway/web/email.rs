@@ -81,7 +81,7 @@ fn source(id: &str, title: &str) -> search_store::Source {
 }
 
 /// Replies kept for `id` that are worth sending, if any.
-pub(super) async fn kept_replies(id: &str) -> Option<Vec<Value>> {
+async fn kept_replies(id: &str) -> Option<Vec<Value>> {
     let Value::Array(mut replies) = read(REPLIES, id, "value").await? else { return None };
     replies.retain(email::cacheable_reply);
     (!replies.is_empty()).then_some(replies)
