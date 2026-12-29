@@ -128,10 +128,6 @@ fn source_of_key(key: &str) -> Option<&str> {
     Some(rest.rsplit_once(":chunk:").map_or(rest, |(source, _)| source))
 }
 
-fn expired(record: &Value, keep: Option<f64>) -> bool {
-    matches!((record["timestamp"].as_f64(), keep), (Some(at), Some(keep)) if now() - at > keep)
-}
-
 /// Hands every stored chunk entry to `each`, a batch at a time so the worker takes other work in
 /// between. The next batch is read while this one is handled.
 async fn each_stored(mut each: impl FnMut(&Value)) {
@@ -198,9 +194,9 @@ async fn sweep() -> Option<f64> {
         let pages = tx.object_store(PAGES).ok()?;
         for range in [keys_between("", "rag:")?, keys_between("rag;", "system:")?, IdbKeyRange::lower_bound(&"system;".into()).ok()?.into()] {
             let found = idb::done(&pages.get_all_with_key(&range).ok()?).await.ok()?;
-            for record in from_js(&found).as_array().into_iter().flatten() {
-                if expired(record, record["ttl"].as_f64()) {
-                    let _ = pages.delete(&record["url"].as_str().unwrap_or_default().into());
+            for record in found.dyn_into::<js_sys::Array>().ok()?.iter() {
+                if !page_summary::fresh(&record) {
+                    pages.delete(&get(&record, "url")).ok()?;
                 }
             }
         }
@@ -397,7 +393,9 @@ async fn kept_hash(db: &web_sys::IdbDatabase, id: &str, chunk_kind: Option<&str>
     } else {
         0
     };
-    let hash = if expired(&hash, Some(CHUNK_KEEP_MS)) { Value::Null } else { hash };
+    let hash = hash["timestamp"].as_f64()
+        .filter(|at| now() - at <= CHUNK_KEEP_MS)
+        .map_or(Value::Null, |_| hash);
     Some((hash, count))
 }
 

@@ -43,9 +43,13 @@ pub(super) async fn cache() -> Option<IdbDatabase> {
     }
 }
 
-pub(super) fn saved(record: &JsValue) -> Option<Value> {
+pub(super) fn fresh(record: &JsValue) -> bool {
     let keep = get(record, "ttl").as_f64().unwrap_or(KEEP_MS).min(KEEP_MS);
-    fresh_record(record, keep).then(|| from_js(&get(record, "summary"))).filter(Value::is_object)
+    fresh_record(record, keep)
+}
+
+pub(super) fn saved(record: &JsValue) -> Option<Value> {
+    fresh(record).then(|| from_js(&get(record, "summary"))).filter(Value::is_object)
 }
 
 async fn cached(url: &str) -> Option<Value> {

@@ -20,11 +20,10 @@ pub(super) async fn prune() {
         let tx = db.transaction_with_str_sequence_and_mode(&names, IdbTransactionMode::Readwrite).ok()?;
         for name in [SUMMARIES, REPLIES, SESSIONS] {
             let store = tx.object_store(name).ok()?;
-            let all = from_js(&idb::done(&store.get_all().ok()?).await.ok()?);
-            for record in all.as_array().into_iter().flatten() {
-                let fresh = record["timestamp"].as_f64().is_some_and(|at| js_sys::Date::now() - at <= KEEP_MS);
-                if !fresh && let Some(id) = record["emailId"].as_str() {
-                    let _ = store.delete(&id.into());
+            let all = idb::done(&store.get_all().ok()?).await.ok()?;
+            for record in all.dyn_into::<js_sys::Array>().ok()?.iter() {
+                if !fresh_record(&record, KEEP_MS) {
+                    let _ = store.delete(&get(&record, "emailId"));
                 }
             }
         }
