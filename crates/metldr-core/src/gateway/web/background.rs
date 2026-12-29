@@ -84,9 +84,12 @@ fn chat_page(sender: &Value) -> bool {
         && (sender["frameId"].is_null() || sender["frameId"] == 0)
 }
 
+pub(super) fn accepted(value: &Value) -> bool {
+    value.as_f64() == Some(crate::gateway::DATA_USE.1)
+}
+
 pub(super) async fn consented() -> bool {
-    let (key, version) = crate::gateway::DATA_USE;
-    read(key).await.is_ok_and(|v| v.as_f64() == Some(version))
+    read(crate::gateway::DATA_USE.0).await.is_ok_and(|value| accepted(&value))
 }
 
 /// The answer to one message, or `None` when the worker's script handles that type.

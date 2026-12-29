@@ -77,17 +77,13 @@ pub(super) async fn dictionary_request(request: JsValue) -> Result<JsValue, JsVa
             }
         }
     }
-    let progress: serde_json::Map<String, Value> = if allowed {
-        DOWNLOADS.with_borrow(|d| {
-            d.progress
-                .iter()
-                .filter(|(code, _)| selected.iter().any(|c| c.as_str() == *code) && !d.failed.contains(code))
-                .map(|(code, (next, _))| ((*code).into(), json!(next * 100 / LETTERS.len())))
-                .collect()
-        })
-    } else {
-        serde_json::Map::new()
-    };
+    let progress: serde_json::Map<String, Value> = DOWNLOADS.with_borrow(|d| {
+        selected.iter().filter_map(|code| {
+            let (next, _) = d.progress.get(code.as_str())?;
+            (allowed && !d.failed.contains(&code.as_str()))
+                .then(|| (code.clone(), json!(next * 100 / LETTERS.len())))
+        }).collect()
+    });
     let languages: Vec<Value> = LANGUAGES
         .iter()
         .map(|(code, name, _)| json!({"code": code, "name": name}))
@@ -101,8 +97,7 @@ pub(super) async fn dictionary_request(request: JsValue) -> Result<JsValue, JsVa
 }
 
 fn consented(settings: &Value) -> bool {
-    let (key, version) = crate::gateway::DATA_USE;
-    settings[key].as_f64() == Some(version)
+    background::accepted(&settings[crate::gateway::DATA_USE.0])
 }
 
 fn choices(settings: &Value) -> impl Iterator<Item = &str> {
