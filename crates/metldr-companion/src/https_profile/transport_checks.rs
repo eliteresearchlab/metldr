@@ -835,7 +835,7 @@ fn local_http_chat_endpoint_reaches_loopback_only() {
 }
 
 #[test]
-fn a_decision_reads_each_shortlisted_controls_probability_over_tls() {
+fn a_decision_sends_only_control_names_and_reorders_the_original_lines() {
     let answer = json!({"model":"jev-latest","usage":{"input_tokens":90,"output_tokens":3},
         "answers":{"next":{"type":"choice","choice":"1","confidence":0.8,
         "probabilities":{"0":0.2,"1":0.7,"2":0.1}}}});
@@ -849,15 +849,19 @@ fn a_decision_reads_each_shortlisted_controls_probability_over_tls() {
         Some(include_bytes!("../../test-tls/ca.pem")),
     )
     .unwrap();
-    let lines = ["link \"Home\" [ref=e1]", "button \"Apply update\" [ref=e2]", "link \"Help\" [ref=e3]"];
-    let state = json!({"goal": "apply the update"});
+    let lines = [
+        r#"- combobox "Destination" [ref=e1 selected="Private option" 2 options]"#,
+        r#"- button "Apply \"now\"" [ref=e2]"#,
+        r#"- textbox "Code" [ref=e3 readonly value="Private value"]"#,
+    ];
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let choice = runtime.block_on(client.choose(&state, "Which control?", &lines, &stop));
-    let choice = choice.unwrap();
-    assert_eq!(choice.probabilities, [0.2, 0.7, 0.1]);
-    assert_eq!(choice.confidence, Some(0.8));
+    let (order, confidence) = runtime
+        .block_on(crate::decisions::order(&client, "apply the update", &["open"], &lines))
+        .unwrap();
+    assert_eq!(order, [lines[1], lines[0], lines[2]]);
+    assert_eq!(confidence, Some(0.8));
     let requests = server.join().unwrap();
-    assert_eq!(requests[0]["questions"]["next"]["criteria"]["1"], lines[1]);
-    assert_eq!(requests[0]["state"], state);
+    assert_eq!(requests[0]["questions"]["next"]["criteria"],
+        json!({"0":"Destination", "1":"Apply \"now\"", "2":"Code"}));
+    assert_eq!(requests[0]["state"], json!({"goal":"apply the update", "recent actions, newest first":["open"]}));
 }
