@@ -56,6 +56,7 @@ mod theme;
 mod word;
 
 use activities::Activities;
+use chat_labels::ChatStatus;
 use messages::Messages;
 
 #[derive(PartialEq, Eq)]
@@ -2391,19 +2392,11 @@ fn hero(typography: preferences::Typography, line: &str, wide: bool) -> El {
 
 /// One fixed status line with its lamp: a longer status never rewraps the controls or moves the
 /// thread below it. A molded theme prints it on its gray LCD.
-fn readout(state: &State, status: &str, lamp: ::rune::Color, compact: bool) -> El {
+fn readout(state: &State, status: ChatStatus, lamp: ::rune::Color, compact: bool) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
-    let ready = status == "Ready";
-    let status = if ready { chat_labels::ready() } else { status };
-    let visible = match status {
-        "Answering" | "Summarizing" if compact => "Busy",
-        "Not answered" if compact => "Error",
-        "Searching all" if compact => "Search",
-        _ => status,
-    };
     let line = typography
-        .text(visible)
-        .label(status)
+        .text(status.label(compact))
+        .label(status.label(false))
         .font(typography.font(12.0, 400.0).features("'tnum' 1").lh(16.0 * typography.scale))
         .color(if p.molded() { p.print } else if p.neon() || p.retro() { p.accent } else { p.ink_2 })
         .single_line()
@@ -2412,7 +2405,7 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color, compact: bool) -> E
         .grow(1.0)
         .key("conversation-status")
         .role("status");
-    let brand = (!compact && !p.crafted() && ready).then(|| {
+    let brand = (!compact && !p.crafted() && status == ChatStatus::Ready).then(|| {
         typography.text("metldr").font(typography.font(17.0, 600.0)).mr(6.0)
     });
     let readout = row().w_full().gap(6.0).items_center().children(brand).child(theme::led(lamp, p)).child(line);
@@ -2432,7 +2425,7 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color, compact: bool) -> E
 
 /// The chat's bar, one line in every state: its status and lamp, then `tools`. A `problem` is
 /// written in full under them, never cut short.
-fn bar(state: &State, cx: &Cx<State>, status: &str, lamp: ::rune::Color, problem: Option<&str>, tools: Vec<El>) -> El {
+fn bar(state: &State, cx: &Cx<State>, status: ChatStatus, lamp: ::rune::Color, problem: Option<&str>, tools: Vec<El>) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
     // Align the last icon with the text below. Padding around its face is pressable.
     let edge = if p.crafted() { -6.0 } else { -14.0 };
@@ -2542,13 +2535,13 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     let lamp = if error.is_some() { p.red } else if running || gateway.summarizing() { p.orange } else { p.green };
     let restoring = gateway.restoring();
     let status = match (&error, running, gateway.everywhere()) {
-        (Some(_), ..) => "Not answered",
-        _ if restoring => "Loading chat",
-        (_, true, _) if state.updates.as_ref().is_some_and(|u| u.choosing_table()) => "Waiting",
-        (_, true, _) => "Answering",
-        _ if gateway.summarizing() => "Summarizing",
-        (_, _, true) => "Searching all",
-        _ => "Ready",
+        (Some(_), ..) => ChatStatus::Unanswered,
+        _ if restoring => ChatStatus::Loading,
+        (_, true, _) if state.updates.as_ref().is_some_and(|u| u.choosing_table()) => ChatStatus::Waiting,
+        (_, true, _) => ChatStatus::Answering,
+        _ if gateway.summarizing() => ChatStatus::Summarizing,
+        (_, _, true) => ChatStatus::Searching,
+        _ => ChatStatus::Ready,
     };
     let (composer, idle) = composer::view(state, cx, running && !restoring);
     let everywhere = gateway.everywhere();
@@ -2921,29 +2914,29 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         let presentation = state.updates.as_ref().map(|updates| updates.presentation.borrow());
         let error = presentation.as_ref().and_then(|presentation| presentation.error.as_deref()).or(state.conversations.error.as_deref());
         let (status, problem) = if connection.stale() {
-            ("Out of date", Some("The conversation changed. Reload the panel."))
+            (ChatStatus::Stale, Some(chat_labels::reload()))
         } else if connection.reconnecting() {
-            ("Reconnecting", None)
+            (ChatStatus::Reconnecting, None)
         } else if !connection.connected() {
-            ("Connection lost", presentation.as_ref().and_then(|p| p.update_advice.as_deref()).or(error))
+            (ChatStatus::Lost, presentation.as_ref().and_then(|p| p.update_advice.as_deref()).or(error))
         } else if connection.uncertain() {
-            ("Needs a check", Some("Check saved work before starting again"))
+            (ChatStatus::Uncertain, Some(chat_labels::check()))
         } else if error.is_some() {
-            ("Something went wrong", error)
+            (ChatStatus::Failed, error)
         } else if matches!(*core.owner.borrow(), Owner::Capturing) {
-            ("Reading current page", None)
+            (ChatStatus::Reading, None)
         } else if core.rune_has_native_requests() || core.rune_browser_action().is_some() {
-            ("Waiting for approval", None)
+            (ChatStatus::Approval, None)
         } else if running {
-            ("Running", None)
+            (ChatStatus::Running, None)
         } else if state.conversations.busy || core.history_loading.get() {
-            ("Loading history", None)
+            (ChatStatus::History, None)
         } else {
-            ("Ready", None)
+            (ChatStatus::Ready, None)
         };
         // The lamp beside the status: lost or failing is red, working amber, ready green.
         let fault = connection.stale() || !connection.connected() || connection.uncertain() || error.is_some();
-        let lamp = if fault { p.red } else if status == "Ready" { p.green } else { p.orange };
+        let lamp = if fault { p.red } else if status == ChatStatus::Ready { p.green } else { p.orange };
         bar(state, cx, status, lamp, problem, tools)
     };
     let mut head = col().w_full().gap(16.0);

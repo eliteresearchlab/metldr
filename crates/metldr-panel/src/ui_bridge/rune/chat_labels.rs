@@ -49,3 +49,69 @@ label!(unavailable_page, "chatUnavailablePage", "Page check unavailable");
 label!(show_page, "chatShowPage", "Show saved page");
 label!(hide_page, "chatHidePage", "Hide saved page");
 label!(search, "useSearchTitle", "Search everything");
+label!(unanswered, "chatUnanswered", "Not answered");
+label!(loading, "chatLoading", "Loading chat");
+label!(waiting, "chatWaiting", "Waiting");
+label!(answering, "chatAnswering", "Answering");
+label!(summarizing, "chatSummarizing", "Summarizing");
+label!(searching, "chatSearching", "Searching all");
+label!(busy, "chatBusy", "Busy");
+label!(error, "chatError", "Error");
+label!(search_short, "chatSearchShort", "Search");
+label!(stale, "chatStale", "Out of date");
+label!(reload, "chatReload", "The conversation changed. Reload the panel.");
+label!(reconnecting, "chatReconnecting", "Reconnecting");
+label!(lost, "chatLost", "Connection lost");
+label!(uncertain, "chatUncertain", "Needs a check");
+label!(check, "chatCheck", "Check saved work before starting again.");
+label!(failed, "chatFailed", "Something went wrong");
+label!(reading, "chatReading", "Reading current page");
+label!(approval, "chatApproval", "Waiting for approval");
+label!(running, "chatRunning", "Running");
+label!(history, "chatHistory", "Loading history");
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ChatStatus {
+    Ready,
+    Unanswered,
+    Loading,
+    Waiting,
+    Answering,
+    Summarizing,
+    Searching,
+    Stale,
+    Reconnecting,
+    Lost,
+    Uncertain,
+    Failed,
+    Reading,
+    Approval,
+    Running,
+    History,
+}
+
+impl ChatStatus {
+    pub(super) fn label(self, compact: bool) -> &'static str {
+        match self {
+            Self::Answering | Self::Summarizing if compact => busy(),
+            Self::Unanswered if compact => error(),
+            Self::Searching if compact => search_short(),
+            Self::Ready => ready(),
+            Self::Unanswered => unanswered(),
+            Self::Loading => loading(),
+            Self::Waiting => waiting(),
+            Self::Answering => answering(),
+            Self::Summarizing => summarizing(),
+            Self::Searching => searching(),
+            Self::Stale => stale(),
+            Self::Reconnecting => reconnecting(),
+            Self::Lost => lost(),
+            Self::Uncertain => uncertain(),
+            Self::Failed => failed(),
+            Self::Reading => reading(),
+            Self::Approval => approval(),
+            Self::Running => running(),
+            Self::History => history(),
+        }
+    }
+}
