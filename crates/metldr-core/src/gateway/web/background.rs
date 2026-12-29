@@ -254,6 +254,26 @@ async fn inpage_pull(sender: &Value, tab: Option<i32>) -> JsValue {
     }
 }
 
+pub(super) struct WordSource<'a> {
+    tab: i32,
+    document: &'a str,
+    id: &'a str,
+}
+
+impl WordSource<'_> {
+    // Never retry a lost document in the tab's new page. After detection, only
+    // check that the same selection is live before using its sentence again.
+    pub(super) async fn pull(&self, check: bool) -> Option<String> {
+        if !consented().await { return None; }
+        let ask = to_js(&json!({"type": "WORD_CONTEXT", "id": self.id, "check": check}));
+        let target = to_js(&json!({"documentId": self.document}));
+        let reply = promise(tabs_send(self.tab, &ask, &target)).await.ok()?;
+        let text = reply.dyn_ref::<js_sys::JsString>()?;
+        if text.length() > 1024 || !consented().await { return None; }
+        text.as_string()
+    }
+}
+
 async fn word_answer(msg: &Value, sender: &Value) -> Value {
     let Some(word) = msg["word"].as_str() else {
         return json!({"success": false, "error": "invalid word"});
@@ -262,7 +282,19 @@ async fn word_answer(msg: &Value, sender: &Value) -> Value {
         sender["tab"]["url"].as_str().and_then(|url| web_sys::Url::new(url).ok())
             .map(|url| url.hostname()).unwrap_or_default()
     });
-    match word::gateway_word_lookup(word, context).await {
+    // Older content scripts already supplied their sentence in the lookup.
+    let source = if let Some(key) = msg.get("contextId") {
+        let (Some(tab), Some(document), Some(id)) = (
+            sender["tab"]["id"].as_u64().and_then(|n| i32::try_from(n).ok()),
+            sender["documentId"].as_str().filter(|s| !s.is_empty()),
+            key.as_str().filter(|s| !s.is_empty()),
+        ) else { return Value::Null };
+        if sender["frameId"] != 0 || sender["id"] != extension_id() { return Value::Null; }
+        Some(WordSource { tab, document, id })
+    } else {
+        None
+    };
+    match word::gateway_word_lookup(word, context, source).await {
         Ok(result) => {
             spawn_local(stats::record(&crate::stats::Event::Lookup));
             json!({"success": true, "result": result})

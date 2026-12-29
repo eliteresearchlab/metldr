@@ -13,9 +13,20 @@ const SETTLE_MS = 250
 // A hidden frame keeps its wasm instance and GPU device; one unused this long is removed.
 const IDLE_MS = 60_000
 
-interface ContextData {
-  fullSentence: string
-  documentLang: string
+// Read only the selected text node. If either sentence boundary is out of reach,
+// use the word alone rather than a partial sentence or the surrounding page.
+function sentence(node: Text, offset: number, length: number): string {
+  const limit = 1024
+  const base = Math.max(0, offset - limit)
+  const text = node.substringData(base, offset - base + limit + 1)
+  let start = offset - base
+  while (start && !SENTENCE_END_REGEX.test(text[start - 1])) start--
+  if (!start && base) return ''
+  let end = offset - base + length
+  while (end < text.length && !SENTENCE_END_REGEX.test(text[end])) end++
+  if (end < text.length) end++
+  if (end - start > limit) return ''
+  return text.slice(start, end).trim()
 }
 
 interface Job {
@@ -35,7 +46,13 @@ export class WordFrame {
   private idle: ReturnType<typeof setTimeout> | null = null
   private lastDoubleClick = 0
   private listening: AbortController | null = null
-  private readonly answerPull = (message: { type?: string; frame?: string }, _sender: unknown, respond: (job: Job | null) => void): boolean => {
+  private context?: { id: string; read: (check: boolean) => string | null }
+  private readonly answerPull: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (message, sender, respond) => {
+    if (message?.type === 'WORD_CONTEXT') {
+      if (sender.id !== chrome.runtime.id || sender.tab || !this.context || message.id !== this.context.id) return false
+      respond(this.context.read(message.check === true))
+      return false
+    }
     if (message?.type !== 'INPAGE_PULL' || message.frame !== 'word') return false
     respond(this.job)
     return false
@@ -46,8 +63,8 @@ export class WordFrame {
   }
 
   // A third click can cancel the lookup while its frame starts.
-  private listen(): void {
-    if (this.listening) return
+  private listen(): AbortSignal {
+    if (this.listening) return this.listening.signal
     this.listening = new AbortController()
     const { signal } = this.listening
     document.addEventListener('click', event => {
@@ -63,9 +80,11 @@ export class WordFrame {
     window.addEventListener('resize', () => this.place(), { signal })
     // The frame asks the extension for its job, and the extension asks this script.
     chrome.runtime.onMessage.addListener(this.answerPull)
+    return signal
   }
 
   private stopListening(): void {
+    this.context = undefined
     if (!this.listening) return
     this.listening.abort()
     this.listening = null
@@ -106,30 +125,33 @@ export class WordFrame {
     }
     if (!selection || selection.rangeCount === 0) return
     const range = selection.getRangeAt(0)
-    const text = range.commonAncestorContainer.textContent || ''
-    const offset = range.startOffset
-    let start = 0
-    for (let i = offset; i > 0; i--) {
-      if (SENTENCE_END_REGEX.test(text[i])) { start = i + 1; break }
-    }
-    let end = text.length
-    for (let i = offset + word.length; i < text.length; i++) {
-      if (SENTENCE_END_REGEX.test(text[i])) { end = i + 1; break }
-    }
-    const context: ContextData = {
-      fullSentence: text.substring(start, end).trim(),
-      // Only the first two letters and a possible subtag boundary matter.
-      documentLang: document.documentElement.lang?.slice(0, 3).toWellFormed() ?? ''
-    }
+    const { startContainer: node, startOffset, endContainer, endOffset } = range
     const anchor = range.cloneRange()
-    this.listen()
+    const documentLang = document.documentElement.lang?.slice(0, 3).toWellFormed() ?? ''
+    const signal = this.listen()
+    // A DOM Range follows edits. A replaced sentence must never stand in for the original.
+    let changed = false
+    const edits = new MutationObserver(() => { changed = true })
+    if (node instanceof Text) edits.observe(node, { characterData: true })
+    signal.addEventListener('abort', () => edits.disconnect(), { once: true })
+    const read = (check: boolean) => {
+      if (edits.takeRecords().length) changed = true
+      if (signal.aborted || changed || !node.isConnected || node.ownerDocument !== document
+        || selection.rangeCount !== 1 || selection.getRangeAt(0) !== range
+        || range.startContainer !== node || range.endContainer !== endContainer
+        || range.startOffset !== startOffset || range.endOffset !== endOffset
+        || range.toString().trim() !== word) return null
+      if (check || !(node instanceof Text) || node !== endContainer) return ''
+      return sentence(node, startOffset, word.length)
+    }
     const enabled = chrome.storage.local.get('wordPopupEnabled').then(settings => settings.wordPopupEnabled !== false, () => false)
     const pending = this.pending = setTimeout(async () => {
       const on = await enabled
       if (this.pending !== pending) return
+      if (!on || read(true) === null) return this.cancelPending()
       this.pending = null
-      if (on) this.show(word, context, anchor)
-      else this.stopListening()
+      await this.show(word, documentLang, anchor, read)
+      edits.disconnect()
     }, SETTLE_MS)
     // With lookups on, the frame starts while the double-click settles; it gets the job only
     // once it has.
@@ -173,7 +195,7 @@ export class WordFrame {
     return frame
   }
 
-  private async show(word: string, context: ContextData, anchor: Range): Promise<void> {
+  private async show(word: string, documentLang: string, anchor: Range, read: (check: boolean) => string | null): Promise<void> {
     const job: Job = { selection: ++this.selection, word }
     this.job = job
     this.anchor = anchor
@@ -184,13 +206,19 @@ export class WordFrame {
     this.place()
     frame.style.visibility = 'visible'
     // The frame can reload during graphics startup. The selection owns one request across reloads.
-    const answer = await chrome.runtime.sendMessage({ type: 'WORD_LOOKUP', word, context }).catch(() => null)
+    // A new content script can reuse the selection number after consent changes.
+    // Keep the request key private to the content script and worker, outside the frame's job.
+    const contextId = crypto.getRandomValues(new Uint32Array(3)).join('.')
+    this.context = { id: contextId, read }
+    const answer = await chrome.runtime.sendMessage({ type: 'WORD_LOOKUP', word, context: { documentLang }, contextId }).catch(() => null)
     if (this.job !== job) return
+    this.context = undefined
     job.answer = answer ?? {}
     frame.contentWindow?.postMessage({ metldr: 'next' }, '*')
   }
 
   private hide(): void {
+    this.context = undefined
     if (!this.pending) this.stopListening()
     this.shown = false
     this.job = null

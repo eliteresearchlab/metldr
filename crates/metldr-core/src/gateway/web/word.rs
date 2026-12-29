@@ -9,7 +9,11 @@ use web_sys::{IdbDatabase, IdbKeyRange};
 const API_MS: u32 = 8_000;
 
 /// `word` and its page context to `{definitions, synonyms, language, source}`.
-pub(super) async fn gateway_word_lookup(word: &str, context: Context) -> Result<Lookup, Error> {
+pub(super) async fn gateway_word_lookup(
+    word: &str,
+    mut context: Context,
+    source: Option<background::WordSource<'_>>,
+) -> Result<Lookup, Error> {
     let word = word::normalize(word);
     if word.is_empty() || word.len() > 100 {
         return Err("That word cannot be looked up.".into());
@@ -30,6 +34,9 @@ pub(super) async fn gateway_word_lookup(word: &str, context: Context) -> Result<
         return Ok(found);
     }
     let detected = if context.page_lang.is_empty() {
+        if let Some(source) = &source {
+            context.full_sentence = source.pull(false).await.ok_or("The selection changed.")?;
+        }
         detect_language(word::detection_text(&word, &context))
             .await
             .unwrap_or_else(|_| "en".into())
@@ -39,7 +46,7 @@ pub(super) async fn gateway_word_lookup(word: &str, context: Context) -> Result<
     let languages = word::priority(&detected, &chosen);
     let found = match api(&word, &languages).await {
         Some(found) => Some(found),
-        None => model(&word, &languages[0], &context).await,
+        None => model(&word, &languages[0], context, source).await,
     };
     found.ok_or_else(|| "That word was not found.".into())
 }
@@ -58,15 +65,26 @@ async fn api(word: &str, languages: &[String]) -> Option<Lookup> {
     None
 }
 
-async fn model(word: &str, language: &str, context: &Context) -> Option<Lookup> {
+async fn model(
+    word: &str,
+    language: &str,
+    mut context: Context,
+    source: Option<background::WordSource<'_>>,
+) -> Option<Lookup> {
     if !background::consented().await { return None; }
     let target = target(None, None).await.ok()?;
-    if !background::consented().await { return None; }
+    if let Some(source) = source {
+        let detected = context.page_lang.is_empty();
+        let sentence = source.pull(detected).await?;
+        if !detected { context.full_sentence = sentence; }
+    } else if !background::consented().await {
+        return None;
+    }
     let route = target.route.id;
     let messages = [Message {
         pictures: Vec::new(),
         role: Role::User,
-        content: word::prompt(word, language, context),
+        content: word::prompt(word, language, &context),
     }];
     let stop = StreamCancel::default();
     let (text, _) = reply(
