@@ -54,6 +54,7 @@ The extension keeps these in your browser:
 | Schedules | The task version and values you approved, its time and time zone or page title rule, and up to 20 run results, including the latest time you chose to skip. These stay until you delete the schedule or its task, or remove the extension. |
 | Collected rows, your request and the page addresses needed to continue | Until you clear the page chat, close the companion chat tab or collect new rows |
 | Pictures in page chats | The file name and a reference stay with the question in Chrome’s local extension storage. The resized picture and preview stay in the extension’s IndexedDB until you delete the chat, the question leaves the saved history or the extension is removed. Pictures are limited to 4 MiB per chat and 64 MiB in total. At the total limit, metldr removes pictures from the oldest chats first and keeps their text. |
+| Local Stats | Daily totals, hourly activity counts, site names, model names and cost estimates stay in this browser profile until you clear the extension’s data or remove it. Deleting a chat leaves its totals in Stats. |
 | Page summaries | 7 days |
 | Email summaries and suggested replies | 30 days |
 | Search index, including text from pages, PDFs and Gmail threads, source titles and addresses, summaries and email action items | 60 days for each search copy. Indexing starts when a summary is requested, even if the summary fails. |

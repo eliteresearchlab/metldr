@@ -36,7 +36,7 @@ pub(super) async fn stats_summary(days: u32) -> JsValue {
         Err(_) => None,
     };
     let Some(all) = all else { return JsValue::NULL };
-    to_js(&json!(stats::summarize(&all, &today(), days)))
+    to_js(&json!(stats::summarize(&all, &date_key(&js_sys::Date::new_0()), days)))
 }
 
 /// Adds one answered chat to today's record, priced when it went to a `remote` provider.
@@ -52,16 +52,17 @@ pub(super) async fn record_chat(usage: &Value, ms: f64, model: &str, remote: Opt
 
 /// `event` added to today's record in one read and one write; a failure only loses the count.
 pub(super) async fn record(event: &stats::Event<'_>) {
+    let now = js_sys::Date::new_0();
     let Ok(db) = database().await else { return };
     let recorded = async {
         let tx = db
             .transaction_with_str_and_mode(DAYS, IdbTransactionMode::Readwrite)
             .map_err(err)?;
         let store = tx.object_store(DAYS).map_err(err)?;
-        let date = today();
+        let date = date_key(&now);
         let day = from_js(&idb::done(&store.get(&date.as_str().into()).map_err(err)?).await?);
         store
-            .put(&to_js(&stats::record(day, &date, event)))
+            .put(&to_js(&stats::record(day, &date, now.get_utc_hours() as usize, event)))
             .map_err(err)?;
         idb::finished(&tx).await
     };
@@ -102,12 +103,11 @@ pub(super) async fn stats_record(event: &Value) {
     }
 }
 
-/// Today as the tracker keys it: the UTC date, YYYY-MM-DD.
-fn today() -> String {
-    String::from(js_sys::Date::new_0().to_iso_string())
-        .chars()
-        .take(10)
-        .collect()
+/// UTC date used as the IndexedDB key.
+fn date_key(now: &js_sys::Date) -> String {
+    let mut date = String::from(now.to_iso_string());
+    date.truncate(10);
+    date
 }
 
 /// The analytics database, created with the tracker's stores and indexes when it is missing.
