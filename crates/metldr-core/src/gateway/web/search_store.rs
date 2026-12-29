@@ -219,7 +219,7 @@ async fn sweep() -> Option<f64> {
         }
         let chunks = idb::done(&pages.get_all_keys_with_key(&range).ok()?).await.ok()?;
         let (mut kept, mut emptied, mut removed) = (HashSet::new(), HashSet::new(), Vec::new());
-        for key in js_sys::Array::from(&chunks).iter().filter_map(|key| key.as_string()) {
+        for mut key in chunks.dyn_into::<js_sys::Array>().ok()?.iter().filter_map(|key| key.as_string()) {
             let source = source_of_key(&key).unwrap_or_default();
             let gone = match dated.get(source) {
                 Some((gone, _)) => *gone,
@@ -234,6 +234,8 @@ async fn sweep() -> Option<f64> {
                 emptied.insert(source.to_owned());
                 removed.push(key);
             } else {
+                // Keep the chunk id in place for both the saved vectors and warm results.
+                key.drain(.."rag:".len());
                 kept.insert(key);
             }
         }
@@ -247,10 +249,14 @@ async fn sweep() -> Option<f64> {
             let record = idb::done(&pages.get(&VECTORS.into()).ok()?).await.ok()?;
             if let Ok(value) = js_sys::Reflect::get(&record, &"value".into())
                 && let Ok(blob) = value.dyn_into::<js_sys::Uint8Array>()
-                && let Some(blob) = crate::dense::retain(&blob.to_vec(), |id| kept.contains(&format!("rag:{id}")))
             {
-                let _ = js_sys::Reflect::set(&record, &"value".into(), &js_sys::Uint8Array::from(blob.as_slice()));
-                let _ = pages.put(&record);
+                if let Some(live) = crate::dense::retain(&blob.to_vec(), |id| kept.contains(id)) {
+                    let value = js_sys::Uint8Array::from(live.as_slice());
+                    js_sys::Reflect::set(&record, &"value".into(), &value).ok()?;
+                    pages.put(&record).ok()?;
+                } else {
+                    pages.delete(&VECTORS.into()).ok()?;
+                }
             }
         }
         idb::finished(&tx).await.ok()?;
@@ -259,7 +265,9 @@ async fn sweep() -> Option<f64> {
             for key in removed {
                 if let Some(id) = key.strip_prefix("rag:") { index.remove(id); }
             }
-            store.queries.borrow_mut().clear();
+            store.queries.borrow_mut().retain(|(_, _, found)| {
+                found.dense.iter().all(|id| kept.contains(id))
+            });
         }
         Some(())
     };
