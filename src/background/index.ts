@@ -335,16 +335,17 @@ function registerNotificationClick(): void {
   if (!clicks || notificationClicks === clicks) return;
   notificationClicks = clicks;
   clicks.addListener(id => {
-    const match = /^metldr\.schedule:task:([^:]+)$/.exec(id);
-    if (!match || accepted === false || notificationsOn === false) return;
+    if (!id.startsWith(TASK_NOTICE_PREFIX) || accepted === false || notificationsOn === false) return;
+    const name = id.slice(TASK_NOTICE_PREFIX.length);
+    if (!name || name.includes(':')) return;
     const click = ++scheduleClick;
     void clearNotice(id);
     chrome.tabs.query({ active: true, lastFocusedWindow: true }, ([tab]) => {
       if (click !== scheduleClick || accepted === false || notificationsOn === false) return;
       const windowId = tab?.windowId;
       const route = windowId === undefined
-        ? { name: match[1], at: Date.now() }
-        : { name: match[1], windowId, at: Date.now() };
+        ? { name, at: Date.now() }
+        : { name, windowId, at: Date.now() };
       // Keep the click gesture for openPanel while the intent waits for the lock.
       void saveScheduleOpen(route, click).catch(() => {});
       if (tab?.id !== undefined && tab.id >= 0) {
