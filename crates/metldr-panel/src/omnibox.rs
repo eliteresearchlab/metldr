@@ -14,13 +14,28 @@ fn hidden() -> bool {
     web_sys::window().and_then(|w| w.document()).is_none_or(|d| d.hidden())
 }
 
+const DRAFT: &str = "metldr.omnibox.";
+
+#[cfg(feature = "rune-ui")]
 #[wasm_bindgen]
-pub async fn address_bar_draft(tab: i32, question: Option<String>) -> Result<JsValue, JsValue> {
-    let key = format!("metldr.omnibox.{tab}");
-    locked(JsValue::from_str(&key), edit(key, question)).await
+pub fn draft_prefix() -> String {
+    DRAFT.into()
 }
 
-async fn edit(key: String, question: Option<String>) -> Result<JsValue, JsValue> {
+#[wasm_bindgen]
+pub async fn address_bar_draft(tab: i32, question: Option<String>) -> Result<JsValue, JsValue> {
+    let key = format!("{DRAFT}{tab}");
+    locked(JsValue::from_str(&key), edit(key, tab, question)).await
+}
+
+async fn active(tab: i32) -> Result<bool, JsValue> {
+    let query = crate::object(&[("active", true.into()), ("currentWindow", true.into())])?;
+    let matches = await_call(&chrome_api("tabs")?, "query", &[query]).await?;
+    let first = Reflect::get_u32(&matches, 0)?;
+    Ok(get(&first, "id")?.as_f64() == Some(f64::from(tab)) && !hidden())
+}
+
+async fn edit(key: String, tab: i32, question: Option<String>) -> Result<JsValue, JsValue> {
     let session = get(&chrome_api("storage")?, "session")?;
     let saved = await_call(&session, "get", &[JsValue::from_str(&key)]).await?;
     let draft = get(&saved, &key)?.as_string().unwrap_or_default();
@@ -38,7 +53,11 @@ async fn edit(key: String, question: Option<String>) -> Result<JsValue, JsValue>
             return Ok(JsValue::UNDEFINED);
         }
         await_call(&session, "remove", &[key.into()]).await?;
-        return Ok(draft.into());
+        // The original tab still owns the question if the user switched during removal.
+        if !hidden() && active(tab).await.unwrap_or(false) {
+            return Ok(draft.into());
+        }
+        await_call(&session, "set", &[saved]).await?;
     }
     Ok(JsValue::UNDEFINED)
 }

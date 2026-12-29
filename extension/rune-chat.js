@@ -64,18 +64,24 @@ async function showPreview(chat, files, wantFonts) {
 
 function listenForDrafts(chat) {
   if (!globalThis.chrome?.storage?.session) return;
-  async function take() {
+  const prefix = chat.draft_prefix();
+  async function take(changes) {
+    if (document.hidden) return;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (document.hidden || tab?.id === undefined) return;
+    if (changes && !changes[prefix + tab.id]?.newValue) return;
     const draft = await chat.address_bar_draft(tab.id);
     if (draft) chat.rune_chat_draft(draft);
   }
   chrome.storage.session.onChanged.addListener(changes => {
-    if (Object.values(changes).some(change => change.newValue)) take();
+    for (const key in changes) {
+      if (key.startsWith(prefix) && changes[key].newValue) return void take(changes);
+    }
   });
-  chrome.tabs.onActivated.addListener(take);
-  document.addEventListener("visibilitychange", take);
-  take();
+  const refresh = () => void take();
+  chrome.tabs.onActivated.addListener(refresh);
+  document.addEventListener("visibilitychange", refresh);
+  refresh();
 }
 
 function listenForSchedule(chat) {
