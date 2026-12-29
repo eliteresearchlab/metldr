@@ -144,7 +144,7 @@ impl Activities {
             Self::reconcile(&mut cache, &messages.messages);
         }
         // A completed read wakes the queue even when the messages have not changed.
-        if cache.reading {
+        if cache.reading || core.history_loading.get() {
             return;
         }
         let Some((id, entry)) = cache.entries.iter_mut().find(|(_, entry)| {
@@ -168,7 +168,12 @@ impl Activities {
         drop(cache);
         let (cache, core, updates) = (Rc::downgrade(&self.inner), Rc::clone(core), Rc::downgrade(updates));
         spawn_local(async move {
-            let result = read(core, &activity, frame.clone()).await;
+            // A title read queued in the same poll can take the slot before this task starts.
+            let result = if core.history_loading.get() {
+                None
+            } else {
+                Some(read(core, &activity, frame.clone()).await)
+            };
             // The next waiting activity loads on the poll this starts.
             let _wake = Wake(updates);
             if let Some(cache) = cache.upgrade() {
@@ -190,6 +195,13 @@ impl Activities {
                     }
                 {
                     entry.refreshing = false;
+                    let Some(result) = result else {
+                        entry.refresh_needed = true;
+                        if matches!(entry.value, Value::Loading) {
+                            entry.value = Value::Pending;
+                        }
+                        return;
+                    };
                     entry.token = revision;
                     if entry.activity != activity {
                         entry.refresh_needed = true;
@@ -722,11 +734,6 @@ async fn read(
     activity: &Activity,
     existing: Option<Rc<UiAnswerFrame>>,
 ) -> Result<Value, ()> {
-    // Another history read holds the panel's single read slot. A first read waits as Pending and
-    // retries on the next sync instead of failing for good.
-    if existing.is_none() && core.history_loading.get() {
-        return Ok(Value::Pending);
-    }
     match activity {
         Activity::Table(reference) | Activity::Chart(reference) => {
             let saved = core.artifact(&reference.run_id, &reference.artifact_id).await;

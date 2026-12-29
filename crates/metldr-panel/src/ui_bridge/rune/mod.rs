@@ -1543,7 +1543,11 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
             None => {}
         }
         projects::navigation_error(state);
-        if updates.titles_dirty.get() && !state.conversations.busy && !state.running() {
+        if updates.titles_dirty.get()
+            && !state.conversations.busy
+            && !core.history_loading.get()
+            && !state.running()
+        {
             updates.titles_dirty.set(false);
             state.conversations.refresh_titles(&core, &updates);
         }
