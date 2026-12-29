@@ -174,7 +174,7 @@ pub(super) async fn check_pick<'a>(job: &ReplyOpening<'a>, body: &str) -> Result
 /// `id` the email and its summary are indexed for search.
 pub(super) async fn email_summary(
     content: String,
-    id: Option<String>,
+    id: Option<&str>,
     metadata: Value,
     force: bool,
     stop: &StreamCancel,
@@ -186,17 +186,17 @@ pub(super) async fn email_summary(
     let partial = metadata["partial"] == true;
     let id = id.filter(|id| !id.is_empty() && !partial);
     let subject = metadata["subject"].as_str().filter(|s| !s.is_empty());
-    let refresh = match id.as_deref() {
+    let refresh = match id {
         Some(id) if force => Some(ReplyEdit::begin(id, Edit::Summary)?),
         _ => None,
     };
-    if let Some(id) = id.as_deref().filter(|_| !content.is_empty()) {
+    if let Some(id) = id.filter(|_| !content.is_empty()) {
         let (text, source) = (content.clone(), source(id, subject.unwrap_or("Email Thread"), cache));
         spawn_local(async move {
             let _ = search_store::search_index(text, source).await;
         });
     }
-    if let Some(id) = id.as_deref() {
+    if let Some(id) = id {
         if force {
             write(REPLIES, id, None, refresh.as_ref(), None, stop).await?;
         } else if let Some(mut kept) = read(SUMMARIES, id, "value").await.filter(Value::is_object) {
@@ -214,7 +214,7 @@ pub(super) async fn email_summary(
     summary["cached"] = json!(false);
     let words_in = content.split_whitespace().count() as f64;
     let text = summary["summary"].as_str().unwrap_or_default();
-    if let Some(id) = id.as_deref() {
+    if let Some(id) = id {
         let _ = write(SUMMARIES, id, Some(&summary), refresh.as_ref(), None, stop).await;
         stop.check()?;
         if let Some(refresh) = &refresh { refresh.check()?; }
