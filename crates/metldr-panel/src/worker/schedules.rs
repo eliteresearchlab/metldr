@@ -7,8 +7,8 @@ use crate::{
     store,
     taught::{self, Control, Decision, PRIVATE_FIELDS, Run, Saved},
 };
-use js_sys::{Function, Promise};
-use wasm_bindgen_futures::{JsFuture, spawn_local};
+use js_sys::{Array, Function, JsString, Promise};
+use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
 
 const STOPPED: &str = "You stopped it.";
 const CONSENT: &str = "Open metldr and accept how it uses your data.";
@@ -89,7 +89,7 @@ enum Alert {
 }
 
 impl Alert {
-    fn message(self) -> js_sys::JsString {
+    fn options(self, icon: &JsValue) -> Result<JsValue, JsValue> {
         let (key, fallback) = match self {
             Self::Approval => ("scheduleApproval", "A schedule is waiting for your approval."),
             Self::Run(Outcome::Done) => ("scheduleDone", "A scheduled task finished."),
@@ -98,7 +98,11 @@ impl Alert {
             Self::Run(Outcome::Missed) => ("scheduleMissed", "A scheduled task was missed."),
             Self::Run(Outcome::Skipped) => ("scheduleSkipped", "A scheduled task was skipped."),
         };
-        crate::locale_message(key, "").unwrap_or_else(|| fallback.into())
+        let message = crate::locale_message(key, "").unwrap_or_else(|| fallback.into());
+        object(&[
+            ("type", "basic".into()), ("iconUrl", icon.clone()),
+            ("title", "metldr".into()), ("message", message.into()),
+        ])
     }
 }
 
@@ -107,17 +111,16 @@ type Notice = (String, Option<Alert>);
 #[derive(Default)]
 struct Notices {
     pending: Vec<Notice>,
-    sending: Vec<Notice>,
     cancelled: bool,
 }
 
 impl Notices {
-    fn has_alerts(&mut self) -> bool {
+    fn has_alerts(&mut self, sending: &mut Vec<Notice>) -> bool {
         if self.cancelled { return false; }
         if !self.pending.is_empty() {
-            self.sending.retain(|sent| replacement(&mut self.pending, sent).is_none());
+            sending.retain(|sent| replacement(&mut self.pending, sent).is_none());
         }
-        self.sending.iter().any(|(_, msg)| msg.is_some())
+        sending.iter().any(|(_, msg)| msg.is_some())
     }
 
     // Keep the first request's position and the most recent outcome for each task.
@@ -156,47 +159,95 @@ pub fn cancel_notices() {
 
 /// Report an empty queue synchronously so a new event cannot miss the end of the flush.
 #[wasm_bindgen]
-pub fn take_notices(enabled: bool) -> Option<Promise> {
-    NOTICES.with_borrow_mut(|n| {
-        n.sending.clear();
+pub fn deliver_notices(enabled: bool, prefix: JsString, register: Function, clear: Function) -> Option<Promise> {
+    let batch = NOTICES.with_borrow_mut(|n| {
         if n.pending.is_empty() { return None; }
         n.cancelled = false;
-        std::mem::swap(&mut n.pending, &mut n.sending);
-        Some(wasm_bindgen_futures::future_to_promise(prepare_notices(enabled)))
-    })
+        Some(std::mem::take(&mut n.pending))
+    })?;
+    Some(future_to_promise(deliver(batch, enabled, prefix, register, clear)))
 }
 
-async fn prepare_notices(enabled: bool) -> Result<JsValue, JsValue> {
+async fn deliver(
+    mut batch: Vec<Notice>, enabled: bool, prefix: JsString, register: Function, clear: Function,
+) -> Result<JsValue, JsValue> {
     // Removals and alerts superseded during the permission check need no panel query.
-    let show = enabled && NOTICES.with_borrow_mut(Notices::has_alerts)
-        && crate::notifications_allowed().await && NOTICES.with_borrow_mut(Notices::has_alerts)
+    let mut remaining = || NOTICES.with_borrow_mut(|n| n.has_alerts(&mut batch));
+    let allowed = enabled && remaining() && crate::notifications_allowed().await && remaining()
         && !panel_visible().await;
-    NOTICES.with_borrow_mut(|n| {
-        if n.cancelled { return Ok(js_sys::Array::new().into()); }
-        let show = n.has_alerts() && show;
-        let pair = |(name, alert): &Notice| {
-            let message = alert.filter(|_| show).map(Alert::message);
-            js_sys::Array::of2(&name.into(), &message.into())
+    let show = remaining() && allowed;
+    if batch.is_empty() || NOTICES.with_borrow(|n| n.cancelled) { return Ok(JsValue::UNDEFINED); }
+    let sender = if show {
+        register.call0(&JsValue::UNDEFINED)?;
+        notification_sender().ok()
+    } else {
+        None
+    };
+
+    // Each distinct outcome has one localized options object for the whole batch.
+    let mut options = Vec::<(Alert, JsValue)>::new();
+    let jobs = Array::new();
+    for (name, alert) in &batch {
+        let id: JsValue = prefix.concat(&name.into()).into();
+        let job = if let (Some(alert), Some((api, create, icon))) = (alert, &sender) {
+            let request = if let Some((_, request)) = options.iter().find(|(kind, _)| kind == alert) {
+                request.clone()
+            } else {
+                let request = alert.options(icon)?;
+                options.push((*alert, request.clone()));
+                request
+            };
+            let made = create.call2(api, &id, &request).and_then(crate::promise);
+            future_to_promise(created_notice(made, id, clear.clone())).into()
+        } else {
+            clear.call1(&JsValue::UNDEFINED, &id)?
         };
-        Ok(n.sending.iter().map(pair).collect::<js_sys::Array>().into())
-    })
-}
-
-/// Return batch indices to clear. Ask about the panel only if a successful
-/// notification could stay up. Check replacements again after that await.
-#[wasm_bindgen]
-pub async fn finish_notices(created: js_sys::Array) -> js_sys::Array {
-    if let Some(stale) = stale_notices(&created, None) { return stale; }
-    let visible = panel_visible().await;
-    stale_notices(&created, Some(visible)).unwrap_or_default()
-}
-
-fn stale_notices(created: &js_sys::Array, visible: Option<bool>) -> Option<js_sys::Array> {
+        jobs.push(&job);
+    }
+    let created = JsFuture::from(Promise::all(&jobs)).await?.dyn_into::<Array>()?;
+    let stale = match stale_notices(&batch, &created, None) {
+        Some(ids) => ids,
+        None => stale_notices(&batch, &created, Some(panel_visible().await)).unwrap_or_default(),
+    };
+    jobs.set_length(0);
+    for id in stale {
+        jobs.push(&clear.call1(&JsValue::UNDEFINED, &id)?);
+    }
+    if jobs.length() != 0 { JsFuture::from(Promise::all(&jobs)).await?; }
+    batch.clear();
     NOTICES.with_borrow_mut(|n| {
-        let stale = js_sys::Array::new();
-        for (i, sent) in n.sending.iter().enumerate() {
-            // Leave retries queued when Chrome failed to create the original.
-            if created.get(i as u32) != true { continue; }
+        if n.pending.is_empty() { n.pending = batch; }
+    });
+    Ok(JsValue::UNDEFINED)
+}
+
+fn notification_sender() -> Result<(JsValue, Function, JsValue), JsValue> {
+    let api = chrome_api("notifications")?;
+    let create = get(&api, "create")?.dyn_into::<Function>()?;
+    let icon = call(&chrome_api("runtime")?, "getURL", &["icon-128.png".into()])?;
+    Ok((api, create, icon))
+}
+
+// Return the original ID only for successful creates. Withdrawal can race getAll, so clear
+// each late create immediately, even if a different create in this batch is still waiting.
+async fn created_notice(made: Result<JsFuture, JsValue>, id: JsValue, clear: Function) -> Result<JsValue, JsValue> {
+    let Ok(made) = made else { return Ok(JsValue::UNDEFINED) };
+    if made.await.is_ok_and(|v| v.is_truthy()) {
+        if !NOTICES.with_borrow(|n| n.cancelled) { return Ok(id); }
+        crate::promise(clear.call1(&JsValue::UNDEFINED, &id)?)?.await?;
+    }
+    Ok(JsValue::UNDEFINED)
+}
+
+// Ask about the panel only if a successful notification could stay up.
+// Check replacements again after that await, without re-encoding the task names.
+fn stale_notices(batch: &[Notice], created: &Array, visible: Option<bool>) -> Option<Vec<JsValue>> {
+    NOTICES.with_borrow_mut(|n| {
+        let mut stale = Vec::new();
+        for (i, sent) in batch.iter().enumerate() {
+            let id = created.get(i as u32);
+            // Clears return booleans. Leave retries queued when Chrome failed to create the original.
+            if !id.is_string() { continue; }
             if !n.cancelled {
                 match replacement(&mut n.pending, sent) {
                     Some(None) => continue, // The next pass clears it.
@@ -205,9 +256,8 @@ fn stale_notices(created: &js_sys::Array, visible: Option<bool>) -> Option<js_sy
                     _ => {}
                 }
             }
-            stale.push(&(i as u32).into());
+            stale.push(id);
         }
-        n.sending.clear();
         Some(stale)
     })
 }
