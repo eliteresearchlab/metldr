@@ -42,7 +42,6 @@ struct Entry {
 
 enum Value {
     Pending,
-    Loading,
     Waiting(Rc<UiAnswerFrame>),
     Failed,
     Table(Table),
@@ -60,6 +59,20 @@ impl Drop for Wake {
         if let Some(updates) = self.0.upgrade() {
             updates.changed();
         }
+    }
+}
+
+impl Entry {
+    fn display(&mut self, value: Value) {
+        self.pump_allowed.set(matches!(value, Value::Generated(_)));
+        self.value = match (&self.value, value) {
+            (Value::Generated(_), Value::Waiting(frame)) => Value::Generated(frame),
+            (Value::Pending | Value::Waiting(_), Value::Generated(frame)) => {
+                self.height = frame.height() as f32;
+                Value::Generated(frame)
+            }
+            (_, value) => value,
+        };
     }
 }
 
@@ -149,7 +162,7 @@ impl Activities {
         }
         let Some((id, entry)) = cache.entries.iter_mut().find(|(_, entry)| {
             matches!(entry.value, Value::Pending)
-                || (entry.refresh_needed && !matches!(entry.value, Value::Loading | Value::Failed))
+                || (entry.refresh_needed && !matches!(entry.value, Value::Failed))
         }) else {
             return;
         };
@@ -158,9 +171,6 @@ impl Activities {
             Value::Generated(frame) | Value::Waiting(frame) => Some(Rc::clone(frame)),
             _ => None,
         };
-        if matches!(entry.value, Value::Pending) {
-            entry.value = Value::Loading;
-        }
         entry.refresh_needed = false;
         entry.refreshing = true;
         cache.reading = true;
@@ -197,9 +207,6 @@ impl Activities {
                     entry.refreshing = false;
                     let Some(result) = result else {
                         entry.refresh_needed = true;
-                        if matches!(entry.value, Value::Loading) {
-                            entry.value = Value::Pending;
-                        }
                         return;
                     };
                     entry.token = revision;
@@ -211,37 +218,17 @@ impl Activities {
                                     entry.value = Value::Waiting(frame);
                                 }
                                 Ok(value) => entry.value = value,
-                                Err(_) if matches!(entry.value, Value::Loading) => {
-                                    entry.value = Value::Pending;
-                                }
                                 Err(_) => {}
                             }
                         }
                     } else {
-                        let first_display =
-                            matches!(&entry.value, Value::Loading | Value::Waiting(_));
                         let value = result.unwrap_or_else(|_| {
                             if let Some(frame) = &frame {
                                 frame.close();
                             }
                             Value::Failed
                         });
-                        let value = match (&entry.value, value) {
-                            (Value::Generated(_), Value::Waiting(frame)) => {
-                                entry.pump_allowed.set(false);
-                                Value::Generated(frame)
-                            }
-                            (_, value) => {
-                                entry
-                                    .pump_allowed
-                                    .set(matches!(&value, Value::Generated(_)));
-                                value
-                            }
-                        };
-                        if first_display && let Value::Generated(frame) = &value {
-                            entry.height = frame.height() as f32;
-                        }
-                        entry.value = value;
+                        entry.display(value);
                     }
                 }
             }
@@ -333,7 +320,7 @@ impl Activities {
             return typography.text("Loading activity");
         };
         match &entry.value {
-            Value::Pending | Value::Loading => typography.text("Loading activity").role("status"),
+            Value::Pending => typography.text("Loading activity").role("status"),
             Value::Waiting(_) => {
                 let completion = match &entry.activity {
                     Activity::Generated(reference) => reference.completion,
