@@ -5,12 +5,13 @@ use super::*;
 
 const POLICY: &str = "https://github.com/eliteresearchlab/metldr/blob/main/PRIVACY.md";
 
-const POINTS: [(&str, &str); 5] = [
-    ("Sent to the model you choose", "Your questions, and the page, PDF or Gmail thread they are about. An open thread is summarized as you read it. The model runs on this device, at the service your key belongs to, or in your installed agent."),
-    ("Sent to look things up", "A word you double click, to dictionaryapi.dev and then your model, unless a dictionary you downloaded has it."),
-    ("Dictation", "Chrome can turn speech into text on this device. If you agree, metldr can send a recording to OpenAI, Groq or your local server instead. metldr never saves audio."),
-    ("Kept on this device", "Your chats, projects, taught tasks and their schedules, summaries, the text you can search, your keys and daily counts of what you used. Removing metldr from Chrome deletes what it kept there."),
-    ("Never", "metldr has no server. Your data is not sold, used for ads or used to train models by metldr."),
+const POINTS: [(&str, &str); 6] = [
+    ("Your chosen model", "Your local model, provider or installed agent can receive questions, notes, recent messages and page or PDF text. It summarizes Gmail threads as you open them."),
+    ("Search everything", "Your model can suggest search terms even if nothing matches. It can read matching passages from saved pages, PDFs and emails."),
+    ("Word lookup", "If a word is missing locally, dictionaryapi.dev gets the word and language. If that fails, your model can read the sentence."),
+    ("Dictation", "Chrome transcribes on this device. With your approval, OpenAI, Groq or your local server can transcribe instead. metldr saves no audio."),
+    ("Local storage", "Chrome keeps chats, projects, tasks, schedules, summaries, searchable text, keys and usage counts. Removing metldr clears this data."),
+    ("Privacy", "metldr has no server. It never sells your data or uses it for ads or training."),
 ];
 
 fn open_policy(state: &mut State, _: &mut Tx) {
@@ -42,7 +43,7 @@ pub(super) fn view(state: &State) -> El {
     let label = "Accept and continue";
     let accept = row().key("data-use-accept").min_h(44.0).px(16.0).items_center().radius(8.0).fill(p.ink).label(label).child(typography.legend(label).color(p.surface));
     let accept = metldr_ui::button::button(accept, Default::default(), accepted_now).press_scale(theme::PRESS_SCALE);
-    let policy = conversations::button(p, typography, "Privacy policy", "data-use-policy".into(), true, open_policy);
+    let policy = conversations::sheet_button(p, typography, "Privacy policy", "data-use-policy".into(), true, open_policy);
     col()
         .key("data-use")
         .w_full()
