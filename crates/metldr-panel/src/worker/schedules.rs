@@ -449,12 +449,83 @@ fn catch_up_soon(bridge: Function) {
 pub async fn schedule(bridge: Function, command: Option<String>) -> Option<String> {
     let Some(command) = command else { return catch_up(bridge).await.err() };
     let mut command: Value = serde_json::from_str(&command).ok()?;
-    let title = command["op"] == "title";
+    // Only the tab listener can report a title. A chat command cannot trigger a match.
+    if command["op"] == "title" { return Some("Unknown command.".into()); }
     let answer = obey(&mut command, &bridge).await;
-    if !title {
-        catch_up_soon(bridge);
-    }
+    catch_up_soon(bridge);
     answer.err()
+}
+
+/// Check a watched title without routing page text through the chat command decoder.
+#[wasm_bindgen]
+pub async fn schedule_title(bridge: Function, url: String, title: String) -> Option<String> {
+    if busy() || url.is_empty() { return None; }
+    let now = schedule::now();
+    let epoch = TITLE_EPOCH.get();
+    if !store::accepted().await || TITLE_EPOCH.get() != epoch {
+        return None;
+    }
+    let digest = schedule::title_digest(&title);
+    let (ready, held) = ready().await;
+    let job = claim(&bridge, true, |list, tasks| {
+        // The run slot can change while Chrome reads windows, locks and storage.
+        if busy() || TITLE_EPOCH.get() != epoch {
+            return Ok(None);
+        }
+        let mut chosen = None;
+        for (at, s) in list.iter_mut().enumerate() {
+            if s.task.url != url || s.title.is_none() {
+                continue;
+            }
+            if s.paused.is_none() && s.ended(tasks) {
+                s.paused = Some(EDITED.into());
+                s.clear_title_pending();
+            }
+            let rising = s.title.as_mut().is_some_and(|title| title.see(&digest));
+            if !rising {
+                continue;
+            }
+            if s.paused.is_some() || s.running.is_some() || s.refused().is_some() || live(&s.task.name) {
+                continue;
+            }
+            match s.title.as_ref().map(|title| title.mode) {
+                Some(schedule::TitleMode::Ask) => {
+                    let version = s.task.version;
+                    if let Some(title) = &mut s.title
+                        && title.pending.is_none()
+                    {
+                        title.pending = Some(schedule::TitlePending { at: now, version });
+                    }
+                }
+                Some(schedule::TitleMode::Automatic) => {
+                    let can_auto = s.title.as_ref().is_some_and(|title| title.can_auto(now));
+                    if chosen.is_none()
+                        && ready
+                        && !held.iter().any(|task| task == &s.task.name)
+                        && can_auto
+                    {
+                        if let Some(title) = &mut s.title {
+                            title.last = Some(now);
+                        }
+                        s.running = Some(schedule::Attempt { due: now, step: 1, by_hand: false });
+                        chosen = Some(at);
+                    }
+                }
+                None => {}
+            }
+        }
+        Ok(chosen)
+    })
+    .await;
+    match job {
+        Err(why) => return Some(why),
+        Ok(None) => {}
+        Ok(Some(job)) => spawn_local(async move {
+            let _ = work(&job, &bridge).await;
+            catch_up_soon(bridge);
+        }),
+    }
+    None
 }
 
 fn find(list: &[Schedule], name: &str) -> Result<usize, String> {
@@ -556,77 +627,6 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
             list[at].skip_next(due, version, tasks, &offset)
         })
         .await?;
-    }
-    if op == "title" {
-        if busy() {
-            return Ok(());
-        }
-        let url = command["url"].as_str().unwrap_or_default();
-        let Some(title) = command["title"].as_str() else { return Ok(()); };
-        let epoch = TITLE_EPOCH.get();
-        if url.is_empty() || !store::accepted().await || TITLE_EPOCH.get() != epoch {
-            return Ok(());
-        }
-        let digest = schedule::title_digest(title);
-        let (ready, held) = ready().await;
-        let job = claim(bridge, true, |list, tasks| {
-            // The run slot can change while Chrome reads windows, locks and storage.
-            if busy() || TITLE_EPOCH.get() != epoch {
-                return Ok(None);
-            }
-            let mut chosen = None;
-            for (at, s) in list.iter_mut().enumerate() {
-                if s.task.url != url || s.title.is_none() {
-                    continue;
-                }
-                if s.paused.is_none() && s.ended(tasks) {
-                    s.paused = Some(EDITED.into());
-                    s.clear_title_pending();
-                }
-                let rising = s.title.as_mut().is_some_and(|title| title.see(&digest));
-                if !rising {
-                    continue;
-                }
-                if s.paused.is_some() || s.running.is_some() || s.refused().is_some() || live(&s.task.name) {
-                    continue;
-                }
-                match s.title.as_ref().map(|title| title.mode) {
-                    Some(schedule::TitleMode::Ask) => {
-                        let version = s.task.version;
-                        if let Some(title) = &mut s.title
-                            && title.pending.is_none()
-                        {
-                            title.pending = Some(schedule::TitlePending { at: now, version });
-                        }
-                    }
-                    Some(schedule::TitleMode::Automatic) => {
-                        let can_auto = s.title.as_ref().is_some_and(|title| title.can_auto(now));
-                        if chosen.is_none()
-                            && ready
-                            && !held.iter().any(|task| task == &s.task.name)
-                            && can_auto
-                        {
-                            if let Some(title) = &mut s.title {
-                                title.last = Some(now);
-                            }
-                            s.running = Some(schedule::Attempt { due: now, step: 1, by_hand: false });
-                            chosen = Some(at);
-                        }
-                    }
-                    None => {}
-                }
-            }
-            Ok(chosen)
-        })
-        .await?;
-        if let Some(job) = job {
-            let bridge = bridge.clone();
-            spawn_local(async move {
-                let _ = work(&job, &bridge).await;
-                catch_up_soon(bridge);
-            });
-        }
-        return Ok(());
     }
     if op == "title_approve" || op == "title_dismiss" {
         const STALE: &str = "That page title match is stale. Check the schedule again.";

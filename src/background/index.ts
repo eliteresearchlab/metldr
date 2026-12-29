@@ -1,5 +1,5 @@
 import '@inboxsdk/core/background';
-import initWorker, { accept_panel, address_bar_draft, background_message, ensure_welcome_tab, withdraw_consent, gateway_accept, openrouter_return, schedule, schedule_index, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import initWorker, { accept_panel, address_bar_draft, background_message, ensure_welcome_tab, withdraw_consent, gateway_accept, openrouter_return, schedule, schedule_index, schedule_title, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
 import { DATA_USE_VERSION } from '../content-ui/accepted';
 import { taskBridge } from '../../extension/tasks.js';
 import workerWasmUrl from '../../crates/metldr-panel/pkg/metldr_panel_bg.wasm?url';
@@ -293,7 +293,8 @@ async function reportTitles() {
       if (titles.get(id) !== event) continue;
       titles.delete(id);
       if (!accepted || scheduleTabs.has(id) || !titleUrls?.has(update.url)) continue;
-      await schedule(runStep, JSON.stringify({ op: 'title', ...update }));
+      // Wasm string conversion would replace an unpaired surrogate and could match a different title.
+      if (update.title.isWellFormed()) await schedule_title(runStep, update.url, update.title);
     }
   } finally {
     titles.clear();
