@@ -1,8 +1,11 @@
 use crate::{Result, WIRE_VERSION, wire};
+#[cfg(target_os = "linux")]
+use super::install::update;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     fs,
     path::{Path, PathBuf},
     sync::mpsc,
@@ -20,36 +23,62 @@ struct Installation {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Greeting {
+struct Greeting<'a> {
     v: u8,
-    kind: String,
-    key: String,
+    #[serde(borrow)]
+    kind: Cow<'a, str>,
+    key: ProfileKey,
+    #[cfg(target_os = "linux")]
+    #[serde(default, deserialize_with = "update::release")]
+    release: Option<update::Release>,
+}
+
+impl<'a> Greeting<'a> {
+    fn decode(bytes: &'a [u8], updates: bool) -> Result<Self> {
+        if updates && !bytes.trim_ascii_start().starts_with(b"{") {
+            return Err("invalid native profile greeting".into());
+        }
+        let greeting: Self =
+            serde_json::from_slice(bytes).map_err(|_| "invalid native profile greeting")?;
+        if greeting.v != WIRE_VERSION || greeting.kind != "profile" {
+            return Err("invalid native profile greeting".into());
+        }
+        #[cfg(target_os = "linux")]
+        if !updates && greeting.release.is_some() {
+            return Err("invalid native profile greeting".into());
+        }
+        Ok(greeting)
+    }
 }
 
 struct ProfileKey([u8; 32]);
 
-impl ProfileKey {
-    fn decode(bytes: &[u8]) -> Result<Self> {
-        let greeting: Greeting =
-            serde_json::from_slice(bytes).map_err(|_| "invalid native profile greeting")?;
-        if greeting.v != WIRE_VERSION
-            || greeting.kind != "profile"
-            || greeting.key.len() != 64
-            || !greeting
-                .key
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err("invalid native profile greeting".into());
-        }
-        let mut key = [0; 32];
-        for (byte, pair) in key.iter_mut().zip(greeting.key.as_bytes().chunks_exact(2)) {
-            let pair = std::str::from_utf8(pair)?;
-            *byte = u8::from_str_radix(pair, 16)?;
-        }
-        Ok(Self(key))
+impl<'de> Deserialize<'de> for ProfileKey {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Hex<'a>(#[serde(borrow)] Cow<'a, str>);
+        let Hex(value) = Hex::deserialize(d)?;
+        decode_hex(&value).map(Self).ok_or_else(|| serde::de::Error::custom("invalid profile key"))
     }
+}
 
+pub(super) fn decode_hex(value: &str) -> Option<[u8; 32]> {
+    fn digit(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            _ => None,
+        }
+    }
+    let bytes: &[u8; 64] = value.as_bytes().try_into().ok()?;
+    let mut key = [0; 32];
+    for (out, pair) in key.iter_mut().zip(bytes.chunks_exact(2)) {
+        *out = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(key)
+}
+
+impl ProfileKey {
     fn state_path(&self, root: &Path, origin: &str) -> Result<PathBuf> {
         let mut hash = Sha256::new();
         hash.update(b"metldr-native-profile-v1\0");
@@ -129,23 +158,45 @@ impl Installation {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn update_origin(executable: &Path, state: &Path) -> Result<String> {
+    let config = Installation::read(executable)?;
+    if config.state_root != state || !super::config::valid_extension_origin(&config.extension_origin) {
+        return Err("invalid update installation".into());
+    }
+    Ok(config.extension_origin)
+}
+
 pub(super) fn select_state(actual: &str) -> Result<PathBuf> {
     let executable = std::env::current_exe()?.canonicalize()?;
     let config = Installation::load(&executable, actual)?;
-    wire::write_frame(
-        &mut std::io::stdout().lock(),
-        &json!({"v":WIRE_VERSION,"kind":"profile_required"}),
-    )?;
+    #[cfg(target_os = "linux")]
+    let consent = update::enabled(&executable, actual);
+    #[cfg(target_os = "linux")]
+    let updates = consent.is_some();
+    #[cfg(not(target_os = "linux"))]
+    let updates = false;
+    let mut request = json!({"v":WIRE_VERSION,"kind":"profile_required"});
+    if updates {
+        request["updates"] = true.into();
+    }
+    wire::write_frame(&mut std::io::stdout().lock(), &request)?;
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
-        let greeting = wire::read_raw(&mut std::io::stdin().lock(), 256);
+        let greeting = wire::read_raw(&mut std::io::stdin().lock(), if updates { 512 } else { 256 });
         let _ = tx.send(greeting);
     });
     let frame = rx
         .recv_timeout(Duration::from_secs(10))
         .map_err(|_| "native profile selection timed out")??
         .ok_or("native profile selection disconnected")?;
-    ProfileKey::decode(&frame)?.state_path(&config.state_root, &config.extension_origin)
+    let greeting = Greeting::decode(&frame, updates)?;
+    let path = greeting.key.state_path(&config.state_root, &config.extension_origin)?;
+    #[cfg(target_os = "linux")]
+    if let (Some(consent), Some(release)) = (consent, greeting.release) {
+        consent.start(release);
+    }
+    Ok(path)
 }
 
 #[cfg(all(test, unix))]
@@ -188,8 +239,8 @@ mod tests {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
         private_directory(&root)?;
         let origin = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/";
-        let a = ProfileKey::decode(&greeting(&"01".repeat(32)))?;
-        let b = ProfileKey::decode(&greeting(&"02".repeat(32)))?;
+        let a = Greeting::decode(&greeting(&"01".repeat(32)), false)?.key;
+        let b = Greeting::decode(&greeting(&"02".repeat(32)), false)?.key;
         let path_a = a.state_path(&root, origin)?;
         let path_b = b.state_path(&root, origin)?;
         assert_ne!(path_a, path_b);
@@ -213,16 +264,39 @@ mod tests {
 
     #[test]
     fn profile_greeting_accepts_only_the_bounded_canonical_shape() {
-        assert!(ProfileKey::decode(&greeting(&"ab".repeat(32))).is_ok());
-        for key in ["../state".to_owned(), "A0".repeat(32), "ab".repeat(31)] {
-            assert!(ProfileKey::decode(&greeting(&key)).is_err());
+        let bytes = greeting(&"ab".repeat(32));
+        let plain = Greeting::decode(&bytes, false).unwrap();
+        assert!(matches!(plain.kind, Cow::Borrowed("profile")));
+        let escaped = std::str::from_utf8(&bytes).unwrap()
+            .replace("profile", r"pro\u0066ile").replacen("ab", r"\u0061b", 1);
+        assert_eq!(Greeting::decode(escaped.as_bytes(), false).unwrap().key.0, [0xab; 32]);
+        for key in ["../state".to_owned(), "A0".repeat(32), "ab".repeat(31), "é".repeat(32)] {
+            assert!(Greeting::decode(&greeting(&key), false).is_err());
         }
         for bytes in [
             br#"{"v":6,"command":{"op":"view"},"request":"early"}"#.as_slice(),
             br#"{"v":6,"kind":"profile","key":"bad"}"#.as_slice(),
             br#"{"v":6,"kind":"profile","key":"bad","path":"/elsewhere"}"#.as_slice(),
         ] {
-            assert!(ProfileKey::decode(bytes).is_err());
+            assert!(Greeting::decode(bytes, false).is_err());
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn release_requires_consent_and_an_exact_record() -> Result<()> {
+        let mut frame: serde_json::Value = serde_json::from_slice(&greeting(&"ab".repeat(32)))?;
+        frame["release"] = json!({"version":"0.8.1","target":"x86_64-unknown-linux-gnu",
+            "wire":WIRE_VERSION,"bytes":123,"sha256":"ab".repeat(32)});
+        let bytes = serde_json::to_vec(&frame)?;
+        assert!(bytes.len() <= 512 && Greeting::decode(&bytes, true).is_ok());
+        assert!(Greeting::decode(&bytes, false).is_err());
+        frame["release"]["url"] = "https://example.invalid/".into();
+        assert!(Greeting::decode(&serde_json::to_vec(&frame)?, true).is_err());
+        frame["release"] = json!(["0.8.1","x86_64-unknown-linux-gnu",WIRE_VERSION,123,"ab".repeat(32)]);
+        assert!(Greeting::decode(&serde_json::to_vec(&frame)?, true).is_err());
+        frame["release"] = serde_json::Value::Null;
+        assert!(Greeting::decode(&serde_json::to_vec(&frame)?, false).is_err());
+        Ok(())
     }
 }

@@ -115,7 +115,8 @@ pub(super) fn native_message(message: JsValue) {
             return reject(version);
         }
         if kind == "profile_required" {
-            if frame.as_object().is_none_or(|fields| fields.len() != 2) {
+            let updates = frame["updates"] == true;
+            if frame.as_object().is_none_or(|fields| fields.len() != 2 + usize::from(updates)) {
                 return disconnect_current();
             }
             let native = BACKGROUND.with(|b| {
@@ -126,7 +127,7 @@ pub(super) fn native_message(message: JsValue) {
                 background.native.clone()
             });
             if let Some(native) = native {
-                request_profile(native);
+                request_profile(native, updates);
             } else {
                 disconnect_current();
             }
@@ -228,7 +229,28 @@ pub(super) fn native_message(message: JsValue) {
     }
 }
 
-fn request_profile(native: JsValue) {
+// Only an opted-in native host gets the pin shipped with this extension.
+// Missing or invalid release data must not stop a normal profile connection.
+async fn bundled_release() -> Option<serde_json::Value> {
+    let runtime = crate::chrome_api("runtime").ok()?;
+    let manifest = call(&runtime, "getManifest", &[]).ok()?;
+    let version = get(&manifest, "version").ok()?.as_string()?;
+    let url = call(&runtime, "getURL", &["companion-release.json".into()]).ok()?;
+    let response = crate::await_call(&js_sys::global(), "fetch", &[url]).await.ok()?;
+    if !get(&response, "ok").ok()?.as_bool()? { return None; }
+    let text = crate::await_call(&response, "text", &[]).await.ok()?.as_string()?;
+    if text.len() > 320 { return None; }
+    let record: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if record.as_object()?.len() != 5 || record["version"] != version
+        || record["wire"] != crate::WIRE_VERSION || !record["target"].is_string()
+        || !record["bytes"].is_u64() || !record["sha256"].is_string()
+    {
+        return None;
+    }
+    Some(record)
+}
+
+fn request_profile(native: JsValue, updates: bool) {
     let lookup = profile::key();
     spawn_local(async move {
         let key = JsFuture::from(lookup)
@@ -242,7 +264,10 @@ fn request_profile(native: JsValue) {
             disconnect_current();
             return;
         };
-        let frame = json!({"v":crate::WIRE_VERSION,"kind":"profile","key":key});
+        let mut frame = json!({"v":crate::WIRE_VERSION,"kind":"profile","key":key});
+        if updates && let Some(record) = bundled_release().await {
+            frame["release"] = record;
+        }
         let Ok(raw) = serde_json::to_string(&frame) else {
             disconnect_current();
             return;
