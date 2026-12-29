@@ -89,6 +89,13 @@ fn get(target: &JsValue, name: &str) -> JsValue {
     js_sys::Reflect::get(target, &name.into()).unwrap_or(JsValue::UNDEFINED)
 }
 
+// A service worker can outlive a cache entry. Check the timestamp before decoding its contents.
+fn fresh_record(record: &JsValue, lifetime: f64) -> bool {
+    get(record, "timestamp").as_f64().is_some_and(|at| {
+        (0.0..=lifetime).contains(&(js_sys::Date::now() - at))
+    })
+}
+
 // ---------- settings in chrome.storage.local ----------
 
 async fn read(key: &str) -> Result<Value, Error> {

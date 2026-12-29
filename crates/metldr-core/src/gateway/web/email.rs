@@ -20,11 +20,10 @@ pub(super) async fn prune() {
         let tx = db.transaction_with_str_sequence_and_mode(&names, IdbTransactionMode::Readwrite).ok()?;
         for name in [SUMMARIES, REPLIES, SESSIONS] {
             let store = tx.object_store(name).ok()?;
-            let all = from_js(&idb::done(&store.get_all().ok()?).await.ok()?);
-            for record in all.as_array().into_iter().flatten() {
-                let fresh = record["timestamp"].as_f64().is_some_and(|at| js_sys::Date::now() - at <= KEEP_MS);
-                if !fresh && let Some(id) = record["emailId"].as_str() {
-                    let _ = store.delete(&id.into());
+            let all = idb::done(&store.get_all().ok()?).await.ok()?;
+            for record in all.dyn_into::<js_sys::Array>().ok()?.iter() {
+                if !fresh_record(&record, KEEP_MS) {
+                    let _ = store.delete(&get(&record, "emailId"));
                 }
             }
         }
@@ -34,13 +33,17 @@ pub(super) async fn prune() {
     db.close();
 }
 
+pub(super) fn cached_field(record: &JsValue, field: &str) -> Option<Value> {
+    fresh_record(record, KEEP_MS).then(|| from_js(&get(record, field)))
+}
+
 /// One field from the record kept for `id` in `store`.
 async fn read(store: &str, id: &str, field: &str) -> Option<Value> {
     let db = page_summary::cache().await?;
     let found = async {
         let store = db.transaction_with_str(store).and_then(|tx| tx.object_store(store)).ok()?;
         let record = idb::done(&store.get(&id.into()).ok()?).await.ok()?;
-        from_js(&record).get_mut(field).map(Value::take)
+        cached_field(&record, field)
     };
     let record = found.await;
     db.close();
@@ -274,10 +277,10 @@ pub(super) async fn email_cache(id: String) -> JsValue {
         let summary = tx.object_store(SUMMARIES).ok()?.get(&key).ok()?;
         let count = tx.object_store(SESSIONS).ok()?.get(&key).ok()?;
         // Requests finish in order, so the summary is ready when the count arrives.
-        let count = from_js(&idb::done(&count).await.ok()?);
-        let mut record = from_js(&summary.result().ok()?);
-        Some((record.get_mut("value").map(Value::take).unwrap_or_default(),
-            count["emailCount"].as_u64().unwrap_or(0)))
+        let count = idb::done(&count).await.ok()?;
+        let summary = cached_field(&summary.result().ok()?, "value").unwrap_or_default();
+        let count = cached_field(&count, "emailCount").and_then(|n| n.as_u64()).unwrap_or(0);
+        Some((summary, count))
     };
     let (summary, count) = match cached.await {
         Some(pair) => pair,

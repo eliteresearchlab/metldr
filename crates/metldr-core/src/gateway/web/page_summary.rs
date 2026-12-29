@@ -43,6 +43,15 @@ pub(super) async fn cache() -> Option<IdbDatabase> {
     }
 }
 
+pub(super) fn fresh(record: &JsValue) -> bool {
+    let keep = get(record, "ttl").as_f64().unwrap_or(KEEP_MS).min(KEEP_MS);
+    fresh_record(record, keep)
+}
+
+pub(super) fn saved(record: &JsValue) -> Option<Value> {
+    fresh(record).then(|| from_js(&get(record, "summary"))).filter(Value::is_object)
+}
+
 async fn cached(url: &str) -> Option<Value> {
     let db = cache().await?;
     let read = async {
@@ -50,10 +59,8 @@ async fn cached(url: &str) -> Option<Value> {
             .transaction_with_str(PAGES)
             .and_then(|tx| tx.object_store(PAGES))
             .ok()?;
-        let mut entry = from_js(&idb::done(&store.get(&url.into()).ok()?).await.ok()?);
-        let at = entry["timestamp"].as_f64()?;
-        let keep = entry["ttl"].as_f64().unwrap_or(KEEP_MS).min(KEEP_MS);
-        (js_sys::Date::now() - at <= keep).then(|| entry["summary"].take()).filter(Value::is_object)
+        let record = idb::done(&store.get(&url.into()).ok()?).await.ok()?;
+        saved(&record)
     };
     let found = read.await;
     db.close();

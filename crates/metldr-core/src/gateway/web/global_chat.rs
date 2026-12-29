@@ -47,15 +47,13 @@ async fn summaries(sources: &[Value]) -> Vec<String> {
             let Ok(request) = store.get(&key.into()) else {
                 continue;
             };
-            let record = idb::done(&request)
-                .await
-                .map(|record| from_js(&record))
-                .unwrap_or_default();
+            let Ok(record) = idb::done(&request).await else { continue };
             let summary = if url.starts_with("email://") {
-                &record["value"]
+                email::cached_field(&record, "value")
             } else {
-                &record["summary"]
+                page_summary::saved(&record)
             };
+            let Some(summary) = summary else { continue };
             let points = ["bullets", "keyPoints"]
                 .iter()
                 .find_map(|key| summary[*key].as_array().filter(|p| !p.is_empty()));
