@@ -1,5 +1,5 @@
 import '@inboxsdk/core/background';
-import initWorker, { accept_panel, address_bar_draft, background_message, ensure_welcome_tab, withdraw_consent, gateway_accept, openrouter_return, schedule, schedule_index, schedule_title, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import initWorker, { accept_panel, address_bar_draft, background_message, ensure_welcome_tab, inject_open_tabs, withdraw_consent, gateway_accept, openrouter_return, schedule, schedule_index, schedule_title, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
 import { DATA_USE_VERSION } from '../content-ui/accepted';
 import { taskBridge } from '../../extension/tasks.js';
 import workerWasmUrl from '../../crates/metldr-panel/pkg/metldr_panel_bg.wasm?url';
@@ -493,16 +493,12 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
   .catch(error => console.error('metldr could not set the side panel behaviour.', error));
 
-// Tabs open before an install or update have no content script of this version: each gets the
-// one its page would load (Gmail's or every other page's).
+// Snapshot open tabs before the worker loads. An update with no pages stays cold.
 async function injectOpenTabs(): Promise<void> {
-  const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*', 'file:///*'] });
-  for (const tab of tabs) {
-    if (tab.id === undefined || tab.discarded) continue;
-    const gmail = tab.url?.startsWith('https://mail.google.com/') === true;
-    void chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [gmail ? 'gmail.js' : 'content.js'] })
-      .catch(() => undefined);
-  }
+  const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*', 'file:///*'], discarded: false });
+  if (!tabs.length) return;
+  await loadWorker();
+  await inject_open_tabs(tabs);
 }
 
 // Installation can precede the first normal window. Keep the request through a
