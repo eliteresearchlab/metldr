@@ -188,15 +188,22 @@ fn streaks(mut active: Vec<i64>, today: i64) -> (u32, u32) {
 
 /// Days since 1970-01-01 for a `YYYY-MM-DD` date (Howard Hinnant's days-from-civil).
 pub fn day_number(date: &str) -> Option<i64> {
-    let b = date.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+    let [a, b, c, d, b'-', e, f, b'-', g, h] = *date.as_bytes() else { return None };
+    if ![a, b, c, d, e, f, g, h].iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let num = |s: &str| s.parse::<i64>().ok();
-    let y = num(&date[..4])?;
-    let m = num(&date[5..7])?;
-    let d = num(&date[8..])?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    let pair = |x: u8, y: u8| i64::from((x - b'0') * 10 + (y - b'0'));
+    let y = pair(a, b) * 100 + pair(c, d);
+    let m = pair(e, f);
+    let d = pair(g, h);
+    let end = match m {
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if d == 0 || d > end {
         return None;
     }
     let y = if m <= 2 { y - 1 } else { y };
@@ -397,6 +404,9 @@ mod checks {
         assert_eq!(s.models, [("m".to_owned(), 2.0)]);
         assert_eq!(day_number("1970-01-01"), Some(0));
         assert_eq!(day_number("2000-03-01"), Some(11_017));
+        assert_eq!(day_number("2000-02-29"), Some(11_016));
+        assert_eq!(day_number("1900-02-29"), None);
+        assert_eq!(day_number("2026-04-31"), None);
     }
 
     #[test]
