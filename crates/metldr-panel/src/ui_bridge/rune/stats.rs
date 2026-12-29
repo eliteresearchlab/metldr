@@ -279,11 +279,10 @@ fn chart(typography: Typography, palette: &Palette, summary: &Summary) -> El {
     if !hourly {
         return plot;
     }
-    let labels = ["00", "06", "12", "18", "23"].map(|hour| typography.legend(hour).color(palette.ink_2));
-    let axis = row()
-        .w_full()
-        .justify_between()
-        .children(labels);
+    let labels = ["00:00", "06:00", "12:00", "18:00"].map(|hour| {
+        typography.legend(hour).color(palette.ink_2).w_frac(0.25)
+    });
+    let axis = row().w_full().children(labels);
     plot.child(axis.a11y_hidden())
 }
 
