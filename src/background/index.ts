@@ -1,5 +1,5 @@
 import '@inboxsdk/core/background';
-import initWorker, { accept_panel, address_bar_draft, background_message, withdraw_consent, gateway_accept, openrouter_return, schedule, schedule_index, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import initWorker, { accept_panel, address_bar_draft, background_message, ensure_welcome_tab, withdraw_consent, gateway_accept, openrouter_return, schedule, schedule_index, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
 import { DATA_USE_VERSION } from '../content-ui/accepted';
 import { taskBridge } from '../../extension/tasks.js';
 import workerWasmUrl from '../../crates/metldr-panel/pkg/metldr_panel_bg.wasm?url';
@@ -62,7 +62,11 @@ const SCHEDULE_NOTIFICATIONS = 'metldr.scheduleNotifications';
 const SCHEDULE_OPEN = 'metldr.scheduleOpen';
 const SCHEDULE_NOTICE_PREFIX = 'metldr.schedule:';
 const scheduleTabs = new Set<number>();
-const scheduleTabsReady = chrome.storage.session.get(SCHEDULE_TABS).then(saved => {
+const WELCOME_KEY = 'metldr.welcomePending';
+let welcomePending: boolean | undefined;
+const sessionReady = chrome.storage.session.get([SCHEDULE_TABS, WELCOME_KEY]).then(saved => {
+  // An install may have arrived while this snapshot was in flight.
+  welcomePending ??= saved[WELCOME_KEY] === true;
   const ids = saved[SCHEDULE_TABS];
   if (Array.isArray(ids)) for (const id of ids) if (Number.isInteger(id)) scheduleTabs.add(id);
   return true;
@@ -72,7 +76,7 @@ let inTab: ReturnType<typeof taskBridge> | undefined;
 let answered: ((event?: string) => void) | undefined;
 
 async function ownScheduleTab(id: number) {
-  if (!await scheduleTabsReady) throw Error('Could not check schedule tabs.');
+  if (!await sessionReady) throw Error('Could not check schedule tabs.');
   scheduleTabs.add(id);
   await saveScheduleTabs();
 }
@@ -266,7 +270,7 @@ async function reportTitles() {
   reporting = true;
   try {
     await preferences;
-    if (!await scheduleTabsReady || !accepted) return;
+    if (!await sessionReady || !accepted) return;
     for (const [id, event] of titles) {
       if (scheduleTabs.has(id)) {
         titles.delete(id);
@@ -408,7 +412,7 @@ async function tabClosed(tabId: number) {
 }
 chrome.tabs.onRemoved.addListener(tabId => {
   titles.delete(tabId);
-  void scheduleTabsReady.then(() => {
+  void sessionReady.then(() => {
     if (scheduleTabs.delete(tabId)) void saveScheduleTabs().catch(() => {});
   });
   void tabClosed(tabId).catch(() => {});
@@ -502,8 +506,6 @@ async function injectOpenTabs(): Promise<void> {
 
 // Installation can precede the first normal window. Keep the request through a
 // worker restart, and serialize window events so only one can open the tab.
-const WELCOME_KEY = 'metldr.welcomePending';
-let welcomePending: boolean | undefined;
 let welcomeWork = Promise.resolve();
 
 function openWelcome(install = false): void {
@@ -513,17 +515,12 @@ function openWelcome(install = false): void {
       welcomePending = true;
       await chrome.storage.session.set({ [WELCOME_KEY]: true }).catch(() => {});
     }
+    if (welcomePending === undefined) await sessionReady;
     welcomePending ??= (await chrome.storage.session.get(WELCOME_KEY))[WELCOME_KEY] === true;
     if (!welcomePending) return;
 
-    const windows = await chrome.windows.getAll({ windowTypes: ['normal'] });
-    const target = windows.find(w => w.focused && !w.incognito) ?? windows.find(w => !w.incognito);
-    if (target?.id === undefined) return;
-
-    const url = chrome.runtime.getURL('welcome.html');
-    if (!(await chrome.tabs.query({ url })).length) {
-      await chrome.tabs.create({ windowId: target.id, url });
-    }
+    await loadWorker();
+    if (!await ensure_welcome_tab()) return;
     welcomePending = false;
     await chrome.storage.session.remove(WELCOME_KEY);
   }).catch(() => console.error('metldr could not open the welcome page.'));

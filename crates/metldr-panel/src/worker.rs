@@ -14,6 +14,37 @@ mod profile;
 mod readiness;
 mod schedules;
 
+async fn normal_windows() -> Result<js_sys::Array, JsValue> {
+    let normal = js_sys::JSON::parse(r#"{"windowTypes":["normal"]}"#)?;
+    let windows = crate::await_call(&chrome_api("windows")?, "getAll", &[normal]).await?;
+    windows.dyn_into()
+}
+
+#[wasm_bindgen]
+pub async fn ensure_welcome_tab() -> Result<bool, JsValue> {
+    let mut target = None;
+    for window in normal_windows().await?.iter() {
+        if get(&window, "incognito")?.as_bool() != Some(false) { continue; }
+        let focused = get(&window, "focused")?.is_truthy();
+        if focused || target.is_none() { target = Some(window); }
+        if focused { break; }
+    }
+    let Some(target) = target else { return Ok(false) };
+    let id = get(&target, "id")?;
+    if id.as_f64().is_none() { return Ok(false); }
+
+    let tabs = chrome_api("tabs")?;
+    let url = call(&chrome_api("runtime")?, "getURL", &["welcome.html".into()])?;
+    let options: JsValue = Object::new().into();
+    js_sys::Reflect::set(&options, &"url".into(), &url)?;
+    let matches = crate::await_call(&tabs, "query", std::slice::from_ref(&options)).await?;
+    if matches.dyn_into::<js_sys::Array>()?.length() == 0 {
+        js_sys::Reflect::set(&options, &"windowId".into(), &id)?;
+        crate::await_call(&tabs, "create", &[options]).await?;
+    }
+    Ok(true)
+}
+
 const HOST: &str = "io.metldr.first_flow";
 
 thread_local! {
