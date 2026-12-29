@@ -344,8 +344,9 @@ async fn word_answer(msg: &JsValue, sender: &JsValue, stop: &StreamCancel) -> Va
         if get(sender, "frameId").as_f64() != Some(0.0) || get(sender, "id") != extension_id() {
             return Value::Null;
         }
+        let valid_tab = |n: &f64| (0.0..=i32::MAX as f64).contains(n) && n.fract() == 0.0;
         let (Some(tab), Some(document), Some(id)) = (
-            get(&tab, "id").as_f64().filter(|n| (0.0..=i32::MAX as f64).contains(n) && n.fract() == 0.0),
+            get(&tab, "id").as_f64().filter(valid_tab),
             get(sender, "documentId").as_string().filter(|s| !s.is_empty()),
             bounded(&key, 32).filter(|s| !s.is_empty()),
         ) else { return Value::Null };
@@ -360,8 +361,8 @@ async fn word_answer(msg: &JsValue, sender: &JsValue, stop: &StreamCancel) -> Va
     let page_lang = match get(&page, "documentLang").dyn_ref::<js_sys::JsString>() {
         // Two letters and a possible subtag boundary suffice even for an older, full tag.
         Some(tag) => crate::word::page_language(&String::from(tag.slice(0, 3)), || {
-            get(&tab, "url").as_string().and_then(|url| web_sys::Url::new(&url).ok())
-                .map(|url| url.hostname()).unwrap_or_default()
+            let Some(url) = get(&tab, "url").as_string() else { return String::new() };
+            web_sys::Url::new(&url).map(|url| url.hostname()).unwrap_or_default()
         }),
         None => legacy("pageLang", 2),
     };
