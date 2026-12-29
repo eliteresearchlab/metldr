@@ -15,8 +15,23 @@ const STORES: [(&str, &str, &str); 3] = [
     ("events", "id", "timestamp"),
 ];
 
-/// `{days, summaries, chatMessages, ...}` for the `days` up to today; zeros before any use.
-pub(super) async fn stats_summary(days: u32) -> JsValue {
+/// Keep earlier days for streaks, but exclude activity after a custom end date.
+pub(super) async fn stats_summary(request: &Value) -> JsValue {
+    let today = date_key(&js_sys::Date::new_0());
+    let Some(now) = stats::day_number(&today) else { return JsValue::NULL };
+    let (end, days) = match (request.get("from"), request.get("to")) {
+        (None, None) => {
+            let days = request["days"].as_u64().unwrap_or(7);
+            (today.as_str(), days.clamp(1, stats::DAYS_KEPT.into()) as u32)
+        }
+        (Some(Value::String(from)), Some(Value::String(to))) => {
+            let Ok(days) = stats::range_days(from, to, now) else { return JsValue::NULL };
+            (to.as_str(), days)
+        }
+        _ => return JsValue::NULL,
+    };
+    let first = stats::iso(now + 1 - i64::from(stats::DAYS_KEPT));
+    let Ok(range) = web_sys::IdbKeyRange::bound(&first.into(), &end.into()) else { return JsValue::NULL };
     let all: Option<Vec<Day>> = match database().await {
         Ok(db) => {
             let read = async {
@@ -24,7 +39,7 @@ pub(super) async fn stats_summary(days: u32) -> JsValue {
                     .transaction_with_str(DAYS)
                     .and_then(|tx| tx.object_store(DAYS))
                     .map_err(err)?;
-                idb::done(&store.get_all().map_err(err)?).await
+                idb::done(&store.get_all_with_key(&range).map_err(err)?).await
             };
             let found = read.await;
             db.close();
@@ -33,7 +48,7 @@ pub(super) async fn stats_summary(days: u32) -> JsValue {
         Err(_) => None,
     };
     let Some(all) = all else { return JsValue::NULL };
-    to_js(&json!(stats::summarize(&all, &date_key(&js_sys::Date::new_0()), days)))
+    to_js(&stats::summarize(&all, end, days))
 }
 
 pub(super) fn meter(usage: Usage, model: &str, remote: Option<bool>) -> stats::Meter {

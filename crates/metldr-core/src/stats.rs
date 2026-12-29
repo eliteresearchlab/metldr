@@ -8,6 +8,21 @@ use std::collections::HashMap;
 /// Reading speed behind "time saved": words read for the reader, at this many a minute.
 const WORDS_PER_MINUTE: f64 = 200.0;
 const TOP: usize = 5;
+pub const DAYS_KEPT: u32 = 400;
+
+/// Both UTC endpoints count. A bad date must never fall back to a different period.
+pub fn range_days(from: &str, to: &str, today: i64) -> Result<u32, &'static str> {
+    let (Some(first), Some(last)) = (day_number(from), day_number(to)) else {
+        return Err("Use YYYY-MM-DD for both dates.");
+    };
+    if first > last {
+        return Err("The start date must be on or before the end date.");
+    }
+    if last > today || first <= today - i64::from(DAYS_KEPT) {
+        return Err("Choose dates within the last 400 days, including today.");
+    }
+    Ok((last - first + 1) as u32)
+}
 
 /// One day's record, as [`record`] writes it (older ones from the TypeScript tracker too). Unknown
 /// fields are kept by the writer and ignored here.
@@ -91,7 +106,7 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
     let Some(today) = day_number(today) else {
         return Summary::default();
     };
-    let period = period.clamp(1, 400);
+    let period = period.clamp(1, DAYS_KEPT);
     let first = today - i64::from(period) + 1;
     let mut out = Summary {
         days: period,
@@ -188,6 +203,23 @@ fn streaks(mut active: Vec<i64>, today: i64) -> (u32, u32) {
     }
     let current = if last >= today - 1 { run } else { 0 };
     (current, longest)
+}
+
+/// Year, month and day of the month (Howard Hinnant's civil-from-days).
+pub fn civil(day: i64) -> (i64, i64, i64) {
+    let z = day + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(month <= 2), month, doy - (153 * mp + 2) / 5 + 1)
+}
+
+pub fn iso(day: i64) -> String {
+    let (y, m, d) = civil(day);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// Days since 1970-01-01 for a `YYYY-MM-DD` date (Howard Hinnant's days-from-civil).
@@ -393,6 +425,16 @@ mod checks {
 
     fn day(value: serde_json::Value) -> Day {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn custom_dates_count_both_ends_within_the_saved_window() {
+        let today = day_number("2024-03-01").unwrap();
+        assert_eq!(range_days("2024-02-28", "2024-03-01", today), Ok(3));
+        assert_eq!(range_days(&iso(today - 399), &iso(today), today), Ok(400));
+        for (from, to) in [(-400, 0), (0, -1), (0, 1)] {
+            assert!(range_days(&iso(today + from), &iso(today + to), today).is_err());
+        }
     }
 
     #[test]

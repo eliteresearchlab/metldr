@@ -4,14 +4,28 @@
 use super::preferences::{Palette, Typography};
 use super::*;
 use ::rune::{El, col, row};
-use metldr_core::stats::Summary;
+use metldr_core::stats::{DAYS_KEPT, Summary, iso, range_days};
 use serde_json::json;
 
-/// The periods the screen offers, in days.
-const PERIODS: [(u32, &str); 4] = [(1, "Today"), (7, "7 days"), (30, "30 days"), (90, "90 days")];
+const PERIODS: [(u32, &str); 6] = [
+    (1, "Today"), (7, "7 days"), (30, "30 days"), (90, "90 days"),
+    (DAYS_KEPT, "All time"), (0, "Custom"),
+];
 const CHART_HEIGHT: f32 = 72.0;
 
+struct Dates {
+    from: TextEdit,
+    to: TextEdit,
+    submitted: Option<(String, String)>,
+    error: Option<&'static str>,
+}
+
+fn utc_today() -> i64 {
+    crate::schedule::now().div_euclid(86_400_000)
+}
+
 pub(super) struct Stats {
+    dates: Option<Box<Dates>>,
     days: u32,
     summary: Option<Summary>,
     inbox: Rc<RefCell<Option<Summary>>>,
@@ -21,6 +35,7 @@ pub(super) struct Stats {
 impl Default for Stats {
     fn default() -> Self {
         Self {
+            dates: None,
             days: 30,
             summary: None,
             inbox: Rc::default(),
@@ -36,16 +51,38 @@ impl Stats {
 
     /// Reads the summary for the current period.
     pub(super) fn load(&mut self) {
+        // Reopening Stats must not submit a draft.
+        if self.dates.as_deref().is_none_or(Dates::applied) {
+            self.apply();
+        }
+    }
+
+    fn apply(&mut self) {
         // Retire the previous request before it can overwrite a newer period.
         if Rc::weak_count(&self.inbox) != 0 {
             self.inbox = Rc::default();
         }
         self.inbox.borrow_mut().take();
         self.summary = None;
+        let request = if let Some(dates) = self.dates.as_mut() {
+            let from = dates.from.text.trim();
+            let to = dates.to.text.trim();
+            dates.submitted = Some((from.into(), to.into()));
+            match range_days(from, to, utc_today()) {
+                Err(error) => {
+                    dates.error = Some(error);
+                    return;
+                }
+                Ok(days) => self.days = days,
+            }
+            dates.error = None;
+            json!({"type": "STATS_SUMMARY", "from": from, "to": to})
+        } else {
+            json!({"type": "STATS_SUMMARY", "days": self.days})
+        };
         let (inbox, wake, days) = (Rc::downgrade(&self.inbox), self.wake.clone(), self.days);
         spawn_local(async move {
-            let reply =
-                gateway::ask_extension(&json!({"type": "STATS_SUMMARY", "days": days})).await;
+            let reply = gateway::ask_extension(&request).await;
             let Some(inbox) = inbox.upgrade() else { return };
             let summary = reply
                 .and_then(|r| serde_json::from_value::<Summary>(r).ok())
@@ -68,17 +105,32 @@ impl Stats {
     }
 
     fn period(&mut self, days: u32) {
-        if self.days != days {
+        if days == 0 {
+            if self.dates.is_none() {
+                let now = utc_today();
+                self.dates = Some(Box::new(Dates {
+                    from: TextEdit::new(&iso(now + 1 - i64::from(self.days))),
+                    to: TextEdit::new(&iso(now)),
+                    submitted: None,
+                    error: None,
+                }));
+            }
+        } else if self.dates.take().is_some() || self.days != days {
             self.days = days;
             self.load();
         }
     }
 
-    pub(super) fn view(&self, typography: Typography, palette: &Palette) -> El {
+    pub(super) fn view(&self, state: &State) -> El {
+        let typography = state.preferences.typography();
+        let palette = state.preferences.palette();
+        let selected = if self.dates.is_some() { 0 } else { self.days };
         let choices = PERIODS.into_iter().map(|(days, label)| {
-            let checked = self.days == days;
+            let checked = selected == days;
             let key = format!("stats-period-{days}");
-            let el = row().items_center().child(typography.legend(label)).label(label).key(key)
+            let el = row().items_center().justify_center()
+                .w(0.0).min_w(d::TARGET * 2.0).grow(1.0)
+                .child(typography.legend(label)).label(label).key(key)
                 .px(10.0).min_h(super::theme::TARGET).radius(palette.action_radius()).fill(typography.field);
             let el = match (typography.lip, typography.neon) {
                 (Some(lip), _) => super::theme::on_lip(el, lip, false),
@@ -102,11 +154,19 @@ impl Stats {
             ..Default::default()
         };
         let options = row()
-            .key("stats-period")
+            .key("stats-period").w_full()
             .gap(6.0)
             .flex_wrap();
         let periods = metldr_ui::choice::radio_group(options, "Period", group);
         let mut out = col().w_full().gap(12.0).child(periods.children(choices));
+        if let Some(dates) = self.dates.as_deref() {
+            out = out.child(dates.form(state));
+            if !dates.applied() {
+                return out;
+            }
+        } else if self.days == DAYS_KEPT {
+            out = out.child(rows::hint(state, "Up to 400 days of local activity (UTC)"));
+        }
         let Some(s) = &self.summary else {
             return out.child(
                 typography
@@ -185,6 +245,45 @@ impl Stats {
     }
 }
 
+impl Dates {
+    fn applied(&self) -> bool {
+        self.error.is_none() && self.unchanged()
+    }
+
+    fn unchanged(&self) -> bool {
+        self.submitted.as_ref().is_some_and(|(from, to)| {
+            self.from.text.trim() == from && self.to.text.trim() == to
+        })
+    }
+
+    fn submit(s: &mut State, _: &mut Tx) {
+        s.stats.apply();
+    }
+
+    fn form(&self, s: &State) -> El {
+        let field = |key: &'static str, label: &str, value: &TextEdit, get: fn(&mut Dates) -> &mut TextEdit| {
+            let error = self.error.filter(|_| {
+                let from = self.from.text.trim();
+                self.unchanged() && (key == "stats-from") == range_days(from, from, utc_today()).is_err()
+            });
+            let input = rows::input(s, key, value, d::TARGET, move |s| {
+                get(s.stats.dates.as_deref_mut().unwrap())
+            }).on_submit(Self::submit)
+                .description(error.unwrap_or("YYYY-MM-DD, UTC"))
+                .placeholder("YYYY-MM-DD", s.preferences.palette().ink_2);
+            rows::field(s, label, input, d::TARGET, None, error)
+                .w(0.0).min_w(d::TARGET * 3.0).grow(1.0)
+        };
+        let fields = row().w_full().gap(d::GAP).flex_wrap()
+            .child(field("stats-from", "From", &self.from, |dates| &mut dates.from))
+            .child(field("stats-to", "To", &self.to, |dates| &mut dates.to));
+        let apply = rows::action(s, "stats-apply", "Apply", true, true, Cue::Press, Self::submit);
+        let footer = row().w_full().items_center().gap(d::GAP)
+            .child(rows::hint(s, "YYYY-MM-DD · UTC").grow(1.0)).child(apply);
+        col().w_full().gap(d::GAP).child(fields).child(footer)
+    }
+}
+
 fn api_cost(s: &Summary) -> (&'static str, String) {
     match s.cost_usd {
         Some(amount) if amount > 0.0 => {
@@ -230,8 +329,17 @@ fn tile(typography: Typography, palette: &Palette, label: &str, value: String) -
 fn chart(typography: Typography, palette: &Palette, summary: &Summary) -> El {
     let hourly = summary.days == 1;
     let values = if hourly { &summary.per_hour } else { &summary.per_day };
-    let most = values.iter().copied().fold(0.0, f64::max);
+    // Long ranges need fewer bars to stay legible in the narrow side panel.
     let total: f64 = values.iter().sum();
+    let weeks: Vec<f64>;
+    let grouped = values.len() > 90;
+    let values = if grouped {
+        weeks = values.chunks(7).map(|days| {
+            days.iter().sum::<f64>() / days.len() as f64
+        }).collect();
+        &weeks
+    } else { values };
+    let most = values.iter().copied().fold(0.0, f64::max);
     let bars = values.iter().map(|&n| {
         let h = if most > 0.0 {
             (n / most) as f32 * CHART_HEIGHT
@@ -255,6 +363,8 @@ fn chart(typography: Typography, palette: &Palette, summary: &Summary) -> El {
         let title = if missing { "Hourly activity (partial, UTC)" } else { "Hourly activity (UTC)" };
         let peak = summary.peak_hour.map(|h| format!(", busiest at {h:02}:00 UTC")).unwrap_or_default();
         (title, format!("{} interactions with a recorded hour{peak}", count(total)))
+    } else if grouped {
+        ("Daily average by week", format!("{} interactions over {} days, daily averages in groups of up to seven days", count(total), summary.days))
     } else {
         let label = format!(
             "Interactions per day over {} days: {} in all, at most {} in a day",

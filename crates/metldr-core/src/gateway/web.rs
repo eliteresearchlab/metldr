@@ -71,8 +71,9 @@ fn err(error: JsValue) -> Error {
         .unwrap_or_else(|| "The browser refused the request.".into())
 }
 
-fn to_js(value: &Value) -> JsValue {
-    js_sys::JSON::parse(&value.to_string()).unwrap_or(JsValue::NULL)
+fn to_js(value: &impl serde::Serialize) -> JsValue {
+    let Ok(text) = serde_json::to_string(value) else { return JsValue::NULL };
+    js_sys::JSON::parse(&text).unwrap_or(JsValue::NULL)
 }
 
 fn from_js(value: &JsValue) -> Value {
