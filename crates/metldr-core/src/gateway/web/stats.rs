@@ -354,12 +354,17 @@ pub(super) async fn stats_summary(request: &Value) -> JsValue {
 }
 
 pub(super) fn meter(usage: Usage, model: &str, remote: Option<bool>) -> stats::Meter {
+    let usage = usage.checked_details();
     let cost = match remote {
         Some(true) => metldr_conversation::price(model).and_then(|price| usage.cost(price)),
         Some(false) => Some(0.0),
         None => None,
     };
-    stats::Meter { input: usage.input, output: usage.output, cost }
+    stats::Meter {
+        input: usage.input, output: usage.output, cost,
+        cached: usage.cached, written: usage.written, reasoning: usage.reasoning,
+        ..Default::default()
+    }
 }
 
 pub(super) async fn record_chat(usage: Usage, ms: f64, model: &str, remote: Option<bool>, chat: Option<&str>) {
@@ -449,11 +454,19 @@ pub(super) async fn stats_record(event: &Value) {
         }
         "run" if event.get("usage").is_some() => {
             let usage = serde::Deserialize::deserialize(&event["usage"]).unwrap_or_default();
-            record_chat(usage, number("ms"), text("model"), event["remote"].as_bool(), chat).await;
+            let model = text("model");
+            let mut meter = meter(usage, model, event["remote"].as_bool());
+            // Older panels sent totals without saying which steps reported details.
+            meter.partial = serde::Deserialize::deserialize(&event["partial"]).unwrap_or([true; 3]);
+            count(&stats::Event::Chat { meter, ms: number("ms"), model }, chat).await;
         }
         // Panels still open during an update send counts without route information.
         "run" => {
-            let meter = stats::Meter { input: event["input"].as_u64(), output: event["output"].as_u64(), cost: None };
+            let meter = stats::Meter {
+                input: event["input"].as_u64(),
+                output: event["output"].as_u64(),
+                ..Default::default()
+            };
             count(&stats::Event::Chat { meter, ms: number("ms"), model: text("model") }, chat).await;
         }
         "lookup" => record(&stats::Event::Lookup).await,

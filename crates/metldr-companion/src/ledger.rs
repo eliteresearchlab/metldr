@@ -40,7 +40,7 @@ impl Recorder {
 
     pub(crate) fn end_step(&mut self, usage: Option<Usage>, call: bool) {
         let step = Step {
-            usage: usage.unwrap_or_default(),
+            usage: usage.unwrap_or_default().checked_details(),
             first_ms: self.first,
             ms: ms(self.step),
             call,
@@ -61,4 +61,18 @@ impl Recorder {
         self.ledger.ms = ms(self.started);
         (!self.ledger.steps.is_empty()).then_some(self.ledger)
     }
+}
+
+#[test]
+fn folded_responses_do_not_hide_invalid_cache_counts() {
+    let mut recorder = Recorder::start();
+    let mut usage = Usage { input: Some(10), cached: Some(0), ..Usage::default() };
+    for _ in 0..MAX_LEDGER_STEPS {
+        recorder.end_step(Some(usage), true);
+    }
+    usage.cached = Some(11);
+    recorder.end_step(Some(usage), false);
+    let ledger = recorder.finish().unwrap();
+    assert_eq!(ledger.total().cached, Some(0));
+    assert!(ledger.partial_details()[0]);
 }

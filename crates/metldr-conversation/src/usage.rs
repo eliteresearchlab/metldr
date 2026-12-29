@@ -19,6 +19,20 @@ pub struct Usage {
 }
 
 impl Usage {
+    /// Ignore inconsistent details before combining requests. A large second
+    /// prompt could otherwise mask a cache count larger than the first prompt.
+    pub fn checked_details(mut self) -> Self {
+        if let Some(input) = self.input {
+            self.cached = self.cached.filter(|&n| n <= input);
+            let remaining = input - self.cached.unwrap_or(0);
+            self.written = self.written.filter(|&n| n <= remaining);
+        }
+        if let Some(output) = self.output {
+            self.reasoning = self.reasoning.filter(|&n| n <= output);
+        }
+        self
+    }
+
     /// A missing input or output count makes that total unknown. Keep reported
     /// details such as cache reads even when another response omits them.
     pub fn add(self, other: Self) -> Self {
@@ -65,10 +79,23 @@ impl Ledger {
         !self.steps.is_empty() && self.steps.len() <= MAX_LEDGER_STEPS
     }
 
+    /// Cache reads, writes and reasoning can be reported independently.
+    /// A full ledger may have folded later responses into its final step.
+    pub fn partial_details(&self) -> [bool; 3] {
+        let mut partial = [self.steps.len() >= MAX_LEDGER_STEPS; 3];
+        for step in &self.steps {
+            let u = step.usage.checked_details();
+            partial[0] |= u.cached.is_none();
+            partial[1] |= u.written.is_none();
+            partial[2] |= u.reasoning.is_none();
+        }
+        partial
+    }
+
     pub fn total(&self) -> Usage {
         self.steps
             .iter()
-            .map(|step| step.usage)
+            .map(|step| step.usage.checked_details())
             .reduce(Usage::add)
             .unwrap_or_default()
     }

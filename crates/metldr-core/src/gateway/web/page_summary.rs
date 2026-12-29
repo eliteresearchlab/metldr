@@ -126,6 +126,7 @@ pub(super) async fn gateway_page_summary(page: Value, force: bool, stop: &Stream
     // An empty reply is an error to try again, not a summary to keep for a week.
     let bullets = page::bullets(&text);
     if bullets.is_empty() {
+        stats::record_meter(meter, model, 0);
         return Err("The model wrote no summary.".into());
     }
     let words_out = bullets

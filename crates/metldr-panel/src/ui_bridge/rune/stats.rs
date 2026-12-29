@@ -79,11 +79,7 @@ impl ChatSetting {
                 rows::status(state, "Couldn’t check this chat. Reopen Stats to retry.", true)
             };
         };
-        let hint = if on {
-            "Turn off to hide this chat’s counts and skip new replies. Older combined totals stay."
-        } else {
-            "Earlier counts are hidden. Replies while this is off won’t count."
-        };
+        let hint = "When off, Stats hides this chat and skips new replies. Older combined totals stay.";
         let toggle = rows::switch(state, "stats-chat", "Include this chat", on, enabled, |s, include, _| {
             if let Some(setting) = &mut s.stats.chat {
                 setting.request(if include { "include" } else { "exclude" }, s.stats.wake.clone());
@@ -457,6 +453,10 @@ impl Stats {
                 .children(tiles),
         );
         out = out.child(chart(typography, palette, s));
+        if s.tokens_cached.is_some() || s.tokens_written.is_some() || s.tokens_reasoning.is_some() {
+            out = out.child(typography.text("Token details").role("heading"))
+                .child(token_details(typography, palette, s));
+        }
         for (title, list) in [("Models", &s.models), ("Sites", &s.top_domains)] {
             if list.is_empty() {
                 continue;
@@ -636,6 +636,39 @@ fn api_cost(s: &Summary) -> (&'static str, String) {
     }
 }
 
+fn token_details(t: Typography, p: &Palette, s: &Summary) -> El {
+    let value = |n: Option<f64>, partial| match n {
+        None => "Unknown".into(),
+        Some(n) if partial => format!("{} (partial)", count(n)),
+        Some(n) => count(n),
+    };
+    let hit = match s.cache_hit_percent {
+        Some(n) if n > 0.0 && n < 0.1 => "<0.1%".into(),
+        Some(n) => format!("{n:.1}%"),
+        None => "Unknown".into(),
+    };
+    let mut details = col().w_full().gap(d::HINT);
+    if let Some(percent) = s.cache_hit_percent {
+        let bar = ::rune::el().h_full().w_frac((percent / 100.0) as f32)
+            .radius(d::RADIUS).fill(p.accent);
+        let track = row().w_full().h(d::HINT).radius(d::RADIUS).fill(p.line);
+        details = details.child(track.a11y_hidden().child(bar));
+    }
+    let items = [
+        ("Cached input", value(s.tokens_cached, s.cached_partial)),
+        ("Uncached input", value(s.tokens_uncached, false)),
+        ("Cache hit", hit),
+        ("Cache writes", value(s.tokens_written, s.written_partial)),
+        ("Reasoning", value(s.tokens_reasoning, s.reasoning_partial)),
+    ];
+    details.children(items.into_iter().map(|(name, amount)| {
+        row().w_full().gap(d::GAP).justify_between().flex_wrap()
+            .label(format!("{name}: {amount}"))
+            .child(t.text(name).color(p.ink_2).a11y_hidden())
+            .child(t.text(amount).a11y_hidden())
+    }))
+}
+
 /// One number with its label.
 fn tile(typography: Typography, palette: &Palette, label: &str, value: String) -> El {
     let label_text = format!("{label}: {value}");
@@ -737,28 +770,7 @@ fn chart(typography: Typography, palette: &Palette, summary: &Summary) -> El {
 
 /// A count as people read it: 980, 1.25K, 12.5M, 125B.
 fn count(n: f64) -> String {
-    let n = n.max(0.0);
-    let (value, unit) = [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")]
-        .into_iter()
-        .find(|(scale, _)| n >= *scale)
-        .map_or((n, ""), |(scale, unit)| (n / scale, unit));
-    if unit.is_empty() {
-        return format!("{}", value.round());
-    }
-    let digits = if value >= 100.0 {
-        0
-    } else if value >= 10.0 {
-        1
-    } else {
-        2
-    };
-    let text = format!("{value:.digits$}");
-    let text = if text.contains('.') {
-        text.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        &text
-    };
-    format!("{text}{unit}")
+    crate::run_display::tokens(n.max(0.0).round() as u64)
 }
 
 /// A duration as people read it: 850 ms, 4.2 s, 3 min 12 s, 1 h 05 min.
