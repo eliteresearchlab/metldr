@@ -121,10 +121,12 @@ impl Stats {
         }
     }
 
+    fn selected(&self) -> u32 {
+        if self.dates.is_some() { 0 } else { self.days }
+    }
 
     pub(super) fn selected_key(&self) -> String {
-        let days = if self.dates.is_some() { 0 } else { self.days };
-        format!("stats-period-{days}")
+        format!("stats-period-{}", self.selected())
     }
 
     pub(super) fn settings(&self, s: &State) -> El {
@@ -141,7 +143,7 @@ impl Stats {
     pub(super) fn view(&self, state: &State) -> El {
         let typography = state.preferences.typography();
         let palette = state.preferences.palette();
-        let selected = if self.dates.is_some() { 0 } else { self.days };
+        let selected = self.selected();
         let choices = PERIODS.into_iter().map(|(days, label)| {
             let checked = selected == days;
             let key = format!("stats-period-{days}");
