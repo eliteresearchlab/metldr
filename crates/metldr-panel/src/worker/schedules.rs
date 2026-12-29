@@ -157,24 +157,27 @@ pub fn take_notices(show: bool) -> js_sys::Array {
     })
 }
 
-/// Promise.all keeps request order even when notifications finish out of order.
+/// Return batch indices to clear. Ask about the panel only if a successful
+/// notification could stay up. Check replacements again after that await.
 #[wasm_bindgen]
-pub fn finish_notices(created: &js_sys::Array, current: bool, visible: bool) -> js_sys::Array {
+pub fn finish_notices(created: &js_sys::Array, current: bool, visible: Option<bool>) -> Option<js_sys::Array> {
     NOTICES.with_borrow_mut(|n| {
         let stale = js_sys::Array::new();
-        for (i, sent) in n.sending.drain(..).enumerate() {
+        for (i, sent) in n.sending.iter().enumerate() {
             // Leave retries queued when Chrome failed to create the original.
             if created.get(i as u32) != true { continue; }
             if current {
-                match replacement(&mut n.pending, &sent) {
+                match replacement(&mut n.pending, sent) {
                     Some(None) => continue, // The next pass clears it.
-                    None if !visible => continue,
+                    None if visible.is_none() => return None,
+                    None if visible == Some(false) => continue,
                     _ => {}
                 }
             }
-            stale.push(&sent.0.into());
+            stale.push(&(i as u32).into());
         }
-        stale
+        n.sending.clear();
+        Some(stale)
     })
 }
 
