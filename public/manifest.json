@@ -5,7 +5,7 @@
   "description": "Read pages, ask questions and automate browser tasks with your AI provider, local models or installed agents.",
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; font-src 'self';",
-    "sandbox": "sandbox allow-scripts allow-forms allow-popups allow-modals; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; worker-src 'self' blob:; object-src 'self'; connect-src 'self';"
+    "sandbox": "sandbox allow-scripts; script-src 'self' 'unsafe-eval'; worker-src blob:; object-src 'none'; connect-src 'none';"
   },
   "sandbox": {
     "pages": [
@@ -74,7 +74,6 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "pageWorld.js",
         "assets/logo/metldr-mark-small.svg"
       ],
       "matches": [
