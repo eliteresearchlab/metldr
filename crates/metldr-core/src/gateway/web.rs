@@ -155,6 +155,7 @@ fn saved<'a>(settings: &'a Value, route: &str, field: &str) -> Option<&'a str> {
 
 mod background;
 mod dictionary;
+mod bigquery;
 mod dictation;
 mod email;
 mod language;
@@ -977,6 +978,7 @@ impl StreamCancel {
 
 struct Connection {
     port: Port,
+    query: Option<bigquery::Pending>,
     transcription: Option<web_sys::AbortController>,
     streams: HashMap<u64, Rc<StreamCancel>>,
     _listeners: Vec<Closure<dyn FnMut(JsValue)>>,
@@ -996,7 +998,8 @@ pub fn withdraw_consent() {
     change_choice();
     CONTENT.take().stop();
     search_store::reset();
-    let streams: Vec<_> = CONNECTIONS.with_borrow(|all| {
+    let streams: Vec<_> = CONNECTIONS.with_borrow_mut(|all| {
+        for c in all.values_mut() { c.query = None; }
         all.values().flat_map(|c| c.streams.values().cloned()).collect()
     });
     for stream in streams { stream.stop(); }
@@ -1050,6 +1053,7 @@ pub fn gateway_accept(port: Port, early: js_sys::Array) {
     let state = Connection {
         port,
         streams: HashMap::new(),
+        query: None,
         transcription: None,
         _listeners: vec![on_message, on_disconnect],
     };
@@ -1061,6 +1065,7 @@ pub fn gateway_accept(port: Port, early: js_sys::Array) {
 
 fn handle(connection: u32, message: Value) {
     let id = message["id"].as_u64().unwrap_or(0);
+    if message["op"] == "bqpreview" { bigquery::discard(connection, None); }
     let Ok(request) = serde_json::from_value::<Request>(message) else {
         return send(
             connection,
@@ -1068,7 +1073,11 @@ fn handle(connection: u32, message: Value) {
         );
     };
     let id = request.id();
+    if matches!(request, Request::BqPreview { .. } | Request::BqRun { .. }) {
+        return bigquery::start(connection, request);
+    }
     if let Request::Stop { .. } = request {
+        bigquery::discard(connection, Some(id));
         let cancel = CONNECTIONS.with_borrow(|all| all.get(&connection)?.streams.get(&id).cloned());
         if let Some(cancel) = cancel {
             cancel.stop();
@@ -1106,18 +1115,17 @@ fn handle(connection: u32, message: Value) {
             Request::Forget { route, .. } => forget(&route).await.map(|()| json!({})),
             Request::Prefer { route, model, .. } => prefer(&route, model).await.map(|()| json!({})),
             Request::Test { route, model, .. } => test(&route, model).await,
-            Request::Stream { .. } | Request::Stop { .. } => return,
+            Request::Stream { .. } | Request::Stop { .. } | Request::BqPreview { .. } | Request::BqRun { .. } => return,
         };
-        let mut reply = match answer {
-            Ok(fields) => fields,
-            Err(error) => json!({"ok": false, "error": error}),
-        };
-        reply["id"] = json!(id);
-        if reply.get("ok").is_none() {
-            reply["ok"] = json!(true);
-        }
-        send(connection, reply);
+        respond(connection, id, answer);
     });
+}
+
+fn respond(connection: u32, id: u64, answer: Result<Value, Error>) {
+    let mut reply = answer.unwrap_or_else(|error| json!({"ok": false, "error": error}));
+    reply["id"] = json!(id);
+    if reply.get("ok").is_none() { reply["ok"] = json!(true); }
+    send(connection, reply);
 }
 
 async fn test(route: &str, model: Option<String>) -> Result<Value, Error> {

@@ -21,13 +21,13 @@ const FILE: ::rune::Icon = ::rune::Icon {
     body: r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-enum Chat {
+pub(super) enum Chat {
     Browser(Rc<gateway::Gateway>, u64),
     Companion(Rc<Core>),
 }
 
 impl Chat {
-    fn current(&self, state: &State) -> bool {
+    pub(super) fn current(&self, state: &State) -> bool {
         match self {
             Self::Browser(g, generation) => state.gateway().is_some_and(|active| {
                 Rc::ptr_eq(g, active) && g.generation() == Some(*generation)
@@ -122,16 +122,24 @@ pub(super) fn available(state: &State) -> bool {
             || state.gateway().is_some_and(|g| !g.key.borrow().is_empty() && !g.summarizing()))
 }
 
+impl Chat {
+    pub(super) fn open(state: &mut State) -> Option<Self> {
+        if !available(state) { return None; }
+        let chat = if let Some(core) = state.core() {
+            Self::Companion(core.clone())
+        } else {
+            let g = state.gateway()?;
+            Self::Browser(g.clone(), g.generation()?)
+        };
+        state.dictation.cancel();
+        state.menu = None;
+        state.source_engaged = false;
+        Some(chat)
+    }
+}
+
 pub(super) fn open(state: &mut State, tx: &mut Tx) {
-    if !available(state) { return; }
-    let chat = if let Some(core) = state.core() {
-        Chat::Companion(core.clone())
-    } else if let Some(g) = state.gateway() && let Some(generation) = g.generation() {
-        Chat::Browser(g.clone(), generation)
-    } else { return };
-    state.dictation.cancel();
-    state.menu = None;
-    state.source_engaged = false;
+    let Some(chat) = Chat::open(state) else { return };
     state.pins = Some(Panel {
         chat: Rc::new(chat), alive: Arc::new(()), pins: vec![], preview: None, menu: None,
         reader: Reader::default(), workbook: None, saved: None, recovery: None, viewer: None, pdf: Rc::default(),
@@ -601,7 +609,7 @@ fn header(state: &State, name: &str) -> El {
     rows::file_header(state, "pin-cancel", "Cancel", name, back)
 }
 
-fn plain(state: &State, text: &str, mono: bool) -> El {
+pub(super) fn plain(state: &State, text: &str, mono: bool) -> El {
     let (p, t) = (state.preferences.palette(), state.preferences.typography());
     let mut body = t.text(text).font(d::label(t)).wrap_anywhere().selectable(true);
     if mono { body = body.spans(vec![::rune::Span::new(0, text.len()).mono()]); }

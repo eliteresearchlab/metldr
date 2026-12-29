@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 /// Version of the data notice accepted in this browser profile.
 pub const DATA_USE: (&str, f64) = ("dataUse", 1.0);
 
+pub mod bigquery;
+
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 pub mod web;
 #[cfg(feature = "idb")]
@@ -371,6 +373,15 @@ pub enum Request {
         quick: bool,
     },
     Pictures { id: u64, route: String, model: Option<String> },
+    BqPreview {
+        id: u64,
+        source: String,
+        select: bigquery::Selection,
+        #[serde(rename = "maximumBytesBilled")]
+        maximum_bytes_billed: String,
+        token: String,
+    },
+    BqRun { id: u64, preview: u64 },
     Dictation { id: u64 },
     Transcribe {
         id: u64,
@@ -442,6 +453,8 @@ impl Request {
         match self {
             Self::Detect { id, .. }
             | Self::Pictures { id, .. }
+            | Self::BqPreview { id, .. }
+            | Self::BqRun { id, .. }
             | Self::Dictation { id }
             | Self::Transcribe { id, .. }
             | Self::Connect { id, .. }

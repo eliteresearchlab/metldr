@@ -8,6 +8,7 @@ use wasm_bindgen_futures::spawn_local;
 
 mod activities;
 mod answers;
+mod bigquery;
 mod cards;
 mod chart;
 mod collect;
@@ -233,6 +234,7 @@ struct State {
     conversations: conversations::Conversations,
     projects: projects::Projects,
     pins: Option<pins::Panel>,
+    query: Option<Box<bigquery::Panel>>,
     tabs: conversations::Tabs,
     focus_tab_after_titles: Option<String>,
     activities: Activities,
@@ -290,6 +292,7 @@ impl Default for State {
             conversations: conversations::Conversations::default(),
             projects: projects::Projects::default(),
             pins: None,
+            query: None,
             tabs: conversations::Tabs::default(),
             focus_tab_after_titles: None,
             activities: Activities::default(),
@@ -1355,6 +1358,10 @@ async fn connect(updates: &Rc<Updates>) {
 }
 
 fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if state.query.as_ref().is_some_and(|panel| !panel.current(state)) {
+        bigquery::close(state, tx);
+        return true;
+    }
     if state.pins.as_ref().is_some_and(|panel| !panel.current(state)) {
         pins::close(state, tx);
         return true;
@@ -2035,6 +2042,13 @@ fn key(state: &mut State, key: &::rune::KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if state.query.is_some() {
+        if key.key == ::rune::Key::Escape {
+            bigquery::close(state, tx);
+            return true;
+        }
+        return false;
+    }
     if state.pins.is_some() {
         if key.key == ::rune::Key::Escape {
             pins::back(state, tx);
@@ -2635,6 +2649,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     if state.projects.open {
         return projects::view(state);
     }
+    if let Some(panel) = &state.query { return panel.view(state); }
     if let Some(panel) = &state.pins {
         return panel.view(state);
     }
@@ -3100,7 +3115,7 @@ pub fn start_rune_chat(
             }
             if let Some(updates) = &runtime.state.updates {
                 runtime.state.answers.drawn(
-                    if runtime.state.tasks.open() || runtime.state.projects.open || runtime.state.pins.is_some() || runtime.state.settings_open || runtime.state.conversations.is_open() {
+                    if runtime.state.tasks.open() || runtime.state.projects.open || runtime.state.pins.is_some() || runtime.state.query.is_some() || runtime.state.settings_open || runtime.state.conversations.is_open() {
                         [0.0; 4]
                     } else {
                         runtime.state.thread_rect.get()
