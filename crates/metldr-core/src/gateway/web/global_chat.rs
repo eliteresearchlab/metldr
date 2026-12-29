@@ -78,7 +78,7 @@ async fn summaries(sources: &[Value]) -> Vec<String> {
 
 /// Answers the last user message of `messages` `[{role, content}]` from the search store:
 /// `{ok, content, sources, timing: {total, model}}`, or `{ok: false, error}`.
-pub(super) async fn gateway_global_chat(messages: &[Value]) -> Value {
+pub(super) async fn gateway_global_chat(messages: &[Value], stop: &Rc<StreamCancel>) -> Value {
     let started = js_sys::Date::now();
     let elapsed = || (js_sys::Date::now() - started).round();
     let Some(question) = messages
@@ -89,7 +89,8 @@ pub(super) async fn gateway_global_chat(messages: &[Value]) -> Value {
     else {
         return json!({"ok": false, "error": "no user message"});
     };
-    let mut found = search_store::sources(question, SOURCES).await;
+    let mut found = search_store::sources(question, SOURCES, stop).await;
+    if stop.is_stopped() { return Value::Null; }
     // The sources move out of the search result; only the context text stays borrowed.
     let sources = match found["sources"].take() {
         Value::Array(sources) => sources,
@@ -124,12 +125,12 @@ pub(super) async fn gateway_global_chat(messages: &[Value]) -> Value {
         content: format!("SOURCES:\n{context}\n\nRequest: {question}"),
     });
     let answered = async {
-        let system = crate::page::with_notes(SYSTEM, &notes().await);
+        let system = crate::page::with_notes(SYSTEM, &notes().await?);
+        stop.check()?;
         crate::gateway::check_conversation(&system, &turns).map_err(str::to_owned)?;
         let target = target(None, None).await?;
         let model = target.model.clone();
-        let stop = StreamCancel::default();
-        let (text, _) = reply(target, &system, &turns, None, &stop, &mut |_| {}).await?;
+        let (text, _) = reply(target, &system, &turns, None, stop, &mut |_| {}).await?;
         Ok::<_, Error>((text, model))
     };
     match answered.await {

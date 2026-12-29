@@ -96,37 +96,51 @@ pub(super) async fn consented() -> bool {
 
 /// The answer to one message, or `None` when the worker's script handles that type.
 #[wasm_bindgen]
-pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
+pub fn background_message(message: JsValue, sender: JsValue) -> js_sys::Promise {
+    // Capture before the first poll, even for messages buffered while the worker loaded.
+    let stop = CONTENT.with_borrow(Rc::clone);
+    wasm_bindgen_futures::future_to_promise(async move { Ok(answer(message, sender, stop).await) })
+}
+
+async fn answer(message: JsValue, sender: JsValue, stop: Rc<StreamCancel>) -> JsValue {
     // An already open tab can still send a message while its listeners are being removed.
     // Check before copying a selection or mail thread into the worker.
     let kind = get(&message, "type").as_string().unwrap_or_default();
-    if matches!(kind.as_str(), "SUMMARIZE_EMAIL" | "GENERATE_REPLY_SUGGESTIONS" | "INSERT_REPLY"
+    let content = matches!(kind.as_str(), "SUMMARIZE_EMAIL" | "GENERATE_REPLY_SUGGESTIONS" | "INSERT_REPLY"
         | "SUMMARIZE_PAGE" | "INPAGE_PULL" | "WORD_LOOKUP" | "GET_EMAIL_CACHE" | "GLOBAL_CHAT"
-        | "MODEL_STATUS" | "MODEL_DOWNLOAD") && !consented().await {
+    );
+    if content && !stop.consented().await
+        || matches!(kind.as_str(), "MODEL_STATUS" | "MODEL_DOWNLOAD") && !consented().await
+    {
         return JsValue::NULL;
     }
+    let answer = dispatch(&kind, message, sender, &stop).await;
+    if content && stop.is_stopped() { JsValue::NULL } else { answer }
+}
+
+async fn dispatch(kind: &str, message: JsValue, sender: JsValue, stop: &Rc<StreamCancel>) -> JsValue {
     let msg = from_js(&message);
     let sender = from_js(&sender);
     let tab = sender["tab"]["id"].as_i64().map(|id| id as i32);
     let text = |key: &str| msg[key].as_str().unwrap_or_default().to_owned();
-    let answer = match kind.as_str() {
+    let answer = match kind {
         "OPENROUTER_SIGN_IN" | "OPENROUTER_EXPIRE" => openrouter::request(&msg, &sender).await,
         "MODEL_STATUS" if chat_page(&sender) => model::status().await,
         "MODEL_DOWNLOAD" if chat_page(&sender) => match model::download_named(&text("model")).await {
             Ok(()) => json!({"ok": true}),
             Err(error) => json!({"ok": false, "error": error}),
         },
-        "SUMMARIZE_EMAIL" => email_summary_answer(msg).await,
-        "GENERATE_REPLY_SUGGESTIONS" | "INSERT_REPLY" => match replies_answer(&msg, &sender).await {
+        "SUMMARIZE_EMAIL" => email_summary_answer(msg, stop).await,
+        "GENERATE_REPLY_SUGGESTIONS" | "INSERT_REPLY" => match replies_answer(&msg, &sender, stop).await {
             Ok(answer) => answer,
             Err(error) => json!({"success": false, "error": error}),
         },
         "SUMMARIZE_PAGE" => match msg["tabId"].as_i64().map(|id| id as i32).or(tab) {
-            Some(tab) => in_line(&SUMMARY_TAIL, summarize(tab, msg)).await,
+            Some(tab) => in_line(&SUMMARY_TAIL, summarize(tab, msg, stop)).await,
             None => json!({"success": false, "error": "no tab"}),
         },
         "INPAGE_PULL" => return inpage_pull(&sender, tab).await,
-        "WORD_LOOKUP" => word_answer(&msg, &sender).await,
+        "WORD_LOOKUP" => word_answer(&msg, &sender, stop).await,
         "DICTIONARY" if chat_page(&sender) => {
             return dictionary::dictionary_request(message).await.unwrap_or_else(|e| to_js(&json!({"error": err(e)})));
         }
@@ -139,7 +153,7 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
             Ok(()) => json!({"ok": true}),
             Err(e) => json!({"ok": false, "error": err(e)}),
         },
-        "GLOBAL_CHAT" => global_chat_answer(&msg).await,
+        "GLOBAL_CHAT" => global_chat_answer(&msg, stop).await,
         "GET_EMAIL_CACHE" => match cache_ready().await {
             Ok(()) => return email::email_cache(text("emailId")).await,
             Err(_) => json!({"cached": null, "emailCount": 0}),
@@ -149,7 +163,7 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
     to_js(&answer)
 }
 
-async fn email_summary_answer(mut msg: Value) -> Value {
+async fn email_summary_answer(mut msg: Value, stop: &Rc<StreamCancel>) -> Value {
     let id = msg["emailId"].as_str().map(str::to_owned);
     let content = match msg["emailContent"].take() {
         Value::String(text) => text,
@@ -157,7 +171,7 @@ async fn email_summary_answer(mut msg: Value) -> Value {
     };
     let force = msg["forceRegenerate"].as_bool().unwrap_or(false);
     let summary = match cache_ready().await {
-        Ok(()) => email::email_summary(content, id, msg["metadata"].take(), force).await,
+        Ok(()) => email::email_summary(content, id, msg["metadata"].take(), force, stop).await,
         Err(error) => Err(error),
     };
     match summary {
@@ -184,6 +198,7 @@ const CHANGED: &str = "The email or reply changed.";
 /// both the thread read and the final consent and opening checks.
 pub(super) struct ReplyOpening<'a> {
     pub id: &'a str,
+    pub stop: &'a StreamCancel,
     opening: u64,
     tab: i32,
     target: JsValue,
@@ -192,13 +207,14 @@ pub(super) struct ReplyOpening<'a> {
 
 impl ReplyOpening<'_> {
     async fn send(&self, message: &Value) -> Result<Value, Error> {
+        self.stop.check()?;
         let reply = promise(tabs_send(self.tab, &to_js(message), &self.target)).await.map_err(|_| CHANGED)?;
         Ok(from_js(&reply))
     }
 
     pub(super) async fn check(&self) -> Result<(), Error> {
         let job = self.send(&json!({"type":"INPAGE_PULL","frame":"replies"})).await?;
-        if job["thread"] != self.id || job["opening"] != self.opening || !consented().await {
+        if job["thread"] != self.id || job["opening"] != self.opening || !self.stop.consented().await {
             return Err(CHANGED.into());
         }
         Ok(())
@@ -232,7 +248,7 @@ async fn reply_parent(sender: &Value, tab: i32, url: &str) -> Result<String, Err
     Ok(parent)
 }
 
-async fn replies_answer(msg: &Value, sender: &Value) -> Result<Value, Error> {
+async fn replies_answer(msg: &Value, sender: &Value, stop: &StreamCancel) -> Result<Value, Error> {
     let id = msg["emailId"].as_str().ok_or(CHANGED)?;
     let opening = msg["opening"].as_u64().ok_or(CHANGED)?;
     if id.is_empty() || opening == 0 || opening > u32::MAX as u64 { return Err(CHANGED.into()); }
@@ -243,7 +259,7 @@ async fn replies_answer(msg: &Value, sender: &Value) -> Result<Value, Error> {
     let request = thread::request(id, gmail_thread(&url).as_deref()).ok_or(CHANGED)?;
     let tab = i32::try_from(tab["id"].as_u64().ok_or(CHANGED)?).map_err(|_| CHANGED)?;
     let parent = reply_parent(sender, tab, address).await?;
-    let job = ReplyOpening { id, opening, tab, target: to_js(&json!({"documentId":parent})), request };
+    let job = ReplyOpening { id, stop, opening, tab, target: to_js(&json!({"documentId":parent})), request };
     cache_ready().await?;
     job.check().await?;
     if msg["type"] == "INSERT_REPLY" {
@@ -291,18 +307,18 @@ pub(super) struct WordSource<'a> {
 impl WordSource<'_> {
     // Never retry a lost document in the tab's new page. After detection, only
     // check that the same selection is live before using its sentence again.
-    pub(super) async fn pull(&self, check: bool) -> Option<String> {
-        if !consented().await { return None; }
+    pub(super) async fn pull(&self, check: bool, stop: &StreamCancel) -> Option<String> {
+        if !stop.consented().await { return None; }
         let ask = to_js(&json!({"type": "WORD_CONTEXT", "id": self.id, "check": check}));
         let target = to_js(&json!({"documentId": self.document}));
         let reply = promise(tabs_send(self.tab, &ask, &target)).await.ok()?;
         let text = reply.dyn_ref::<js_sys::JsString>()?;
-        if text.length() > 1024 || !consented().await { return None; }
+        if text.length() > 1024 || !stop.consented().await { return None; }
         text.as_string()
     }
 }
 
-async fn word_answer(msg: &Value, sender: &Value) -> Value {
+async fn word_answer(msg: &Value, sender: &Value, stop: &StreamCancel) -> Value {
     let Some(word) = msg["word"].as_str() else {
         return json!({"success": false, "error": "invalid word"});
     };
@@ -322,7 +338,7 @@ async fn word_answer(msg: &Value, sender: &Value) -> Value {
     } else {
         None
     };
-    match word::gateway_word_lookup(word, context, source).await {
+    match word::gateway_word_lookup(word, context, source, stop).await {
         Ok(result) => {
             spawn_local(stats::record(&crate::stats::Event::Lookup));
             json!({"success": true, "result": result})
@@ -331,14 +347,14 @@ async fn word_answer(msg: &Value, sender: &Value) -> Value {
     }
 }
 
-async fn global_chat_answer(msg: &Value) -> Value {
+async fn global_chat_answer(msg: &Value, stop: &Rc<StreamCancel>) -> Value {
     let Some(messages) = msg["messages"].as_array().filter(|m| !m.is_empty()) else {
         return json!({"ok": false, "error": "no messages provided"});
     };
     if let Err(error) = cache_ready().await {
         return json!({"ok": false, "error": error});
     }
-    let mut result = global_chat::gateway_global_chat(messages).await;
+    let mut result = global_chat::gateway_global_chat(messages, stop).await;
     if let Some(object) = result.as_object_mut() {
         object.entry("timing").or_insert(Value::Null);
     }
@@ -348,7 +364,8 @@ async fn global_chat_answer(msg: &Value) -> Value {
 /// The page tools' summary of tab `tab`'s page, as an extension page read it (`page`: its main
 /// content as markdown, or a PDF's text, with the summary settings' signals and byline). The
 /// address is the tab's own. Gated by the reader's settings, cached by address, indexed for search.
-async fn summarize(tab: i32, mut msg: Value) -> Value {
+async fn summarize(tab: i32, mut msg: Value, stop: &Rc<StreamCancel>) -> Value {
+    if !stop.consented().await { return Value::Null; }
     let force = msg["force"].as_bool().unwrap_or(false);
     let manual = force || msg["trigger"].as_str() == Some("manual");
     let Some(page) = page_of(tab, msg["page"].take(), &msg["source"]).await else {
@@ -368,17 +385,19 @@ async fn summarize(tab: i32, mut msg: Value) -> Value {
     if let Err(error) = cache_ready().await {
         return json!({"success": false, "error": error});
     }
+    if stop.is_stopped() { return Value::Null; }
     let url = page["url"].as_str().unwrap_or_default();
     let title = page["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(url);
     let kind = if page["contentType"] == "application/pdf" { "pdf" } else { "article" };
-    let source = search_store::Source { id: url.into(), url: url.into(), kind, title: title.into() };
+    let source = search_store::Source { stop: stop.clone(), id: url.into(), url: url.into(), kind, title: title.into() };
     if let Some(content) = page["content"].as_str().filter(|c| !url.is_empty() && !c.is_empty()) {
         spawn_local(index(search_store::search_index(content.to_owned(), source.clone())));
     }
-    let summary = match page_summary::gateway_page_summary(page, force).await {
+    let summary = match page_summary::gateway_page_summary(page, force, stop).await {
         Ok(summary) => summary,
         Err(error) => return json!({"success": false, "error": error}),
     };
+    if stop.is_stopped() { return Value::Null; }
     if !source.url.is_empty() && summary["timing"]["cached"] != true {
         let bullets: Vec<&str> = summary["bullets"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         spawn_local(index(search_store::search_index_summary(bullets.join("\n"), source)));

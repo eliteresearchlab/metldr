@@ -65,6 +65,7 @@ impl SearchIndex {
 
 #[derive(Clone)]
 pub(super) struct Source {
+    pub stop: Rc<StreamCancel>,
     pub id: String,
     pub url: String,
     pub kind: &'static str,
@@ -412,6 +413,7 @@ async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result
     let id = &source.id;
     let hash = fingerprint(text);
     let (known, before) = kept_hash(db, id, Some(source.kind)).await.unwrap_or_default();
+    if source.stop.is_stopped() { return Ok(()); }
     let whole = known["chunkCount"].as_u64().unwrap_or(0).max(1) as usize;
     if known["contentHash"] == *hash && before >= whole {
         return Ok(());
@@ -445,6 +447,7 @@ async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result
 /// the latest capture even if the previous transaction failed.
 pub(super) async fn search_index(text: String, source: Source) -> Result<(), JsValue> {
     use std::collections::hash_map::Entry;
+    if source.stop.is_stopped() { return Ok(()); }
     let mut next = INDEXING.with_borrow_mut(|all| match all.entry(source.id.clone()) {
         Entry::Occupied(mut active) => {
             active.insert(Some((text, source)));
@@ -460,7 +463,7 @@ pub(super) async fn search_index(text: String, source: Source) -> Result<(), JsV
     }
     let mut done = Ok(());
     while let Some((text, source)) = next {
-        if let Some(db) = page_summary::cache().await {
+        if !source.stop.is_stopped() && let Some(db) = page_summary::cache().await {
             done = index(&db, &text, &source).await;
             db.close();
         }
@@ -478,7 +481,7 @@ pub(super) async fn search_index(text: String, source: Source) -> Result<(), JsV
 
 /// Indexes a source's summary as its own searchable entry, in place of an earlier one.
 pub(super) async fn search_index_summary(text: String, mut source: Source) -> Result<(), JsValue> {
-    if text.trim().is_empty() {
+    if source.stop.is_stopped() || text.trim().is_empty() {
         return Ok(());
     }
     let Some(db) = page_summary::cache().await else {
@@ -491,7 +494,9 @@ pub(super) async fn search_index_summary(text: String, mut source: Source) -> Re
         "title": format!("Summary: {title}"), "isSummary": true});
     let mut done = Ok(());
     let hash = fingerprint(&text);
-    if kept_hash(&db, id, None).await.is_none_or(|(kept, _)| kept["contentHash"] != *hash) {
+    if kept_hash(&db, id, None).await.is_none_or(|(kept, _)| kept["contentHash"] != *hash)
+        && !source.stop.is_stopped()
+    {
         let summary = entry(format!("{}:{id}", source.kind), &source, text, meta);
         done = keep(&db, id, &hash, &[summary], &[]).await;
     }
@@ -501,12 +506,13 @@ pub(super) async fn search_index_summary(text: String, mut source: Source) -> Re
 }
 
 /// The words to search for: `query` with the model's expansion, or a local one without a model.
-async fn focus(query: &str) -> String {
+async fn focus(query: &str, stop: &StreamCancel) -> String {
+    if stop.is_stopped() { return String::new(); }
     let expanded = match target(None, None).await {
-        Ok(target) => ask(target, EXPAND, format!("Query: \"{query}\""))
+        Ok(target) if stop.consented().await => ask(target, EXPAND, format!("Query: \"{query}\""), stop)
             .await
             .ok(),
-        Err(_) => None,
+        _ => None,
     };
     let terms = expanded.map(|text| metldr_retrieval::query::suggested_terms(&text).join(" "));
     let expanded = match terms.filter(|terms| !terms.is_empty()) {
@@ -518,7 +524,7 @@ async fn focus(query: &str) -> String {
 
 /// The slow half of a search for `query`: its `focus`, which may have started `early`, then the
 /// dense neighbours of `5 × candidates` hits; kept a while for repeats.
-async fn found(store: &Store, query: &str, candidates: u32, early: Option<js_sys::Promise>) -> Found {
+async fn found(store: &Store, query: &str, candidates: u32, early: Option<js_sys::Promise>, stop: &StreamCancel) -> Found {
     let key = format!("{query}:{candidates}");
     let fresh = |at: f64| now() - at < QUERY_KEEP_MS;
     if let Some((_, _, found)) = store
@@ -531,8 +537,9 @@ async fn found(store: &Store, query: &str, candidates: u32, early: Option<js_sys
     }
     let focused = match early {
         Some(early) => JsFuture::from(early).await.ok().and_then(|text| text.as_string()).unwrap_or_default(),
-        None => focus(query).await,
+        None => focus(query, stop).await,
     };
+    if stop.is_stopped() { return Found { focused, dense: Vec::new() }; }
     let dense = store.index.borrow_mut().dense.search(&focused, (candidates * 5) as usize);
     let found = Found { focused, dense };
     let mut queries = store.queries.borrow_mut();
@@ -546,14 +553,18 @@ async fn found(store: &Store, query: &str, candidates: u32, early: Option<js_sys
 
 /// Global search: `{context, sources}` for `query`, one chunk per page, scored up by the
 /// question's words.
-pub(super) async fn sources(query: &str, limit: u32) -> Value {
+pub(super) async fn sources(query: &str, limit: u32, stop: &Rc<StreamCancel>) -> Value {
+    if stop.is_stopped() { return Value::Null; }
     // A search that waits for the store asks the model meanwhile.
     let early = STORE.with_borrow(Option::is_none).then(|| {
         let query = query.to_owned();
-        wasm_bindgen_futures::future_to_promise(async move { Ok(focus(&query).await.into()) })
+        let stop = stop.clone();
+        wasm_bindgen_futures::future_to_promise(async move { Ok(focus(&query, &stop).await.into()) })
     });
     let store = store().await;
-    let Found { focused, dense } = found(&store, query, limit * 4, early).await;
+    if stop.is_stopped() { return Value::Null; }
+    let Found { focused, dense } = found(&store, query, limit * 4, early, stop).await;
+    if stop.is_stopped() { return Value::Null; }
     let index = store.index.borrow();
     serde_json::to_value(index.keywords.sources(query, &focused, &dense, limit as usize))
         .unwrap_or_else(|_| json!({"context": "", "sources": []}))

@@ -50,11 +50,13 @@ async fn read(store: &str, id: &str, field: &str) -> Option<Value> {
 /// Keeps `value` for `id` in `store` as `{emailId, value}`; `None` deletes it.
 async fn write(
     store: &str, id: &str, value: Option<&Value>, edit: Option<&ReplyEdit<'_>>, job: Option<&ReplyOpening<'_>>,
+    stop: &StreamCancel,
 ) -> Result<(), Error> {
     let db = page_summary::cache().await.ok_or("The email cache is unavailable.")?;
     let written = async {
         if let Some(job) = job { job.check().await?; }
         if let Some(edit) = edit { edit.check()?; }
+        stop.check()?;
         let tx = db.transaction_with_str_and_mode(store, IdbTransactionMode::Readwrite).map_err(err)?;
         let files = tx.object_store(store).map_err(err)?;
         match value {
@@ -72,28 +74,25 @@ async fn write(
 /// The model's JSON answer to `prompt` on the preferred route, and the model.
 async fn answer(
     system: &str, prompt: String, schema: &Value,
-    reply_job: Option<(&ReplyOpening<'_>, &ReplyEdit<'_>)>,
+    reply_job: Option<(&ReplyOpening<'_>, &ReplyEdit<'_>)>, stop: &StreamCancel,
 ) -> Result<(Value, String), Error> {
-    if !background::consented().await { return Err("Data use was declined.".into()); }
+    stop.check()?;
     let target = target(None, None).await?;
     let model = target.model.clone();
-    let system = &crate::page::with_notes(system, &notes().await);
+    let system = &crate::page::with_notes(system, &notes().await?);
     let messages = [Message { pictures: Vec::new(), role: Role::User, content: prompt }];
     crate::gateway::check_conversation(system, &messages).map_err(str::to_owned)?;
     if let Some((job, edit)) = reply_job {
         job.check().await?;
         edit.check()?;
-    } else if !background::consented().await {
-        return Err("Data use was declined.".into());
     }
-    let stop = StreamCancel::default();
-    let (text, _) = reply(target, system, &messages, Some(schema), &stop, &mut |_| {}).await?;
+    let (text, _) = reply(target, system, &messages, Some(schema), stop, &mut |_| {}).await?;
     let parsed = email::parse_json(&text).ok_or("The model did not answer with JSON.")?;
     Ok((parsed, model))
 }
 
-fn source(id: &str, title: &str) -> search_store::Source {
-    search_store::Source { id: id.into(), url: format!("email://{id}"), kind: "email", title: title.into() }
+fn source(id: &str, title: &str, stop: &Rc<StreamCancel>) -> search_store::Source {
+    search_store::Source { stop: stop.clone(), id: id.into(), url: format!("email://{id}"), kind: "email", title: title.into() }
 }
 
 /// Replies kept for `id` that are worth sending, if any.
@@ -168,7 +167,9 @@ pub(super) async fn email_summary(
     id: Option<String>,
     metadata: Value,
     force: bool,
+    stop: &Rc<StreamCancel>,
 ) -> Result<Value, Error> {
+    stop.check()?;
     let started = js_sys::Date::now();
     let id = id.filter(|id| !id.is_empty());
     let subject = metadata["subject"].as_str().filter(|s| !s.is_empty());
@@ -177,14 +178,14 @@ pub(super) async fn email_summary(
         _ => None,
     };
     if let Some(id) = id.as_deref().filter(|_| !content.is_empty()) {
-        let (text, source) = (content.clone(), source(id, subject.unwrap_or("Email Thread")));
+        let (text, source) = (content.clone(), source(id, subject.unwrap_or("Email Thread"), stop));
         spawn_local(async move {
             let _ = search_store::search_index(text, source).await;
         });
     }
     if let Some(id) = id.as_deref() {
         if force {
-            write(REPLIES, id, None, refresh.as_ref(), None).await?;
+            write(REPLIES, id, None, refresh.as_ref(), None, stop).await?;
         } else if let Some(mut kept) = read(SUMMARIES, id, "value").await.filter(Value::is_object) {
             kept["time_ms"] = json!((js_sys::Date::now() - started).round());
             kept["cached"] = json!(true);
@@ -193,7 +194,7 @@ pub(super) async fn email_summary(
     }
     let facts = email::facts(&content);
     let prompt = email::summary_prompt(&metadata, &email::snippet(&content), &facts);
-    let (parsed, model) = answer(email::SUMMARY_SYSTEM, prompt, &email::summary_schema(), None).await?;
+    let (parsed, model) = answer(email::SUMMARY_SYSTEM, prompt, &email::summary_schema(), None, stop).await?;
     let mut summary = email::summary_from(&parsed, &facts, &model);
     let ms = (js_sys::Date::now() - started).round();
     summary["time_ms"] = json!(ms);
@@ -201,15 +202,17 @@ pub(super) async fn email_summary(
     let words_in = content.split_whitespace().count() as f64;
     let text = summary["summary"].as_str().unwrap_or_default();
     if let Some(id) = id.as_deref() {
-        let _ = write(SUMMARIES, id, Some(&summary), refresh.as_ref(), None).await;
+        let _ = write(SUMMARIES, id, Some(&summary), refresh.as_ref(), None, stop).await;
+        stop.check()?;
         if let Some(refresh) = &refresh { refresh.check()?; }
         if let Some(count) = metadata["emailCount"].as_u64() {
-            keep_count(id, count).await;
+            keep_count(id, count, stop).await;
+            stop.check()?;
         }
         let actions = summary["action_items"].as_array().into_iter().flatten().filter_map(Value::as_str);
         let indexed = std::iter::once(text).filter(|t| !t.is_empty())
             .chain(actions).collect::<Vec<_>>().join("\n");
-        let source = source(id, subject.unwrap_or("Email"));
+        let source = source(id, subject.unwrap_or("Email"), stop);
         spawn_local(async move {
             let _ = search_store::search_index_summary(indexed, source).await;
         });
@@ -232,7 +235,7 @@ pub(super) async fn email_replies(job: &ReplyOpening<'_>, force: bool) -> Result
     let id = job.id;
     let edit = ReplyEdit::begin(id, Edit::Replies)?;
     if force {
-        write(REPLIES, id, None, Some(&edit), Some(job)).await?;
+        write(REPLIES, id, None, Some(&edit), Some(job), job.stop).await?;
     } else if let Some(kept) = kept_replies(id).await {
         job.check().await?;
         edit.check()?;
@@ -244,10 +247,10 @@ pub(super) async fn email_replies(job: &ReplyOpening<'_>, force: bool) -> Result
         .or_else(|| summary["summary"].as_str()).unwrap_or_default();
     if content.trim().is_empty() { return Ok(Vec::new()); }
     let prompt = email::reply_prompt(&read["metadata"], &summary, content);
-    let (parsed, _) = answer(email::REPLY_SYSTEM, prompt, &email::reply_schema(), Some((job, &edit))).await?;
+    let (parsed, _) = answer(email::REPLY_SYSTEM, prompt, &email::reply_schema(), Some((job, &edit)), job.stop).await?;
     let replies = email::replies_from(&parsed);
     if !replies.is_empty() {
-        write(REPLIES, id, Some(&json!(replies)), Some(&edit), Some(job)).await?;
+        write(REPLIES, id, Some(&json!(replies)), Some(&edit), Some(job), job.stop).await?;
         stats::record(&counts::Event::Replies(replies.len() as f64)).await;
     }
     job.check().await?;
@@ -288,9 +291,10 @@ pub(super) async fn email_cache(id: String) -> JsValue {
 
 /// Keeps how many messages thread `id` had when it was summarized, so a thread that grew is
 /// summarized again.
-async fn keep_count(id: &str, count: u64) {
+async fn keep_count(id: &str, count: u64, stop: &StreamCancel) {
     let Some(db) = page_summary::cache().await else { return };
     let written = async {
+        stop.check()?;
         let tx = db.transaction_with_str_and_mode(SESSIONS, IdbTransactionMode::Readwrite).map_err(err)?;
         let record = to_js(&json!({"emailId": id, "emailCount": count, "timestamp": js_sys::Date::now()}));
         tx.object_store(SESSIONS).and_then(|s| s.put(&record)).map_err(err)?;

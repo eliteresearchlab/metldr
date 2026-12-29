@@ -244,7 +244,7 @@ async fn ready() -> (bool, Vec<String>) {
 #[wasm_bindgen]
 pub fn withdraw_consent() {
     #[cfg(all(target_arch = "wasm32", feature = "worker"))]
-    metldr_core::gateway::web::stop_dictionary_downloads();
+    metldr_core::gateway::web::withdraw_consent();
     cancel(None);
 }
 
