@@ -127,7 +127,9 @@ let reporting = false;
 let titleUrls: Set<string> | Promise<Set<string>> | undefined;
 const noticeWanted = new Map<string, string | null>();
 let notificationsOn: boolean | undefined;
-let flushingNotices = false;
+let noticeEpoch = 0;
+let flushingNotices: Promise<void> | undefined;
+let clearingNotices: Promise<void> | undefined;
 
 function noticeId(name: string): string {
   return `${SCHEDULE_NOTICE_PREFIX}task:${name}`;
@@ -172,42 +174,75 @@ async function clearScheduleNotifications(): Promise<void> {
   } catch {}
 }
 
+// A storage change, the settings page and Chrome can all report the same
+// withdrawal. Finish its cleanup before reusing any notification ID.
+function cancelNotices(): Promise<void> {
+  noticeEpoch++;
+  scheduleClick++;
+  noticeWanted.clear();
+  return clearingNotices ??= clearScheduleNotifications();
+}
+
+async function mayShowNotices(epoch: number): Promise<boolean> {
+  if (!accepted || !notificationsOn || !chrome.notifications) return false;
+  if (!await notificationsAllowed() || epoch !== noticeEpoch) return false;
+  return !await schedulePanelVisible();
+}
+
 async function flushNotices(): Promise<void> {
-  if (flushingNotices) return;
-  flushingNotices = true;
   try {
     await preferences;
     while (noticeWanted.size) {
-      const epoch = consentEpoch;
+      if (clearingNotices) {
+        await clearingNotices;
+        clearingNotices = undefined;
+        continue;
+      }
+      const epoch = noticeEpoch;
+      // Check the permission and visible panels once for the whole batch.
       const batch = [...noticeWanted];
-      noticeWanted.clear();
-      for (const [name, notice] of batch) {
+      const hasAlerts = batch.some(([, message]) => message !== null);
+      const show = hasAlerts && await mayShowNotices(epoch);
+      if (epoch !== noticeEpoch) continue;
+      if (show) registerNotificationClick();
+      const created = new Map<string, string>();
+      await Promise.all(batch.map(async ([name, notice]) => {
+        if (noticeWanted.get(name) !== notice) return;
+        noticeWanted.delete(name);
         const id = noticeId(name);
-        if (notice === null) {
+        if (!show || notice === null || !chrome.notifications) {
           await clearNotice(id);
-          continue;
+          return;
         }
-        if (!notificationsOn || !await notificationsAllowed() || !chrome.notifications) {
-          await clearNotice(id);
-          continue;
-        }
-        if (noticeWanted.has(name)) continue;
-        if (await schedulePanelVisible()) {
-          await clearNotice(id);
-          continue;
-        }
-        if (!accepted || epoch !== consentEpoch || !notificationsOn || noticeWanted.has(name)) continue;
-        registerNotificationClick();
-        await chrome.notifications.create(id, {
+        const made = await chrome.notifications.create(id, {
           type: 'basic',
           iconUrl: chrome.runtime.getURL('icon-128.png'),
           title: 'metldr',
           message: notice,
         }).catch(() => '');
+        if (!made) return;
+        if (epoch !== noticeEpoch) await clearNotice(id);
+        else created.set(name, notice);
+      }));
+      // getAll may already have missed a create in flight. A panel may
+      // also have opened and shown the same result in the meantime.
+      if (!created.size) continue;
+      const visible = epoch === noticeEpoch && await schedulePanelVisible();
+      const stale = [];
+      for (const [name, notice] of created) {
+        const latest = noticeWanted.get(name);
+        if (epoch === noticeEpoch) {
+          if (latest === null) continue; // The next pass clears it.
+          // Only a successful create can satisfy a duplicate request.
+          if (latest === notice) noticeWanted.delete(name);
+          if (!visible && !noticeWanted.has(name)) continue;
+        }
+        stale.push(clearNotice(noticeId(name)));
       }
+      if (stale.length) await Promise.all(stale);
     }
   } finally {
-    flushingNotices = false;
+    flushingNotices = undefined;
   }
 }
 
@@ -215,15 +250,16 @@ async function flushNotices(): Promise<void> {
 // unrelated title changes need neither a storage read nor a call into Wasm.
 async function indexSchedules(value: unknown, previous?: unknown): Promise<Set<string>> {
   const epoch = consentEpoch;
+  const notices = noticeEpoch;
   await preferences;
   if (!accepted || epoch !== consentEpoch) return new Set();
   if (value === undefined && previous === undefined) return new Set();
   await loadWorker();
   if (!accepted || epoch !== consentEpoch) return new Set();
   const text = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v);
-  const urls = schedule_index(text(value), notificationsOn === false ? undefined : text(previous),
+  const urls = schedule_index(text(value), notificationsOn && notices === noticeEpoch ? text(previous) : undefined,
     (name: string, message?: string) => noticeWanted.set(name, message ?? null));
-  if (noticeWanted.size) void flushNotices();
+  if (noticeWanted.size) flushingNotices ??= flushNotices();
   return urls;
 }
 
@@ -246,24 +282,24 @@ chrome.storage.local.onChanged.addListener(changes => {
       titleUrls = undefined;
       if (!next) {
         void worker?.then(withdraw_consent, () => {});
-        noticeWanted.clear();
-        void clearScheduleNotifications();
+        void cancelNotices();
       }
+    }
+  }
+  const setting = changes[SCHEDULE_NOTIFICATIONS];
+  if (setting) {
+    if (setting.newValue === true) {
+      if (!notificationsOn) noticeEpoch++;
+      notificationsOn = true;
+      registerNotificationClick();
+    } else {
+      notificationsOn = false;
+      void cancelNotices();
     }
   }
   if (changes[SCHEDULES]) {
     const { oldValue, newValue } = changes[SCHEDULES];
     watchSchedules(indexSchedules(newValue, oldValue));
-  }
-  const setting = changes[SCHEDULE_NOTIFICATIONS];
-  if (setting) {
-    notificationsOn = setting.newValue === true;
-    if (notificationsOn) {
-      registerNotificationClick();
-    } else {
-      noticeWanted.clear();
-      void clearScheduleNotifications();
-    }
   }
 });
 async function reportTitles() {
@@ -321,51 +357,56 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 type ScheduleOpen = { name: string; windowId?: number; at: number };
 let scheduleClick = 0;
 
-async function saveScheduleOpen(route: ScheduleOpen, fallback?: number): Promise<void> {
+async function saveScheduleOpen(route: ScheduleOpen, click: number, fallback?: number): Promise<void> {
   await navigator.locks.request(SCHEDULE_OPEN, async () => {
+    await preferences;
     if (fallback !== undefined) {
       // The original click may have been consumed or replaced while the tab opened.
       const saved = (await chrome.storage.session.get(SCHEDULE_OPEN))[SCHEDULE_OPEN] as ScheduleOpen | undefined;
       if (!saved || saved.at !== route.at || saved.name !== route.name || saved.windowId !== route.windowId) return;
       route = { ...route, windowId: fallback };
     }
-    await chrome.storage.session.set({ [SCHEDULE_OPEN]: route });
+    if (click === scheduleClick && accepted && notificationsOn) {
+      await chrome.storage.session.set({ [SCHEDULE_OPEN]: route });
+    }
   });
 }
 
 async function openScheduleTab(route: ScheduleOpen, click: number): Promise<void> {
-  if (click !== scheduleClick) return;
+  await preferences;
+  if (click !== scheduleClick || !accepted || !notificationsOn) return;
   const { windowId } = route;
   const url = chrome.runtime.getURL('chat.html');
   let opened = windowId !== undefined
     ? await chrome.tabs.create({ url, active: true, windowId }).catch(() => undefined)
     : await chrome.tabs.create({ url, active: true }).catch(() => undefined);
-  if (!opened && windowId !== undefined) {
+  if (!opened && windowId !== undefined && click === scheduleClick) {
     opened = await chrome.tabs.create({ url, active: true }).catch(() => undefined);
   }
   if (click === scheduleClick && opened && opened.windowId !== windowId) {
-    await saveScheduleOpen(route, opened.windowId).catch(() => {});
+    await saveScheduleOpen(route, click, opened.windowId).catch(() => {});
   }
 }
 
 // A notification click is a fresh gesture: open the schedule view, never run the task.
-let notificationClickRegistered = false;
+let notificationClicks: typeof chrome.notifications.onClicked | undefined;
 function registerNotificationClick(): void {
-  if (notificationClickRegistered || !chrome.notifications || !chrome.notifications.onClicked) return;
-  notificationClickRegistered = true;
-  chrome.notifications.onClicked.addListener(id => {
+  const clicks = chrome.notifications?.onClicked;
+  if (!clicks || notificationClicks === clicks) return;
+  notificationClicks = clicks;
+  clicks.addListener(id => {
     const match = /^metldr\.schedule:task:([^:]+)$/.exec(id);
-    if (!match) return;
+    if (!match || accepted === false || notificationsOn === false) return;
     const click = ++scheduleClick;
-    void chrome.notifications.clear(id).catch(() => false);
+    void clearNotice(id);
     chrome.tabs.query({ active: true, lastFocusedWindow: true }, ([tab]) => {
-      if (click !== scheduleClick) return;
+      if (click !== scheduleClick || accepted === false || notificationsOn === false) return;
       const windowId = tab?.windowId;
       const route = windowId === undefined
         ? { name: match[1], at: Date.now() }
         : { name: match[1], windowId, at: Date.now() };
       // Keep the click gesture for openPanel while the intent waits for the lock.
-      void saveScheduleOpen(route).catch(() => {});
+      void saveScheduleOpen(route, click).catch(() => {});
       if (tab?.id !== undefined && tab.id >= 0) {
         openPanel(tab.id, answer => {
           if (!(answer as { success?: boolean })?.success) void openScheduleTab(route, click);
@@ -384,10 +425,10 @@ chrome.permissions.onAdded.addListener(added => {
 chrome.permissions.onRemoved.addListener(removed => {
   if (!removed.permissions?.includes('notifications')) return;
   notificationsOn = false;
-  noticeWanted.clear();
-  void clearScheduleNotifications();
+  void cancelNotices();
   void chrome.storage.local.get(SCHEDULE_NOTIFICATIONS).then(saved => {
-    if (saved[SCHEDULE_NOTIFICATIONS] === true) return chrome.storage.local.set({ [SCHEDULE_NOTIFICATIONS]: false });
+    if (notificationsOn || saved[SCHEDULE_NOTIFICATIONS] !== true) return;
+    return chrome.storage.local.set({ [SCHEDULE_NOTIFICATIONS]: false });
   }).catch(() => {});
 });
 
@@ -458,10 +499,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.type === 'SCHEDULE_NOTIFY_OFF') {
     if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('chat.html')) return false;
     notificationsOn = false;
-    noticeWanted.clear();
     void (async () => {
-      await clearScheduleNotifications();
-      await chrome.permissions.remove({ permissions: ['notifications'] }).catch(() => false);
+      await Promise.all([cancelNotices(), flushingNotices]);
+      if (!notificationsOn) await chrome.permissions.remove({ permissions: ['notifications'] }).catch(() => false);
       respond({ ok: true });
     })();
     return true;
