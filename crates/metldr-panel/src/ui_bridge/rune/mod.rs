@@ -188,8 +188,14 @@ impl Updates {
     }
 }
 
+struct StopNotice {
+    text: String,
+    expires: Option<f64>,
+}
+
 struct State {
     session: Session,
+    stop_notice: Option<StopNotice>,
     updates: Option<Rc<Updates>>,
     /// When a lost companion was last asked for without the button.
     reconnected: f64,
@@ -254,6 +260,7 @@ impl Default for State {
             session: Session::Connecting,
             updates: None,
             reconnected: 0.0,
+            stop_notice: None,
             observation: None,
             draft: TextEdit::default(),
             next: None,
@@ -1347,13 +1354,24 @@ async fn connect(updates: &Rc<Updates>) {
     }
 }
 
-fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
+fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     if state.pins.as_ref().is_some_and(|panel| !panel.current(state)) {
         pins::close(state, tx);
         return true;
     }
     let page = state.destination.filter(|_| state.settings_open);
     let mut appearance_changed = state.preferences.poll() | state.page_tools.poll(tx, page) | state.stats.poll();
+    if let Some(notice) = &mut state.stop_notice {
+        let until = notice.expires.get_or_insert_with(|| {
+            let duration = std::time::Duration::from_secs(5);
+            tx.wake_after(duration);
+            now + duration.as_secs_f64()
+        });
+        if now >= *until {
+            state.stop_notice = None;
+            appearance_changed = true;
+        }
+    }
     if let Some(preferred) = state.page_tools.take_preferred() {
         if matches!(state.session, Session::Failed) {
             state.review(tx);
@@ -2582,6 +2600,33 @@ fn setup_view(state: &State) -> El {
         .child(row().gap(8.0).child(set_up).child(retry).child(tasks))
 }
 
+pub(crate) fn stop_notice(text: String) {
+    HOST.with_borrow(|host| {
+        if let Some(handle) = host {
+            handle.update(move |state, _| {
+                state.stop_notice = Some(StopNotice { text, expires: None });
+            });
+        }
+    });
+}
+
+fn panel_view(state: &State, cx: &mut Cx<State>) -> El {
+    let screen = col().w_full().grow(1.0).h(0.0)
+        .min_h(0.0).child(view(state, cx));
+    let p = state.preferences.palette();
+    let message = state.stop_notice.as_ref().map_or("", |notice| notice.text.as_str());
+    let text = state.preferences.typography().text(message).wrap_anywhere()
+        .key("stop-notice").global_status();
+    let bar = row().w_full().justify_center().instant_changes();
+    let bar = if message.is_empty() {
+        bar.h(0.0).child(text.size(1.0, 1.0))
+    } else {
+        bar.px(d::INSET).py(d::EDGE).fill(p.ink)
+            .child(text.min_w(0.0).max_w(COLUMN).color(p.surface))
+    };
+    col().w_full().h_full().child(screen).child(bar)
+}
+
 fn view(state: &State, cx: &mut Cx<State>) -> El {
     pictures::input(state);
     if state.tasks.open() {
@@ -3037,7 +3082,7 @@ pub fn start_rune_chat(
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(key),
-        ..AppSpec::new("metldr", (640.0, 720.0), State::default, view)
+        ..AppSpec::new("metldr", (640.0, 720.0), State::default, panel_view)
     };
     let mut listen = Some(listen_for_drafts);
     let mut schedules = Some(listen_for_schedule);
