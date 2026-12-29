@@ -527,7 +527,7 @@ fn nonce() -> Result<String, JsValue> {
         .ok_or_else(|| crate::err("Secure randomness is unavailable."))?
         .crypto()?
         .get_random_values_with_u8_array(&mut bytes)?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 
 fn js_source_literal(code: &str) -> Result<String, String> {
@@ -583,7 +583,7 @@ async fn answer_runtime() -> Result<String, JsValue> {
         if Reflect::get(&result, &"done".into())?.as_bool() == Some(true) {
             break;
         }
-        let chunk = Uint8Array::new(&Reflect::get(&result, &"value".into())?);
+        let chunk = Reflect::get(&result, &"value".into())?.dyn_into::<Uint8Array>()?;
         let length = chunk.length() as usize;
         if bytes.len().saturating_add(length) > MAX_ANSWER_RUNTIME_BYTES {
             let _ = reader.cancel();
@@ -591,7 +591,9 @@ async fn answer_runtime() -> Result<String, JsValue> {
                 "Packaged answer runtime exceeds its size limit.",
             ));
         }
-        bytes.extend_from_slice(&chunk.to_vec());
+        let offset = bytes.len();
+        bytes.resize(offset + length, 0);
+        chunk.copy_to(&mut bytes[offset..]);
     }
     String::from_utf8(bytes).map_err(|_| crate::err("Packaged answer runtime is not valid UTF-8."))
 }
