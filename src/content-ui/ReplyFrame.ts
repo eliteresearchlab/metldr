@@ -24,7 +24,7 @@ export class ReplyFrame {
       this.frame?.remove()
       this.frame = null
     })
-    // Only this frame is heard: the size it needs, when to close and the reply picked.
+    // Only size and dismissal cross the page. Insertions come through the extension.
     window.addEventListener('message', event => {
       const fromFrame = event.source && event.source === this.frame?.contentWindow
         && event.origin === `chrome-extension://${chrome.runtime.id}` && event.data?.metldr === 'replies'
@@ -34,10 +34,6 @@ export class ReplyFrame {
         this.place()
       }
       if (event.data.opening !== this.opening || !this.current()) return
-      if (typeof event.data.insert === 'string') {
-        this.insert(event.data.insert)
-        this.hide()
-      }
       if (event.data.close) this.hide()
     }, { signal })
   }
@@ -63,7 +59,7 @@ export class ReplyFrame {
 
   // A posted action can arrive after Gmail has switched the thread or opened a different reply.
   private current(): boolean {
-    return !!this.compose && !this.compose.destroyed && threadFromUrl() === this.route
+    return !!this.frame?.isConnected && !!this.compose && !this.compose.destroyed && threadFromUrl() === this.route
       && (this.route ?? this.compose.getThreadID()) === this.thread
   }
 
@@ -110,11 +106,15 @@ export class ReplyFrame {
   }
 
   // Plain text at the cursor: the reply never carries markup, and the quoted thread stays.
-  private insert(text: string): void {
+  insert(thread: string, opening: number, text: string): boolean {
+    if (!this.compose || opening !== this.opening || thread !== this.thread
+      || typeof text !== 'string' || !text || !this.current()) return false
     try {
-      this.compose?.insertTextIntoBodyAtCursor(text)
-    } catch (error) {
-      console.error('metldr: the reply could not be inserted', error)
+      this.compose.insertTextIntoBodyAtCursor(text)
+      this.hide()
+      return true
+    } catch {
+      return false
     }
   }
 

@@ -23,8 +23,11 @@ whileAccepted(signal => {
     startup = null
     emailExtractor.close()
   }, { signal })
-  const onMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (msg, _sender, respond) => {
-    if (msg?.type === 'INPAGE_PULL' && msg.frame === 'replies') {
+  const onMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (msg, sender, respond) => {
+    if (msg?.type === 'INSERT_REPLY') {
+      if (sender.id !== chrome.runtime.id || sender.tab || signal.aborted) return false
+      respond(replyFrame.insert(msg.emailId, msg.opening, msg.body))
+    } else if (msg?.type === 'INPAGE_PULL' && msg.frame === 'replies') {
       respond(replyFrame.job())
     } else if (msg?.type === 'INPAGE_PULL' && msg.frame === 'summary') {
       respond(emailExtractor.lastRead(threadFromUrl()))

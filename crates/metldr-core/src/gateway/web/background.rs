@@ -16,6 +16,8 @@ extern "C" {
     fn tabs_query(query: &JsValue) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(catch, js_namespace = ["chrome", "webNavigation"], js_name = getFrame)]
     fn get_frame(target: &JsValue) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(catch, js_namespace = ["chrome", "runtime"], js_name = getContexts)]
+    fn get_contexts(filter: &JsValue) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(js_namespace = console, js_name = warn)]
     fn console_warn(message: &str, error: &JsValue);
 }
@@ -98,7 +100,7 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
     // An already open tab can still send a message while its listeners are being removed.
     // Check before copying a selection or mail thread into the worker.
     let kind = get(&message, "type").as_string().unwrap_or_default();
-    if matches!(kind.as_str(), "SUMMARIZE_EMAIL" | "GET_REPLY_SUGGESTIONS" | "GENERATE_REPLY_SUGGESTIONS"
+    if matches!(kind.as_str(), "SUMMARIZE_EMAIL" | "GENERATE_REPLY_SUGGESTIONS" | "INSERT_REPLY"
         | "SUMMARIZE_PAGE" | "INPAGE_PULL" | "WORD_LOOKUP" | "GET_EMAIL_CACHE" | "GLOBAL_CHAT"
         | "MODEL_STATUS" | "MODEL_DOWNLOAD") && !consented().await {
         return JsValue::NULL;
@@ -115,8 +117,10 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
             Err(error) => json!({"ok": false, "error": error}),
         },
         "SUMMARIZE_EMAIL" => email_summary_answer(msg).await,
-        "GET_REPLY_SUGGESTIONS" => kept_replies_answer(&text("emailId")).await,
-        "GENERATE_REPLY_SUGGESTIONS" => replies_answer(&msg, &sender["tab"]).await,
+        "GENERATE_REPLY_SUGGESTIONS" | "INSERT_REPLY" => match replies_answer(&msg, &sender).await {
+            Ok(answer) => answer,
+            Err(error) => json!({"success": false, "error": error}),
+        },
         "SUMMARIZE_PAGE" => match msg["tabId"].as_i64().map(|id| id as i32).or(tab) {
             Some(tab) => in_line(&SUMMARY_TAIL, summarize(tab, msg)).await,
             None => json!({"success": false, "error": "no tab"}),
@@ -165,23 +169,8 @@ async fn email_summary_answer(mut msg: Value) -> Value {
     }
 }
 
-async fn kept_replies_answer(id: &str) -> Value {
-    if id.is_empty() {
-        return json!({"success": false, "error": "no emailId"});
-    }
-    if let Err(error) = cache_ready().await {
-        return json!({"success": false, "error": error});
-    }
-    match email::kept_replies(id).await {
-        Some(suggestions) => thread::suggestions(suggestions),
-        None => json!({"success": false, "error": "no suggestions available"}),
-    }
-}
-
 // Use the same browser grammar as the synchronous guards in the content script.
-fn gmail_thread(tab: &Value) -> Option<String> {
-    let url = web_sys::Url::new(tab["url"].as_str()?).ok()?;
-    if url.origin() != "https://mail.google.com" { return None; }
+fn gmail_thread(url: &web_sys::Url) -> Option<String> {
     let route: Value = serde_json::from_str(include_str!("../../email/gmail.json")).ok()?;
     let hash = js_sys::RegExp::new(route["hash"].as_str()?, "");
     if let Some(found) = hash.exec(&url.hash()) { return found.get(1).as_string(); }
@@ -189,43 +178,82 @@ fn gmail_thread(tab: &Value) -> Option<String> {
     route["query"].as_array()?.iter().find_map(|key| params.get(key.as_str()?))
 }
 
-/// Reply suggestions for the email open in Gmail: kept ones unless `forceRegenerate`, else written
-/// from the thread the Gmail tab reads out (or from the kept summary when it cannot).
-async fn replies_answer(msg: &Value, sender_tab: &Value) -> Value {
-    let Some(id) = msg["emailId"].as_str().filter(|id| !id.is_empty()) else {
-        return json!({"success": false, "error": "no emailId"});
-    };
-    if let Err(error) = cache_ready().await {
-        return json!({"success": false, "error": error});
+const CHANGED: &str = "The email or reply changed.";
+
+/// Only an open compose view can request suggestions. Pin its top document for
+/// both the thread read and the final consent and opening checks.
+pub(super) struct ReplyOpening<'a> {
+    pub id: &'a str,
+    opening: u64,
+    tab: i32,
+    target: JsValue,
+    request: Value,
+}
+
+impl ReplyOpening<'_> {
+    async fn send(&self, message: &Value) -> Result<Value, Error> {
+        let reply = promise(tabs_send(self.tab, &to_js(message), &self.target)).await.map_err(|_| CHANGED)?;
+        Ok(from_js(&reply))
     }
-    let force = msg["forceRegenerate"].as_bool().unwrap_or(false);
-    if !force && let Some(kept) = email::kept_replies(id).await {
-        return thread::suggestions(kept);
+
+    pub(super) async fn check(&self) -> Result<(), Error> {
+        let job = self.send(&json!({"type":"INPAGE_PULL","frame":"replies"})).await?;
+        if job["thread"] != self.id || job["opening"] != self.opening || !consented().await {
+            return Err(CHANGED.into());
+        }
+        Ok(())
     }
-    let active;
-    let tab = if sender_tab["id"].is_i64() {
-        sender_tab
-    } else {
-        active = promise(tabs_query(&to_js(&json!({"active": true, "lastFocusedWindow": true}))))
-            .await.ok().map(|tabs| from_js(&tabs)).unwrap_or_default();
-        &active[0]
-    };
-    let Some(tab_id) = tab["id"].as_i64() else {
-        return json!({"success": false, "error": "no active tab"});
-    };
-    let Some(asked) = thread::request(id, gmail_thread(tab).as_deref()) else {
-        return json!({"success": false, "error": "the email thread changed"});
-    };
-    let read = promise(tabs_send(tab_id as i32, &to_js(&asked), &to_js(&json!({"frameId": 0}))))
-        .await
-        .ok()
-        .and_then(|raw| thread::reply(&from_js(&raw), &asked))
-        .unwrap_or_default();
-    let content = read["content"].as_str().unwrap_or_default();
-    match email::email_replies(id, content, &read["metadata"], force).await {
-        Some(suggestions) => thread::suggestions(suggestions),
-        None => json!({"success": false, "error": "no valid suggestions generated"}),
+
+    pub(super) async fn read(&self) -> Result<Value, Error> {
+        let raw = self.send(&self.request).await?;
+        if !raw.is_null() && raw["thread"] != self.id { return Err(CHANGED.into()); }
+        Ok(thread::reply(&raw, &self.request).unwrap_or_default())
     }
+}
+
+// Chrome exposes the top document through webNavigation and the extension
+// frame through runtime. Pin the parent first, then reject a retired child.
+async fn reply_parent(sender: &Value, tab: i32, url: &str) -> Result<String, Error> {
+    let extension = extension_id();
+    let frame = sender["frameId"].as_u64().ok_or(CHANGED)?;
+    let document = sender["documentId"].as_str().ok_or(CHANGED)?;
+    let card = format!("chrome-extension://{extension}/inpage/replies.html");
+    if extension.is_empty() || sender["id"] != extension || sender["url"] != card
+        || frame == 0 || document.is_empty()
+    {
+        return Err(CHANGED.into());
+    }
+    let parent = main_document(tab, url).await.ok_or(CHANGED)?;
+    let filter = to_js(&json!({
+        "documentIds":[document], "frameIds":[frame], "tabIds":[tab], "documentUrls":[card]
+    }));
+    let contexts = promise(get_contexts(&filter)).await.map_err(|_| CHANGED)?;
+    if get(&contexts, "length").as_f64() != Some(1.0) { return Err(CHANGED.into()); }
+    Ok(parent)
+}
+
+async fn replies_answer(msg: &Value, sender: &Value) -> Result<Value, Error> {
+    let id = msg["emailId"].as_str().ok_or(CHANGED)?;
+    let opening = msg["opening"].as_u64().ok_or(CHANGED)?;
+    if id.is_empty() || opening == 0 || opening > u32::MAX as u64 { return Err(CHANGED.into()); }
+    let tab = &sender["tab"];
+    let address = tab["url"].as_str().ok_or(CHANGED)?;
+    let url = web_sys::Url::new(address).map_err(|_| CHANGED)?;
+    if url.origin() != "https://mail.google.com" { return Err(CHANGED.into()); }
+    let request = thread::request(id, gmail_thread(&url).as_deref()).ok_or(CHANGED)?;
+    let tab = i32::try_from(tab["id"].as_u64().ok_or(CHANGED)?).map_err(|_| CHANGED)?;
+    let parent = reply_parent(sender, tab, address).await?;
+    let job = ReplyOpening { id, opening, tab, target: to_js(&json!({"documentId":parent})), request };
+    cache_ready().await?;
+    job.check().await?;
+    if msg["type"] == "INSERT_REPLY" {
+        let body = msg["body"].as_str().ok_or(CHANGED)?;
+        let _edit = email::check_pick(&job, body).await?;
+        let inserted = job.send(&json!({"type":"INSERT_REPLY","emailId":id,"opening":opening,"body":body})).await?;
+        return Ok(json!({"success": inserted == true}));
+    }
+    let replies = email::email_replies(&job, msg["forceRegenerate"] == true).await?;
+    Ok(thread::suggestions(replies))
 }
 
 /// An in-page frame's job, from the tab it sits in; the page never takes part, so it cannot
