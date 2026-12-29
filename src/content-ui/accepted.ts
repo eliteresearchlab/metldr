@@ -1,6 +1,6 @@
 // The reader can accept or withdraw on an already open page. Each accepted period owns
 // its listeners, frames and outstanding reads until withdrawal or script replacement.
-const VERSION = 1
+export const DATA_USE_VERSION = 1
 
 export function whileAccepted(start: (signal: AbortSignal) => void): void {
   document.dispatchEvent(new Event('metldr:retire'))
@@ -11,7 +11,7 @@ export function whileAccepted(start: (signal: AbortSignal) => void): void {
   let active: AbortController | undefined
 
   function apply(value: unknown) {
-    if (value !== VERSION) {
+    if (value !== DATA_USE_VERSION) {
       active?.abort()
       active = undefined
     } else if (!active && chrome.runtime?.id) {
