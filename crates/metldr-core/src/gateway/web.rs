@@ -1141,13 +1141,14 @@ fn respond(connection: u32, id: u64, answer: Result<Value, Error>) {
 async fn test(route: &str, model: Option<String>) -> Result<Value, Error> {
     let target = target(Some(route), model).await?;
     let model = target.model.clone();
+    let remote = target.remote();
     let started = js_sys::Date::now();
     let ask = [Message {
         pictures: Vec::new(),
         role: Role::User,
         content: "Reply with the single word OK.".into(),
     }];
-    reply(
+    let (_, usage) = reply(
         target,
         "You answer in one word.",
         &ask,
@@ -1156,7 +1157,9 @@ async fn test(route: &str, model: Option<String>) -> Result<Value, Error> {
         &mut |_| {},
     )
     .await?;
-    Ok(json!({"ms": (js_sys::Date::now() - started).round(), "model": model}))
+    let ms = (js_sys::Date::now() - started).round();
+    stats::record_usage(usage, model.clone(), remote);
+    Ok(json!({"ms": ms, "model": model}))
 }
 
 async fn stream(

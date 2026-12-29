@@ -43,6 +43,9 @@ pub struct Day {
     pub measured_chats: f64,
     pub measured_summaries: f64,
     pub priced_summaries: f64,
+    pub model_calls: f64,
+    pub measured_calls: f64,
+    pub priced_calls: f64,
     pub emails_processed: f64,
     pub pages_processed: f64,
     pub pdfs_processed: f64,
@@ -143,9 +146,11 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
             *out.cost_usd.get_or_insert(0.0) += cost;
         }
         out.cost_partial |= day.priced_chats < day.chat_messages_received
-            || day.priced_summaries < day.summaries_generated;
+            || day.priced_summaries < day.summaries_generated
+            || day.priced_calls < day.model_calls;
         out.tokens_partial |= day.measured_chats < day.chat_messages_received
-            || day.measured_summaries < day.summaries_generated;
+            || day.measured_summaries < day.summaries_generated
+            || day.measured_calls < day.model_calls;
         if day.response_time_samples > 0.0 {
             weighted += day.avg_response_time_ms * day.response_time_samples;
             samples += day.response_time_samples;
@@ -281,6 +286,12 @@ pub enum Event<'a> {
     Lookup,
     /// Reply suggestions written for an email.
     Replies(f64),
+    /// Requests that do not add a chat or summary, including email suggestions.
+    Usage {
+        suggestions: usize,
+        meter: Meter,
+        model: &'a str,
+    },
 }
 
 /// What a summary read, for the count it adds to.
@@ -397,6 +408,15 @@ pub fn record(day: serde_json::Value, date: &str, hour: usize, event: &Event) ->
         }
         Event::Replies(n) => {
             add(&mut map, "replySuggestionsGenerated", n);
+            0.0
+        }
+        Event::Usage { meter, model, suggestions } => {
+            if suggestions != 0 {
+                add(&mut map, "replySuggestionsGenerated", suggestions as f64);
+            }
+            add(&mut map, "modelCalls", 1.0);
+            usage(&mut map, meter, "measuredCalls", "pricedCalls");
+            count(&mut map, "modelUsage", model);
             0.0
         }
     };
@@ -539,6 +559,19 @@ mod checks {
             (Some(1.0), Some(1.0), Some(12.0))
         );
         assert_eq!(day["topDomains"]["example.com"], 1.0);
+        let local = Meter { cost: Some(0.0), ..Meter::default() };
+        let replies = Event::Usage { meter: local, model: "local", suggestions: 2 };
+        let free_aux = record(json!(null), "2026-11-18", 14, &replies);
+        assert_eq!(free_aux["replySuggestionsGenerated"].as_f64(), Some(2.0));
+        let free_sum = totals(free_aux.clone());
+        assert_eq!(free_sum.per_day, [0.0; 7]);
+        assert_eq!(free_sum.cost_usd, Some(0.0));
+        assert!(!free_sum.cost_partial && free_sum.tokens_partial);
+        let meter = Meter { input: Some(12), ..Meter::default() };
+        let remote = Event::Usage { meter, model: "remote", suggestions: 0 };
+        let missing_sum = totals(record(free_aux, "2026-11-18", 14, &remote));
+        assert_eq!((missing_sum.tokens_input, missing_sum.tokens_output), (12.0, 0.0));
+        assert!(missing_sum.cost_partial && missing_sum.tokens_partial);
         assert_eq!(site("https://user:pass@www.example.com/a?b#c"), "example.com");
         assert_eq!(site("file://host/path"), "");
     }

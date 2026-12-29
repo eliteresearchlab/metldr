@@ -111,10 +111,22 @@ pub(super) async fn transcribe(
     #[derive(serde::Deserialize)]
     struct Transcript {
         text: String,
+        #[serde(default)]
+        usage: Value,
     }
     let body = read_bounded(&response, 128 * 1024).await.map_err(|_| FAILED)?;
     consent.check()?;
-    let Transcript { text } = serde_json::from_slice(&body).map_err(|_| FAILED)?;
+    let Transcript { text, usage } = serde_json::from_slice(&body).map_err(|_| FAILED)?;
+    // Audio duration is not a token count. Text prices do not apply to audio.
+    let mut meter = crate::stats::Meter::default();
+    if usage.get("type").is_none() || usage["type"] == "tokens" {
+        meter.input = usage["input_tokens"].as_u64();
+        meter.output = usage["output_tokens"].as_u64();
+    }
+    if !target.remote() {
+        meter.cost = Some(0.0);
+    }
+    stats::record_meter(meter, target.model, 0);
     if text.len() > metldr_conversation::MAX_QUESTION_BYTES {
         return Err("The transcript is too long. Dictate a shorter message.".into());
     }

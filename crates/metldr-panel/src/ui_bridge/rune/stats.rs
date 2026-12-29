@@ -311,7 +311,9 @@ fn api_cost(s: &Summary) -> (&'static str, String) {
             (label, cost)
         }
         Some(_) if !s.cost_partial => ("API cost", crate::run_display::usd(0.0)),
-        None if s.chat_messages == 0.0 && s.summaries == 0.0 => ("API cost", "No usage".into()),
+        None if !s.cost_partial && s.chat_messages == 0.0 && s.summaries == 0.0 => {
+            ("API cost", "No usage".into())
+        }
         _ => ("API cost", "Unpriced".into()),
     }
 }
