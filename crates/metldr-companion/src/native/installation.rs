@@ -116,11 +116,7 @@ impl Installation {
 
     fn read(executable: &Path) -> Result<Self> {
         let path = executable.with_file_name("metldr-companion.json");
-        let metadata = fs::symlink_metadata(&path)?;
-        if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return Err("invalid installed companion configuration".into());
-        }
-        let config: Self = serde_json::from_slice(&super::config::read_bounded(&path)?)
+        let config: Self = serde_json::from_slice(&super::config::read_installed(&path)?)
             .map_err(|_| "invalid installed companion configuration")?;
         if config.schema != 1 {
             return Err("invalid installed companion configuration".into());
@@ -159,6 +155,23 @@ mod tests {
 
     fn greeting(key: &str) -> Vec<u8> {
         serde_json::to_vec(&json!({"v":crate::WIRE_VERSION,"kind":"profile","key":key})).unwrap()
+    }
+
+    #[test]
+    fn only_the_installed_config_refuses_links() -> Result<()> {
+        use crate::native::config::{read_bounded, read_installed};
+        let dir = std::env::temp_dir().join(format!("metldr-config-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let config = dir.join("metldr-companion.json");
+        let link = dir.join("personal.json");
+        fs::write(&config, [b' '; crate::CONFIG_MAX])?;
+        symlink(&config, &link)?;
+        assert_eq!(read_bounded(&link)?, read_installed(&config)?);
+        assert!(read_installed(&link).is_err() && read_installed(&dir).is_err());
+        fs::write(&config, [b' '; crate::CONFIG_MAX + 1])?;
+        assert!(read_bounded(&link).is_err() && read_installed(&config).is_err());
+        fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[test]

@@ -91,10 +91,50 @@ pub(super) fn valid_extension_origin(origin: &str) -> bool {
 }
 
 pub(super) fn read_bounded(path: &Path) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take((CONFIG_MAX + 1) as u64)
-        .read_to_end(&mut bytes)?;
+    read_config(File::open(path)?, 0)
+}
+
+/// Installed configuration and browser registrations must be regular files.
+/// Personal configuration and agent profiles may be links.
+pub(super) fn read_installed(path: &Path) -> Result<Vec<u8>> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_SHARE_READ: u32 = 1;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).share_mode(FILE_SHARE_READ);
+    }
+    #[cfg(not(any(unix, windows)))]
+    return Err("installed configuration verification is unavailable".into());
+
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("invalid installed companion configuration".into());
+        }
+    }
+    if !metadata.is_file() || metadata.len() > CONFIG_MAX as u64 {
+        return Err("invalid installed companion configuration".into());
+    }
+    // Reserve the extra byte used to detect growth beyond the limit.
+    read_config(file, metadata.len() as usize + 1)
+}
+
+fn read_config(file: File, capacity: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take((CONFIG_MAX + 1) as u64).read_to_end(&mut bytes)?;
     if bytes.len() > CONFIG_MAX {
         return Err("configuration exceeds bound".into());
     }
