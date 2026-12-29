@@ -28,6 +28,7 @@ pub fn add_fonts(fonts: &[&'static [u8]]) {
 thread_local! {
     /// Whether text laid out on this thread held CJK or emoji, so an app that adds those fonts
     /// on demand knows when to.
+    static FALLBACKS_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CJK_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static EMOJI_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SCRIPTS_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -54,10 +55,16 @@ pub fn scripts_seen() -> bool {
     SCRIPTS_SEEN.get()
 }
 
-/// Notes `text` for [`cjk_seen`], [`emoji_seen`] and [`scripts_seen`]. ASCII text, and every
-/// call once all three were seen, costs one check.
-pub(super) fn note_text(text: &str) {
-    if text.is_ascii() || (CJK_SEEN.get() && EMOJI_SEEN.get() && SCRIPTS_SEEN.get()) {
+/// Whether the layout needs italic faces or extended alphabet coverage.
+pub fn fallbacks_seen() -> bool {
+    FALLBACKS_SEEN.get()
+}
+
+pub(super) fn note_text(text: &str, italic: bool, spans: &[super::Span]) {
+    if !fallbacks_seen() && (italic || spans.iter().any(|span| span.italic)) {
+        FALLBACKS_SEEN.set(true);
+    }
+    if text.is_ascii() || (fallbacks_seen() && CJK_SEEN.get() && EMOJI_SEEN.get() && SCRIPTS_SEEN.get()) {
         return;
     }
     let cjk = |c: u32| matches!(c,
@@ -69,6 +76,10 @@ pub(super) fn note_text(text: &str) {
         0x0590..=0x05FF | 0x0900..=0x09FF | 0x0E00..=0x0E7F | 0xA8E0..=0xA8FF | 0xFB1D..=0xFB4F
         | 0x2100..=0x214F | 0x2190..=0x2BFF | 0x1D400..=0x1D7FF);
     for c in text.chars().map(u32::from) {
+        if matches!(c, 0x0100..=0x052F | 0x1C80..=0x1C8F | 0x1D00..=0x1FFF
+            | 0x20AB | 0x20B4 | 0x2116 | 0x2C60..=0x2C7F | 0x2DE0..=0x2DFF | 0xA640..=0xA7FF) {
+            FALLBACKS_SEEN.set(true);
+        }
         if cjk(c) {
             CJK_SEEN.set(true);
         } else if emoji(c) {

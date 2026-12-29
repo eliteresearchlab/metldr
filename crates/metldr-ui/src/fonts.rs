@@ -1,5 +1,5 @@
 //! The interface fonts of every Rune surface, read by its page from `chat/fonts/`: the
-//! interface fonts at start, the fallbacks after the first frame, CJK and emoji only once text
+//! interface fonts at start, fallbacks, CJK and emoji only once text
 //! needs them.
 //!
 //! Nothing is embedded in the wasm. The service worker loads the same module, so embedded fonts
@@ -19,7 +19,7 @@ pub const NAMES: [&str; 9] = [
     "KFGQPCUthmanicScriptHAFS.otf",
     "UthmanTN1Ver10.otf",
 ];
-/// Approved fallbacks, added after the first frame so a cold open neither fetches nor parses
+/// Approved fallbacks, added on demand so a cold open neither fetches nor parses
 /// them first: Allo's oblique in each weight (named into the variable face's family, so italic
 /// text finds them) and Inter for the Greek, Cyrillic, Vietnamese and extended Latin Allo lacks.
 pub const FALLBACKS: [&str; 16] = [

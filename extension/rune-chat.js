@@ -103,37 +103,6 @@ function listenForSchedule(chat) {
   void take();
 }
 
-// The fonts ship beside the wasm, not inside it. The interface fonts load while the graphics check
-// runs; the italics and extended Latin, Greek and Cyrillic wait until the chat has drawn, and the
-// fonts for other scripts and symbols, CJK and emoji until it lays out text that needs them.
-async function load(url) {
-  const response = await fetch(new URL(url, location.href));
-  if (!response.ok) throw new Error(`${url} could not load (${response.status})`);
-  return response;
-}
-
-async function loadFile(name) {
-  const response = await load(`/chat/fonts/${name}`);
-  return response.arrayBuffer();
-}
-
-const loadFiles = names => Promise.all(names.map(loadFile));
-const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
-const idle = () => new Promise(resolve => requestIdleCallback(resolve, { timeout: 1000 }));
-
-// A font group from the manifest, fetched now and parsed once the page is idle, so the copy into
-// the renderer never delays a frame the user is waiting for. Without it the chat still works, so
-// a failure is only logged.
-async function addGroup(add, group) {
-  try {
-    const files = await loadFiles((await manifest)[group]);
-    await idle();
-    add(group, files);
-  } catch (error) {
-    console.error(`metldr chat could not load its ${group} fonts`, error);
-  }
-}
-
 // The chat draws with WebGPU, or with WebGL2 where WebGPU has no adapter. Without either, say
 // what to change instead of showing the renderer's error. `navigator.gpu` alone is not enough:
 // with graphics acceleration off it is there and finds no adapter.
@@ -297,8 +266,7 @@ function documents(chat) {
 // after it: the check waits on the GPU process, and the chat needs both anyway. A failed load
 // reports itself only once the check has passed.
 const glue = import(/* @vite-ignore */ new URL("/chat/rune/metldr_panel.js", location.href).href);
-const manifest = load("/chat/fonts/manifest.json").then(response => response.json());
-const fonts = manifest.then(({ fonts }) => loadFiles(fonts));
+const fonts = import(/* @vite-ignore */ new URL("/inpage/fonts.js", location.href).href).then(m => m.loadFonts());
 glue.catch(() => {});
 fonts.catch(() => {});
 if (!(await canDraw())) {
@@ -306,7 +274,7 @@ if (!(await canDraw())) {
 } else try {
   const chat = await glue;
   const { default: init, start_rune_chat, stop_rune_chat, add_rune_chat_fonts } = chat;
-  const [files] = await Promise.all([fonts, init()]);
+  const [{ files, addGroup }] = await Promise.all([fonts, init()]);
   // The chat asks for the other scripts and symbols (about 2.6 MB), the CJK collection (about
   // 19.5 MB) and the colour emoji (about 10.5 MB) only once it lays out text that needs them.
   const wantFonts = group => addGroup(add_rune_chat_fonts, group);
@@ -318,8 +286,6 @@ if (!(await canDraw())) {
       taskBridge(chat), () => listenForSchedule(chat), openPreview);
     window.addEventListener("pagehide", stop_rune_chat, { once: true });
   }
-  // Two frames in, the chat has drawn; the italics and extended Latin follow.
-  nextFrame().then(nextFrame).then(() => addGroup(add_rune_chat_fonts, "fallbacks"));
 } catch (error) {
   explain(error);
 }
