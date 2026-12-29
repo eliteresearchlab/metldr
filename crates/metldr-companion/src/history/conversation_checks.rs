@@ -1,4 +1,8 @@
-use super::{ConversationBusy, ConversationChange, History, Selection, fixture::{self, Directory}, schema::*};
+use super::{
+    ConversationBusy, ConversationChange, History, Selection,
+    fixture::{self, Directory},
+    schema::*,
+};
 use crate::{
     Result,
     agent_model::Launch,
@@ -254,9 +258,21 @@ fn actual_conversations_keep_receipts_scopes_settings_and_native_history() -> Re
     let fresh = history.edit(|tx| tx.search_conversations(&current, "new conversation", false))?;
     assert_eq!(fresh.conversations.len(), 16);
     assert!(fresh.conversations.iter().all(|row| row.status.is_none()));
-    assert!(history.edit(|tx| tx.search_conversations(&current, "current source", true))?.conversations.is_empty());
+    assert!(
+        history
+            .edit(|tx| tx.search_conversations(&current, "current source", true))?
+            .conversations
+            .is_empty()
+    );
     let unfinished = history.edit(|tx| tx.conversations_page(&current, None, true))?;
-    assert_eq!(unfinished.conversations.iter().map(|row| &row.id).collect::<Vec<_>>(), [&b.conversation]);
+    assert_eq!(
+        unfinished
+            .conversations
+            .iter()
+            .map(|row| &row.id)
+            .collect::<Vec<_>>(),
+        [&b.conversation]
+    );
     assert!(unfinished.next.is_none());
     let others = history.edit(|tx| tx.search_conversations(&current, "!new", false))?;
     assert!(
@@ -331,7 +347,8 @@ fn delete_selected_replaces_chat_clears_data_and_replays_after_reopen() -> Resul
         missing.downcast_ref::<crate::history_io::ReadError>(),
         Some(crate::history_io::ReadError::Stale)
     ));
-    let busy = history.edit(|tx| tx.change_conversation(&original, "del-busy", ConversationChange::Delete));
+    let busy = history
+        .edit(|tx| tx.change_conversation(&original, "del-busy", ConversationChange::Delete));
     assert!(busy.unwrap_err().is::<ConversationBusy>());
     history.edit(|tx| tx.recover(&original))?;
     let saved_profile = profile(&history)?;
@@ -340,22 +357,51 @@ fn delete_selected_replaces_chat_clears_data_and_replays_after_reopen() -> Resul
         .current;
     let a = select(&mut history, &b, "back-a", &original.conversation)?;
     let old_run = legacy.view.runs[0].id.clone();
-    let deleted = history.edit(|tx| tx.change_conversation(&a, "del-a", ConversationChange::Delete))?;
+    let deleted =
+        history.edit(|tx| tx.change_conversation(&a, "del-a", ConversationChange::Delete))?;
     assert_ne!(deleted.original.conversation, original.conversation);
     assert_ne!(deleted.original.conversation, b.conversation);
     assert_eq!(deleted.current, deleted.original);
     assert_eq!(counts(&history)?, (2, 2, 3));
     {
         let read = history.db.begin_read()?;
-        assert!(read.open_table(CONVERSATIONS)?.get(original.conversation.as_str())?.is_none());
-        let old_num = conversation_number(&serde_json::from_value(profile(&history)?)?, &original.conversation)?;
+        assert!(
+            read.open_table(CONVERSATIONS)?
+                .get(original.conversation.as_str())?
+                .is_none()
+        );
+        let old_num = conversation_number(
+            &serde_json::from_value(profile(&history)?)?,
+            &original.conversation,
+        )?;
         assert!(read.open_table(CONVERSATION_ORDER)?.get(old_num)?.is_none());
         assert!(read.open_table(RUNS)?.get(old_run.as_str())?.is_none());
-        assert_eq!(read.open_table(super::summary::RUN_HEADERS)?.len()?, read.open_table(RUNS)?.len()?);
-        assert_eq!(read.open_table(super::summary::SOURCE_HEADERS)?.len()?, read.open_table(SOURCES)?.len()?);
-        assert!(read.open_table(RUN_ORDER)?.range((original.conversation.as_str(), 0)..=(original.conversation.as_str(), u64::MAX))?.next().is_none());
-        assert!(read.open_table(CONVERSATIONS)?.get(b.conversation.as_str())?.is_some());
-        let receipt = read.open_table(SELECTIONS)?.get("del-a")?.ok_or("delete receipt missing")?;
+        assert_eq!(
+            read.open_table(super::summary::RUN_HEADERS)?.len()?,
+            read.open_table(RUNS)?.len()?
+        );
+        assert_eq!(
+            read.open_table(super::summary::SOURCE_HEADERS)?.len()?,
+            read.open_table(SOURCES)?.len()?
+        );
+        assert!(
+            read.open_table(RUN_ORDER)?
+                .range(
+                    (original.conversation.as_str(), 0)
+                        ..=(original.conversation.as_str(), u64::MAX)
+                )?
+                .next()
+                .is_none()
+        );
+        assert!(
+            read.open_table(CONVERSATIONS)?
+                .get(b.conversation.as_str())?
+                .is_some()
+        );
+        let receipt = read
+            .open_table(SELECTIONS)?
+            .get("del-a")?
+            .ok_or("delete receipt missing")?;
         let text = String::from_utf8_lossy(receipt.value());
         if let Some(q) = legacy.view.runs[0].question.as_deref() {
             assert!(!text.contains(q));
@@ -364,14 +410,20 @@ fn delete_selected_replaces_chat_clears_data_and_replays_after_reopen() -> Resul
     drop(history);
     let mut reopened = History::open(&path, disk.lease())?;
     assert_eq!(reopened.selection()?, deleted.current);
-    let replay = reopened.edit(|tx| tx.change_conversation(&a, "del-a", ConversationChange::Delete))?;
+    let replay =
+        reopened.edit(|tx| tx.change_conversation(&a, "del-a", ConversationChange::Delete))?;
     assert_eq!(replay.original, deleted.original);
     assert_eq!(replay.current, deleted.current);
-    let checked = reopened.edit(|tx| tx.change_conversation(&a, "del-a", ConversationChange::CheckDelete))?;
+    let checked =
+        reopened.edit(|tx| tx.change_conversation(&a, "del-a", ConversationChange::CheckDelete))?;
     assert_eq!(checked.original, deleted.original);
     assert_eq!(checked.current, deleted.current);
     assert_eq!(counts(&reopened)?, (2, 2, 3));
-    assert!(reopened.edit(|tx| tx.change_conversation(&b, "del-a", ConversationChange::Delete)).is_err());
+    assert!(
+        reopened
+            .edit(|tx| tx.change_conversation(&b, "del-a", ConversationChange::Delete))
+            .is_err()
+    );
     let final_profile = profile(&reopened)?;
     assert_eq!(final_profile["providers"], saved_profile["providers"]);
     assert_eq!(final_profile["agents"], saved_profile["agents"]);
@@ -416,7 +468,10 @@ fn predelete_receipts_for_deleted_chat_reject_without_failure() -> Result<()> {
             .map(|_| ()),
     ] {
         let error = result.unwrap_err();
-        assert!(!super::is_failure(error.as_ref()), "unexpected failure: {error}");
+        assert!(
+            !super::is_failure(error.as_ref()),
+            "unexpected failure: {error}"
+        );
         assert!(
             matches!(
                 error.downcast_ref::<crate::history_io::ReadError>(),
@@ -427,7 +482,8 @@ fn predelete_receipts_for_deleted_chat_reject_without_failure() -> Result<()> {
     }
     let wrong_scope = history
         .edit(|tx| tx.duplicate(&b, "old-run", &digest))
-        .err().expect("deleted run identity cannot be reused");
+        .err()
+        .expect("deleted run identity cannot be reused");
     assert!(!super::is_failure(wrong_scope.as_ref()));
     let reused_as_change = history
         .edit(|tx| tx.change_conversation(&b, "old-run", ConversationChange::Create))

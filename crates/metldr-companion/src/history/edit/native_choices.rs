@@ -49,13 +49,6 @@ fn bucket(conversation: &str, kind: Kind, fingerprint: &str) -> Result<String> {
     crate::agent_model::digest(&(conversation, kind, fingerprint))
 }
 
-fn number(profile: &Profile, id: &str) -> Result<u64> {
-    id.strip_prefix(&format!("{}:", profile.store))
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|number| *number > 0 && *number < profile.next)
-        .ok_or_else(|| "invalid native choice identity".into())
-}
-
 enum Reader<'a> {
     Staged(&'a WriteTransaction),
     Committed(&'a ReadTransaction),
@@ -100,7 +93,7 @@ impl Reader<'_> {
     }
 
     fn entry(&self, profile: &Profile, id: &str) -> Result<Entry> {
-        number(profile, id)?;
+        record_number(profile, id)?;
         let saved: Record<NativeWorkflow> = self.record(HARNESS, id)?;
         let workflow = saved.value;
         let kind = crate::harness_model::adapter(&workflow.harness)?.kind;
@@ -110,7 +103,7 @@ impl Reader<'_> {
         let provenance: Record<Provenance> = self.record(SOURCES, &source.id)?;
         let run: Record<Run> = self.record(RUNS, workflow.last_run())?;
         let launch: Record<Launch> = self.record(LAUNCHES, workflow.last_run())?;
-        let head = number(profile, workflow.last_run())?;
+        let head = record_number(profile, workflow.last_run())?;
         if conversation.id != saved.conversation
             || provenance.conversation != saved.conversation
             || run.conversation != saved.conversation
@@ -267,7 +260,7 @@ pub(super) fn update_index(
 ) -> Result<()> {
     let kind = crate::harness_model::adapter(&workflow.harness)?.kind;
     let new_bucket = bucket(conversation, kind, &workflow.fingerprint)?;
-    let new_head = number(profile, workflow.last_run())?;
+    let new_head = record_number(profile, workflow.last_run())?;
     let old = super::record::<NativeWorkflow>(write, HARNESS, id)?;
     let mut order = write.open_table(NATIVE_CHOICES)?;
     if let Some(old) = old {
@@ -277,7 +270,7 @@ pub(super) fn update_index(
         {
             return Err("native choice update changed ownership".into());
         }
-        let old_head = number(profile, old.value.last_run())?;
+        let old_head = record_number(profile, old.value.last_run())?;
         if order
             .get((new_bucket.as_str(), old_head))?
             .map(|value| value.value() == id)
@@ -306,7 +299,7 @@ pub(super) fn remove_index(
 ) -> Result<()> {
     let kind = crate::harness_model::adapter(&workflow.harness)?.kind;
     let key = bucket(conversation, kind, &workflow.fingerprint)?;
-    let head = number(profile, workflow.last_run())?;
+    let head = record_number(profile, workflow.last_run())?;
     let mut order = write.open_table(NATIVE_CHOICES)?;
     if order
         .get((key.as_str(), head))?

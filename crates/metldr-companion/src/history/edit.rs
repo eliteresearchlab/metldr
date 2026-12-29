@@ -404,6 +404,9 @@ impl Edit<'_> {
             }
             Ok(())
         })?;
+        let wrong_scope = expected.store != self.profile.store
+            || expected.conversation != start.conversation
+            || matches!(&start.format, ReceiptFormat::Scoped { epoch, .. } if *epoch != expected.epoch);
         let run = storage(|| self.saved_run(&start.run))?;
         let Some(run) = run else {
             storage(|| record_number(&self.profile, &start.run))?;
@@ -421,10 +424,7 @@ impl Edit<'_> {
                 if matches!(&start.format, ReceiptFormat::Scoped { epoch, .. } if *epoch > delete_epoch) {
                     return storage(|| Err("saved start receipt postdates deletion".into()));
                 }
-                if expected.store != self.profile.store
-                    || expected.conversation != start.conversation
-                    || matches!(&start.format, ReceiptFormat::Scoped { epoch, .. } if *epoch != expected.epoch)
-                {
+                if wrong_scope {
                     return Err("request identity already names a different input route or scope".into());
                 }
                 return Err(crate::history_io::ReadError::Stale.into());
@@ -446,10 +446,7 @@ impl Edit<'_> {
             }
             Ok(())
         })?;
-        if expected.store != self.profile.store
-            || expected.conversation != start.conversation
-            || matches!(&start.format, ReceiptFormat::Scoped{epoch,..} if *epoch!=expected.epoch)
-        {
+        if wrong_scope {
             return Err("request identity already names a different input route or scope".into());
         }
         Ok(Some((start, launch.value)))
@@ -744,9 +741,7 @@ impl Edit<'_> {
     }
 
     fn valid_id(&self, id: &str) -> bool {
-        id.strip_prefix(&format!("{}:", self.profile.store))
-            .and_then(|id| id.parse::<u64>().ok())
-            .is_some_and(|id| id > 0 && id < self.profile.next)
+        record_number(&self.profile, id).is_ok()
     }
 
     fn checked<T>(&self, result: Result<T>) -> Result<T> {

@@ -117,13 +117,24 @@ pub(super) fn remove_conversation(
 
     {
         let conversations = write.open_table(CONVERSATIONS)?;
-        let row: Conversation = decode(conversations.get(target)?.ok_or("conversation is absent")?.value())?;
+        let row: Conversation = decode(
+            conversations
+                .get(target)?
+                .ok_or("conversation is absent")?
+                .value(),
+        )?;
         if row.id != target
-            || write.open_table(CONVERSATION_ORDER)?.get(target_number)?.is_none_or(|v| v.value() != target)
+            || write
+                .open_table(CONVERSATION_ORDER)?
+                .get(target_number)?
+                .is_none_or(|v| v.value() != target)
         {
             return Err("saved conversation differs".into());
         }
-        for entry in write.open_table(RUN_ORDER)?.range((target, 0)..=(target, u64::MAX))? {
+        for entry in write
+            .open_table(RUN_ORDER)?
+            .range((target, 0)..=(target, u64::MAX))?
+        {
             let (key, value) = entry?;
             let id = value.value();
             if record_number(profile, id)? != key.value().1 || !run_ids.insert(id.to_owned()) {
@@ -140,7 +151,12 @@ pub(super) fn remove_conversation(
             for entry in conversations.iter()? {
                 let (key, bytes) = entry?;
                 let row: Conversation = decode(bytes.value())?;
-                if key.value() != target && row.source.as_deref().is_some_and(|s| source_ids.contains(s)) {
+                if key.value() != target
+                    && row
+                        .source
+                        .as_deref()
+                        .is_some_and(|s| source_ids.contains(s))
+                {
                     return Err("deleted source is selected by another conversation".into());
                 }
             }
@@ -153,7 +169,10 @@ pub(super) fn remove_conversation(
                 if !run_ids.contains(id) {
                     return Err("conversation run missing from run order".into());
                 }
-                run_meta.insert(id.to_owned(), (fields.2.to_owned(), summary::checked_status(fields)?));
+                run_meta.insert(
+                    id.to_owned(),
+                    (fields.2.to_owned(), summary::checked_status(fields)?),
+                );
             } else if source_ids.contains(fields.2) {
                 return Err("deleted source is referenced by another conversation".into());
             }
@@ -163,7 +182,11 @@ pub(super) fn remove_conversation(
         }
         let runs = write.open_table(RUNS)?;
         for id in &run_ids {
-            let record: Record<Run> = decode(runs.get(id.as_str())?.ok_or("listed run is absent")?.value())?;
+            let record: Record<Run> = decode(
+                runs.get(id.as_str())?
+                    .ok_or("listed run is absent")?
+                    .value(),
+            )?;
             if record.conversation != target || record.value.id != *id {
                 return Err("saved run ownership differs".into());
             }
@@ -251,9 +274,13 @@ pub(super) fn remove_conversation(
     let plan_runs = owned_runs(write, TASK_PLANS, target, &run_ids)?;
 
     write.open_table(CONVERSATIONS)?.remove(target)?;
-    write.open_table(CONVERSATION_ORDER)?.remove(target_number)?;
+    write
+        .open_table(CONVERSATION_ORDER)?
+        .remove(target_number)?;
     write.open_table(APPROVAL_MODES)?.remove(target)?;
-    write.open_table(RUN_ORDER)?.retain_in((target, 0)..=(target, u64::MAX), |_, _| false)?;
+    write
+        .open_table(RUN_ORDER)?
+        .retain_in((target, 0)..=(target, u64::MAX), |_, _| false)?;
     remove_keys(write, RUNS, &run_ids)?;
     remove_keys(write, RUN_HEADERS, &run_ids)?;
     remove_keys(write, LAUNCHES, &run_ids)?;
@@ -267,14 +294,20 @@ pub(super) fn remove_conversation(
 
     let mut context = write.open_table(CONTEXT)?;
     for (key, number, id) in &context_keys {
-        if context.remove((key.as_str(), *number))?.is_some_and(|v| v.value() != id) {
+        if context
+            .remove((key.as_str(), *number))?
+            .is_some_and(|v| v.value() != id)
+        {
             return Err("completed context index ownership differs".into());
         }
     }
     drop(context);
     let mut wf_runs = write.open_table(WORKFLOW_RUNS)?;
     for (workflow, number, id) in &workflow_runs {
-        if wf_runs.remove((workflow.as_str(), *number))?.is_some_and(|v| v.value() != id) {
+        if wf_runs
+            .remove((workflow.as_str(), *number))?
+            .is_some_and(|v| v.value() != id)
+        {
             return Err("workflow run index ownership differs".into());
         }
     }

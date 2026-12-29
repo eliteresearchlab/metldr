@@ -58,8 +58,7 @@ pub(super) fn restore((store, conversation): (&str, &str)) -> Option<String> {
 }
 
 pub(super) fn close_chat(store: &str, conversation: &str) {
-    remove(store, conversation);
-    super::collect::forget(&super::collect::companion_key(store, conversation));
+    let _ = forget_companion(store, conversation);
 }
 
 pub(super) fn forget_project(chat: &str) -> Result<(), wasm_bindgen::JsValue> {

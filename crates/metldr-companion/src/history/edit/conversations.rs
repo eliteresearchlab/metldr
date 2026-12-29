@@ -109,58 +109,36 @@ impl Edit<'_> {
                     }
                     Ok(())
                 })?;
-                let deleted = match &receipt.change {
-                    ConversationChange::Create
-                        if receipt.original.conversation != receipt.expected.conversation =>
-                    {
-                        let a = self.check_receipt_conversation(
-                            &receipt.expected.conversation,
-                            Some(receipt.original.epoch),
-                        )?;
-                        let b = self.check_receipt_conversation(
-                            &receipt.original.conversation,
-                            Some(receipt.original.epoch),
-                        )?;
-                        a || b
-                    }
-                    ConversationChange::Select { conversation }
-                        if *conversation == receipt.original.conversation =>
-                    {
-                        let a = self.check_receipt_conversation(
-                            &receipt.expected.conversation,
-                            Some(receipt.original.epoch),
-                        )?;
-                        let b = self.check_receipt_conversation(
-                            &receipt.original.conversation,
-                            Some(receipt.original.epoch),
-                        )?;
-                        a || b
-                    }
-                    ConversationChange::Delete
-                        if receipt.original.conversation != receipt.expected.conversation =>
-                    {
-                        storage(|| {
-                            let deleted =
-                                conversation_number(&self.profile, &receipt.expected.conversation)?;
-                            if self
+                let from = receipt.expected.conversation.as_str();
+                let to = receipt.original.conversation.as_str();
+                let valid = match &receipt.change {
+                    ConversationChange::Create | ConversationChange::Delete => from != to,
+                    ConversationChange::Select { conversation } => conversation == to,
+                    ConversationChange::CheckDelete => false,
+                };
+                if !valid {
+                    return storage(|| Err("saved selection outcome differs".into()));
+                }
+                let epoch = receipt.original.epoch;
+                let replacement_deleted = self.check_receipt_conversation(to, epoch)?;
+                let deleted = if receipt.change == ConversationChange::Delete {
+                    storage(|| {
+                        let number = conversation_number(&self.profile, from)?;
+                        if self.write.open_table(CONVERSATIONS)?.get(from)?.is_some()
+                            || self
                                 .write
-                                .open_table(CONVERSATIONS)?
-                                .get(receipt.expected.conversation.as_str())?
+                                .open_table(CONVERSATION_ORDER)?
+                                .get(number)?
                                 .is_some()
-                                || self
-                                    .write
-                                    .open_table(CONVERSATION_ORDER)?
-                                    .get(deleted)?
-                                    .is_some()
-                            {
-                                return Err("deleted conversation is still present".into());
-                            }
-                            Ok(())
-                        })?;
-                        let _ = self.check_receipt_conversation(&receipt.original.conversation, None)?;
-                        false
-                    }
-                    _ => return storage(|| Err("saved selection outcome differs".into())),
+                        {
+                            return Err("deleted conversation is still present".into());
+                        }
+                        Ok(())
+                    })?;
+                    // A later deletion of the replacement does not undo this receipt.
+                    false
+                } else {
+                    self.check_receipt_conversation(from, epoch)? || replacement_deleted
                 };
                 let matches_change = if change == ConversationChange::CheckDelete {
                     receipt.change == ConversationChange::Delete
@@ -215,7 +193,11 @@ impl Edit<'_> {
                 ConversationChange::Delete => {
                     let next = self.create_conversation()?;
                     storage(|| {
-                        delete::remove_conversation(self.write, &self.profile, &expected.conversation)
+                        delete::remove_conversation(
+                            self.write,
+                            &self.profile,
+                            &expected.conversation,
+                        )
                     })?;
                     next
                 }
@@ -288,7 +270,10 @@ impl Edit<'_> {
                     continue;
                 }
                 if page.conversations.len() == PAGE {
-                    page.next = Some(Cursor { anchor: Counter(anchor), before: Counter(last) });
+                    page.next = Some(Cursor {
+                        anchor: Counter(anchor),
+                        before: Counter(last),
+                    });
                     break;
                 }
                 last = number;
@@ -445,9 +430,9 @@ impl Edit<'_> {
         Ok(())
     }
 
-    fn check_receipt_conversation(&self, id: &str, max_epoch: Option<u64>) -> Result<bool> {
+    fn check_receipt_conversation(&self, id: &str, epoch: u64) -> Result<bool> {
         if let Some(delete_epoch) = self.conversation_deleted(id)? {
-            if max_epoch.is_some_and(|epoch| epoch > delete_epoch) {
+            if epoch > delete_epoch {
                 return storage(|| Err("saved selection receipt postdates deletion".into()));
             }
             return Ok(true);
@@ -513,7 +498,10 @@ impl Edit<'_> {
             let row: Conversation = decode(rows.get(id)?.ok_or("conversation is absent")?.value())?;
             if row.id != id
                 || row.title.len() > TITLE
-                || row.source.as_ref().is_some_and(|source| !self.valid_id(source))
+                || row
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| !self.valid_id(source))
             {
                 return Err("saved conversation differs".into());
             }
