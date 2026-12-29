@@ -90,7 +90,7 @@ thread_local! {
     pub(super) static WORK: RefCell<Rc<StreamCancel>> = RefCell::default();
     static STORE: RefCell<Option<Rc<Store>>> = const { RefCell::new(None) };
     static LOADING: Cell<bool> = const { Cell::new(false) };
-    static PRUNED: Cell<bool> = const { Cell::new(false) };
+    static NEXT_PRUNE: Cell<f64> = const { Cell::new(0.0) };
     /// One writer per source. Keep only its latest pending revision.
     static INDEXING: RefCell<HashMap<String, Option<(String, Source)>>> = RefCell::default();
 }
@@ -159,16 +159,38 @@ async fn each_stored(mut each: impl FnMut(&Value)) {
     db.close();
 }
 
-/// Deletes every cache record past its own lifetime, once per worker: page summaries after a
+/// Serialize maintenance with loading and the in-memory part of a write. A worker can
+/// stay alive past a deadline, including while the model expands a query.
+async fn prune() -> bool {
+    loaded().await;
+    while now() > NEXT_PRUNE.get() {
+        LOADING.set(true);
+        let next = sweep().await;
+        LOADING.set(false);
+        let Some(next) = next else {
+            STORE.take();
+            return false;
+        };
+        NEXT_PRUNE.set(next);
+    }
+    true
+}
+
+/// Deletes every cache record past its own lifetime: page summaries after a
 /// week, search chunks after 60 days with their vectors. A source that lost chunks loses its hash
 /// too, so reading it again indexes it again. A chunk is written no later than its source's hash,
 /// so the hash dates it; only a chunk without a dated hash is read for its own lifetime.
-async fn prune() {
-    if PRUNED.replace(true) {
-        return;
-    }
-    let Some(db) = page_summary::cache().await else {
-        return;
+async fn sweep() -> Option<f64> {
+    let db = page_summary::cache().await?;
+    let at = now();
+    // Notice the next deadline in this scan. Later writes update it on commit.
+    let mut next = f64::INFINITY;
+    let mut chunk_expired = |record: &Value, ttl: f64| {
+        let Some(start) = record["timestamp"].as_f64() else { return true };
+        let end = start + ttl;
+        if end < at { return true }
+        next = next.min(end);
+        false
     };
     let run = async {
         let names = js_sys::Array::of2(&PAGES.into(), &HASHES.into());
@@ -190,7 +212,7 @@ async fn prune() {
             .filter(|hash| hash["chunkCount"].as_f64() > Some(0.0) && hash["timestamp"].is_number())
             .filter_map(|hash| {
                 let chunks = hash["chunkCount"].as_f64()?;
-                Some((hash["sourceId"].as_str()?, (expired(hash, Some(CHUNK_KEEP_MS)), chunks)))
+                Some((hash["sourceId"].as_str()?, (chunk_expired(hash, CHUNK_KEEP_MS), chunks)))
             })
             .collect();
         let range = keys_between("rag:", "rag;")?;
@@ -200,25 +222,30 @@ async fn prune() {
             return idb::finished(&tx).await.ok();
         }
         let chunks = idb::done(&pages.get_all_keys_with_key(&range).ok()?).await.ok()?;
-        let (mut kept, mut emptied) = (HashSet::new(), HashSet::new());
+        let (mut kept, mut emptied, mut removed) = (HashSet::new(), HashSet::new(), Vec::new());
         for key in js_sys::Array::from(&chunks).iter().filter_map(|key| key.as_string()) {
             let source = source_of_key(&key).unwrap_or_default();
             let gone = match dated.get(source) {
                 Some((gone, _)) => *gone,
                 None => {
                     let record = from_js(&idb::done(&pages.get(&key.as_str().into()).ok()?).await.ok()?);
-                    expired(&record, record["ttl"].as_f64())
+                    let ttl = record["ttl"].as_f64().unwrap_or(CHUNK_KEEP_MS);
+                    chunk_expired(&record, ttl.min(CHUNK_KEEP_MS))
                 }
             };
             if gone {
-                let _ = pages.delete(&key.as_str().into());
+                pages.delete(&key.as_str().into()).ok()?;
                 emptied.insert(source.to_owned());
+                removed.push(key);
             } else {
                 kept.insert(key);
             }
         }
+        for (&source, &(gone, _)) in &dated {
+            if gone { emptied.insert(source.to_owned()); }
+        }
         for source in &emptied {
-            let _ = hashes.delete(&source.as_str().into());
+            hashes.delete(&source.as_str().into()).ok()?;
         }
         if !emptied.is_empty() {
             let record = idb::done(&pages.get(&VECTORS.into()).ok()?).await.ok()?;
@@ -230,10 +257,19 @@ async fn prune() {
                 let _ = pages.put(&record);
             }
         }
-        idb::finished(&tx).await.ok()
+        idb::finished(&tx).await.ok()?;
+        if !removed.is_empty() && let Some(store) = STORE.with_borrow(Clone::clone) {
+            let mut index = store.index.borrow_mut();
+            for key in removed {
+                if let Some(id) = key.strip_prefix("rag:") { index.remove(id); }
+            }
+            store.queries.borrow_mut().clear();
+        }
+        Some(())
     };
-    let _ = run.await;
+    let done = run.await;
     db.close();
+    done.map(|()| next)
 }
 
 /// Let the next query rebuild a lexical-only index from committed chunks and the new model.
@@ -248,7 +284,6 @@ pub(super) async fn model_stored() {
 }
 
 async fn load() -> Rc<Store> {
-    prune().await;
     let store = Rc::new(Store::default());
     if let Some(bytes) = model::stored_pinned(&model::SEARCH).await {
         store.index.borrow_mut().dense.load_model(bytes);
@@ -274,9 +309,9 @@ async fn load() -> Rc<Store> {
 }
 
 /// The store, loaded once from cached chunks and any already-cached search model.
-async fn store(stop: &StreamCancel) -> Rc<Store> {
-    loaded().await;
-    match STORE.with_borrow(Clone::clone) {
+async fn store(stop: &StreamCancel) -> Option<Rc<Store>> {
+    if !prune().await || stop.is_stopped() { return None; }
+    Some(match STORE.with_borrow(Clone::clone) {
         Some(store) => store,
         None => {
             LOADING.set(true);
@@ -285,9 +320,10 @@ async fn store(stop: &StreamCancel) -> Rc<Store> {
                 STORE.with_borrow_mut(|slot| *slot = Some(Rc::clone(&store)));
             }
             LOADING.set(false);
+            if !prune().await || stop.is_stopped() { return None; }
             store
         }
-    }
+    })
 }
 
 /// Waits for a load that is running.
@@ -302,7 +338,8 @@ async fn save(store: &Rc<Store>) {
         return;
     };
     // A delayed save can wake after a clear, even while opening the database.
-    if !STORE.with_borrow(|slot| slot.as_ref().is_some_and(|current| Rc::ptr_eq(current, store))) {
+    if LOADING.get() || now() > NEXT_PRUNE.get()
+        || !STORE.with_borrow(|slot| slot.as_ref().is_some_and(|current| Rc::ptr_eq(current, store))) {
         db.close();
         return;
     }
@@ -386,14 +423,17 @@ async fn keep(
     for id in removed {
         pages.delete(&format!("rag:{id}").into()).map_err(err)?;
     }
-    let record = json!({"sourceId": id, "contentHash": hash, "chunkCount": entries.len(), "timestamp": now()});
+    let at = now();
+    let record = json!({"sourceId": id, "contentHash": hash, "chunkCount": entries.len(), "timestamp": at});
     tx.object_store(HASHES)
         .and_then(|s| s.put(&to_js(&record)))
         .map_err(err)?;
     idb::finished(&tx).await?;
     // A load or model activation that began before the write may have missed it.
     loaded().await;
-    if source.stop.is_stopped() { return Ok(()); }
+    let deadline = at + CHUNK_KEEP_MS;
+    NEXT_PRUNE.set(NEXT_PRUNE.get().min(deadline));
+    if source.stop.is_stopped() || now() > deadline { return Ok(()); }
     let Some(store) = STORE.with_borrow(Clone::clone) else {
         return Ok(());
     };
@@ -401,7 +441,7 @@ async fn keep(
         store.index.borrow_mut().remove(gone);
     }
     for part in entries.chunks(BATCH) {
-        if source.stop.is_stopped() { return Ok(()); }
+        if source.stop.is_stopped() || now() > deadline { return Ok(()); }
         for entry in part {
             store.index.borrow_mut().add(entry);
         }
@@ -542,31 +582,31 @@ async fn focus(query: &str, stop: &StreamCancel) -> String {
 
 /// The slow half of a search for `query`: its `focus`, which may have started `early`, then the
 /// dense neighbours of `5 × candidates` hits; kept a while for repeats.
-async fn found(store: &Store, query: &str, candidates: u32, early: Option<js_sys::Promise>, stop: &StreamCancel) -> Found {
+async fn found(active: &mut Rc<Store>, query: &str, candidates: u32, early: Option<js_sys::Promise>, stop: &StreamCancel) -> Option<Found> {
     let key = format!("{query}:{candidates}");
     let fresh = |at: f64| now() - at < QUERY_KEEP_MS;
-    if let Some((_, _, found)) = store
+    if let Some((_, _, found)) = active
         .queries
         .borrow()
         .iter()
         .find(|(k, at, _)| *k == key && fresh(*at))
     {
-        return found.clone();
+        return Some(found.clone());
     }
     let focused = match early {
         Some(early) => JsFuture::from(early).await.ok().and_then(|text| text.as_string()).unwrap_or_default(),
         None => focus(query, stop).await,
     };
-    if stop.is_stopped() { return Found { focused, dense: Vec::new() }; }
-    let dense = store.index.borrow_mut().dense.search(&focused, (candidates * 5) as usize);
+    *active = store(stop).await?;
+    let dense = active.index.borrow_mut().dense.search(&focused, (candidates * 5) as usize);
     let found = Found { focused, dense };
-    let mut queries = store.queries.borrow_mut();
+    let mut queries = active.queries.borrow_mut();
     queries.retain(|(k, at, _)| *k != key && fresh(*at));
     if queries.len() == QUERIES {
         queries.pop_front();
     }
     queries.push_back((key, now(), found.clone()));
-    found
+    Some(found)
 }
 
 /// Global search: `{context, sources}` for `query`, one chunk per page, scored up by the
@@ -579,9 +619,9 @@ pub(super) async fn sources(query: &str, limit: u32, stop: &Rc<StreamCancel>) ->
         let stop = stop.clone();
         wasm_bindgen_futures::future_to_promise(async move { Ok(focus(&query, &stop).await.into()) })
     });
-    let store = store(stop).await;
+    let Some(mut store) = store(stop).await else { return Value::Null };
     if stop.is_stopped() { return Value::Null; }
-    let Found { focused, dense } = found(&store, query, limit * 4, early, stop).await;
+    let Some(Found { focused, dense }) = found(&mut store, query, limit * 4, early, stop).await else { return Value::Null };
     if stop.is_stopped() { return Value::Null; }
     let index = store.index.borrow();
     serde_json::to_value(index.keywords.sources(query, &focused, &dense, limit as usize))
