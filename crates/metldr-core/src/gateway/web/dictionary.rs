@@ -228,7 +228,7 @@ async fn fill(db: &IdbDatabase, code: &'static str, signal: &AbortSignal) -> Res
             return Ok(());
         }
         let stored = match body {
-            Some(body) => store(db, code, next, &body).await?,
+            Some(body) => store(db, code, next, &body, signal).await?,
             None => 0,
         };
         if signal.aborted() { return Ok(()); }
@@ -238,43 +238,66 @@ async fn fill(db: &IdbDatabase, code: &'static str, signal: &AbortSignal) -> Res
     if !active(code).await? || signal.aborted() {
         return Ok(());
     }
-    let Some((_, records)) = DOWNLOADS.with_borrow_mut(|d| d.progress.remove(code)) else {
-        return Ok(());
-    };
+    let Some((_, records)) = progress() else { return Ok(()) };
     if records == 0 {
         DOWNLOADS.with_borrow_mut(|d| d.failed.push(code));
     } else {
-        let tx = db
-            .transaction_with_str_and_mode(META, IdbTransactionMode::Readwrite)
-            .map_err(err)?;
         let meta = to_js(
             &json!({"key": format!("lang-{code}"), "downloaded": true, "timestamp": js_sys::Date::now()}),
         );
-        tx.object_store(META)
-            .and_then(|s| s.put(&meta))
-            .map_err(err)?;
-        idb::finished(&tx).await?;
+        write_batch(db, META, signal, |store| store.put(&meta).map(|_| ())).await?;
+        if signal.aborted() { return Ok(()); }
     }
+    // A failed commit must resume here without fetching every letter again.
+    DOWNLOADS.with_borrow_mut(|d| d.progress.remove(code));
     save().await
+}
+
+async fn write_batch(
+    db: &IdbDatabase,
+    name: &str,
+    signal: &AbortSignal,
+    put: impl FnOnce(web_sys::IdbObjectStore) -> Result<(), JsValue>,
+) -> Result<(), Error> {
+    let tx = db.transaction_with_str_and_mode(name, IdbTransactionMode::Readwrite).map_err(err)?;
+    if let Err(error) = tx.object_store(name).and_then(put) {
+        let _ = tx.abort();
+        return Err(err(error));
+    }
+    if signal.aborted() {
+        let _ = tx.abort();
+        return Ok(());
+    }
+    // Each download has its own controller and waits for one transaction at a time.
+    let pending = tx.clone();
+    let cancel = Closure::once(move || { let _ = pending.abort(); });
+    signal.set_onabort(Some(cancel.as_ref().unchecked_ref()));
+    let result = idb::finished(&tx).await;
+    signal.set_onabort(None);
+    result
 }
 
 /// Puts letter file number `letter` in one transaction as `{word: [group, letter], json}`, a
 /// group of words to a record; answers how many words it stored.
-async fn store(db: &IdbDatabase, code: &str, letter: usize, body: &[u8]) -> Result<u32, Error> {
+async fn store(
+    db: &IdbDatabase,
+    code: &str,
+    letter: usize,
+    body: &[u8],
+    signal: &AbortSignal,
+) -> Result<u32, Error> {
     let (groups, count) = dictionary::letter_records(body)?;
-    let tx = db
-        .transaction_with_str_and_mode(code, IdbTransactionMode::Readwrite)
-        .map_err(err)?;
-    let store = tx.object_store(code).map_err(err)?;
-    for (group, json) in groups {
-        let record = js_sys::Object::new();
-        let json = js_sys::Uint8Array::from(json.as_slice());
-        for (name, value) in [("word", group_key(group, letter)), ("json", json.into())] {
-            js_sys::Reflect::set(&record, &name.into(), &value).map_err(err)?;
+    write_batch(db, code, signal, |store| {
+        for (group, json) in groups {
+            let record = js_sys::Object::new();
+            let json = js_sys::Uint8Array::from(json.as_slice());
+            for (name, value) in [("word", group_key(group, letter)), ("json", json.into())] {
+                js_sys::Reflect::set(&record, &name.into(), &value)?;
+            }
+            store.put(&record)?;
         }
-        store.put(&record).map_err(err)?;
-    }
-    idb::finished(&tx).await?;
+        Ok(())
+    }).await?;
     Ok(count as u32)
 }
 
