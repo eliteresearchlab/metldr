@@ -334,6 +334,12 @@ pub fn barred(task: &Task) -> Option<String> {
 }
 
 impl Schedule {
+    /// Trimming the history can reveal an older result. Do not announce it again.
+    pub fn fresh_run(&self, previous: &Schedule) -> Option<&Record> {
+        let run = self.runs.first()?;
+        (!previous.runs.iter().any(|old| old.due == run.due && old.outcome == run.outcome)).then_some(run)
+    }
+
     /// Whether the saved task is no longer the one the reader allowed.
     pub fn ended(&self, tasks: &[Saved]) -> bool {
         !tasks.iter().any(|saved| saved.current == self.task)
