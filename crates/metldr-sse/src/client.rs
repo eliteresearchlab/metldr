@@ -216,6 +216,11 @@ enum Phase {
 }
 
 impl<W: Wire> Conversation<W> {
+    /// Queued tool calls share the response that supplied them.
+    pub fn needs_request(&self) -> bool {
+        matches!(self.phase, Phase::Ready)
+    }
+
     /// The next call to run, or `None` after the final answer, whose text has reached `emit`.
     /// Calls that arrive together are handed out one by one, once the whole response is valid.
     pub async fn next(

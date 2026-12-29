@@ -300,14 +300,19 @@ async fn execute<W: metldr_sse::Wire>(
     let mut output = crate::direct_output::DirectOutput::new(&client.run, &client.tx);
     let mut remaining = MAX_TOOL_CALLS;
     loop {
-        recorder.begin_step();
+        let request = conversation.needs_request();
+        if request {
+            recorder.begin_step();
+        }
         let invocation = conversation
             .next(stop, remaining, |event| {
                 recorder.text();
                 output.accept(event)
             })
             .await?;
-        recorder.end_step(conversation.usage(), invocation.is_some());
+        if request {
+            recorder.end_step(conversation.usage(), invocation.is_some());
+        }
         let Some(invocation) = invocation else {
             return Ok(());
         };
@@ -317,9 +322,7 @@ async fn execute<W: metldr_sse::Wire>(
             .await
         {
             Ok(result) => result,
-            Err(error) if error.is::<Refusal>() => {
-                std::sync::Arc::new(json!({"error": error.to_string()}))
-            }
+            Err(error) if error.is::<Refusal>() => Arc::new(json!({"error": error.to_string()})),
             Err(error) => return Err(error),
         };
         conversation.submit_tool_result(&result)?;
