@@ -23,16 +23,13 @@ impl Usage {
     /// details such as cache reads even when another response omits them.
     pub fn add(self, other: Self) -> Self {
         let total = |a: Option<u64>, b: Option<u64>| Some(a?.saturating_add(b?));
-        let sum = |a: Option<u64>, b: Option<u64>| match (a, b) {
-            (Some(a), Some(b)) => Some(a.saturating_add(b)),
-            (a, b) => a.or(b),
-        };
+        let detail = |a, b| total(a, b).or(a).or(b);
         Self {
             input: total(self.input, other.input),
-            cached: sum(self.cached, other.cached),
-            written: sum(self.written, other.written),
+            cached: detail(self.cached, other.cached),
+            written: detail(self.written, other.written),
             output: total(self.output, other.output),
-            reasoning: sum(self.reasoning, other.reasoning),
+            reasoning: detail(self.reasoning, other.reasoning),
         }
     }
 }
