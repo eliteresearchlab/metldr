@@ -194,14 +194,11 @@ fn fresh_result(t: &Tasks, next: &[Schedule]) -> Option<ResultNotice> {
     let shown = if t.screen == Screen::Scheduled { t.scheduled() } else { None };
     let mut latest: Option<(i64, &str, Outcome)> = None;
     for schedule in next {
-        let Some(run) = schedule.runs.first() else { continue };
         if shown.is_some_and(|s| s.task.name == schedule.task.name) {
             continue;
         }
         let Some(old) = t.schedules.iter().find(|old| old.task.name == schedule.task.name) else { continue };
-        if old.runs.iter().any(|old| old.due == run.due && old.outcome == run.outcome) {
-            continue;
-        }
+        let Some(run) = schedule.fresh_run(old) else { continue };
         if latest.as_ref().is_none_or(|latest| run.due > latest.0) {
             latest = Some((run.due, &schedule.task.name, run.outcome));
         }
