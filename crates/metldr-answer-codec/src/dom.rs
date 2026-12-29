@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::Cell,
     num::NonZeroU32,
     rc::{Rc, Weak},
@@ -95,6 +96,21 @@ struct Node {
     listeners: u8,
 }
 
+fn detach_children(nodes: &mut Cow<'_, [Node]>, id: u32) {
+    // Parents precede their children. A detached parent removes its whole subtree.
+    for child in id as usize..nodes.len() {
+        let parent = nodes[child].parent;
+        if !nodes[child].present || parent == 0 {
+            continue;
+        }
+        if parent == id || !nodes[parent as usize - 1].present {
+            let child = &mut nodes.to_mut()[child];
+            child.present = false;
+            child.listeners = 0;
+        }
+    }
+}
+
 #[cfg_attr(feature = "guest", wasm_bindgen)]
 pub struct DomSession {
     binding: Binding,
@@ -162,7 +178,7 @@ impl DomSession {
         if !self.is_active() || encoded.len() > MAX_BATCH_BYTES {
             return Err("answer DOM session is closed or packet exceeds its limit".into());
         }
-        let batch: WorkerBatch =
+        let mut batch: WorkerBatch =
             serde_json::from_str(&encoded).map_err(|_| "invalid answer DOM batch".to_owned())?;
         if batch.binding != self.binding
             || batch.document_id != self.document_id
@@ -171,24 +187,18 @@ impl DomSession {
         {
             return Err("answer DOM batch is out of scope or sequence".into());
         }
-        let mut nodes = self.nodes.clone();
+        // Only text replacement can detach nodes needed by a later operation.
+        let mut nodes = Cow::Borrowed(self.nodes.as_slice());
+        let mut listeners = false;
         for operation in &batch.operations {
             let index = operation.node().get() as usize - 1;
-            let node = nodes
-                .get_mut(index)
-                .filter(|node| node.present)
-                .ok_or("answer DOM node is unavailable")?;
+            if !nodes.get(index).is_some_and(|node| node.present) {
+                return Err("answer DOM node is unavailable".into());
+            }
             match operation {
                 Operation::SetText { text, .. } => {
                     bounded_text(text, MAX_TEXT_BYTES)?;
-                    let id = operation.node().get();
-                    for child in index + 1..nodes.len() {
-                        let parent = nodes[child].parent;
-                        if parent == id || (parent != 0 && !nodes[parent as usize - 1].present) {
-                            nodes[child].present = false;
-                            nodes[child].listeners = 0;
-                        }
-                    }
+                    detach_children(&mut nodes, operation.node().get());
                 }
                 Operation::SetValue { value, .. } => bounded_text(value, MAX_TEXT_BYTES)?,
                 Operation::SetDisabled { .. } => {}
@@ -203,10 +213,27 @@ impl DomSession {
                     }
                     bounded_text(value, MAX_TEXT_BYTES)?;
                 }
-                Operation::Listen { event, .. } => node.listeners |= event.mask(),
+                Operation::Listen { .. } => listeners = true,
             }
         }
-        self.nodes = nodes;
+        if let Cow::Owned(nodes) = nodes {
+            self.nodes = nodes;
+        }
+        // Commit only after the whole batch passes. Each surviving node needs
+        // one native callback per event, even across batches.
+        if listeners {
+            batch.operations.retain(|operation| {
+                let Operation::Listen { node, event } = operation else {
+                    return true;
+                };
+                let node = &mut self.nodes[node.get() as usize - 1];
+                if !node.present || node.listeners & event.mask() != 0 {
+                    return false;
+                }
+                node.listeners |= event.mask();
+                true
+            });
+        }
         self.last_batch = batch.sequence.get();
         Ok(DomBatch {
             operations: batch.operations.into_iter(),
@@ -335,11 +362,21 @@ impl DomMutation {
         }
     }
 
-    pub fn key(&self) -> Result<String, String> {
-        match &self.operation {
-            Operation::SetDataset { key, .. } => Ok(key.clone()),
-            _ => Err("answer DOM operation has no key".into()),
+    pub fn dataset_attribute(&self) -> Result<String, String> {
+        let Operation::SetDataset { key, .. } = &self.operation else {
+            return Err("answer DOM operation has no key".into());
+        };
+        // Validated keys are ASCII. Each capital can add one hyphen.
+        let capitals = key.bytes().filter(u8::is_ascii_uppercase).count();
+        let mut name = String::with_capacity(5 + key.len() + capitals);
+        name.push_str("data-");
+        for byte in key.bytes() {
+            if byte.is_ascii_uppercase() {
+                name.push('-');
+            }
+            name.push(char::from(byte.to_ascii_lowercase()));
         }
+        Ok(name)
     }
 
     pub fn disabled(&self) -> Result<bool, String> {

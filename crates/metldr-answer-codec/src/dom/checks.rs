@@ -254,9 +254,10 @@ fn boundary_limits_and_closed_operation_set_are_enforced() {
             packet(
                 1,
                 json!([
-                    listen,
+                    listen, listen,
                     {"kind":"setValue", "node":2, "value":"4"},
                     {"kind":"setDataset", "node":2, "key":"order", "value":"async,next"},
+                    {"kind":"setDataset", "node":2, "key":"URLKey_2", "value":"async,next"},
                     {"kind":"setDisabled", "node":2, "disabled":false}
                 ]),
             )
@@ -269,9 +270,28 @@ fn boundary_limits_and_closed_operation_set_are_enforced() {
     );
     assert_eq!(batch.next().unwrap().text().unwrap(), "4");
     let dataset = batch.next().unwrap();
-    assert_eq!(dataset.key().unwrap(), "order");
+    assert_eq!(dataset.dataset_attribute().unwrap(), "data-order");
     assert_eq!(dataset.text().unwrap(), "async,next");
+    assert_eq!(
+        batch.next().unwrap().dataset_attribute().unwrap(),
+        "data--u-r-l-key_2"
+    );
     assert!(!batch.next().unwrap().disabled().unwrap());
+    assert!(batch.next().is_none());
+    let mut next = dom
+        .receive(
+            packet(
+                2,
+                json!([listen, {"kind":"listen","node":2,"event":"click"}]),
+            )
+            .to_string(),
+        )
+        .unwrap();
+    assert_eq!(
+        next.next().unwrap().event_kind().unwrap(),
+        DomEventKind::Click
+    );
+    assert!(next.next().is_none());
     assert!(
         dom.event(
             2,

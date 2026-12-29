@@ -2,8 +2,6 @@ import { AnswerEventKind, AnswerFailureKind, DomEventKind, DomMutationKind, Task
 import workerSource from "./answer-worker-entry.ts?worker-source";
 
 const attributeHyphenPattern = /-([a-z])/g;
-const attributeUppercasePattern = /[A-Z]/g;
-
 
 type Work = { kind: "document" | "consume" } | { kind: "functions" | "expression"; code: string }
   | { kind: "event"; node: number; event: DomEventKind; encoded: string };
@@ -16,7 +14,6 @@ export class AnswerProjection {
   private readonly dom: DomSession;
   private readonly elements: Element[];
   private readonly abort = new AbortController();
-  private readonly listeners = new Set<string>();
   private readonly queue: Job[] = [];
   private pending: (Job & { id: number; timer: ReturnType<typeof setTimeout> }) | undefined;
   private nextRequest = 0;
@@ -180,7 +177,7 @@ export class AnswerProjection {
                 if (!("disabled" in element) || typeof element.disabled !== "boolean") throw new Error("Answer element cannot be disabled.");
                 element.disabled = operation.disabled(); break;
               case DomMutationKind.SetDataset:
-                element.setAttribute(`data-${operation.key().replace(attributeUppercasePattern, letter => `-${letter.toLowerCase()}`)}`, operation.text()); break;
+                element.setAttribute(operation.dataset_attribute(), operation.text()); break;
               case DomMutationKind.Listen: this.listen(element, node, operation.event_kind()); break;
               default: { const exhaustive: never = kind; throw new Error(String(exhaustive)); }
             }
@@ -209,8 +206,6 @@ export class AnswerProjection {
   }
 
   private listen(element: Element, node: number, kind: DomEventKind) {
-    const key = `${node}:${kind}`;
-    if (this.listeners.has(key)) return;
     const type = kind === DomEventKind.Input ? "input" : "click";
     element.addEventListener(type, event => {
       if (!event.isTrusted || this.closed) return;
@@ -224,6 +219,5 @@ export class AnswerProjection {
         } else { void this.run(work).catch(() => this.fail()); }
       } catch { this.fail(); }
     }, { signal: this.abort.signal });
-    this.listeners.add(key);
   }
 }
