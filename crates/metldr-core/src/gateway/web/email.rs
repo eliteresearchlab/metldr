@@ -182,7 +182,9 @@ pub(super) async fn email_summary(
 ) -> Result<Value, Error> {
     stop.check()?;
     let started = js_sys::Date::now();
-    let id = id.filter(|id| !id.is_empty());
+    // A requested partial summary is for display only. Keep the thread's cache, replies and search entries.
+    let partial = metadata["partial"] == true;
+    let id = id.filter(|id| !id.is_empty() && !partial);
     let subject = metadata["subject"].as_str().filter(|s| !s.is_empty());
     let refresh = match id.as_deref() {
         Some(id) if force => Some(ReplyEdit::begin(id, Edit::Summary)?),
@@ -238,6 +240,9 @@ pub(super) async fn email_summary(
         site: "",
     };
     stats::record(&event).await;
+    if partial {
+        summary["summary"] = format!("Some messages haven’t loaded. This summary covers only the available text.\n\n{text}").into();
+    }
     Ok(summary)
 }
 

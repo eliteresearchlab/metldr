@@ -102,12 +102,14 @@ pub(crate) fn from_inbox(thread: &Value) -> Option<Value> {
     // order without attaching a second copy of each message's fields to its recipients.
     let recipients = thread["to"].as_array().filter(|lists| lists.len() == messages.len())?;
     let count = thread["count"].as_u64().filter(|&count| count >= messages.len() as u64)?;
+    let mut partial = count > messages.len() as u64;
     let mut content = String::new();
     let mut date = None;
     for message in messages {
         let [from, when, body] = message.as_array()?.as_slice() else { return None };
         let when = when.as_str().filter(|s| !s.is_empty());
         date = when.or(date);
+        partial |= !body.is_string();
         let Some(body) = body.as_str().filter(|text| long_enough(text, 21)) else { continue };
         let name = field(from, "name").or_else(|| field(from, "emailAddress")).unwrap_or("Unknown");
         let mut header = format!("--- Message from {name}");
@@ -130,7 +132,11 @@ pub(crate) fn from_inbox(thread: &Value) -> Option<Value> {
         }),
     )?;
     email["thread"] = id.into();
-    email["count"] = count.into();
+    // Keep the real header count. Zero disables automatic refresh until the full thread is available.
+    email["count"] = if partial { 0 } else { count }.into();
+    if partial {
+        email["metadata"]["partial"] = true.into();
+    }
     Some(email)
 }
 
@@ -149,7 +155,7 @@ mod tests {
         ], "to": [["b@test", sam], [sam], [], []]});
         let read = from_inbox(&thread).unwrap();
         assert_eq!(read["thread"], "abc");
-        assert_eq!(read["count"], 5);
+        assert_eq!(read["count"], 0);
         assert_eq!(reply(&thread, &request("abc", None).unwrap()).as_ref(), Some(&read));
         assert!(reply(&thread, &request("other", None).unwrap()).is_none());
         assert_eq!(
@@ -159,7 +165,7 @@ mod tests {
         assert_eq!(
             read["metadata"],
             json!({
-                "subject": "Plans", "emailCount": 5, "from": "Sam", "fromEmail": "s@test", "date": "Tue",
+                "subject": "Plans", "emailCount": 5, "partial": true, "from": "Sam", "fromEmail": "s@test", "date": "Tue",
                 "to": ["b@test", "Sam <s@test>"], "participants": ["Sam <s@test>", "b@test"]
             })
         );
@@ -195,7 +201,9 @@ mod tests {
         let mut job = json!({"thread": "abc", "subject": "", "count": 1, "messages": [[null, null, "😀".repeat(10)]], "to": [[]]});
         assert!(from_inbox(&job).is_none());
         job["messages"][0][2] = "😀".repeat(11).into();
-        assert!(from_inbox(&job).is_some());
+        let full = from_inbox(&job).unwrap();
+        assert_eq!(full["count"], 1);
+        assert!(full["metadata"].get("partial").is_none());
         job["to"] = json!([]);
         assert!(from_inbox(&job).is_none());
         assert!(from_inbox(&json!({"thread": "", "messages": []})).is_none());
