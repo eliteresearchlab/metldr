@@ -615,6 +615,66 @@ pub fn record(day: serde_json::Value, date: &str, hour: usize, event: &Event) ->
     Value::Object(map)
 }
 
+#[cfg(any(feature = "web", test))]
+/// Undo restores old totals without erasing activity recorded since the reset.
+pub(crate) fn merge_day(mut saved: serde_json::Value, fresh: serde_json::Value) -> Result<serde_json::Value, String> {
+    use serde_json::{Value, json};
+    let invalid = "Could not read the saved activity.";
+    let Value::Object(new) = fresh else { return Err(invalid.into()) };
+    let old = saved.as_object_mut().ok_or(invalid)?;
+    let number = |v: &Value| v.as_f64().unwrap_or(0.0);
+    let samples = |row: &serde_json::Map<String, Value>| {
+        row.get("responseTimeSamples").and_then(Value::as_f64).unwrap_or(0.0)
+    };
+    let (a, b) = (samples(old), samples(&new));
+    for (key, value) in new {
+        let Some(prior) = old.get_mut(&key) else {
+            old.insert(key, value);
+            continue;
+        };
+        match key.as_str() {
+            "avgResponseTimeMs" if a + b > 0.0 => {
+                *prior = json!((number(prior) * a + number(&value) * b) / (a + b));
+            }
+            "fastestResponseMs" | "slowestResponseMs" | "activityPrunedHour" => {
+                if let Some(next) = value.as_f64() {
+                    let previous = prior.as_f64().unwrap_or(next);
+                    let replace = if key == "fastestResponseMs" { next <= previous } else { next >= previous };
+                    if replace { *prior = value; }
+                }
+            }
+            "hourlyActivity" => {
+                let mut hours = [0.0; 24];
+                for row in [&*prior, &value] {
+                    let Some(values) = row.as_array() else { continue };
+                    for (hour, count) in hours.iter_mut().zip(values) {
+                        *hour += number(count);
+                    }
+                }
+                *prior = json!(hours);
+            }
+            "modelUsage" | "topDomains" => {
+                if let Value::Object(counts) = value {
+                    if !prior.is_object() { *prior = json!({}); }
+                    for (name, count) in counts {
+                        prior[&name] = json!(number(&prior[&name]) + number(&count));
+                    }
+                }
+            }
+            "usedChat" | "usedSummary" | "usedWordLookup" => *prior = json!(*prior == true || value == true),
+            "timeInPanel" | "summariesGenerated" | "chatMessagesSent" | "chatMessagesReceived"
+            | "wordsLookedUp" | "tokensInput" | "tokensOutput" | "measuredChats" | "pricedChats"
+            | "measuredSummaries" | "pricedSummaries" | "modelCalls" | "measuredCalls" | "pricedCalls"
+            | "emailsProcessed" | "pagesProcessed" | "pdfsProcessed" | "totalWordsRead"
+            | "totalWordsSummarized" | "replySuggestionsGenerated" | "responseTimeSamples" | "costUsd" => {
+                if value.is_number() { *prior = json!(number(prior) + number(&value)); }
+            }
+            _ => *prior = value,
+        }
+    }
+    Ok(saved)
+}
+
 /// The site of `url` as stats count it: its host without `www.`.
 pub fn site(url: &str) -> &str {
     let host = metldr_retrieval::web_address(url).split('/').next().unwrap_or_default();
@@ -757,6 +817,20 @@ mod checks {
         assert!(missing_sum.cost_partial && missing_sum.tokens_partial);
         assert_eq!(site("https://user:pass@www.example.com/a?b#c"), "example.com");
         assert_eq!(site("file://host/path"), "");
+    }
+
+    #[test]
+    fn undo_keeps_new_activity_and_unknown_fields() {
+        let old = json!({"date":"2026-11-18","extra":7,"hourlyActivity":[3],
+            "responseTimeSamples":2,"avgResponseTimeMs":40,"modelUsage":{"a":2}});
+        let new = json!({"date":"2026-11-18","costUsd":null,"hourlyActivity":[1,2],
+            "responseTimeSamples":1,"avgResponseTimeMs":10,"modelUsage":{"a":1,"b":3}});
+        let merged = merge_day(old, new).unwrap();
+        assert_eq!(merged["avgResponseTimeMs"], 30.0);
+        assert_eq!(merged["hourlyActivity"][0], 4.0);
+        assert_eq!(merged["modelUsage"]["a"], 3.0);
+        assert_eq!(merged["extra"], 7);
+        assert!(merged["costUsd"].is_null());
     }
 
     #[test]

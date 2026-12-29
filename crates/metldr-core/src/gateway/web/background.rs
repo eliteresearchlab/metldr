@@ -159,11 +159,15 @@ async fn dispatch(
         "DICTIONARY" if chat_page(&sender) => {
             return dictionary::dictionary_request(message).await.unwrap_or_else(|e| to_js(&json!({"error": err(e)})));
         }
-        "STATS_RECORD" => {
+        "STATS_RECORD" if chat_page(&sender) && stop.consented().await => {
             stats::stats_record(&msg["event"]).await;
             json!(true)
         }
-        "STATS_SUMMARY" => return stats::stats_summary(&msg).await,
+        "STATS_SUMMARY" if chat_page(&sender) && stop.consented().await => {
+            let summary = stats::stats_summary(&msg).await;
+            return if stop.is_stopped() { JsValue::NULL } else { summary };
+        }
+        "STATS_RESET" | "STATS_UNDO" if chat_page(&sender) => stats::edit(&sender, &msg, stop).await,
         "CLEAR_SUMMARY_CACHE" => match page_summary::summary_cache_clear().await {
             Ok(()) => json!({"ok": true}),
             Err(e) => json!({"ok": false, "error": err(e)}),

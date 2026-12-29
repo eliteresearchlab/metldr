@@ -43,6 +43,8 @@ async fn current_export(inbox: &std::rc::Weak<Receipt>, consent: &Cell<u64>, epo
 }
 
 pub(super) struct Stats {
+    reset: Reset,
+    reset_inbox: Rc<RefCell<Option<Reset>>>,
     dates: Option<Box<Dates>>,
     days: u32,
     summary: Option<Summary>,
@@ -58,6 +60,8 @@ pub(super) struct Stats {
 impl Default for Stats {
     fn default() -> Self {
         Self {
+            reset: Reset::Idle,
+            reset_inbox: Rc::default(),
             dates: None,
             days: 30,
             summary: None,
@@ -131,13 +135,38 @@ impl Stats {
         self.export_status = None;
     }
 
-    pub(super) fn poll(&mut self, visible: bool) -> bool {
+    pub(super) fn poll(&mut self, visible: bool, tx: &mut Tx) -> bool {
+        let outcome = self.reset_inbox.borrow_mut().take();
+        let mut updated = outcome.is_some();
+        if let Some(next) = outcome {
+            self.reset = next;
+            self.summary = None;
+            self.inbox = Rc::default();
+            self.load();
+            if visible && matches!(self.reset, Reset::Undo { .. }) {
+                tx.focus("stats-undo");
+            }
+        }
+        if !visible && matches!(self.reset, Reset::Confirm) {
+            self.reset = Reset::Idle;
+        }
+        if let Reset::Undo { until, .. } = &self.reset {
+            let left = until.saturating_sub(crate::schedule::now());
+            if left > 0 {
+                if updated {
+                    tx.wake_after(std::time::Duration::from_millis(left as u64 + 16));
+                }
+            } else {
+                self.reset = Reset::Idle;
+                updated = true;
+            }
+        }
         if !visible || self.dates.as_deref().is_some_and(|d| !d.applied()) {
             self.invalidate_export();
         }
         let next = self.inbox.borrow_mut().take();
-        let changed = next.is_some();
-        if changed {
+        let changed = updated || next.is_some();
+        if next.is_some() {
             self.summary = next;
         }
         let Some(outcome) = self.save_inbox.borrow_mut().take() else { return changed };
@@ -235,6 +264,10 @@ impl Stats {
     }
 
     pub(super) fn view(&self, state: &State) -> El {
+        self.report(state).child(self.reset_controls(state))
+    }
+
+    fn report(&self, state: &State) -> El {
         let typography = state.preferences.typography();
         let palette = state.preferences.palette();
         let selected = self.selected();
@@ -354,23 +387,25 @@ impl Stats {
                 .child(typography.text(title).role("heading"))
                 .child(col().w_full().gap(4.0).children(rows));
         }
-        let ready = self.saving.is_none();
+        let ready = self.saving.is_none() && !matches!(self.reset, Reset::Pending | Reset::Confirm);
         let verify = rows::switch(state, "stats-verify", "Save and verify", self.verify, ready,
             |s, on, _| {
                 s.stats.verify = on;
                 s.stats.export_status = None;
             });
-        let button = |format, key: &'static str, kind: &'static str| {
-            let verb = if self.verify { "Save" } else { "Download" };
-            let label = format!("{verb} {kind}");
-            let action = rows::action(state, key, &label, false, ready, Cue::Press,
-                move |s, _| s.stats.export(format));
+        let button = |format, key: &str| {
+            let label = match (format, self.verify) {
+                (Format::Csv, false) => "Download CSV",
+                (Format::Csv, true) => "Save CSV",
+                (Format::Json, false) => "Download JSON",
+                (Format::Json, true) => "Save JSON",
+            };
+            let control = activities::Activities::export_control(key.into(), label, typography, palette)
+                .justify_center().fill(typography.field);
+            let action = rows::button(state, control, ready, Cue::Press, move |s, _| s.stats.export(format));
             rows::pending(action.grow(1.0), self.saving == Some(format))
         };
-        let buttons = row().w_full().gap(d::GAP).flex_wrap();
-        let buttons = buttons
-            .child(button(Format::Csv, "stats-csv", "CSV"))
-            .child(button(Format::Json, "stats-json", "JSON"));
+        let buttons = rows::actions(button(Format::Csv, "stats-csv"), button(Format::Json, "stats-json"));
         let section = col().w_full().gap(d::HINT);
         let mut export = section.child(verify).child(buttons);
         if self.verify {
@@ -380,6 +415,73 @@ impl Stats {
             export = export.child(rows::status(state, message.as_str(), *error));
         }
         out.child(typography.text("Export").role("heading")).child(export)
+    }
+}
+
+#[derive(Default)]
+enum Reset {
+    #[default]
+    Idle,
+    Confirm,
+    Pending,
+    Undo { id: String, until: i64 },
+    Notice(String, bool),
+}
+
+impl Stats {
+    fn change(&mut self) {
+        let request = match &self.reset {
+            Reset::Confirm => json!({"type": "STATS_RESET"}),
+            Reset::Undo { id, .. } => json!({"type": "STATS_UNDO", "undoId": id}),
+            _ => return,
+        };
+        self.invalidate_export();
+        self.reset = Reset::Pending;
+        let inbox = Rc::downgrade(&self.reset_inbox);
+        let wake = self.wake.clone();
+        spawn_local(async move {
+            let reply = gateway::ask_extension(&request).await.unwrap_or_default();
+            let Some(inbox) = inbox.upgrade() else { return };
+            let next = if reply["ok"] != true {
+                let error = reply["error"].as_str().unwrap_or("Couldn’t confirm the change. Check Stats again.");
+                Reset::Notice(error.into(), true)
+            } else if let (Some(id), Some(until)) = (reply["undoId"].as_str(), reply["until"].as_f64()) {
+                Reset::Undo { id: id.into(), until: until as i64 }
+            } else if reply["removed"] == 0 {
+                Reset::Notice("There were no stats to reset.".into(), false)
+            } else {
+                Reset::Notice("Stats restored.".into(), false)
+            };
+            *inbox.borrow_mut() = Some(next);
+            if let Some(wake) = wake { wake(); }
+        });
+    }
+
+    fn reset_controls(&self, s: &State) -> El {
+        let ready = self.saving.is_none();
+        let reset = rows::danger(s, "stats-reset", "Reset stats", ready, |s, tx| {
+            s.stats.reset = Reset::Confirm;
+            tx.focus("stats-cancel");
+        });
+        let section = col().w_full().gap(d::HINT);
+        match &self.reset {
+            Reset::Idle => reset,
+            Reset::Confirm => {
+                let cancel = rows::action(s, "stats-cancel", "Cancel", false, true, Cue::Press, |s, tx| {
+                    s.stats.reset = Reset::Idle;
+                    tx.focus("stats-reset");
+                });
+                let accept = rows::danger(s, "stats-clear", "Reset all stats", ready, |s, _| s.stats.change());
+                section.child(rows::hint(s, "Clear every date in this browser? Chats and exported files stay. You can undo for 30 seconds while this panel stays open."))
+                    .child(rows::actions(cancel, accept))
+            }
+            Reset::Pending => rows::status(s, "Updating stats…", false).busy(true),
+            Reset::Undo { .. } => {
+                let undo = rows::action(s, "stats-undo", "Undo reset", false, ready, Cue::Press, |s, _| s.stats.change());
+                rows::actions(rows::status(s, "Stats reset.", false), undo)
+            }
+            Reset::Notice(message, error) => section.child(rows::status(s, message.as_str(), *error)).child(reset),
+        }
     }
 }
 
@@ -405,7 +507,6 @@ impl Dates {
                 self.unchanged() && (key == "stats-from") == range_days(from, from, utc_today()).is_err()
             });
             let input = rows::input(s, key, value, d::TARGET, move |s| {
-                s.stats.invalidate_export();
                 get(s.stats.dates.as_deref_mut().unwrap())
             }).on_submit(Self::submit)
                 .description(error.unwrap_or("YYYY-MM-DD, UTC"))

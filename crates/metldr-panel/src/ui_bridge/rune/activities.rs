@@ -591,7 +591,7 @@ impl Activities {
         })
     }
 
-    fn export_control(key: String, label: &'static str, t: preferences::Typography, p: &preferences::Palette) -> El {
+    pub(super) fn export_control(key: String, label: &'static str, t: preferences::Typography, p: &preferences::Palette) -> El {
         const DOWNLOAD: ::rune::Icon = ::rune::Icon {
             name: "answer-download",
             view: 16.0,
