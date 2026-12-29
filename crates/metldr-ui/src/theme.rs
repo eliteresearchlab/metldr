@@ -574,6 +574,7 @@ pub mod chat {
             .springs(super::SpringPair::with_exit_ratio(super::settle(p, 0.16, 0.26), 0.75))
     }
 
+    pub const DISABLED: f32 = 0.68;
     pub const INLINE: f32 = 640.0;
     pub const DESKTOP_TITLE: f32 = 28.0;
     pub fn ground(p: &Palette) -> Color {

@@ -100,7 +100,7 @@ pub(super) fn idle(state: &State) -> bool {
 }
 
 pub(super) fn tool(state: &State) -> El {
-    conversations::tool(state, "Projects", "projects-open", &FOLDER, idle(state), open)
+    conversations::tool(state, chat_labels::projects(), "projects-open", &FOLDER, idle(state), open)
 }
 
 /// Only a reference to the project belongs on the chat screen. Its brief stays out of history.
@@ -533,7 +533,7 @@ pub(super) fn view(state: &State) -> El {
         }
         let mut chats: Vec<_> = panel.catalog.chats.iter().filter(|c| c.project == panel.selected).collect();
         if !chats.is_empty() {
-            let heading = if panel.selected.is_some() { "Chats" } else { "Chats outside projects" };
+            let heading = if panel.selected.is_some() { chat_labels::chats() } else { "Chats outside projects" };
             body = body.child(font.text(heading).font(d::group(font)).pt(d::PAD).role("heading"));
         }
         chats.sort_unstable_by_key(|chat| chat.number);
@@ -563,6 +563,6 @@ pub(super) fn view(state: &State) -> El {
             body = body.child(button("Delete project", "project-delete", |s, tx| { s.projects.deleting = true; tx.focus("project-keep"); }));
         }
     }
-    let title = if panel.files.is_some() { "Project files" } else { "Projects" };
+    let title = if panel.files.is_some() { "Project files" } else { chat_labels::projects() };
     screen(state, title, "projects", body, close)
 }

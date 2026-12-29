@@ -47,9 +47,9 @@ impl Dictation {
 
     pub(super) fn label(&self) -> &'static str {
         match self.phase {
-            Phase::Recording(_) => "Stop dictation",
-            Phase::Waiting(_) | Phase::Offer { .. } | Phase::Pending { .. } => "Cancel dictation",
-            _ => "Start dictation",
+            Phase::Recording(_) => chat_labels::stop_dictation(),
+            Phase::Waiting(_) | Phase::Offer { .. } | Phase::Pending { .. } => chat_labels::cancel_dictation(),
+            _ => chat_labels::dictate(),
         }
     }
 

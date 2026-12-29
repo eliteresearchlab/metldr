@@ -24,7 +24,7 @@ use super::theme::ThemeCaret;
 use super::theme::{Palette, TARGET, chat};
 use super::prompts::USAGE;
 use super::tasks;
-use super::{Menu, Mode, State};
+use super::{Menu, Mode, State, chat_labels};
 use ::rune::{Cx, El, Icon, Key, KeyEvent, Side, TextStyle, Tx, col, row};
 
 const CONTROL: f32 = 32.0;
@@ -530,7 +530,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
     let model_label: std::borrow::Cow<'static, str> = match selected {
         None => match state.gateway() {
             Some(gateway) => gateway.route().into(),
-            None => "Choose model".into(),
+            None => chat_labels::choose_model().into(),
         },
         Some(choice) if supports_plan(&choice.value) && state.mode == Mode::Plan => {
             format!("Plan mode, {}", choice.label).into()
@@ -556,8 +556,8 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
     .max_h(100.0)
     .padding(8.0)
     .color(p.ink)
-    .label("Prompt")
-    .placeholder("Ask anything", p.ink_3)
+    .label(chat_labels::prompt())
+    .placeholder(chat_labels::placeholder(), p.ink_3)
     .caret(p.ink, p.accent.alpha(0.28))
     .theme_caret(p)
     .on_edit(|state: &mut State| &mut state.draft)
@@ -636,7 +636,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
     }
     let field = ::rune::auto_grow(prompt(field, state), 1, 5);
 
-    let add = button("rune-source-trigger", "Add attachments and sources", &PLUS, p.ink_2, state)
+    let add = button("rune-source-trigger", chat_labels::add(), &PLUS, p.ink_2, state)
     .hover(p.hover)
     .press(p.press)
     .press_scale(super::theme::PRESS_SCALE)
@@ -664,7 +664,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
     let new_tab = task_tab.then(|| {
         let on = state.task_tab.enabled;
         let disabled = state.capture_disabled();
-        let key = button("rune-task-tab", "Start task in a new tab", &NEW_TAB, if on { p.surface } else { p.ink_2 }, state);
+        let key = button("rune-task-tab", chat_labels::task_tab(), &NEW_TAB, if on { p.surface } else { p.ink_2 }, state);
         let key = if on { key.fill(p.ink) } else { key.hover(p.hover) };
         let key = if disabled { key.opacity(0.48) } else { key.press(p.press).press_scale(super::theme::PRESS_SCALE) };
         metldr_ui::toggle::toggle(key, metldr_ui::toggle::Props { disabled }, on, |state: &mut State, on, tx| {
@@ -695,7 +695,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         .hover(p.hover)
         .press(p.line_strong)
         .press_scale(super::theme::PRESS_SCALE)
-        .label("Choose model")
+        .label(chat_labels::choose_model())
         .description(model_label);
     let model = metldr_ui::menu::trigger(
         model,
@@ -740,7 +740,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         SIDE
     };
     let action = if running {
-        let stop = button("rune-stop", "Stop", &STOP, p.surface, state)
+        let stop = button("rune-stop", chat_labels::stop(), &STOP, p.surface, state)
             .fill(p.ink)
             .press(p.press_solid)
             .press_scale(super::theme::PRESS_SCALE)
@@ -755,7 +755,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
             (true, false) => (p.surface, p.ink),
             (false, _) => (p.ink_2, p.line_strong),
         };
-        let mut send = button("rune-send", "Send", &SEND, ink, state).fill(fill).disabled(!can_send);
+        let mut send = button("rune-send", chat_labels::send(), &SEND, ink, state).fill(fill).disabled(!can_send);
         // A molded theme's send is its primary key: the key colour on a darker lip of its own.
         if (p.molded() || p.retro()) && can_send {
             send = super::theme::on_lip(send, super::theme::key_lip(p.accent), true);
@@ -796,12 +796,16 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         .children(selection_chip(state))
         .children(state.gateway().map(|g| g.pictures.pending(state)).unwrap_or_default())
         .children(super::dictation::notice(state));
-    let mut keys = row().self_stretch().mx(-edge).mt(-GAP).mb(-BELOW).items_end()
-        .child(row().size(TARGET, TARGET));
+    // Keep rounded field bounds clear of the controls below it at fractional scales.
+    let lift = if inline { GAP } else { GAP - BORDER };
+    let controls = row().self_stretch().mx(-edge).mt(-lift).mb(-BELOW);
+    let mut keys = controls.items_end().child(row().size(TARGET, TARGET));
     if inline {
         frame_body = frame_body.children(next_chip(state));
         keys = keys.child(field.min_w(0.0).grow(1.0)).children(new_tab).child(model);
     } else {
+        // Leave one pixel for fractional rounding without moving the controls below.
+        let field = field.min_h(TARGET + BORDER).mt(-2.0 * BORDER);
         frame_body = frame_body.child(field).children(next_chip(state));
         keys = keys.children(new_tab).child(model).child(row().grow(1.0));
     }
@@ -1100,6 +1104,7 @@ mod tests {
                     let rect = |key| nodes.iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
                     let [left, top, w, h] = rect("rune-composer");
                     let [field_x, field, field_w, height] = rect("rune-composer-field");
+                    assert!(height >= TARGET, "{theme} {width} {height}");
                     let inline = width == 1280.0 && matches!(theme, "light" | "dark");
                     assert_eq!(h, if inline { 56.0 } else { 106.0 });
                     let face = [left + w - INSET - CONTROL, top + h - INSET - CONTROL, CONTROL, CONTROL];

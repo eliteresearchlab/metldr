@@ -11,6 +11,7 @@ mod answers;
 mod bigquery;
 mod cards;
 mod chart;
+mod chat_labels;
 mod collect;
 mod composer;
 mod conversations;
@@ -55,6 +56,7 @@ mod theme;
 mod word;
 
 use activities::Activities;
+use chat_labels::ChatStatus;
 use messages::Messages;
 
 #[derive(PartialEq, Eq)]
@@ -2304,7 +2306,7 @@ fn settings_view(s: &State, cx: &mut Cx<State>) -> El {
         .color(p.ink).focus_ring_default(d::FOCUS, d::FOCUS, p.ink).material(p);
     if wide || page.is_none() {
         let body = settings_index(s, page.map(Destination::parent), &mut popup);
-        let pane = settings_pane(s, "Settings", body, wide, true, false);
+        let pane = settings_pane(s, chat_labels::settings(), body, wide, true, false);
         root = root.child(if wide {
             let gutter = (width - d::INDEX - d::DETAIL).max(0.0) / 2.0;
             pane.w(gutter + d::INDEX).pl(gutter).fill(p.canvas)
@@ -2361,7 +2363,7 @@ async fn apply_edit(edit: impl FnOnce(&mut State, &mut Tx) + Send + 'static) -> 
 /// The stats screen.
 fn stats_view(state: &State) -> El {
     let body = state.stats.view(state.preferences.typography(), state.preferences.palette());
-    screen(state, "Stats", "stats", body, State::close_stats)
+    screen(state, chat_labels::stats(), "stats", body, State::close_stats)
 }
 
 /// The widest a chat, its prompt box and the screens over it grow, for a comfortable line.
@@ -2390,17 +2392,11 @@ fn hero(typography: preferences::Typography, line: &str, wide: bool) -> El {
 
 /// One fixed status line with its lamp: a longer status never rewraps the controls or moves the
 /// thread below it. A molded theme prints it on its gray LCD.
-fn readout(state: &State, status: &str, lamp: ::rune::Color, compact: bool) -> El {
+fn readout(state: &State, status: ChatStatus, lamp: ::rune::Color, compact: bool) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
-    let visible = match status {
-        "Answering" | "Summarizing" if compact => "Busy",
-        "Not answered" if compact => "Error",
-        "Searching all" if compact => "Search",
-        _ => status,
-    };
     let line = typography
-        .text(visible)
-        .label(status)
+        .text(status.label(compact))
+        .label(status.label(false))
         .font(typography.font(12.0, 400.0).features("'tnum' 1").lh(16.0 * typography.scale))
         .color(if p.molded() { p.print } else if p.neon() || p.retro() { p.accent } else { p.ink_2 })
         .single_line()
@@ -2409,7 +2405,7 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color, compact: bool) -> E
         .grow(1.0)
         .key("conversation-status")
         .role("status");
-    let brand = (!compact && !p.crafted() && status == "Ready").then(|| {
+    let brand = (!compact && !p.crafted() && status == ChatStatus::Ready).then(|| {
         typography.text("metldr").font(typography.font(17.0, 600.0)).mr(6.0)
     });
     let readout = row().w_full().gap(6.0).items_center().children(brand).child(theme::led(lamp, p)).child(line);
@@ -2429,7 +2425,7 @@ fn readout(state: &State, status: &str, lamp: ::rune::Color, compact: bool) -> E
 
 /// The chat's bar, one line in every state: its status and lamp, then `tools`. A `problem` is
 /// written in full under them, never cut short.
-fn bar(state: &State, cx: &Cx<State>, status: &str, lamp: ::rune::Color, problem: Option<&str>, tools: Vec<El>) -> El {
+fn bar(state: &State, cx: &Cx<State>, status: ChatStatus, lamp: ::rune::Color, problem: Option<&str>, tools: Vec<El>) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
     // Align the last icon with the text below. Padding around its face is pressable.
     let edge = if p.crafted() { -6.0 } else { -14.0 };
@@ -2438,7 +2434,7 @@ fn bar(state: &State, cx: &Cx<State>, status: &str, lamp: ::rune::Color, problem
     // The tools end a layer as wide as the bar, over the room the status leaves them: the layer
     // never moves, so a tool that appears does not slide in across the ones already there.
     let tools = row().absolute(-edge, 0.0).w_full().h(theme::TARGET).justify_end().children(tools);
-    let tools = metldr_ui::toolbar::toolbar(tools, "Chat actions", Default::default());
+    let tools = metldr_ui::toolbar::toolbar(tools, chat_labels::actions(), Default::default());
     let line = row()
         .w_full()
         .h(theme::TARGET)
@@ -2470,13 +2466,13 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         .drawn_rect_into(&state.thread_rect)
         .grow(1.0)
         .min_h(0.0);
-    let scroll = metldr_ui::scroll_area::viewport(scroll, "Messages", true);
+    let scroll = metldr_ui::scroll_area::viewport(scroll, chat_labels::messages(), true);
     let paused = tasks::schedules::notice(state);
     // Give the lower spacer a little more room to keep the prompt above centre.
     let centered = start.is_some() && dock == "composer-dock";
     let title = centered.then(|| {
         let wide = state.thread_rect.get()[2] >= theme::chat::INLINE;
-        hero(state.preferences.typography(), "How can I help?", wide)
+        hero(state.preferences.typography(), chat_labels::greeting(), wide)
             .role("heading").level(1).self_center().mb(if wide { 30.0 } else { 22.0 })
     });
     col()
@@ -2506,11 +2502,11 @@ fn starters(state: &State, cx: &Cx<State>, entries: impl IntoIterator<Item = El>
         let p = state.preferences.palette();
         let entries = entries.into_iter().map(|el| el.border(0.0, p.line).gap(14.0).px(20.0));
         let list = col().w_full().max_w(COLUMN).gap(4.0).children(entries);
-        let rows = toolbar(list, "Start with", Props { axis: ::rune::FocusAxis::Vertical, wrap: true });
+        let rows = toolbar(list, chat_labels::start(), Props { axis: ::rune::FocusAxis::Vertical, wrap: true });
         col().w_full().px(16.0).items_center().child(rows)
     } else {
         let list = row().w_full().px(12.0).justify_center().flex_wrap().gap(8.0).children(entries);
-        toolbar(list, "Start with", Props::default())
+        toolbar(list, chat_labels::start(), Props::default())
     }
 }
 
@@ -2539,30 +2535,31 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
     let lamp = if error.is_some() { p.red } else if running || gateway.summarizing() { p.orange } else { p.green };
     let restoring = gateway.restoring();
     let status = match (&error, running, gateway.everywhere()) {
-        (Some(_), ..) => "Not answered",
-        _ if restoring => "Loading chat",
-        (_, true, _) if state.updates.as_ref().is_some_and(|u| u.choosing_table()) => "Waiting",
-        (_, true, _) => "Answering",
-        _ if gateway.summarizing() => "Summarizing",
-        (_, _, true) => "Searching all",
-        _ => "Ready",
+        (Some(_), ..) => ChatStatus::Unanswered,
+        _ if restoring => ChatStatus::Loading,
+        (_, true, _) if state.updates.as_ref().is_some_and(|u| u.choosing_table()) => ChatStatus::Waiting,
+        (_, true, _) => ChatStatus::Answering,
+        _ if gateway.summarizing() => ChatStatus::Summarizing,
+        (_, _, true) => ChatStatus::Searching,
+        _ => ChatStatus::Ready,
     };
     let (composer, idle) = composer::view(state, cx, running && !restoring);
     let everywhere = gateway.everywhere();
     let summarize = |state: &mut State, _: &mut Tx| state.summarize_page(true);
-    let mut tools = Vec::with_capacity(6);
+    let screens = screens(state);
+    let mut tools = Vec::with_capacity(screens.len() + if empty { 0 } else { 3 });
     let mut start = None;
     if empty && gateway.generation().is_some() {
         start = Some(starters(state, cx, [
-            conversations::entry(p, typography, "Summarize page", "gateway-summarize".into(), &conversations::SUMMARY, false, idle, summarize),
-            conversations::entry_toggle(p, typography, "Search everything", "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere),
+            conversations::entry(p, typography, chat_labels::summarize(), "gateway-summarize".into(), &conversations::SUMMARY, false, idle, summarize),
+            conversations::entry_toggle(p, typography, chat_labels::search(), "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere),
         ]));
     } else if !empty {
-        tools.push(conversations::tool(state, "New chat", "gateway-new-chat", &conversations::COMPOSE, idle, projects::new_browser_chat));
-        tools.push(conversations::tool(state, "Summarize page", "gateway-summarize", &conversations::SUMMARY, idle, summarize));
-        tools.push(conversations::tool_toggle(state, "Search everything", "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere));
+        tools.push(conversations::tool(state, chat_labels::new(), "gateway-new-chat", &conversations::COMPOSE, idle, projects::new_browser_chat));
+        tools.push(conversations::tool(state, chat_labels::summarize(), "gateway-summarize", &conversations::SUMMARY, idle, summarize));
+        tools.push(conversations::tool_toggle(state, chat_labels::search(), "gateway-everywhere", &conversations::SEARCH, idle, everywhere, State::search_everywhere));
     }
-    tools.extend(screens(state));
+    tools.extend(screens);
     let advice = state.updates.as_ref().and_then(|u| u.presentation.borrow().update_advice.clone());
     let bar = bar(state, cx, status, lamp, error.as_deref().or(advice.as_deref()), tools);
     let head = if room_for_start(cx, typography.scale) && !running && error.is_none() { None } else { start.take() };
@@ -2573,8 +2570,8 @@ fn gateway_view(state: &State, gateway: &gateway::Gateway, thread: El, cx: &mut 
 fn screens(state: &State) -> [El; 3] {
     [
         projects::tool(state),
-        conversations::tool(state, "Stats", "stats-open", &conversations::STATS, true, |state: &mut State, tx| state.open_stats(tx)),
-        conversations::tool(state, "Settings", "settings-open", &conversations::TUNE, true, |state: &mut State, tx| state.open_settings(tx)),
+        conversations::tool(state, chat_labels::stats(), "stats-open", &conversations::STATS, true, |state: &mut State, tx| state.open_stats(tx)),
+        conversations::tool(state, chat_labels::settings(), "settings-open", &conversations::TUNE, true, |state: &mut State, tx| state.open_settings(tx)),
     ]
 }
 
@@ -2903,46 +2900,48 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     // builds it, and no message is copied for it.
     let p = palette;
     let summarize = |state: &mut State, tx: &mut Tx| state.summarize(tx);
-    let mut tools = vec![
-        conversations::tool(state, "Saved chats", "saved-chats-open", &conversations::HISTORY, true, |state: &mut State, tx| state.open_conversations(tx))
-            .has_popup("dialog"),
-    ];
+    let screens = screens(state);
+    let mut tools = Vec::with_capacity(screens.len() + if empty { 1 } else { 2 });
     if !empty {
-        tools.insert(0, conversations::tool(state, "Summarize page", "summarize-page", &conversations::SUMMARY, can_start, summarize));
+        tools.push(conversations::tool(state, chat_labels::summarize(), "summarize-page", &conversations::SUMMARY, can_start, summarize));
     }
-    tools.extend(screens(state));
+    tools.push(
+        conversations::tool(state, chat_labels::saved(), "saved-chats-open", &conversations::HISTORY, true, |state: &mut State, tx| state.open_conversations(tx))
+            .has_popup("dialog"),
+    );
+    tools.extend(screens);
     let bar = {
         let presentation = state.updates.as_ref().map(|updates| updates.presentation.borrow());
         let error = presentation.as_ref().and_then(|presentation| presentation.error.as_deref()).or(state.conversations.error.as_deref());
         let (status, problem) = if connection.stale() {
-            ("Out of date", Some("The conversation changed. Reload the panel."))
+            (ChatStatus::Stale, Some(chat_labels::reload()))
         } else if connection.reconnecting() {
-            ("Reconnecting", None)
+            (ChatStatus::Reconnecting, None)
         } else if !connection.connected() {
-            ("Connection lost", presentation.as_ref().and_then(|p| p.update_advice.as_deref()).or(error))
+            (ChatStatus::Lost, presentation.as_ref().and_then(|p| p.update_advice.as_deref()).or(error))
         } else if connection.uncertain() {
-            ("Needs a check", Some("Check saved work before starting again"))
+            (ChatStatus::Uncertain, Some(chat_labels::check()))
         } else if error.is_some() {
-            ("Something went wrong", error)
+            (ChatStatus::Failed, error)
         } else if matches!(*core.owner.borrow(), Owner::Capturing) {
-            ("Reading current page", None)
+            (ChatStatus::Reading, None)
         } else if core.rune_has_native_requests() || core.rune_browser_action().is_some() {
-            ("Waiting for approval", None)
+            (ChatStatus::Approval, None)
         } else if running {
-            ("Running", None)
+            (ChatStatus::Running, None)
         } else if state.conversations.busy || core.history_loading.get() {
-            ("Loading history", None)
+            (ChatStatus::History, None)
         } else {
-            ("Ready", None)
+            (ChatStatus::Ready, None)
         };
         // The lamp beside the status: lost or failing is red, working amber, ready green.
         let fault = connection.stale() || !connection.connected() || connection.uncertain() || error.is_some();
-        let lamp = if fault { p.red } else if status == "Ready" { p.green } else { p.orange };
+        let lamp = if fault { p.red } else if status == ChatStatus::Ready { p.green } else { p.orange };
         bar(state, cx, status, lamp, problem, tools)
     };
     let mut head = col().w_full().gap(16.0);
     let mut start = empty.then(|| starters(state, cx, [
-        conversations::entry(p, typography, "Summarize page", "summarize-page".into(), &conversations::SUMMARY, false, can_start, summarize),
+        conversations::entry(p, typography, chat_labels::summarize(), "summarize-page".into(), &conversations::SUMMARY, false, can_start, summarize),
     ]));
     if !room_for_start(cx, typography.scale) || !answers || running {
         head = head.children(start.take());
@@ -2951,13 +2950,13 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     head = head.child(state.sources.view(typography, p));
     let body = metldr_ui::tabs::panel(
         page_body(state, Some(bar), Some(composer), Some(head), thread, start),
-        state.tabs.title(&core.scope.conversation).unwrap_or("New chat"),
+        state.tabs.title(&core.scope.conversation).unwrap_or(chat_labels::new()),
     );
     card(state, vec![state.conversations.tabs(state, core), col().w_full().h(1.0).fill(p.line)], body)
         .children(state.conversations.is_open().then(|| {
             let saved = metldr_ui::dialog::dialog(
                 state.conversations.view(state),
-                "Saved chats",
+                chat_labels::saved(),
                 None,
                 "saved-chats-open",
                 Default::default(),
