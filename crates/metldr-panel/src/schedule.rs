@@ -240,8 +240,7 @@ pub fn iso(day: i64) -> String {
 }
 
 pub fn read_day(text: &str) -> Option<i64> {
-    let text = text.trim();
-    text.is_ascii().then(|| day_number(text)).flatten().filter(|&day| iso(day) == text)
+    day_number(text.trim())
 }
 
 pub fn read_minute(text: &str) -> Option<i64> {
