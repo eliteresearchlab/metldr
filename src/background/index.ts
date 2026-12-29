@@ -198,8 +198,8 @@ async function indexSchedules(value: unknown, previous?: unknown): Promise<Set<s
   if (!accepted || epoch !== consentEpoch) return new Set();
   const text = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v);
   const before = notificationsOn && notices === noticeEpoch ? text(previous) : undefined;
-  const urls = schedule_index(text(value), before);
-  if (before !== undefined) flushingNotices ??= flushNotices();
+  const urls = new Set<string>();
+  if (schedule_index(urls, text(value), before)) flushingNotices ??= flushNotices();
   return urls;
 }
 

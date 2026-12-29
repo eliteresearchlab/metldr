@@ -45,10 +45,10 @@ fn busy() -> bool {
     LIVE.with_borrow(Option::is_some)
 }
 
-/// Return the exact addresses to watch. Only the run path can authorize a match.
+/// Index the exact addresses to watch and signal only queued notifications or removals.
+/// Only the run path can authorize a match.
 #[wasm_bindgen]
-pub fn schedule_index(current: Option<String>, previous: Option<String>) -> js_sys::Set {
-    let urls = js_sys::Set::new(&JsValue::UNDEFINED);
+pub fn schedule_index(urls: &js_sys::Set, current: Option<String>, previous: Option<String>) -> bool {
     let text = current.as_deref().unwrap_or("[]");
     LIST.with_borrow(|saved| {
         // Our own writes already have a decoded list. A cold start or a later
@@ -57,28 +57,29 @@ pub fn schedule_index(current: Option<String>, previous: Option<String>) -> js_s
         let list = match saved {
             Some((key, list)) if key == text => list,
             _ => {
-                let Ok(items) = serde_json::from_str::<Vec<Schedule>>(text) else { return urls };
+                let Ok(items) = serde_json::from_str::<Vec<Schedule>>(text) else { return false };
                 decoded = items;
                 &decoded
             }
         };
-        if let Some(before) = previous.and_then(|old| serde_json::from_str::<Vec<Schedule>>(&old).ok()) {
-            let by_name: std::collections::BTreeMap<_, _> = list.iter().map(|s| (&s.task.name, s)).collect();
-            NOTICES.with_borrow_mut(|notices| {
-                for old in before {
-                    let next = by_name.get(&old.task.name).copied();
-                    if let Some(message) = notice(&old, next) {
-                        notices.queue(old.task.name, message);
-                    }
-                }
-            });
-        }
         for schedule in list {
             if schedule.title.is_some() && schedule.paused.is_none() {
                 urls.add(&schedule.task.url.as_str().into());
             }
         }
-        urls
+        let Some(before) = previous.and_then(|old| serde_json::from_str::<Vec<Schedule>>(&old).ok()) else {
+            return false;
+        };
+        let by_name: std::collections::BTreeMap<_, _> = list.iter().map(|s| (&s.task.name, s)).collect();
+        NOTICES.with_borrow_mut(|notices| {
+            for old in before {
+                let next = by_name.get(&old.task.name).copied();
+                if let Some(message) = notice(&old, next) {
+                    notices.queue(old.task.name, message);
+                }
+            }
+            !notices.pending.is_empty()
+        })
     })
 }
 
