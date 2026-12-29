@@ -27,7 +27,6 @@
   "useStorageTitle": { "message": "Almacenamiento local" },
   "useStorageSummary": { "message": "Se borra al quitar metldr" },
   "useStorage": { "message": "Al quitar metldr se borran los chats, proyectos, tareas, programaciones, resúmenes, texto de búsqueda, claves y contadores de uso guardados en Chrome." },
-  "usePrivacyTitle": { "message": "Privacidad" },
   "usePrivacy": { "message": "metldr no tiene servidor y nunca vende tus datos ni los usa para anuncios o entrenamiento." },
   "useAccept": { "message": "Aceptar y continuar" },
   "usePolicy": { "message": "Política de privacidad" },

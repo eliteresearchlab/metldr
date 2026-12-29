@@ -27,7 +27,6 @@
   "useStorageTitle": { "message": "Local storage" },
   "useStorageSummary": { "message": "Cleared when you remove metldr" },
   "useStorage": { "message": "Removing metldr clears chats, projects, tasks, schedules, summaries, search text, keys and usage counts stored in Chrome." },
-  "usePrivacyTitle": { "message": "Privacy" },
   "usePrivacy": { "message": "metldr has no server and never sells your data or uses it for ads or training." },
   "useAccept": { "message": "Accept and continue" },
   "usePolicy": { "message": "Privacy policy" },

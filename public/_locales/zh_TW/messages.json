@@ -27,7 +27,6 @@
   "useStorageTitle": { "message": "本機儲存空間" },
   "useStorageSummary": { "message": "移除 metldr 時清除" },
   "useStorage": { "message": "移除 metldr 會清除儲存在 Chrome 中的對話、專案、工作、排程、摘要、搜尋文字、金鑰與使用次數。" },
-  "usePrivacyTitle": { "message": "隱私權" },
   "usePrivacy": { "message": "metldr 沒有伺服器，絕不會出售你的資料，也不會將其用於廣告或訓練。" },
   "useAccept": { "message": "接受並繼續" },
   "usePolicy": { "message": "隱私權政策" },

@@ -27,7 +27,6 @@
   "useStorageTitle": { "message": "本地存储" },
   "useStorageSummary": { "message": "移除 metldr 时清除" },
   "useStorage": { "message": "移除 metldr 会清除 Chrome 中保存的对话、项目、任务、定时任务、摘要、搜索文本、密钥和使用计数。" },
-  "usePrivacyTitle": { "message": "隐私" },
   "usePrivacy": { "message": "metldr 没有服务器，从不出售你的数据，也不将其用于广告或训练。" },
   "useAccept": { "message": "接受并继续" },
   "usePolicy": { "message": "隐私政策" },

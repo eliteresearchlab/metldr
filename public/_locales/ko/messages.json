@@ -27,7 +27,6 @@
   "useStorageTitle": { "message": "로컬 저장소" },
   "useStorageSummary": { "message": "metldr 삭제 시 지워짐" },
   "useStorage": { "message": "metldr를 삭제하면 Chrome에 저장된 채팅, 프로젝트, 작업, 예약, 요약, 검색 텍스트, 키, 사용 횟수가 지워집니다." },
-  "usePrivacyTitle": { "message": "개인정보 보호" },
   "usePrivacy": { "message": "metldr에는 서버가 없으며 데이터를 판매하거나 광고 또는 학습에 사용하지 않습니다." },
   "useAccept": { "message": "동의하고 계속하기" },
   "usePolicy": { "message": "개인정보처리방침" },

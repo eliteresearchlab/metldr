@@ -27,7 +27,6 @@
   "useStorageTitle": { "message": "Lokaler Speicher" },
   "useStorageSummary": { "message": "Beim Entfernen von metldr gelöscht" },
   "useStorage": { "message": "Beim Entfernen von metldr werden in Chrome gespeicherte Chats, Projekte, Aufgaben, Zeitpläne, Zusammenfassungen, Suchtexte, Schlüssel und Nutzungszähler gelöscht." },
-  "usePrivacyTitle": { "message": "Datenschutz" },
   "usePrivacy": { "message": "metldr hat keinen eigenen Server. Deine Daten werden weder verkauft noch für Werbung oder Training genutzt." },
   "useAccept": { "message": "Akzeptieren und fortfahren" },
   "usePolicy": { "message": "Datenschutzerklärung" },

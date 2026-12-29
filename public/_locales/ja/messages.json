@@ -27,7 +27,6 @@
   "useStorageTitle": { "message": "ローカルストレージ" },
   "useStorageSummary": { "message": "metldr を削除すると消去" },
   "useStorage": { "message": "metldr を削除すると、Chrome に保存されたチャット、プロジェクト、タスク、スケジュール、要約、検索テキスト、キー、利用回数が消去されます。" },
-  "usePrivacyTitle": { "message": "プライバシー" },
   "usePrivacy": { "message": "metldr に独自サーバーはなく、データを販売したり、広告や学習に利用したりしません。" },
   "useAccept": { "message": "同意して続行" },
   "usePolicy": { "message": "プライバシーポリシー" },

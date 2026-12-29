@@ -27,7 +27,6 @@
   "useStorageTitle": { "message": "التخزين المحلي" },
   "useStorageSummary": { "message": "تُحذف البيانات عند إزالة metldr" },
   "useStorage": { "message": "عند إزالة metldr تُحذف من Chrome المحادثات والمشاريع والمهام والجداول الزمنية والملخّصات ونصوص البحث والمفاتيح وإحصاءات الاستخدام المخزّنة فيه." },
-  "usePrivacyTitle": { "message": "الخصوصية" },
   "usePrivacy": { "message": "ليس لدى metldr خادم خاص به، ولا يبيع بياناتك أبدًا أو يستخدمها للإعلانات أو التدريب." },
   "useAccept": { "message": "موافقة ومتابعة" },
   "usePolicy": { "message": "سياسة الخصوصية" },

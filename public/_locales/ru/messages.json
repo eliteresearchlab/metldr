@@ -27,7 +27,6 @@
   "useStorageTitle": { "message": "Локальное хранилище" },
   "useStorageSummary": { "message": "Очистка при удалении metldr" },
   "useStorage": { "message": "Удаление metldr очищает чаты, проекты, задачи, расписания, сводки, текст поиска, ключи и счётчики использования в Chrome." },
-  "usePrivacyTitle": { "message": "Конфиденциальность" },
   "usePrivacy": { "message": "У metldr нет сервера. Данные никогда не продаются и не используются для рекламы или обучения." },
   "useAccept": { "message": "Принять и продолжить" },
   "usePolicy": { "message": "Политика конфиденциальности" },

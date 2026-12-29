@@ -27,7 +27,6 @@
   "useStorageTitle": { "message": "Stockage local" },
   "useStorageSummary": { "message": "Effacé à la suppression de metldr" },
   "useStorage": { "message": "Supprimer metldr efface les discussions, projets, tâches, planifications, résumés, textes indexés, clés et statistiques d’usage stockés dans Chrome." },
-  "usePrivacyTitle": { "message": "Confidentialité" },
   "usePrivacy": { "message": "metldr n’a aucun serveur et ne vend jamais vos données ni ne les utilise pour la publicité ou l’entraînement." },
   "useAccept": { "message": "Accepter et continuer" },
   "usePolicy": { "message": "Politique de confidentialité" },
