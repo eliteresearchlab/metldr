@@ -98,8 +98,11 @@ async fn answer(
         edit.check()?;
     }
     let (text, usage) = reply(target, system, &messages, Some(schema), stop, &mut |_| {}).await?;
-    let parsed = email::parse_json(&text).ok_or("The model did not answer with JSON.")?;
     let meter = stats::meter(usage.unwrap_or_default(), &model, Some(remote));
+    let Some(parsed) = email::parse_json(&text) else {
+        stats::record_meter(meter, model, 0);
+        return Err("The model did not answer with JSON.".into());
+    };
     Ok((parsed, model, meter))
 }
 
@@ -266,11 +269,13 @@ pub(super) async fn email_replies(job: &ReplyOpening<'_>, force: bool) -> Result
         .or_else(|| summary["summary"].as_str()).unwrap_or_default();
     if content.trim().is_empty() { return Ok(Vec::new()); }
     let prompt = email::reply_prompt(&read["metadata"], &summary, content);
-    let (parsed, _, _) = answer(email::REPLY_SYSTEM, prompt, &email::reply_schema(), Some((job, &edit)), job.stop).await?;
+    let schema = email::reply_schema();
+    let opening = Some((job, &edit));
+    let (parsed, model, meter) = answer(email::REPLY_SYSTEM, prompt, &schema, opening, job.stop).await?;
     let replies = email::replies_from(&parsed);
+    stats::record_meter(meter, model, replies.len());
     if !replies.is_empty() {
         write(REPLIES, id, Some(&json!(replies)), Some(&edit), Some(job), job.stop).await?;
-        stats::record(&counts::Event::Replies(replies.len() as f64)).await;
     }
     job.check().await?;
     edit.check()?;

@@ -84,12 +84,14 @@ async fn model(
         return None;
     }
     let route = target.route.id;
+    let model = target.model.clone();
+    let remote = target.remote();
     let messages = [Message {
         pictures: Vec::new(),
         role: Role::User,
         content: word::prompt(word, language, &context),
     }];
-    let (text, _) = reply(
+    let (text, usage) = reply(
         target,
         word::SYSTEM,
         &messages,
@@ -99,6 +101,7 @@ async fn model(
     )
     .await
     .ok()?;
+    stats::record_usage(usage, model, remote);
     Some(word::from_model(&text, language, route))
 }
 

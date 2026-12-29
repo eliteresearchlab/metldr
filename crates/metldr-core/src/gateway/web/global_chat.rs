@@ -127,7 +127,9 @@ pub(super) async fn gateway_global_chat(messages: &[Value], stop: &Rc<StreamCanc
         crate::gateway::check_conversation(&system, &turns).map_err(str::to_owned)?;
         let target = target(None, None).await?;
         let model = target.model.clone();
-        let (text, _) = reply(target, &system, &turns, None, stop, &mut |_| {}).await?;
+        let remote = target.remote();
+        let (text, usage) = reply(target, &system, &turns, None, stop, &mut |_| {}).await?;
+        stats::record_usage(usage, model.clone(), remote);
         Ok::<_, Error>((text, model))
     };
     match answered.await {

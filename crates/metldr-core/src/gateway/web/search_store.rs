@@ -573,9 +573,15 @@ pub(super) async fn search_index_summary(text: String, mut source: Source) -> Re
 async fn focus(query: &str, stop: &StreamCancel) -> String {
     if stop.is_stopped() { return String::new(); }
     let expanded = match target(None, None).await {
-        Ok(target) if stop.consented().await => ask(target, EXPAND, format!("Query: \"{query}\""), stop)
-            .await
-            .ok(),
+        Ok(target) if stop.consented().await => {
+            let model = target.model.clone();
+            let remote = target.remote();
+            let found = ask(target, EXPAND, format!("Query: \"{query}\""), stop).await.ok();
+            if let Some((_, usage)) = &found {
+                stats::record_usage(*usage, model, remote);
+            }
+            found
+        }
         _ => None,
     };
     let terms = expanded.map(|(text, _)| metldr_retrieval::query::suggested_terms(&text).join(" "));

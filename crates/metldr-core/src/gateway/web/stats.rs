@@ -80,6 +80,18 @@ pub(super) async fn record_chat(usage: Usage, ms: f64, model: &str, remote: Opti
     record(&stats::Event::Chat { meter, ms, model }).await;
 }
 
+/// Count a model request separately from the action that prompted it.
+pub(super) fn record_usage(usage: Option<Usage>, model: String, remote: bool) {
+    let meter = meter(usage.unwrap_or_default(), &model, Some(remote));
+    record_meter(meter, model, 0);
+}
+
+pub(super) fn record_meter(meter: stats::Meter, model: String, suggestions: usize) {
+    spawn_local(async move {
+        record(&stats::Event::Usage { meter, model: &model, suggestions }).await;
+    });
+}
+
 /// `event` added to today's record in one read and one write; a failure only loses the count.
 pub(super) async fn record(event: &stats::Event<'_>) {
     let hour = utc_hour();
