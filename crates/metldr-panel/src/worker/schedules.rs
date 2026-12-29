@@ -686,8 +686,6 @@ pub async fn schedule(bridge: Function, command: JsValue) -> Option<String> {
     if command.is_undefined() { return catch_up(bridge).await.err(); }
     if !command.is_object() || Array::is_array(&command) { return Some("Unknown command.".into()); }
     let Ok(op) = string_property(&command, "op") else { return Some("Unknown command.".into()) };
-    // A chat command cannot trigger a title match.
-    if op == "title" { return Some("Unknown command.".into()); }
     let answer = if op == "save" || op == "restore" {
         let Some(new) = draft(&command) else { return Some("Could not read the schedule.".into()) };
         save_schedule(new, op == "save").await
@@ -889,6 +887,17 @@ async fn skip(name: &str, due: i64, version: u32) -> Result<(), String> {
     .await?
 }
 
+fn pending_title(s: &mut Schedule, at: i64, version: u32) -> Result<&mut schedule::TitleTrigger, String> {
+    let Some(title) = &mut s.title else { return Err("That schedule has no page title trigger.".into()) };
+    if title.mode != schedule::TitleMode::Ask || title.pending.is_none() {
+        return Err("That page title match is no longer waiting.".into());
+    }
+    if s.task.version != version || title.pending != Some(schedule::TitlePending { at, version }) {
+        return Err(STALE_TITLE.into());
+    }
+    Ok(title)
+}
+
 async fn answer_title(
     name: &str, pending_at: i64, version: u32, dismiss: bool, bridge: &Function,
 ) -> Result<(), String> {
@@ -900,14 +909,7 @@ async fn answer_title(
                 s.clear_title_pending();
                 return Err("That page title match is no longer waiting.".into());
             }
-            let version_now = s.task.version;
-            let Some(title) = &mut s.title else { return Err("That schedule has no page title trigger.".into()); };
-            let waiting = title.pending.as_ref().is_some_and(|p| p.at == pending_at && p.version == version)
-                && version_now == version;
-            if !waiting {
-                return Err(STALE_TITLE.to_owned());
-            }
-            title.pending = None;
+            pending_title(s, pending_at, version)?.pending = None;
             Ok(())
         })
         .await?;
@@ -932,31 +934,15 @@ async fn answer_title(
         if s.ended(tasks) {
             return Err(EDITED.into());
         }
-        if s.task.version != version {
-            return Err(STALE_TITLE.to_owned());
-        }
+        let title = pending_title(s, pending_at, version)?;
         if held.iter().any(|task| task == name) {
             return Err("This task is already running. Wait until it ends.".into());
         }
-        let due = {
-            let Some(title) = &mut s.title else { return Err("That schedule has no page title trigger.".into()); };
-            if title.mode != schedule::TitleMode::Ask {
-                return Err("That page title match is no longer waiting.".into());
-            }
-            let Some(pending) = title.pending.as_ref() else {
-                return Err("That page title match is no longer waiting.".into());
-            };
-            if pending.at != pending_at || pending.version != version {
-                return Err(STALE_TITLE.to_owned());
-            }
-            if !ready {
-                return Err("A run needs a connection and a normal Chrome window.".into());
-            }
-            let due = pending.at;
-            title.pending = None;
-            due
-        };
-        s.running = Some(schedule::Attempt { due, step: 1, by_hand: false });
+        if !ready {
+            return Err("A run needs a connection and a normal Chrome window.".into());
+        }
+        title.pending = None;
+        s.running = Some(schedule::Attempt { due: pending_at, step: 1, by_hand: false });
         Ok(Some(at))
     })
     .await?;
