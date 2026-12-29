@@ -53,58 +53,124 @@ fn data_root() -> Result<PathBuf> {
 /// Native messaging host directories of the browsers found on this machine.
 fn browser_hosts() -> Result<Vec<(&'static str, PathBuf)>> {
     let home = home()?;
-    let config = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support")
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| home.join(".config"))
-    };
-    let browsers: &[(&str, &str)] = if cfg!(target_os = "macos") {
-        &[
-            ("Chrome", "Google/Chrome"),
-            ("Chromium", "Chromium"),
-            ("Brave", "BraveSoftware/Brave-Browser"),
-            ("Edge", "Microsoft Edge"),
-        ]
-    } else {
-        &[
-            ("Chrome", "google-chrome"),
-            ("Chromium", "chromium"),
-            ("Brave", "BraveSoftware/Brave-Browser"),
-            #[cfg(target_os = "linux")]
-            ("Brave Origin", "BraveSoftware/Brave-Origin"),
-            ("Edge", "microsoft-edge"),
-        ]
-    };
+    if cfg!(target_os = "macos") {
+        return Ok(mac_hosts(&home, Path::new("/Applications")));
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    let browsers = [
+        ("Chrome", "google-chrome"),
+        ("Chromium", "chromium"),
+        ("Brave", "BraveSoftware/Brave-Browser"),
+        #[cfg(target_os = "linux")]
+        ("Brave Origin", "BraveSoftware/Brave-Origin"),
+        ("Edge", "microsoft-edge"),
+    ];
+    Ok(hosts_in(&config, &browsers, |_| false))
+}
+
+/// Look for browsers before first launch. Profiles also cover moved apps and let uninstall
+/// find a registration after the browser itself has been removed.
+fn mac_hosts(home: &Path, system: &Path) -> Vec<(&'static str, PathBuf)> {
+    let user = home.join("Applications");
+    let browsers = [
+        ("Google Chrome", "Google/Chrome"),
+        ("Chromium", "Chromium"),
+        ("Brave Browser", "BraveSoftware/Brave-Browser"),
+        ("Microsoft Edge", "Microsoft Edge"),
+    ];
+    hosts_in(&home.join("Library/Application Support"), &browsers, |app| {
+        let binary = format!("{app}.app/Contents/MacOS/{app}");
+        system.join(&binary).is_file() || user.join(binary).is_file()
+    })
+}
+
+fn hosts_in(
+    config: &Path,
+    browsers: &[(&'static str, &str)],
+    installed: impl Fn(&str) -> bool,
+) -> Vec<(&'static str, PathBuf)> {
     const HOSTS: &str = "NativeMessagingHosts";
     let base = config.as_os_str().len() + HOSTS.len() + 2;
     let mut found = Vec::with_capacity(browsers.len());
     for &(name, dir) in browsers {
         let mut hosts = PathBuf::with_capacity(base + dir.len());
-        hosts.push(&config);
+        hosts.push(config);
         hosts.push(dir);
-        if hosts.is_dir() {
+        if hosts.is_dir() || installed(name) {
             hosts.push(HOSTS);
             found.push((name, hosts));
         }
     }
-    Ok(found)
+    found
 }
 
-/// Writes through a temporary sibling and a rename, so a reader never sees a partial file.
-fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
-    let temporary = path.with_extension("tmp");
-    let mut file = fs::File::create(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
+/// Prepare every replacement before publishing any of them. A failed write in a browser
+/// folder must not displace the working companion or its rollback copy.
+struct Replacement {
+    temporary: PathBuf,
+    path: PathBuf,
+}
+
+impl Replacement {
+    fn stage(path: PathBuf, bytes: &[u8], mode: u32) -> Result<Self> {
+        let temporary = path.with_extension(format!("{:016x}.tmp", getrandom::u64()?));
+        let mut options = fs::File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&temporary)?;
+        let staged = Self { temporary, path };
+        file.write_all(bytes)?;
+        #[cfg(unix)]
+        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+        file.sync_all()?;
+        Ok(staged)
     }
-    fs::rename(temporary, path)?;
+
+    fn publish(mut self) -> Result<()> {
+        fs::rename(&self.temporary, &self.path)?;
+        self.temporary.clear();
+        Ok(())
+    }
+}
+
+impl Drop for Replacement {
+    fn drop(&mut self) {
+        if !self.temporary.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.temporary);
+        }
+    }
+}
+
+/// Skip identical files only if they still have the required permissions. Never follow
+/// a link or silently discard an unreadable installed companion.
+fn prepare(
+    files: &mut Vec<Replacement>,
+    path: PathBuf,
+    bytes: &[u8],
+    mode: u32,
+    backup: Option<PathBuf>,
+) -> Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => return Err(format!("{} is not a regular file", path.display()).into()),
+        Ok(meta) if backup.is_some() || meta.len() == bytes.len() as u64 => {
+            let installed = fs::read(&path)?;
+            if installed == bytes {
+                #[cfg(unix)]
+                if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o7777 == mode {
+                    return Ok(());
+                }
+            } else if let Some(previous) = backup {
+                files.push(Replacement::stage(previous, &installed, mode)?);
+            }
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    files.push(Replacement::stage(path, bytes, mode)?);
     Ok(())
 }
 
@@ -129,50 +195,62 @@ fn install_at(root: &Path, browsers: &[(&str, PathBuf)], current: &Path, id: &st
     let bin = root.join("bin");
     let state = root.join("state");
     fs::create_dir_all(&bin)?;
-    fs::create_dir_all(&state)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&state, fs::Permissions::from_mode(0o700))?;
-    }
+    super::private_folder(&state)?;
     let executable = bin.join(BINARY);
+    let mut files = Vec::with_capacity(browsers.len() + 3);
     if current != executable {
-        let incoming = fs::read(current)?;
-        match fs::read(&executable) {
-            Ok(installed) if installed != incoming => write_atomic(&bin.join(PREVIOUS), &installed, 0o755)?,
-            _ => {}
-        }
-        write_atomic(&executable, &incoming, 0o755)?;
+        prepare(&mut files, executable.clone(), &fs::read(current)?, 0o755, Some(bin.join(PREVIOUS)))?;
     }
     let config = json!({"schema":1,"extension_origin":origin,"state_root":state});
-    write_atomic(
-        &executable.with_file_name("metldr-companion.json"),
-        &serde_json::to_vec_pretty(&config)?,
-        0o600,
-    )?;
+    prepare(&mut files, bin.join("metldr-companion.json"), &serde_json::to_vec_pretty(&config)?, 0o600, None)?;
     let manifest = serde_json::to_vec_pretty(&json!({
         "name": HOST, "description": "metldr companion", "path": executable,
         "type": "stdio", "allowed_origins": [origin],
     }))?;
-    for (name, hosts) in browsers {
+    let filename = format!("{HOST}.json");
+    for (_, hosts) in browsers {
         fs::create_dir_all(hosts)?;
-        write_atomic(&hosts.join(format!("{HOST}.json")), &manifest, 0o644)?;
+        prepare(&mut files, hosts.join(&filename), &manifest, 0o644, None)?;
+    }
+    for file in files {
+        file.publish()?;
+    }
+    for (name, _) in browsers {
         println!("registered with {name}");
     }
     println!("extension {id}\ncompanion {}", executable.display());
     Ok(())
 }
 
-/// Brings back the companion the last update replaced; the replaced one is kept in its place,
-/// so a second rollback undoes the first.
+/// A single exchange keeps both builds even if rollback is interrupted or unsupported.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn rollback_at(root: &Path) -> Result<()> {
+    use rustix::fs::{AtFlags, FileType, RenameFlags, renameat_with, statat};
+
     let bin = root.join("bin");
-    let previous = fs::read(bin.join(PREVIOUS)).map_err(|_| "no earlier companion is kept to roll back to")?;
-    let installed = fs::read(bin.join(BINARY))?;
-    write_atomic(&bin.join(PREVIOUS), &installed, 0o755)?;
-    write_atomic(&bin.join(BINARY), &previous, 0o755)?;
+    let directory = fs::File::open(&bin)?;
+    for name in [PREVIOUS, BINARY] {
+        let meta = match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(rustix::io::Errno::NOENT) if name == PREVIOUS => {
+                return Err("no earlier companion is kept to roll back to".into());
+            }
+            result => result?,
+        };
+        if FileType::from_raw_mode(meta.st_mode) != FileType::RegularFile
+            || meta.st_uid != rustix::process::geteuid().as_raw()
+            || meta.st_mode & 0o7777 != 0o755
+        {
+            return Err(format!("{name} must be an owned regular executable with mode 0755").into());
+        }
+    }
+    renameat_with(&directory, PREVIOUS, &directory, BINARY, RenameFlags::EXCHANGE)?;
     println!("restored the earlier companion in {}", bin.display());
     Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn rollback_at(_: &Path) -> Result<()> {
+    Err("atomic rollback is unavailable on this platform".into())
 }
 
 /// Removes the registrations that point at this installation; saved history stays.
@@ -188,20 +266,22 @@ fn uninstall() -> Result<()> {
 }
 
 fn uninstall_at(root: &Path, browsers: &[(&str, PathBuf)]) -> Result<()> {
-    let executable = root.join("bin").join(BINARY);
+    let bin = root.join("bin");
+    let executable = json!(bin.join(BINARY));
+    let filename = format!("{HOST}.json");
     for (name, hosts) in browsers {
-        let path = hosts.join(format!("{HOST}.json"));
-        let ours = fs::read(&path)
+        let path = hosts.join(&filename);
+        let ours = super::config::read_bounded(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|manifest| manifest["path"] == json!(executable));
+            .is_some_and(|manifest| manifest["name"] == HOST && manifest["path"] == executable);
         if ours {
             fs::remove_file(path)?;
             println!("unregistered from {name}");
         }
     }
     for file in [BINARY, PREVIOUS, "metldr-companion.json"] {
-        match fs::remove_file(root.join("bin").join(file)) {
+        match fs::remove_file(bin.join(file)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
@@ -239,6 +319,39 @@ mod checks {
         assert!(super::extension_id("/no/such/extension").is_err());
     }
 
+    #[test]
+    fn mac_bundles_and_existing_profiles_register_once() -> crate::Result<()> {
+        use std::fs;
+        let home = std::env::temp_dir().join(format!("metldr-mac-{}", std::process::id()));
+        let system = home.join("System Applications");
+        let profiles = home.join("Library/Application Support");
+        let find = || super::mac_hosts(&home, &system);
+        fs::create_dir_all(system.join("Chromium.app"))?;
+        assert!(find().is_empty());
+        for (dir, name) in [(system.clone(), "Google Chrome"), (home.join("Applications"), "Microsoft Edge")] {
+            let folder = dir.join(format!("{name}.app/Contents/MacOS"));
+            fs::create_dir_all(&folder)?;
+            fs::write(folder.join(name), b"browser")?;
+        }
+        fs::create_dir_all(profiles.join("BraveSoftware/Brave-Browser"))?;
+        let root = home.join("data");
+        let build = home.join("build");
+        fs::write(&build, b"companion")?;
+        super::install_at(&root, &find(), &build, &"a".repeat(32))?;
+        assert_eq!(find().len(), 3);
+        fs::remove_dir_all(&system)?;
+        let host = |dir: &str| profiles.join(dir).join("NativeMessagingHosts/io.metldr.first_flow.json");
+        let edge = host("Microsoft Edge");
+        let manifest: serde_json::Value = serde_json::from_slice(&fs::read(&edge)?)?;
+        assert_eq!(manifest["allowed_origins"], serde_json::json!(["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]));
+        assert_eq!(manifest["path"], serde_json::json!(root.join("bin/metldr-companion")));
+        fs::write(&edge, r#"{"name":"io.metldr.first_flow","path":"/other"}"#)?;
+        super::uninstall_at(&root, &find())?;
+        assert!(edge.is_file() && !host("Google/Chrome").exists() && !host("BraveSoftware/Brave-Browser").exists());
+        fs::remove_dir_all(home)?;
+        Ok(())
+    }
+
     /// Install, an update over it, rollback twice and uninstall, in a private directory.
     #[test]
     fn update_keeps_the_earlier_companion_for_rollback() {
@@ -259,11 +372,17 @@ mod checks {
         super::install_at(&root, &browsers, &first, &id).unwrap();
         assert_eq!(kept(), None, "the same companion again keeps nothing");
         super::install_at(&root, &browsers, &second, &id).unwrap();
-        assert_eq!((installed(), kept()), (b"companion 2".to_vec(), Some(b"companion 1".to_vec())));
+        let updated = (installed(), kept());
+        assert_eq!(updated, (b"companion 2".to_vec(), Some(b"companion 1".to_vec())));
+
+        let blocked = [browsers[0].clone(), ("Edge", first.join("NativeMessagingHosts"))];
+        assert!(super::install_at(&root, &blocked, &first, &"b".repeat(32)).is_err());
+        assert_eq!((installed(), kept()), updated);
+
         super::rollback_at(&root).unwrap();
         assert_eq!((installed(), kept()), (b"companion 1".to_vec(), Some(b"companion 2".to_vec())));
         super::rollback_at(&root).unwrap();
-        assert_eq!(installed(), b"companion 2".to_vec());
+        assert_eq!((installed(), kept()), updated);
         let manifest = hosts.join("io.metldr.first_flow.json");
         assert!(manifest.is_file());
         super::uninstall_at(&root, &browsers).unwrap();
