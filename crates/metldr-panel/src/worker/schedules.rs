@@ -98,7 +98,6 @@ impl Notices {
             self.pending.push((name, message));
         }
     }
-
 }
 
 // Fold an identical request into this batch. Leave a replacement or removal
@@ -114,6 +113,7 @@ fn replacement(pending: &mut Vec<Notice>, sent: &Notice) -> Option<Option<&'stat
 #[wasm_bindgen]
 pub fn begin_notices() -> Option<bool> {
     NOTICES.with_borrow_mut(|n| {
+        // An interrupted permission check can leave a batch here.
         n.sending.clear();
         std::mem::swap(&mut n.pending, &mut n.sending);
         (!n.sending.is_empty()).then(|| n.sending.iter().any(|(_, msg)| msg.is_some()))
@@ -133,7 +133,7 @@ pub fn take_notices() -> js_sys::Array {
     })
 }
 
-/// Chrome reports success in request order, even if the creates finished out of order.
+/// Promise.all keeps request order even when notifications finish out of order.
 #[wasm_bindgen]
 pub fn finish_notices(created: &js_sys::Array, current: bool, visible: bool) -> js_sys::Array {
     NOTICES.with_borrow_mut(|n| {

@@ -1,5 +1,9 @@
 import '@inboxsdk/core/background';
-import initWorker, { accept_panel, address_bar_draft, background_message, cancel_notices, ensure_welcome_tab, finish_notices, inject_open_tabs, withdraw_consent, gateway_accept, openrouter_return, begin_notices, schedule, schedule_index, schedule_title, stop_all_runs, take_notices } from '../../crates/metldr-panel/pkg/metldr_panel';
+import initWorker, {
+  accept_panel, address_bar_draft, background_message, begin_notices, cancel_notices,
+  ensure_welcome_tab, finish_notices, gateway_accept, inject_open_tabs, openrouter_return,
+  schedule, schedule_index, schedule_title, stop_all_runs, take_notices, withdraw_consent,
+} from '../../crates/metldr-panel/pkg/metldr_panel';
 import { DATA_USE_VERSION } from '../content-ui/accepted';
 import { taskBridge } from '../../extension/tasks.js';
 import workerWasmUrl from '../../crates/metldr-panel/pkg/metldr_panel_bg.wasm?url';
@@ -225,7 +229,8 @@ async function flushNotices(): Promise<void> {
       }));
       // getAll may already have missed a create in flight. A panel may
       // also have opened and shown the same result in the meantime.
-      const visible = created.some(Boolean) && epoch === noticeEpoch && await schedulePanelVisible();
+      if (!created.some(Boolean)) continue;
+      const visible = epoch === noticeEpoch && await schedulePanelVisible();
       const stale: string[] = finish_notices(created, epoch === noticeEpoch, visible);
       if (stale.length) await Promise.all(stale.map(name => clearNotice(noticeId(name))));
     }
