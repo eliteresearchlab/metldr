@@ -170,7 +170,8 @@ impl Sources {
         typography: super::preferences::Typography,
         p: &super::preferences::Palette,
     ) -> El {
-        let status = match self.snapshot.as_ref().map(UiSourceSnapshot::status) {
+        let page = self.snapshot.as_ref().map(UiSourceSnapshot::status);
+        let status = match page {
             None => chat_labels::loading_page(),
             Some(UiSourceStatus::Empty) => chat_labels::no_page(),
             Some(UiSourceStatus::Checking) => chat_labels::checking_page(),
@@ -179,23 +180,23 @@ impl Sources {
             Some(UiSourceStatus::Saved) => chat_labels::capture(),
             Some(UiSourceStatus::Unavailable) => chat_labels::unavailable_page(),
         };
+        let heading = (!matches!(page, None | Some(UiSourceStatus::Empty))).then(|| {
+            typography.text(chat_labels::page()).font(typography.font(13.0, 500.0)).color(p.ink)
+        });
+        let summary = typography.text(status)
+            .font(typography.font(13.0, 400.0))
+            .color(p.ink_2)
+            .truncate()
+            .min_w(0.0)
+            .grow(1.0)
+            .role("status");
         let mut result = col().key("saved-source").w_full().gap(8.0).child(cards::fold(
             p,
             "saved-source-toggle",
             if self.expanded { chat_labels::hide_page() } else { chat_labels::show_page() },
             None,
             self.expanded,
-            [
-                typography.text(chat_labels::page()).font(typography.font(13.0, 500.0)).color(p.ink),
-                typography
-                    .text(status)
-                    .font(typography.font(13.0, 400.0))
-                    .color(p.ink_2)
-                    .truncate()
-                    .min_w(0.0)
-                    .grow(1.0)
-                    .role("status"),
-            ],
+            heading.into_iter().chain([summary]),
             |state, open| {
                 if open != state.sources.expanded {
                     Self::toggle(state);
