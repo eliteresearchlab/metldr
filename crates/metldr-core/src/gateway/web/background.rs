@@ -93,7 +93,7 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
         "OPENROUTER_SIGN_IN" | "OPENROUTER_EXPIRE" => openrouter::request(&msg, &sender).await,
         "SUMMARIZE_EMAIL" => email_summary_answer(msg).await,
         "GET_REPLY_SUGGESTIONS" => kept_replies_answer(&text("emailId")).await,
-        "GENERATE_REPLY_SUGGESTIONS" => replies_answer(&msg, tab).await,
+        "GENERATE_REPLY_SUGGESTIONS" => replies_answer(&msg, &sender["tab"]).await,
         "SUMMARIZE_PAGE" => match msg["tabId"].as_i64().map(|id| id as i32).or(tab) {
             Some(tab) => in_line(&SUMMARY_TAIL, summarize(tab, msg)).await,
             None => json!({"success": false, "error": "no tab"}),
@@ -155,9 +155,20 @@ async fn kept_replies_answer(id: &str) -> Value {
     }
 }
 
+// Use the same browser grammar as the synchronous guards in the content script.
+fn gmail_thread(tab: &Value) -> Option<String> {
+    let url = web_sys::Url::new(tab["url"].as_str()?).ok()?;
+    if url.origin() != "https://mail.google.com" { return None; }
+    let route: Value = serde_json::from_str(include_str!("../../email/gmail.json")).ok()?;
+    let hash = js_sys::RegExp::new(route["hash"].as_str()?, "");
+    if let Some(found) = hash.exec(&url.hash()) { return found.get(1).as_string(); }
+    let params = url.search_params();
+    route["query"].as_array()?.iter().find_map(|key| params.get(key.as_str()?))
+}
+
 /// Reply suggestions for the email open in Gmail: kept ones unless `forceRegenerate`, else written
 /// from the thread the Gmail tab reads out (or from the kept summary when it cannot).
-async fn replies_answer(msg: &Value, sender_tab: Option<i32>) -> Value {
+async fn replies_answer(msg: &Value, sender_tab: &Value) -> Value {
     let Some(id) = msg["emailId"].as_str().filter(|id| !id.is_empty()) else {
         return json!({"success": false, "error": "no emailId"});
     };
@@ -168,23 +179,24 @@ async fn replies_answer(msg: &Value, sender_tab: Option<i32>) -> Value {
     if !force && let Some(kept) = email::kept_replies(id).await {
         return thread::suggestions(kept);
     }
-    let tab = match sender_tab {
-        Some(tab) => Some(tab),
-        None => promise(tabs_query(&to_js(&json!({"active": true, "lastFocusedWindow": true}))))
-            .await
-            .ok()
-            .map(|tabs| from_js(&tabs))
-            .and_then(|tabs| tabs[0]["id"].as_i64())
-            .map(|id| id as i32),
+    let active;
+    let tab = if sender_tab["id"].is_i64() {
+        sender_tab
+    } else {
+        active = promise(tabs_query(&to_js(&json!({"active": true, "lastFocusedWindow": true}))))
+            .await.ok().map(|tabs| from_js(&tabs)).unwrap_or_default();
+        &active[0]
     };
-    let Some(tab) = tab else {
+    let Some(tab_id) = tab["id"].as_i64() else {
         return json!({"success": false, "error": "no active tab"});
     };
-    let asked = to_js(&json!({"type": "GET_EMAIL_CONTENT", "emailId": id}));
-    let read = promise(tabs_send(tab, &asked, &to_js(&json!({"frameId": 0}))))
+    let Some(asked) = thread::request(id, gmail_thread(tab).as_deref()) else {
+        return json!({"success": false, "error": "the email thread changed"});
+    };
+    let read = promise(tabs_send(tab_id as i32, &to_js(&asked), &to_js(&json!({"frameId": 0}))))
         .await
         .ok()
-        .and_then(|raw| thread::reply(&from_js(&raw), id))
+        .and_then(|raw| thread::reply(&from_js(&raw), &asked))
         .unwrap_or_default();
     let content = read["content"].as_str().unwrap_or_default();
     match email::email_replies(id, content, &read["metadata"], force).await {

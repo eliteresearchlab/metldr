@@ -38,10 +38,20 @@ fn finish(content: String, metadata: Value) -> Option<Value> {
     Some(email)
 }
 
-pub(crate) fn reply(read: &Value, id: &str) -> Option<Value> {
-    if read["thread"] != id {
+/// Only a URL naming the requested thread can authorize the pre-SDK page fallback.
+/// Without a URL id InboxSDK can still identify a thread from its own view.
+pub(crate) fn request(id: &str, route: Option<&str>) -> Option<Value> {
+    if route.is_some_and(|current| !current.is_empty() && current != id) {
+        return None;
+    }
+    Some(json!({"type": "GET_EMAIL_CONTENT", "emailId": id, "readPage": route == Some(id)}))
+}
+
+pub(crate) fn reply(read: &Value, request: &Value) -> Option<Value> {
+    if read["thread"] != field(request, "emailId")? {
         None
     } else if read["bodies"].is_array() {
+        if request["readPage"] != true { return None; }
         from_page(read)
     } else {
         from_inbox(read)
@@ -138,8 +148,8 @@ mod tests {
         let read = from_inbox(&thread).unwrap();
         assert_eq!(read["thread"], "abc");
         assert_eq!(read["count"], 5);
-        assert_eq!(reply(&thread, "abc").as_ref(), Some(&read));
-        assert!(reply(&thread, "other").is_none());
+        assert_eq!(reply(&thread, &request("abc", None).unwrap()).as_ref(), Some(&read));
+        assert!(reply(&thread, &request("other", None).unwrap()).is_none());
         assert_eq!(
             read["content"],
             "--- Message from b@test (Tue) ---\n  Please confirm\nour plans. \n--- Message from Sam ---\nThanks for confirming."
@@ -156,10 +166,13 @@ mod tests {
     #[test]
     fn page_fallback_numbers_only_long_bodies_and_counts_utf16() {
         let mut page = json!({"thread": "abc", "subject": " A ", "from": " B ", "bodies": ["😀".repeat(10), "x".repeat(38)]});
-        assert!(reply(&page, "abc").is_none());
+        let ask = request("abc", Some("abc")).unwrap();
+        assert!(request("abc", Some("other")).is_none());
+        assert!(reply(&page, &ask).is_none());
         page["bodies"][1] = json!(format!(" {}x ", "😀".repeat(19)));
-        let email = reply(&page, "abc").unwrap();
-        assert!(reply(&page, "other").is_none());
+        assert!(reply(&page, &request("abc", None).unwrap()).is_none());
+        let email = reply(&page, &ask).unwrap();
+        assert!(reply(&page, &request("other", Some("other")).unwrap()).is_none());
         assert_eq!(email["content"], format!("Message 1:\n{}x", "😀".repeat(19)));
         assert_eq!(email["metadata"], json!({"subject": "A", "from": "B"}));
     }
@@ -180,6 +193,6 @@ mod tests {
         let job = json!({"thread": "abc", "subject": "", "count": 1, "messages": [{"body": "😀".repeat(10)}]});
         assert!(from_inbox(&job).is_none());
         assert!(from_inbox(&json!({"thread": "", "messages": []})).is_none());
-        assert!(reply(&Value::Null, "abc").is_none());
+        assert!(reply(&Value::Null, &request("abc", None).unwrap()).is_none());
     }
 }
