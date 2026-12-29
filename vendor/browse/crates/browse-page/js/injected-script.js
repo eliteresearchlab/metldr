@@ -2613,7 +2613,8 @@ var PythonLocatorFactory = class {
   }
   regexToString(body) {
     const suffix = body.flags.includes("i") ? ", re.IGNORECASE" : "";
-    return `re.compile(r"${normalizeEscapedRegexQuotes(body.source).replace(/\\\//, "/").replace(/"/g, '\\"')}"${suffix})`;
+    const pattern = normalizeEscapedRegexQuotes(body.source).replace(/\\\//, "/");
+    return `re.compile(${JSON.stringify(pattern)}${suffix})`;
   }
   toCallWithExact(method, body, exact) {
     if (isRegExp(body))
