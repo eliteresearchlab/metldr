@@ -1,6 +1,7 @@
 //! OpenRouter PKCE. Serialize tab creation, callback and close so only one event can take a code.
 
 use super::super::sign_in::*;
+use super::background::extension_id;
 use super::*;
 
 const PENDING: &str = "metldr.openrouter.attempt";
@@ -21,13 +22,6 @@ extern "C" {
     fn session_set(items: &JsValue) -> Result<js_sys::Promise, JsValue>;
     #[wasm_bindgen(catch, js_namespace = ["chrome", "storage", "session"], js_name = remove)]
     fn remove(key: &str) -> Result<js_sys::Promise, JsValue>;
-}
-
-fn extension_id() -> String {
-    let chrome = get(&js_sys::global(), "chrome");
-    get(&get(&chrome, "runtime"), "id")
-        .as_string()
-        .unwrap_or_default()
 }
 
 fn callback() -> String {
