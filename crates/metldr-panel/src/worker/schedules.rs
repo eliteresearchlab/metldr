@@ -37,6 +37,7 @@ thread_local! {
     static LIST: RefCell<Option<(String, Vec<Schedule>)>> = const { RefCell::new(None) };
     static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
     static TITLE_EPOCH: Cell<u64> = const { Cell::new(0) };
+    static RETRY_ALARM: Cell<bool> = const { Cell::new(false) };
     static NOTICES: RefCell<Notices> = RefCell::default();
 }
 
@@ -221,10 +222,24 @@ async fn change_checked<T>(
     edit: impl FnOnce(&mut Vec<Schedule>, &[Saved]) -> T,
 ) -> Result<T, String> {
     let tasks = saved_tasks().await?;
+    let mut arm = !from_title || RETRY_ALARM.get();
     if LIST.with_borrow(Option::is_none) {
         let list: Vec<Schedule> = read(KEY).await?;
+        // Keep a timed retry across a cold start. If Chrome cannot confirm it, use the
+        // normal alarm path after saving the title change.
+        let missing = if !arm && list.iter().any(|s| s.title.is_none() && s.paused.is_none() && s.next.is_some()) {
+            match chrome_api("alarms") {
+                Ok(alarms) => !matches!(await_call(&alarms, "get", &[KEY.into()]).await, Ok(a) if a.is_object()),
+                Err(_) => true,
+            }
+        } else {
+            false
+        };
         LIST.with_borrow_mut(|kept| {
-            kept.get_or_insert_with(|| (serde_json::to_string(&list).unwrap(), list));
+            kept.get_or_insert_with(|| {
+                arm |= missing;
+                (serde_json::to_string(&list).unwrap(), list)
+            });
         });
     }
     // The reader can withdraw while the worker waits for the saved task and schedule.
@@ -234,9 +249,14 @@ async fn change_checked<T>(
     let (result, save, next) = LIST.with_borrow_mut(|kept| {
         let (text, list) = kept.as_mut()?;
         // A run this worker does not own lost its worker.
-        list.iter_mut().filter(|s| !live(&s.task.name)).for_each(Schedule::interrupted);
+        for s in list.iter_mut().filter(|s| s.running.is_some() && !live(&s.task.name)) {
+            s.interrupted();
+            arm = true;
+        }
         list.iter_mut().filter(|s| s.paused.is_some() || s.ended(&tasks)).for_each(Schedule::clear_title_pending);
+        let was_busy = busy();
         let result = edit(list, &tasks);
+        arm |= !was_busy && busy();
         let new = serde_json::to_string(list).unwrap();
         let next = list.iter().filter(|s| s.paused.is_none() && s.title.is_none()).filter_map(|s| s.next).min();
         Some((result, (new != *text).then(|| text.clone_from(&new)).map(|()| new), next))
@@ -248,11 +268,16 @@ async fn change_checked<T>(
         LIST.with_borrow_mut(Option::take);
         return Err(SAVE_FAILED.into());
     }
+    // Saving a match or an approval alone must not push a timed retry another minute away.
+    if !arm { return Ok(result); }
     // During a run the alarm notices a worker that was stopped half way. What is due already waits
     // for Chrome to be ready.
     let now = schedule::now();
     let when = if busy() { Some(now + 30_000) } else { next.map(|at| if at > now { at } else { now + 60_000 }) };
-    let alarms = chrome_api("alarms").map_err(|e| js_message(&e))?;
+    let alarms = chrome_api("alarms").map_err(|e| {
+        RETRY_ALARM.set(true);
+        js_message(&e)
+    })?;
     let set = match when {
         Some(when) => {
             let info = js_sys::JSON::parse(&json!({ "when": when }).to_string()).unwrap();
@@ -260,6 +285,7 @@ async fn change_checked<T>(
         }
         None => await_call(&alarms, "clear", &[KEY.into()]).await,
     };
+    RETRY_ALARM.set(set.is_err());
     set.map(|_| result).map_err(|_| "Chrome could not set the time.".into())
 }
 
