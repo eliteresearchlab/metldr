@@ -823,8 +823,7 @@ pub(super) fn entry_toggle(
 ) -> El {
     let el = entry_row(p, typography, label, key.into(), icon);
     let el = if on { el.fill(p.hover_2) } else { el };
-    let el = metldr_ui::toggle::toggle(el, metldr_ui::toggle::Props { disabled: !enabled }, on, move |state: &mut State, on, _| action(state, on));
-    if enabled { el } else { el.opacity(theme::chat::DISABLED) }
+    toggle(el, enabled, on, action)
 }
 
 /// A tool on the chat's bar: an icon named by its tooltip. On a theme with its own keys it is one.
@@ -850,7 +849,10 @@ pub(super) fn tool_toggle(
     on: bool,
     action: fn(&mut State, bool),
 ) -> El {
-    let el = tool_icon(state, label, key, icon, on);
+    toggle(tool_icon(state, label, key, icon, on), enabled, on, action)
+}
+
+fn toggle(el: El, enabled: bool, on: bool, action: fn(&mut State, bool)) -> El {
     let el = metldr_ui::toggle::toggle(el, metldr_ui::toggle::Props { disabled: !enabled }, on, move |state: &mut State, on, _| action(state, on));
     if enabled { el } else { el.opacity(theme::chat::DISABLED) }
 }
@@ -870,7 +872,7 @@ fn tool_icon(state: &State, label: &'static str, key: &'static str, icon: &'stat
     super::theme::tip(if on { el.fill(p.hover_2) } else { el }, key, label, state)
 }
 
-/// A button that turns a page of these screens: the page sound, then `action`; dimmed when unavailable, still focusable when `focusable_when_disabled`.
+/// Play the page sound before switching views. Disabled controls can stay on the arrow path.
 fn page_button(el: El, enabled: bool, focusable_when_disabled: bool, action: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let props = metldr_ui::button::Props { disabled: !enabled, focusable_when_disabled };
     let el = metldr_ui::button::button(el, props, move |state: &mut State, tx| {

@@ -804,7 +804,7 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         frame_body = frame_body.children(next_chip(state));
         keys = keys.child(field.min_w(0.0).grow(1.0)).children(new_tab).child(model);
     } else {
-        frame_body = frame_body.child(field).children(next_chip(state));
+        frame_body = frame_body.child(field.mt(-BORDER)).children(next_chip(state));
         keys = keys.children(new_tab).child(model).child(row().grow(1.0));
     }
     let keys = keys.child(dictate).children(correction).child(action);
