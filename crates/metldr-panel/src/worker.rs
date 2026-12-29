@@ -198,12 +198,7 @@ fn request_stop_all() -> Result<(), JsValue> {
 }
 
 fn localized(key: &str, substitution: &str) -> String {
-    chrome_api("i18n")
-        .and_then(|api| call(&api, "getMessage", &[key.into(), substitution.into()]))
-        .ok()
-        .and_then(|value| value.as_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "metldr".into())
+    crate::localized(key, substitution).unwrap_or_else(|| "metldr".into())
 }
 
 fn set_action(badge: &str, title: &str) {

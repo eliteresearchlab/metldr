@@ -209,7 +209,7 @@ async function flushNotices(): Promise<void> {
       const show = hasAlerts && await mayShowNotices(epoch);
       if (epoch !== noticeEpoch) continue;
       if (show) registerNotificationClick();
-      const batch: [string, string | undefined][] = take_notices();
+      const batch: [string, string | undefined][] = take_notices(show);
       const created = await Promise.all(batch.map(async ([name, notice]) => {
         const id = noticeId(name);
         if (!show || !notice || !chrome.notifications) {

@@ -84,7 +84,7 @@ enum NextFence {
 
 enum Session {
     /// The reader has not accepted how metldr uses their data; nothing is read or sent yet.
-    Notice,
+    Notice(Option<Box<data_use::Notice>>),
     Connecting,
     Ready(Rc<Core>),
     /// No companion: page questions go through the extension's model gateway.
@@ -1397,7 +1397,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let notice = updates.presentation.borrow_mut().notice.take();
     if let Some(notice) = notice {
-        state.session = if notice { Session::Notice } else { Session::Connecting };
+        state.session = if notice { Session::Notice(data_use::load()) } else { Session::Connecting };
     }
     let connected = updates.presentation.borrow_mut().connected.take();
     if let Some(connected) = connected {
@@ -2638,8 +2638,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(panel) = &state.pins {
         return panel.view(state);
     }
-    if matches!(state.session, Session::Notice) {
-        return card(state, Vec::new(), data_use::view(state));
+    if let Session::Notice(notice) = &state.session {
+        return card(state, Vec::new(), data_use::view(state, notice.as_deref()));
     }
     if state.settings_open {
         return settings_view(state, cx);
