@@ -1,7 +1,7 @@
 export default createSession => {
   const post = JSON.stringify;
   const loadScript = importScripts.bind(globalThis);
-  const evaluate = globalThis.eval;
+  let evaluate = globalThis.eval;
   const later = queueMicrotask.bind(globalThis);
   const createUrl = URL.createObjectURL.bind(URL);
   const revokeUrl = URL.revokeObjectURL.bind(URL);
@@ -158,9 +158,10 @@ export default createSession => {
         }
       }, writable: false, configurable: false },
     });
+    // Start in the guest global scope. The returned function keeps setup bindings
+    // available to later expressions without capturing the worker's private state.
     const script = code => {
-      const url = createUrl(new SourceBlob([code], { type: "text/javascript" }));
-      try { loadScript(url); } finally { revokeUrl(url); }
+      if (code) evaluate = evaluate(code + "\n;(function(){return eval(arguments[0])})");
     };
     port.onmessage = async event => {
       const command = readMessage(event);
