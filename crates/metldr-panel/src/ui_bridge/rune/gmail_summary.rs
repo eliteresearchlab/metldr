@@ -170,6 +170,7 @@ fn key(_: &mut State, _: &KeyEvent, _: &mut Tx) -> bool {
 pub fn start_summary(
     fonts: js_sys::Array,
     theme: String,
+    want_fonts: js_sys::Function,
     sized: js_sys::Function,
     act: js_sys::Function,
 ) -> Result<(), JsValue> {
@@ -182,7 +183,7 @@ pub fn start_summary(
         view,
         on_key: key,
     };
-    inpage::start(frame, fonts, theme, sized, None)
+    inpage::start(frame, fonts, theme, want_fonts, sized, None)
 }
 
 /// What the frame's page reports, `{phase: "offer" | "summarizing"}`, `{phase: "ready",

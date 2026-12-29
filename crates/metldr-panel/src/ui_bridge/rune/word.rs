@@ -168,7 +168,7 @@ fn update(change: impl FnOnce(&mut Popup) + Send + 'static) {
 /// Starts the popup in `theme` with the interface `fonts`; `sized(width, height)` hears the
 /// frame size the card needs, `close()` that the reader dismissed it.
 #[wasm_bindgen]
-pub fn start_word(fonts: js_sys::Array, theme: String, sized: js_sys::Function, close: js_sys::Function) -> Result<(), JsValue> {
+pub fn start_word(fonts: js_sys::Array, theme: String, want_fonts: js_sys::Function, sized: js_sys::Function, close: js_sys::Function) -> Result<(), JsValue> {
     let frame = inpage::Frame {
         title: "metldr word",
         size: (WIDTH + 2.0 * MARGIN, 160.0),
@@ -177,7 +177,7 @@ pub fn start_word(fonts: js_sys::Array, theme: String, sized: js_sys::Function, 
         view,
         on_key: key,
     };
-    inpage::start(frame, fonts, theme, sized, Some(close))
+    inpage::start(frame, fonts, theme, want_fonts, sized, Some(close))
 }
 
 /// Shows `word` while its lookup runs.

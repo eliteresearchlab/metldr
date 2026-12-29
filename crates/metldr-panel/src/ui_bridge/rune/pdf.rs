@@ -162,7 +162,7 @@ fn card(s: &Tools) -> Option<El> {
         Phase::Choose => {
             let choose = row()
                 .key("pdf-choose")
-                .h(32.0)
+                .h(TARGET)
                 .px(12.0)
                 .center_y()
                 .radius(8.0)
@@ -285,6 +285,7 @@ fn key(state: &mut State, event: &KeyEvent, _: &mut Tx) -> bool {
 pub fn start_pdf(
     fonts: js_sys::Array,
     theme: String,
+    want_fonts: js_sys::Function,
     sized: js_sys::Function,
     act: js_sys::Function,
 ) -> Result<(), JsValue> {
@@ -297,7 +298,7 @@ pub fn start_pdf(
         view,
         on_key: key,
     };
-    inpage::start(frame, fonts, theme, sized, None)
+    inpage::start(frame, fonts, theme, want_fonts, sized, None)
 }
 
 /// What the frame's page reports, `{phase: "reading" | "summarizing" | "choose" | "idle"}`,

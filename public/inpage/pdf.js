@@ -1,7 +1,8 @@
 // The PDF tools' frame over a PDF tab. The extension names the tab's PDF, never the page around
 // the frame; this page reads it, has the extension summarize its text, and tells the page only
 // the size the tools need.
-import init, { inpage_theme, pdf_phase, start_pdf } from '/chat/rune/metldr_panel.js'
+import { startFrame } from './frame.js'
+import { pdf_phase, start_pdf } from '/chat/rune/metldr_panel.js'
 import { readPdf, readPdfAt } from './read-pdf.js'
 
 const post = message => parent.postMessage({ metldr: 'pdf', ...message }, '*')
@@ -9,12 +10,6 @@ const phase = report => pdf_phase(JSON.stringify(report))
 const failed = error => phase({ phase: 'failed', error })
 const SCANNED = 'This PDF has no text to read. Scanned pages need text recognition, which is not available yet.'
 let tab = null
-
-async function fonts() {
-  const manifest = await (await fetch('/chat/fonts/manifest.json')).json()
-  const read = async name => (await fetch(`/chat/fonts/${name}`)).arrayBuffer()
-  return Promise.all(manifest.fonts.map(read))
-}
 
 // The text's summary from the extension's page summary pipeline: cached per PDF, counted in stats.
 async function summarize(text) {
@@ -51,7 +46,8 @@ picker.addEventListener('change', () => {
 document.body.append(picker)
 
 const actions = {
-  summarize() {
+  async summarize() {
+    tab = await pulled
     if (!tab?.url) return
     if (tab.url.startsWith('file:')) phase({ phase: 'choose' })
     else run(() => readPdfAt(tab.url))
@@ -63,16 +59,6 @@ const actions = {
   }
 }
 
-const [files, stored, pulled] = await Promise.all([
-  fonts(),
-  chrome.storage.local.get('theme'),
-  chrome.runtime.sendMessage({ type: 'INPAGE_PULL' }).catch(() => null),
-  init()
-])
-tab = pulled
+const pulled = chrome.runtime.sendMessage({ type: 'INPAGE_PULL' }).catch(() => null)
 const sized = (width, height) => post({ size: [width, height] })
-start_pdf(files, stored.theme ?? 'catppuccin', sized, name => actions[name]?.())
-chrome.storage.onChanged.addListener((changes, area) => {
-  const theme = area === 'local' ? changes.theme?.newValue : undefined
-  if (typeof theme === 'string') inpage_theme(theme)
-})
+await startFrame(start_pdf, sized, name => actions[name]?.())

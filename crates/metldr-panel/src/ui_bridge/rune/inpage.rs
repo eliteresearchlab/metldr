@@ -3,7 +3,7 @@
 //! on every site. The frame takes its jobs from the extension, never from the page, and tells the
 //! page only the size it needs and when to close.
 
-use super::State;
+use super::{HOST, State, WANT_FONTS, ask_for_fonts};
 use metldr_ui::theme::{Palette, Typography};
 use ::rune::{App, AppSpec, Cx, El, KeyEvent, Tx, WindowOptions};
 use std::cell::{Cell, RefCell};
@@ -14,7 +14,6 @@ pub(super) const MARGIN: f32 = 16.0;
 
 thread_local! {
     static THEME: RefCell<String> = RefCell::new("dark".into());
-    static HOST: RefCell<Option<::rune::AppHandle<State>>> = const { RefCell::new(None) };
     static CLOSE: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
 }
 
@@ -42,11 +41,13 @@ pub(super) fn start(
     frame: Frame,
     fonts: js_sys::Array,
     theme: String,
+    want_fonts: js_sys::Function,
     sized: js_sys::Function,
     close: Option<js_sys::Function>,
 ) -> Result<(), JsValue> {
     let fonts = super::read_fonts(&fonts, &metldr_ui::fonts::NAMES)?;
     THEME.with_borrow_mut(|stored| *stored = theme);
+    WANT_FONTS.with_borrow_mut(|stored| *stored = Some(want_fonts));
     CLOSE.with_borrow_mut(|stored| *stored = close);
     let spec = AppSpec {
         fonts: metldr_ui::fonts::retain(fonts),
@@ -61,6 +62,7 @@ pub(super) fn start(
         .full_viewport()
         .window_options(WindowOptions { transparent: true, ..Default::default() })
         .on_frame_drawn(move |runtime| {
+            ask_for_fonts();
             let Some(([_, _, w, h], _)) = runtime.presented(fits) else { return };
             let size = ((w + 2.0 * MARGIN).ceil(), (h + 2.0 * MARGIN).ceil());
             if size != last.replace(size) {

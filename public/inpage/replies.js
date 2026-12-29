@@ -1,17 +1,12 @@
 // Gmail receives only size and dismissal through the page. The extension
 // routes the chosen reply to the compose view that opened this card.
-import init, { inpage_theme, replies_phase, start_replies } from '/chat/rune/metldr_panel.js'
+import { startFrame } from './frame.js'
+import { replies_phase, start_replies } from '/chat/rune/metldr_panel.js'
 
 const post = message => parent.postMessage({ metldr: 'replies', ...message }, '*')
 const phase = report => replies_phase(JSON.stringify(report))
 let job = null
 let pending = null
-
-async function fonts() {
-  const manifest = await (await fetch('/chat/fonts/manifest.json')).json()
-  const read = async name => (await fetch(`/chat/fonts/${name}`)).arrayBuffer()
-  return Promise.all(manifest.fonts.map(read))
-}
 
 async function request(current, name, body) {
   const { thread: emailId, opening } = current
@@ -50,13 +45,8 @@ const actions = (name, opening, body) => {
   void request(job, name, body)
 }
 
-const [files, stored] = await Promise.all([fonts(), chrome.storage.local.get('theme'), init()])
 const sized = (width, height) => post({ size: [width, height] })
-start_replies(files, stored.theme ?? 'catppuccin', sized, () => post({ close: true, opening: job?.opening }), actions)
-chrome.storage.onChanged.addListener((changes, area) => {
-  const theme = area === 'local' ? changes.theme?.newValue : undefined
-  if (typeof theme === 'string') inpage_theme(theme)
-})
+await startFrame(start_replies, sized, () => post({ close: true, opening: job?.opening }), actions)
 // The page's nudges carry no data: the frame pulls its next job itself.
 addEventListener('message', event => {
   if (event.source === parent && event.data?.metldr === 'next') pull()
