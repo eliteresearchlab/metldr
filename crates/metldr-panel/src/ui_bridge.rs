@@ -43,6 +43,7 @@ mod run_details;
 mod task_file;
 mod run_reference;
 mod rune;
+pub(crate) use rune::stop_notice;
 mod saved_source;
 mod settings;
 mod source_updates;
