@@ -804,7 +804,9 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         frame_body = frame_body.children(next_chip(state));
         keys = keys.child(field.min_w(0.0).grow(1.0)).children(new_tab).child(model);
     } else {
-        frame_body = frame_body.child(field.mt(-BORDER)).children(next_chip(state));
+        // Leave one pixel for fractional rounding without moving the controls below.
+        let field = field.min_h(TARGET + BORDER).mt(-2.0 * BORDER);
+        frame_body = frame_body.child(field).children(next_chip(state));
         keys = keys.children(new_tab).child(model).child(row().grow(1.0));
     }
     let keys = keys.child(dictate).children(correction).child(action);
@@ -1102,6 +1104,7 @@ mod tests {
                     let rect = |key| nodes.iter().find(|el| el.key.as_deref() == Some(key)).unwrap().rect;
                     let [left, top, w, h] = rect("rune-composer");
                     let [field_x, field, field_w, height] = rect("rune-composer-field");
+                    assert!(height >= TARGET, "{theme} {width} {height}");
                     let inline = width == 1280.0 && matches!(theme, "light" | "dark");
                     assert_eq!(h, if inline { 56.0 } else { 106.0 });
                     let face = [left + w - INSET - CONTROL, top + h - INSET - CONTROL, CONTROL, CONTROL];
