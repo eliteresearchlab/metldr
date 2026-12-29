@@ -226,11 +226,13 @@ async fn calls_that_arrive_together_run_one_by_one_and_a_failure_closes_the_conv
     let stop = AtomicBool::new(false);
     let mut conversation = queued();
     for (left, id) in [(2, "first"), (1, "second")] {
+        assert!(!conversation.needs_request());
         let call = conversation.next(&stop, left, |_| Ok(())).await.unwrap().unwrap();
         assert_eq!(call.id, id);
         conversation.submit_tool_result(&json!(id)).unwrap();
         assert!(conversation.request()["history"].as_array().unwrap().contains(&json!([id, format!("\"{id}\"")])));
     }
+    assert!(conversation.needs_request());
     assert!(conversation.submit_tool_result(&json!("extra")).is_err());
     let closed = conversation.next(&stop, 1, |_| Ok(())).await.unwrap_err();
     assert_eq!(closed.to_string(), "Plain conversation is closed");
