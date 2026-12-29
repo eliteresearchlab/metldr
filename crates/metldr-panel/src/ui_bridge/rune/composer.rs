@@ -854,6 +854,8 @@ fn menu(state: &State, running: bool) -> Option<El> {
                     if marker.is_none() {
                         let pins = menu_line(typography, p, "pins-open".into(), Some((&PAPERCLIP, 16.0)), "Pinned files and folders", "", false);
                         rows = rows.child(metldr_ui::combobox::option(pins, !super::pins::available(state), false, super::pins::open));
+                        let query = menu_line(typography, p, "bq-open".into(), Some((&TABLE, 15.0)), "Query BigQuery", "", false);
+                        rows = rows.child(metldr_ui::combobox::option(query, !super::pins::available(state), false, super::bigquery::open));
                         let teach = menu_line(typography, p, "rune-teach".into(), Some((&TEACH, 15.0)), "Teach a task", "", false);
                         rows = rows.child(metldr_ui::combobox::option(teach, running, false, tasks::teach));
                     }

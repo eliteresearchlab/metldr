@@ -79,7 +79,7 @@ pub(super) fn extension_id() -> String {
     get(&get(&chrome, "runtime"), "id").as_string().unwrap_or_default()
 }
 
-fn chat_page(sender: &Value) -> bool {
+pub(super) fn chat_page(sender: &Value) -> bool {
     let id = extension_id();
     !id.is_empty() && sender["id"] == id
         && sender["url"] == format!("chrome-extension://{id}/chat.html")

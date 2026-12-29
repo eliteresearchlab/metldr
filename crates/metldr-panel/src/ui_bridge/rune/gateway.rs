@@ -187,7 +187,7 @@ pub(super) struct Gateway {
 }
 
 /// Opens the port to the service worker, which starts it when it sleeps.
-fn connect(listeners: &[JsValue; 2]) -> Result<JsValue, JsValue> {
+pub(super) fn connect(listeners: &[JsValue; 2]) -> Result<JsValue, JsValue> {
     let name = js_sys::Object::new();
     js_sys::Reflect::set(&name, &"name".into(), &"metldr-gateway".into())?;
     let port = crate::call(&crate::chrome_api("runtime")?, "connect", &[name.into()])?;
