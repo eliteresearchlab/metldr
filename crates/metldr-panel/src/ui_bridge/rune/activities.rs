@@ -808,7 +808,7 @@ fn chart_view(chart: &Chart, typography: super::preferences::Typography, palette
         .child(typography.text(chart.source()).color(palette.ink_2).wrap())
 }
 
-pub(super) fn download(filename: &str, kind: &str, text: &str) -> Result<(), JsValue> {
+pub(super) fn text_blob(kind: &str, text: &str) -> Result<web_sys::Blob, JsValue> {
     let global = js_sys::global();
     let blob = js_sys::Reflect::get(&global, &"Blob".into())?.dyn_into::<js_sys::Function>()?;
     let parts = js_sys::Array::new();
@@ -818,7 +818,11 @@ pub(super) fn download(filename: &str, kind: &str, text: &str) -> Result<(), JsV
     let args = js_sys::Array::new();
     args.push(&parts);
     args.push(&options);
-    let blob = js_sys::Reflect::construct(&blob, &args)?.dyn_into::<web_sys::Blob>()?;
+    js_sys::Reflect::construct(&blob, &args)?.dyn_into::<web_sys::Blob>()
+}
+
+pub(super) fn download(filename: &str, kind: &str, text: &str) -> Result<(), JsValue> {
+    let blob = text_blob(kind, text)?;
     download_blob(filename, &blob)
 }
 

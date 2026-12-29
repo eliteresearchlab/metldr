@@ -75,6 +75,8 @@ impl Day {
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Summary {
+    /// UTC end date used by the worker, including across midnight.
+    pub through: String,
     pub days: u32,
     pub summaries: f64,
     pub chat_messages: f64,
@@ -103,6 +105,182 @@ pub struct Summary {
     pub models: Vec<(String, f64)>,
 }
 
+impl Summary {
+    pub fn hourly_partial(&self) -> bool {
+        self.days == 1 && self.per_day.first().is_some_and(|&n| n > self.per_hour.iter().sum::<f64>())
+    }
+
+    pub fn unknown_tokens(&self) -> bool {
+        self.tokens_partial && self.tokens_input == 0.0 && self.tokens_output == 0.0
+    }
+}
+
+/// A selected summary with its UTC bounds and partial-data flags, ready for CSV or JSON export.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Export<'a> {
+    pub from: &'a str,
+    pub to: &'a str,
+    pub custom: bool,
+    pub hourly_partial: bool,
+    pub summary: &'a Summary,
+}
+
+impl<'a> Export<'a> {
+    pub fn new(from: &'a str, to: &'a str, custom: bool, summary: &'a Summary) -> Self {
+        Self { from, to, custom, hourly_partial: summary.hourly_partial(), summary }
+    }
+
+    pub fn filename(&self, extension: &str) -> String {
+        if self.from == self.to {
+            format!("metldr-stats-{}.{extension}", self.from)
+        } else {
+            format!("metldr-stats-{}-to-{}.{extension}", self.from, self.to)
+        }
+    }
+
+    pub fn json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn csv(&self) -> String {
+        use std::fmt::Write;
+        let s = self.summary;
+        let names = s.models.iter().chain(&s.top_domains);
+        let extra: usize = names.map(|(name, _)| name.len() + 20).sum();
+        let mut out = String::with_capacity(768 + s.per_day.len() * 38 + s.per_hour.len() * 28 + extra);
+        let tokens_unknown = s.unknown_tokens();
+        let tokens_note = if tokens_unknown { "unknown (partial)" } else if s.tokens_partial { "partial" } else { "" };
+        let cost_note = if s.cost_partial { "partial" } else { "" };
+        let streak_note = if self.custom { "through end date" } else { "" };
+        out.push_str("section,name,value,note\r\nperiod,from,");
+        write_csv_cell(&mut out, self.from);
+        out.push_str(",UTC\r\nperiod,to,");
+        write_csv_cell(&mut out, self.to);
+        let _ = write!(
+            out,
+            ",UTC\r\n\
+             period,days,{},\r\n\
+             period,custom,{},\r\n\
+             metric,summaries,{},\r\n\
+             metric,chat_messages,{},\r\n\
+             metric,lookups,{},\r\n\
+             metric,words_read,{},\r\n\
+             metric,time_saved_seconds,{},\r\n\
+             metric,pages,{},\r\n\
+             metric,pdfs,{},\r\n\
+             metric,emails,{},\r\n",
+            s.days, self.custom,
+            Finite(s.summaries), Finite(s.chat_messages), Finite(s.lookups), Finite(s.words_read),
+            Finite(s.time_saved_seconds), Finite(s.pages), Finite(s.pdfs), Finite(s.emails),
+        );
+        if tokens_unknown {
+            let _ = write!(out, "metric,tokens_input,,{tokens_note}\r\nmetric,tokens_output,,{tokens_note}\r\n");
+        } else {
+            let _ = write!(
+                out,
+                "metric,tokens_input,{},{tokens_note}\r\nmetric,tokens_output,{},{tokens_note}\r\n",
+                Finite(s.tokens_input), Finite(s.tokens_output),
+            );
+        }
+        let _ = write!(
+            out,
+            "metric,tokens_partial,{},\r\n\
+             metric,cost_usd,{},{cost_note}\r\n\
+             metric,cost_partial,{},\r\n\
+             metric,avg_response_ms,{},\r\n\
+             metric,fastest_response_ms,{},\r\n\
+             metric,current_streak,{},{streak_note}\r\n\
+             metric,longest_streak,{},\r\n",
+            s.tokens_partial, OptFinite(s.cost_usd), s.cost_partial,
+            OptFinite(s.avg_response_ms), OptFinite(s.fastest_response_ms),
+            s.current_streak, s.longest_streak,
+        );
+        let _ = match s.peak_hour {
+            Some(h) => write!(out, "metric,peak_hour,{h:02}:00,UTC\r\n"),
+            None => out.write_str("metric,peak_hour,,UTC\r\n"),
+        };
+        if let Some(first) = day_number(self.from) {
+            for (i, &value) in s.per_day.iter().enumerate() {
+                let (y, m, d) = civil(first + i as i64);
+                let _ = write!(out, "daily,{y:04}-{m:02}-{d:02},{},interactions\r\n", Finite(value));
+            }
+        }
+        if s.days == 1 {
+            let note = if self.hourly_partial { "partial UTC" } else { "UTC" };
+            for (hour, &value) in s.per_hour.iter().enumerate() {
+                let _ = write!(out, "hourly,{hour:02}:00,{},{note}\r\n", Finite(value));
+            }
+        }
+        for (section, list) in [("model", &s.models), ("domain", &s.top_domains)] {
+            for (name, count) in list {
+                let _ = write!(out, "{section},");
+                write_csv_cell(&mut out, name);
+                let _ = write!(out, ",{},\r\n", Finite(*count));
+            }
+        }
+        out
+    }
+}
+
+struct Finite(f64);
+impl std::fmt::Display for Finite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.is_finite() { std::fmt::Display::fmt(&self.0, f) } else { Ok(()) }
+    }
+}
+
+struct OptFinite(Option<f64>);
+impl std::fmt::Display for OptFinite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(v) => Finite(v).fmt(f),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Whether spreadsheet software can treat `value` as a formula instead of literal text.
+/// Preserves finite numeric strings such as `"-2.5"` while flagging ASCII and fullwidth
+/// triggers even after leading whitespace, control chars, a BOM, or bidi/zero-width marks.
+pub fn unsafe_spreadsheet_cell(value: &str) -> bool {
+    let mut trigger = false;
+    for ch in value.chars() {
+        if matches!(ch, '=' | '+' | '-' | '@' | '|' | '＝' | '＋' | '－' | '＠' | '｜' | '\t' | '\r' | '\n') {
+            trigger = true;
+            break;
+        }
+        if !ch.is_whitespace()
+            && !ch.is_control()
+            && !matches!(ch, '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}')
+        {
+            return false;
+        }
+    }
+    trigger && !value.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
+fn write_csv_cell(out: &mut String, value: &str) {
+    let quote = value.contains([',', '"', '\r', '\n']);
+    if quote {
+        out.push('"');
+    }
+    if unsafe_spreadsheet_cell(value) {
+        out.push('\'');
+    }
+    if quote && value.contains('"') {
+        for (i, part) in value.split('"').enumerate() {
+            if i > 0 { out.push_str("\"\""); }
+            out.push_str(part);
+        }
+    } else {
+        out.push_str(value);
+    }
+    if quote {
+        out.push('"');
+    }
+}
+
 /// The summary of the `period` days up to `today` (YYYY-MM-DD, UTC), from every stored day;
 /// streaks look at all of them.
 pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
@@ -112,6 +290,7 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
     let period = period.clamp(1, DAYS_KEPT);
     let first = today - i64::from(period) + 1;
     let mut out = Summary {
+        through: iso(today),
         days: period,
         per_day: vec![0.0; period as usize],
         ..Summary::default()
@@ -578,5 +757,62 @@ mod checks {
         assert!(missing_sum.cost_partial && missing_sum.tokens_partial);
         assert_eq!(site("https://user:pass@www.example.com/a?b#c"), "example.com");
         assert_eq!(site("file://host/path"), "");
+    }
+
+    #[test]
+    fn export_preserves_period_partial_markers_and_neutralizes_spreadsheet_text() {
+        for raw in [
+            "=1+1", "+1+1", "-2+3", "@SUM(1+1)", "|calc",
+            "＝1+1", "＋1", "－1", "＠SUM(1)", "｜calc",
+            "\t=1+1", "\r=1+1", "\n=1+1", "  =1+1",
+            "\u{feff}=cmd|' /C calc'!A0", "\u{200b}=1+1", "\u{202e}+1", "-inf", "+NaN",
+        ] {
+            assert!(unsafe_spreadsheet_cell(raw), "expected unsafe: {raw:?}");
+        }
+        for safe in ["-2.5", "+42", "0", "gpt-4o", "example.com", "2026-11-18", ""] {
+            assert!(!unsafe_spreadsheet_cell(safe), "expected safe: {safe:?}");
+        }
+        for (raw, expected) in [
+            ("=1+1", "'=1+1"),
+            ("a,\"b\"\nc", "\"a,\"\"b\"\"\nc\""),
+            ("=cmd|\"x,y\"", "\"'=cmd|\"\"x,y\"\"\""),
+            ("＝1+1", "'＝1+1"),
+            ("-2.5", "-2.5"),
+            ("gpt-4o", "gpt-4o"),
+        ] {
+            let mut cell = String::new();
+            write_csv_cell(&mut cell, raw);
+            assert_eq!(cell, expected, "raw={raw:?}");
+        }
+        let summary = Summary {
+            days: 1,
+            summaries: 1.0,
+            tokens_partial: true,
+            cost_partial: true,
+            per_day: vec![3.0],
+            per_hour: vec![1.0; 2],
+            models: vec![("=SUM(1,2)".into(), 1.0)],
+            top_domains: vec![("+evil.example".into(), 1.0)],
+            ..Summary::default()
+        };
+        let export = Export::new("2026-11-18", "2026-11-18", true, &summary);
+        assert!(export.hourly_partial);
+        assert_eq!(export.filename("csv"), "metldr-stats-2026-11-18.csv");
+        let csv = export.csv();
+        assert!(csv.contains("period,from,2026-11-18,UTC\r\n"));
+        assert!(csv.contains("period,custom,true,\r\n"));
+        assert!(csv.contains("metric,tokens_input,,unknown (partial)\r\n"));
+        assert!(csv.contains("metric,cost_usd,,partial\r\n"));
+        assert!(csv.contains("hourly,00:00,1,partial UTC\r\n"));
+        assert!(csv.contains("model,\"'=SUM(1,2)\",1,\r\n"));
+        assert!(csv.contains("domain,'+evil.example,1,\r\n"));
+        let json: serde_json::Value = serde_json::from_str(&export.json().unwrap()).unwrap();
+        assert_eq!(json["from"], "2026-11-18");
+        assert_eq!(json["to"], "2026-11-18");
+        assert_eq!(json["custom"], true);
+        assert_eq!(json["hourlyPartial"], true);
+        assert_eq!(json["summary"]["costPartial"], true);
+        assert_eq!(json["summary"]["tokensPartial"], true);
+        assert!(json["summary"]["costUsd"].is_null());
     }
 }

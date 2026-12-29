@@ -3,9 +3,11 @@
 
 use super::preferences::{Palette, Typography};
 use super::*;
+use crate::pins::files::project as destination;
 use ::rune::{El, col, row};
-use metldr_core::stats::{DAYS_KEPT, Summary, iso, range_days};
+use metldr_core::stats::{DAYS_KEPT, Export, Summary, day_number, iso, range_days};
 use serde_json::json;
+use std::cell::Cell;
 
 const PERIODS: [(u32, &str); 6] = [
     (1, "Today"), (7, "7 days"), (30, "30 days"), (90, "90 days"),
@@ -24,11 +26,32 @@ fn utc_today() -> i64 {
     crate::schedule::now().div_euclid(86_400_000)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Format { Csv, Json }
+
+type SaveOutcome = Result<Option<String>, &'static str>;
+type Receipt = RefCell<Option<SaveOutcome>>;
+
+async fn current_export(inbox: &std::rc::Weak<Receipt>, consent: &Cell<u64>, epoch: u64) -> Result<(), &'static str> {
+    if !store::accepted().await || consent.get() != epoch {
+        return Err("Data access changed. Reopen the panel.");
+    }
+    if inbox.strong_count() == 0 {
+        return Err("The selected period changed. Export it again.");
+    }
+    Ok(())
+}
+
 pub(super) struct Stats {
     dates: Option<Box<Dates>>,
     days: u32,
     summary: Option<Summary>,
     inbox: Rc<RefCell<Option<Summary>>>,
+    save_inbox: Rc<Receipt>,
+    pub(super) consent: Rc<Cell<u64>>,
+    verify: bool,
+    saving: Option<Format>,
+    export_status: Option<(bool, String)>,
     wake: Option<::rune::Waker>,
 }
 
@@ -39,6 +62,11 @@ impl Default for Stats {
             days: 30,
             summary: None,
             inbox: Rc::default(),
+            save_inbox: Rc::default(),
+            consent: Rc::default(),
+            verify: false,
+            saving: None,
+            export_status: None,
             wake: None,
         }
     }
@@ -64,6 +92,7 @@ impl Stats {
         }
         self.inbox.borrow_mut().take();
         self.summary = None;
+        self.invalidate_export();
         let request = if let Some(dates) = self.dates.as_mut() {
             let from = dates.from.text.trim();
             let to = dates.to.text.trim();
@@ -95,19 +124,84 @@ impl Stats {
         });
     }
 
-    pub(super) fn poll(&mut self) -> bool {
+    pub(super) fn invalidate_export(&mut self) {
+        if self.saving.take().is_some() {
+            self.save_inbox = Rc::default();
+        }
+        self.export_status = None;
+    }
+
+    pub(super) fn poll(&mut self, visible: bool) -> bool {
+        if !visible || self.dates.as_deref().is_some_and(|d| !d.applied()) {
+            self.invalidate_export();
+        }
         let next = self.inbox.borrow_mut().take();
         let changed = next.is_some();
-        if next.is_some() {
+        if changed {
             self.summary = next;
         }
-        changed
+        let Some(outcome) = self.save_inbox.borrow_mut().take() else { return changed };
+        self.saving = None;
+        self.export_status = match outcome {
+            Ok(Some(message)) => Some((false, message)),
+            Ok(None) => None,
+            Err(error) => Some((true, error.into())),
+        };
+        true
+    }
+
+    fn export(&mut self, format: Format) {
+        if self.saving.is_some() || self.dates.as_deref().is_some_and(|d| !d.applied()) {
+            return;
+        }
+        self.export_status = None;
+        if let Err(error) = self.start_export(format) {
+            self.export_status = Some((true, error.into()));
+        }
+    }
+
+    fn start_export(&mut self, format: Format) -> Result<(), &'static str> {
+        const BUILD: &str = "Could not build the export. Reopen Stats and try again.";
+        let summary = self.summary.as_ref().filter(|s| s.days > 0).ok_or(BUILD)?;
+        let end = day_number(&summary.through).ok_or(BUILD)?;
+        let start = iso(end + 1 - i64::from(summary.days));
+        let export = Export::new(&start, &summary.through, self.dates.is_some(), summary);
+        let (ext, mime, body) = match format {
+            Format::Csv => ("csv", "text/csv", export.csv()),
+            Format::Json => ("json", "application/json", export.json().map_err(|_| BUILD)?),
+        };
+        let name = export.filename(ext);
+        let blob = activities::text_blob(mime, &body).map_err(|_| BUILD)?;
+        // The picker needs the original click. Recheck consent and the period before writing.
+        let picker = self.verify.then(|| destination::choose(&name)).transpose()?;
+        let inbox = Rc::downgrade(&self.save_inbox);
+        let consent = self.consent.clone();
+        let epoch = consent.get();
+        let wake = self.wake.clone();
+        self.saving = Some(format);
+        spawn_local(async move {
+            let outcome = if let Some(picker) = picker {
+                destination::save(picker, &blob, || current_export(&inbox, &consent, epoch)).await
+                    .map(|saved| saved.map(|file| format!("Saved and verified {file}")))
+            } else {
+                current_export(&inbox, &consent, epoch).await.and_then(|()| {
+                    activities::download_blob(&name, &blob)
+                        .map(|()| Some(format!("Started download {name}")))
+                        .map_err(|_| "Could not start the download.")
+                })
+            };
+            let Some(inbox) = inbox.upgrade() else { return };
+            *inbox.borrow_mut() = Some(outcome);
+            if let Some(wake) = wake { wake(); }
+        });
+        Ok(())
     }
 
     fn period(&mut self, days: u32) {
         if days == 0 {
             if self.dates.is_none() {
                 let now = utc_today();
+                self.invalidate_export();
                 self.dates = Some(Box::new(Dates {
                     from: TextEdit::new(&iso(now + 1 - i64::from(self.days))),
                     to: TextEdit::new(&iso(now)),
@@ -212,7 +306,7 @@ impl Stats {
             ),
             (
                 if s.tokens_partial { "Tokens (partial)" } else { "Tokens in, out" },
-                if s.tokens_partial && s.tokens_input == 0.0 && s.tokens_output == 0.0 {
+                if s.unknown_tokens() {
                     "Unknown".into()
                 } else {
                     format!("{}, {}", count(s.tokens_input), count(s.tokens_output))
@@ -260,7 +354,32 @@ impl Stats {
                 .child(typography.text(title).role("heading"))
                 .child(col().w_full().gap(4.0).children(rows));
         }
-        out
+        let ready = self.saving.is_none();
+        let verify = rows::switch(state, "stats-verify", "Save and verify", self.verify, ready,
+            |s, on, _| {
+                s.stats.verify = on;
+                s.stats.export_status = None;
+            });
+        let button = |format, key: &'static str, kind: &'static str| {
+            let verb = if self.verify { "Save" } else { "Download" };
+            let label = format!("{verb} {kind}");
+            let action = rows::action(state, key, &label, false, ready, Cue::Press,
+                move |s, _| s.stats.export(format));
+            rows::pending(action.grow(1.0), self.saving == Some(format))
+        };
+        let buttons = row().w_full().gap(d::GAP).flex_wrap();
+        let buttons = buttons
+            .child(button(Format::Csv, "stats-csv", "CSV"))
+            .child(button(Format::Json, "stats-json", "JSON"));
+        let section = col().w_full().gap(d::HINT);
+        let mut export = section.child(verify).child(buttons);
+        if self.verify {
+            export = export.child(rows::hint(state, "Choose a new file. MetLDR reads it back to check the contents."));
+        }
+        if let Some((error, message)) = &self.export_status {
+            export = export.child(rows::status(state, message.as_str(), *error));
+        }
+        out.child(typography.text("Export").role("heading")).child(export)
     }
 }
 
@@ -286,6 +405,7 @@ impl Dates {
                 self.unchanged() && (key == "stats-from") == range_days(from, from, utc_today()).is_err()
             });
             let input = rows::input(s, key, value, d::TARGET, move |s| {
+                s.stats.invalidate_export();
                 get(s.stats.dates.as_deref_mut().unwrap())
             }).on_submit(Self::submit)
                 .description(error.unwrap_or("YYYY-MM-DD, UTC"))
@@ -380,7 +500,7 @@ fn chart(typography: Typography, palette: &Palette, summary: &Summary) -> El {
         )
     });
     let (title, label) = if hourly {
-        let missing = summary.per_day.first().copied().unwrap_or_default() > total;
+        let missing = summary.hourly_partial();
         let title = if missing { "Hourly activity (partial, UTC)" } else { "Hourly activity (UTC)" };
         let peak = summary.peak_hour.map(|h| format!(", busiest at {h:02}:00 UTC")).unwrap_or_default();
         (title, format!("{} interactions with a recorded hour{peak}", count(total)))
