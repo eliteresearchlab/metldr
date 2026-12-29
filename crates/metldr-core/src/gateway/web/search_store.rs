@@ -99,8 +99,8 @@ thread_local! {
     static FETCHING: Cell<bool> = const { Cell::new(false) };
     /// When storing a source next checks that the search model is kept.
     static MODEL_DUE: Cell<f64> = const { Cell::new(0.0) };
-    /// The sources being stored now.
-    static INDEXING: RefCell<HashSet<String>> = RefCell::default();
+    /// One writer per source. Keep only its latest pending revision.
+    static INDEXING: RefCell<HashMap<String, Option<(String, Source)>>> = RefCell::default();
 }
 
 fn now() -> f64 {
@@ -490,22 +490,37 @@ async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result
     keep(db, id, &hash, &entries, &stale).await
 }
 
-/// A second call for a source being indexed waits for the first.
+/// Background captures can arrive while a write is pending. The current writer drains
+/// the latest capture even if the previous transaction failed.
 pub(super) async fn search_index(text: String, source: Source) -> Result<(), JsValue> {
-    let id = &source.id;
-    if INDEXING.with_borrow(|all| all.contains(id)) {
-        while INDEXING.with_borrow(|all| all.contains(id)) {
-            sleep(100).await;
+    use std::collections::hash_map::Entry;
+    let mut next = INDEXING.with_borrow_mut(|all| match all.entry(source.id.clone()) {
+        Entry::Occupied(mut active) => {
+            active.insert(Some((text, source)));
+            None
         }
+        Entry::Vacant(slot) => {
+            slot.insert(None);
+            Some((text, source))
+        }
+    });
+    if next.is_none() {
         return Ok(());
     }
-    INDEXING.with_borrow_mut(|all| all.insert(id.clone()));
     let mut done = Ok(());
-    if let Some(db) = page_summary::cache().await {
-        done = index(&db, &text, &source).await;
-        db.close();
+    while let Some((text, source)) = next {
+        if let Some(db) = page_summary::cache().await {
+            done = index(&db, &text, &source).await;
+            db.close();
+        }
+        next = INDEXING.with_borrow_mut(|all| {
+            let pending = all.get_mut(&source.id)?.take();
+            if pending.is_none() {
+                all.remove(&source.id);
+            }
+            pending
+        });
     }
-    INDEXING.with_borrow_mut(|all| all.remove(id));
     prune().await;
     done.map_err(js_error)
 }
