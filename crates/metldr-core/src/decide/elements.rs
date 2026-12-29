@@ -183,7 +183,7 @@ fn score(x: &[f32; INPUTS]) -> f32 {
 fn parse(line: &str) -> Option<(&str, Cow<'_, str>, bool)> {
     let rest = line.trim_start().strip_prefix("- ")?;
     let end = rest.find([' ', ':']).unwrap_or(rest.len());
-    let (role, mut rest) = rest.split_at(end);
+    let (role, rest) = rest.split_at(end);
     let mut name = Cow::Borrowed("");
     if let Some(quoted) = rest.strip_prefix(" \"") {
         let first = memchr::memchr2(b'"', b'\\', quoted.as_bytes());
@@ -191,20 +191,24 @@ fn parse(line: &str) -> Option<(&str, Cow<'_, str>, bool)> {
             let after = &quoted[at + 1..];
             return Some((role, Cow::Borrowed(&quoted[..at]), after.contains("[ref=")));
         }
-        let name = name.to_mut();
+        let decoded = name.to_mut();
         let mut chars = quoted.char_indices();
         while let Some((i, c)) = chars.next() {
             match c {
-                '\\' => name.extend(chars.next().map(|(_, escaped)| escaped)),
-                '"' => {
-                    rest = &quoted[i + 1..];
-                    break;
-                }
-                c => name.push(c),
+                '\\' => decoded.push(chars.next()?.1),
+                '"' => return Some((role, name, quoted[i + 1..].contains("[ref="))),
+                c => decoded.push(c),
             }
         }
+        return None;
     }
     Some((role, name, rest.contains("[ref=")))
+}
+
+/// The accessible name alone. Keep refs, field values and selection details local.
+pub fn control_name(line: &str) -> Option<Cow<'_, str>> {
+    let (_, name, has_ref) = parse(line)?;
+    has_ref.then_some(name)
 }
 
 /// The controls of a page outline, best first for `goal`: each line's text without its

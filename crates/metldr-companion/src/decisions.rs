@@ -1,6 +1,6 @@
 //! Hosted decisions for the browser tools: when the user has a System One connection, its model
 //! reorders the element scout's shortlist; otherwise, and on any failure, the scout's own order
-//! stands. Only the step's goal, the recent actions and the shortlisted control lines are sent.
+//! stands. Only the step's goal, the recent actions and the shortlisted control names are sent.
 
 use crate::https_profile::Profile;
 use serde_json::json;
@@ -24,15 +24,27 @@ pub(crate) async fn rerank<'a>(
     previous: &[&str],
     lines: &[&'a str],
 ) -> Option<(Vec<&'a str>, Option<f32>)> {
-    let profile = route()?;
     if lines.len() < 2 {
         return None;
     }
-    let client = profile.system_one_client().ok()?;
+    let client = route()?.system_one_client().ok()?;
+    order(&client, goal, previous, lines).await
+}
+
+pub(crate) async fn order<'a>(
+    client: &metldr_system_one::Client,
+    goal: &str,
+    previous: &[&str],
+    lines: &[&'a str],
+) -> Option<(Vec<&'a str>, Option<f32>)> {
+    let names: Vec<_> = lines.iter()
+        .map(|line| metldr_core::decide::elements::control_name(line))
+        .collect::<Option<_>>()?;
+    let options: Vec<&str> = names.iter().map(|name| name.as_ref()).collect();
     let state = json!({"goal": goal, "recent actions, newest first": previous});
     let instructions = "Which page control should the browser agent act on next to reach the goal?";
     let stop = AtomicBool::new(false);
-    let choice = client.choose(&state, instructions, lines, &stop).await.ok()?;
+    let choice = client.choose(&state, instructions, &options, &stop).await.ok()?;
     let mut order: Vec<usize> = (0..lines.len()).collect();
     // A stable sort keeps the scout's order among options the model rates the same.
     order.sort_by(|&a, &b| choice.probabilities[b].total_cmp(&choice.probabilities[a]));
