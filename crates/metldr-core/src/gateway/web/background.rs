@@ -175,14 +175,15 @@ async fn dispatch(
 }
 
 async fn email_summary_answer(mut msg: Value, stop: &StreamCancel, cache: &Rc<StreamCancel>) -> Value {
-    let id = msg["emailId"].as_str().map(str::to_owned);
     let content = match msg["emailContent"].take() {
         Value::String(text) => text,
         _ => String::new(),
     };
     let force = msg["forceRegenerate"].as_bool().unwrap_or(false);
+    let metadata = msg["metadata"].take();
+    let id = msg["emailId"].as_str();
     let summary = match cache_ready().await {
-        Ok(()) => email::email_summary(content, id, msg["metadata"].take(), force, stop, cache).await,
+        Ok(()) => email::email_summary(content, id, metadata, force, stop, cache).await,
         Err(error) => Err(error),
     };
     match summary {

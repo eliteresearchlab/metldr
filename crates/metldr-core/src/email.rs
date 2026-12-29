@@ -398,7 +398,11 @@ pub fn metadata_context(metadata: &Value) -> String {
     line("Date", text_of(metadata, "date"));
     line("Subject", text_of(metadata, "subject"));
     line("Participants", text_of(metadata, "participants"));
-    line("Message Count", metadata["emailCount"].as_u64().filter(|n| *n > 0).map(|n| n.to_string()));
+    if metadata["partial"] == true {
+        out.push_str("\nSome messages are missing from this thread.");
+    } else {
+        line("Message Count", metadata["emailCount"].as_u64().filter(|n| *n > 0).map(|n| n.to_string()));
+    }
     out.push_str("\n\n");
     out
 }
