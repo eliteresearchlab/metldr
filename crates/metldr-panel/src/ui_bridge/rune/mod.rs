@@ -2439,7 +2439,7 @@ fn page_body(state: &State, bar: Option<El>, composer: Option<El>, head: Option<
         .grow(1.0)
         .min_h(0.0);
     let scroll = metldr_ui::scroll_area::viewport(scroll, "Messages", true);
-    let paused = (!matches!(state.session, Session::Notice)).then(|| tasks::schedules::notice(state)).flatten();
+    let paused = tasks::schedules::notice(state);
     // Give the lower spacer a little more room to keep the prompt above centre.
     let centered = start.is_some() && dock == "composer-dock";
     let title = centered.then(|| {
@@ -2594,7 +2594,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         return panel.view(state);
     }
     if matches!(state.session, Session::Notice) {
-        return card(state, Vec::new(), page_body(state, None, None, None, data_use::view(state), None));
+        return card(state, Vec::new(), data_use::view(state));
     }
     if state.settings_open {
         return settings_view(state, cx);

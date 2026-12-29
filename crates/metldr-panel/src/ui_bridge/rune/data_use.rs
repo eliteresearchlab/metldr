@@ -5,12 +5,14 @@ use super::*;
 
 const POLICY: &str = "https://github.com/eliteresearchlab/metldr/blob/main/PRIVACY.md";
 
-const POINTS: [(&str, &str); 5] = [
-    ("Sent to the model you choose", "Your questions, and the page, PDF or Gmail thread they are about. An open thread is summarized as you read it. The model runs on this device, at the service your key belongs to, or in your installed agent."),
-    ("Sent to look things up", "A word you double click, to dictionaryapi.dev and then your model, unless a dictionary you downloaded has it."),
-    ("Dictation", "Chrome can turn speech into text on this device. If you agree, metldr can send a recording to OpenAI, Groq or your local server instead. metldr never saves audio."),
-    ("Kept on this device", "Your chats, projects, taught tasks and their schedules, summaries, the text you can search, your keys and daily counts of what you used. Removing metldr from Chrome deletes what it kept there."),
-    ("Never", "metldr has no server. Your data is not sold, used for ads or used to train models by metldr."),
+const POINTS: [(&str, &str); 7] = [
+    ("Your chosen model", "Your local model, provider or installed agent can read questions, notes, recent chats, pages and PDFs."),
+    ("Gmail", "Your model reads threads on request. Saved summaries can refresh automatically when the message count changes."),
+    ("Search everything", "Your model can get your query even without matches and read matching text from saved pages, PDFs and emails."),
+    ("Word lookup", "If local lookup fails, dictionaryapi.dev gets the word and language. Your model may then get the sentence."),
+    ("Dictation", "Chrome transcribes locally. You can approve sending audio to OpenAI, Groq or a local server. metldr saves no audio."),
+    ("Local storage", "Removing metldr clears chats, projects, tasks, schedules, summaries, search text, keys and usage counts stored in Chrome."),
+    ("Privacy", "metldr has no server and never sells your data or uses it for ads or training."),
 ];
 
 fn open_policy(state: &mut State, _: &mut Tx) {
@@ -35,20 +37,29 @@ fn accepted_now(state: &mut State, _: &mut Tx) {
 pub(super) fn view(state: &State) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
     let point = |(title, text): (&str, &str)| {
-        let title = typography.text(title).font(typography.font(13.0, 500.0)).color(p.ink).role("heading").level(2);
-        col().w_full().gap(4.0).child(title).child(typography.text(text).wrap().color(p.ink_2))
+        let heading = typography.text(title).font(d::action(typography)).role("heading").level(2);
+        let description = typography.text(text).wrap().color(p.ink_2);
+        col().w_full().gap(d::HINT).child(heading).child(description)
     };
     let error = state.updates.as_ref().and_then(|updates| updates.presentation.borrow().error.clone());
     let label = "Accept and continue";
-    let accept = row().key("data-use-accept").min_h(44.0).px(16.0).items_center().radius(8.0).fill(p.ink).label(label).child(typography.legend(label).color(p.surface));
+    let accept = row()
+        .key("data-use-accept").min_h(d::TARGET).px(d::INSET).items_center()
+        .radius(p.action_radius()).fill(p.ink).label(label)
+        .child(typography.legend(label).color(p.surface));
     let accept = metldr_ui::button::button(accept, Default::default(), accepted_now).press_scale(theme::PRESS_SCALE);
-    let policy = conversations::button(p, typography, "Privacy policy", "data-use-policy".into(), true, open_policy);
-    col()
+    let policy = conversations::sheet_button(p, typography, "Privacy policy", "data-use-policy".into(), true, open_policy);
+    let actions = row().flex_wrap().items_center().gap(d::PAD).child(accept).child(policy);
+    let title = hero(typography, "How metldr uses your data", false).color(p.ink);
+    let body = col()
         .key("data-use")
-        .w_full()
-        .gap(16.0)
-        .child(hero(typography, "How metldr uses your data", false).color(p.ink).role("heading").level(1))
+        .w_full().max_w(COLUMN).pb(d::INSET)
+        .gap(d::INSET)
+        .child(title.role("heading").level(1))
         .children(POINTS.map(point))
         .children(error.map(|error| typography.text(error).role("status").wrap().color(p.red)))
-        .child(row().flex_wrap().items_center().gap(8.0).child(accept).child(policy))
+        .child(actions);
+    let scroll = col().key("data-use-scroll").w_full().grow(1.0).min_h(0.0)
+        .px(d::INSET).pt(d::SIDE).items_center().child(body);
+    metldr_ui::scroll_area::viewport(scroll, "Data use", false)
 }
