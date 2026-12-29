@@ -1,4 +1,4 @@
-.PHONY: rust check test check-rust companion dev-install
+.PHONY: rust check test check-rust companion dev-install release
 .PHONY: check-codex check-panel check-claude check-pi check-opencode check-google check-chat check-credentials
 
 # Every crate but the PDF module, which needs PDFium and is checked by check-rust.
@@ -36,6 +36,9 @@ check-rust:
 
 companion:
 	cargo build $(WORKSPACE) --release -p metldr-companion --bin metldr-companion
+
+release:
+	node scripts/package-release.mjs
 
 # Builds the extension and the companion, then registers the companion with every installed
 # Chromium browser for the unpacked extension in dist. Load dist in chrome://extensions once.
