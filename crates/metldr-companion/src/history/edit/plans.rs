@@ -3,7 +3,7 @@ use crate::{
     Result,
     history::schema::{APPROVAL_MODES, Record, TASK_PLANS, encode},
     browser_owner::ApprovalMode,
-    model::valid_request_id,
+    model::{Status, valid_request_id},
 };
 use redb::ReadableTable;
 use serde::{Deserialize, Serialize};
@@ -51,20 +51,23 @@ impl Edit<'_> {
         scope: &super::Selection,
         state: &crate::model::Store,
     ) -> Result<Option<serde_json::Value>> {
-        let run = state
-            .view
-            .runs
-            .iter()
-            .find(|run| !run.status.terminal())
-            .or_else(|| state.view.runs.last());
+        let runs = &state.view.runs;
+        let run = runs.iter().find(|run| !run.status.terminal()).or_else(|| runs.last());
         let Some(run) = run else { return Ok(None) };
         let execution = self.current_execution(scope, &run.id)?;
-        Ok(self.task_plan(&execution)?.map(|plan| {
-            serde_json::json!({
-                "run": run.id, "proposer": if plan.proposer.is_empty() { "Agent" } else { &plan.proposer }, "goal": plan.goal, "intended_effects": plan.intended_effects,
-                "scope": plan.scope, "revision": plan.revision, "state": plan.state
-            })
-        }))
+        let Some(plan) = self.task_plan(&execution)? else { return Ok(None) };
+        if plan.state == PlanState::Proposed && run.status != Status::Running {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::json!({
+            "run": run.id,
+            "proposer": if plan.proposer.is_empty() { "Agent" } else { &plan.proposer },
+            "goal": plan.goal,
+            "intended_effects": plan.intended_effects,
+            "scope": plan.scope,
+            "revision": plan.revision,
+            "state": plan.state
+        })))
     }
 
     /// The chat's approval mode: Ask until the user picks another.
@@ -107,7 +110,7 @@ impl Edit<'_> {
         execution: &Execution,
         mut plan: TaskPlan,
     ) -> Result<TaskPlan> {
-        if self.run(execution, execution.run())?.status != crate::model::Status::Running {
+        if self.run(execution, execution.run())?.status != Status::Running {
             return Err(PlanError::Invalid.into());
         }
         if self.browser_open(execution, execution.run())?.is_some() {
