@@ -33,7 +33,7 @@ use wasm_bindgen::prelude::*;
 const WIDTH: f32 = 340.0;
 
 /// Chat: a speech bubble (Lucide message-circle).
-const MESSAGE: Icon = Icon {
+pub(super) const MESSAGE: Icon = Icon {
     name: "metldr-message-circle",
     view: 24.0,
     body: "<path d=\"M7.9 20A9 9 0 1 0 4 16.1L2 22Z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",

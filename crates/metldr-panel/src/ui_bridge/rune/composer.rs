@@ -61,7 +61,7 @@ const STOP: Icon = Icon {
     view: 24.0,
     body: "<rect x=\"6\" y=\"6\" width=\"12\" height=\"12\" rx=\"2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"/>",
 };
-const MIC: Icon = Icon {
+pub(super) const MIC: Icon = Icon {
     name: "metldr-mic",
     view: 24.0,
     body: "<path d=\"M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
