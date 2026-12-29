@@ -8,7 +8,7 @@ use metldr_core::stats::Summary;
 use serde_json::json;
 
 /// The periods the screen offers, in days.
-const PERIODS: [(u32, &str); 3] = [(7, "7 days"), (30, "30 days"), (90, "90 days")];
+const PERIODS: [(u32, &str); 4] = [(1, "Today"), (7, "7 days"), (30, "30 days"), (90, "90 days")];
 const CHART_HEIGHT: f32 = 72.0;
 
 pub(super) struct Stats {
@@ -101,8 +101,11 @@ impl Stats {
             axis: ::rune::FocusAxis::Horizontal,
             ..Default::default()
         };
-        let periods =
-            metldr_ui::choice::radio_group(row().key("stats-period").gap(6.0), "Period", group);
+        let options = row()
+            .key("stats-period")
+            .gap(6.0)
+            .flex_wrap();
+        let periods = metldr_ui::choice::radio_group(options, "Period", group);
         let mut out = col().w_full().gap(12.0).child(periods.children(choices));
         let Some(s) = &self.summary else {
             return out.child(
@@ -162,7 +165,7 @@ impl Stats {
                 .flex_wrap()
                 .children(tiles),
         );
-        out = out.child(chart(typography, palette, &s.per_day));
+        out = out.child(chart(typography, palette, s));
         for (title, list) in [("Models", &s.models), ("Sites", &s.top_domains)] {
             if list.is_empty() {
                 continue;
@@ -223,11 +226,13 @@ fn tile(typography: Typography, palette: &Palette, label: &str, value: String) -
         )
 }
 
-/// Interactions per day as bars, oldest on the left, named in words for screen readers.
-fn chart(typography: Typography, palette: &Palette, per_day: &[f64]) -> El {
-    let most = per_day.iter().copied().fold(0.0, f64::max);
-    let total: f64 = per_day.iter().sum();
-    let bars = per_day.iter().map(|&n| {
+/// Today's bars use UTC hours, the same clock as the daily totals.
+fn chart(typography: Typography, palette: &Palette, summary: &Summary) -> El {
+    let hourly = summary.days == 1;
+    let values = if hourly { &summary.per_hour } else { &summary.per_day };
+    let most = values.iter().copied().fold(0.0, f64::max);
+    let total: f64 = values.iter().sum();
+    let bars = values.iter().map(|&n| {
         let h = if most > 0.0 {
             (n / most) as f32 * CHART_HEIGHT
         } else {
@@ -245,16 +250,22 @@ fn chart(typography: Typography, palette: &Palette, per_day: &[f64]) -> El {
                 }),
         )
     });
-    let label = format!(
-        "Interactions per day over {} days: {} in all, at most {} in a day",
-        per_day.len(),
-        count(total),
-        count(most)
-    );
-    col()
+    let (title, label) = if hourly {
+        let missing = summary.per_day.first().copied().unwrap_or_default() > total;
+        let title = if missing { "Hourly activity (partial, UTC)" } else { "Hourly activity (UTC)" };
+        let peak = summary.peak_hour.map(|h| format!(", busiest at {h:02}:00 UTC")).unwrap_or_default();
+        (title, format!("{} interactions with a recorded hour{peak}", count(total)))
+    } else {
+        let label = format!(
+            "Interactions per day over {} days: {} in all, at most {} in a day",
+            values.len(), count(total), count(most)
+        );
+        ("Activity", label)
+    };
+    let plot = col()
         .w_full()
         .gap(6.0)
-        .child(typography.text("Activity").role("heading"))
+        .child(typography.text(title).wrap().role("heading"))
         .child(
             row()
                 .key("stats-chart")
@@ -264,7 +275,16 @@ fn chart(typography: Typography, palette: &Palette, per_day: &[f64]) -> El {
                 .role("img")
                 .label(label)
                 .children(bars.map(El::a11y_hidden)),
-        )
+        );
+    if !hourly {
+        return plot;
+    }
+    let labels = ["00", "06", "12", "18", "23"].map(|hour| typography.legend(hour).color(palette.ink_2));
+    let axis = row()
+        .w_full()
+        .justify_between()
+        .children(labels);
+    plot.child(axis.a11y_hidden())
 }
 
 /// A count as people read it: 980, 1.25K, 12.5M, 125B.

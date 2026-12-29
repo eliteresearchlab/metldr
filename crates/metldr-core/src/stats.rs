@@ -77,6 +77,8 @@ pub struct Summary {
     pub peak_hour: Option<u8>,
     /// Interactions on each day of the period, oldest first.
     pub per_day: Vec<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub per_hour: Vec<f64>,
     pub top_domains: Vec<(String, f64)>,
     pub models: Vec<(String, f64)>,
 }
@@ -104,7 +106,7 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
         let Some(n) = day_number(&day.date) else {
             continue;
         };
-        if day.active() {
+        if n <= today && day.active() {
             active.push(n);
         }
         if n < first || n > today {
@@ -151,6 +153,9 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
         .filter(|(_, v)| **v > 0.0)
         .max_by(|a, b| a.1.total_cmp(b.1))
         .map(|(h, _)| h as u8);
+    if period == 1 {
+        out.per_hour = hours.to_vec();
+    }
     out.top_domains = top(domains);
     out.models = top(models);
     (out.current_streak, out.longest_streak) = streaks(active, today);
@@ -238,13 +243,12 @@ pub enum Read {
 
 /// `event` added to `day` (a stored record, or null for a new day `date`). Fields the record
 /// already holds and this does not touch are kept.
-pub fn record(day: serde_json::Value, date: &str, event: &Event) -> serde_json::Value {
+pub fn record(day: serde_json::Value, date: &str, hour: usize, event: &Event) -> serde_json::Value {
     use serde_json::{Map, Value, json};
     let mut map = match day {
         Value::Object(map) => map,
         _ => Map::from_iter([
             ("date".to_owned(), json!(date)),
-            ("hourlyActivity".to_owned(), json!(vec![0u8; 24])),
             ("topDomains".to_owned(), json!({})),
             ("modelUsage".to_owned(), json!({})),
         ]),
@@ -286,7 +290,7 @@ pub fn record(day: serde_json::Value, date: &str, event: &Event) -> serde_json::
             add(counts, key, 1.0);
         }
     }
-    match *event {
+    let interactions = match *event {
         Event::Chat { tokens, cost, ms, model } => {
             add(&mut map, "chatMessagesSent", 1.0);
             add(&mut map, "chatMessagesReceived", 1.0);
@@ -302,6 +306,7 @@ pub fn record(day: serde_json::Value, date: &str, event: &Event) -> serde_json::
             timed(&mut map, ms);
             put(&mut map, "usedChat", json!(true));
             count(&mut map, "modelUsage", model);
+            2.0
         }
         Event::Summary {
             of,
@@ -326,12 +331,26 @@ pub fn record(day: serde_json::Value, date: &str, event: &Event) -> serde_json::
             put(&mut map, "usedSummary", json!(true));
             count(&mut map, "modelUsage", model);
             count(&mut map, "topDomains", site);
+            1.0
         }
         Event::Lookup => {
             add(&mut map, "wordsLookedUp", 1.0);
             put(&mut map, "usedWordLookup", json!(true));
+            1.0
         }
-        Event::Replies(n) => add(&mut map, "replySuggestionsGenerated", n),
+        Event::Replies(n) => {
+            add(&mut map, "replySuggestionsGenerated", n);
+            0.0
+        }
+    };
+    if interactions > 0.0 && hour < 24 {
+        if !map.get("hourlyActivity").is_some_and(Value::is_array) {
+            put(&mut map, "hourlyActivity", json!([]));
+        }
+        if let Some(Value::Array(hours)) = map.get_mut("hourlyActivity") {
+            hours.resize_with(24, || json!(0));
+            hours[hour] = json!(hours[hour].as_f64().unwrap_or_default() + interactions);
+        }
     }
     Value::Object(map)
 }
@@ -388,7 +407,7 @@ mod checks {
             ms: 800.0,
             model: "m",
         };
-        let new = record(json!(null), "2026-11-18", &chat);
+        let new = record(json!(null), "2026-11-18", 13, &chat);
         assert_eq!(new["date"], "2026-11-18");
         assert_eq!(
             (
@@ -398,13 +417,17 @@ mod checks {
             ),
             (Some(1.0), Some(100.0), Some(0.25))
         );
+        let today = summarize(&[day(new.clone())], "2026-11-18", 1);
+        assert_eq!(today.peak_hour, Some(13));
+        assert_eq!(today.per_hour[13], 2.0);
+        assert_eq!(today.per_hour.iter().sum::<f64>(), today.per_day[0]);
         let totals = |entry| summarize(&[day(entry)], "2026-11-18", 7);
         let priced = totals(new.clone());
         assert_eq!(priced.cost_usd, Some(0.25));
         assert!(!priced.cost_partial && !priced.tokens_partial);
         let prior = json!({"date":"2026-11-18","chatMessagesReceived":1});
         assert_eq!(totals(prior.clone()).cost_usd, None);
-        let mixed = totals(record(prior, "2026-11-18", &chat));
+        let mixed = totals(record(prior, "2026-11-18", 13, &chat));
         assert_eq!(mixed.cost_usd, Some(0.25));
         assert!(mixed.cost_partial && mixed.tokens_partial);
         let mut old = new.clone();
@@ -419,8 +442,9 @@ mod checks {
             site: "example.com",
         };
         let day = record(
-            record(old, "2026-11-18", &summary),
+            record(old, "2026-11-18", 13, &summary),
             "2026-11-18",
+            14,
             &Event::Lookup,
         );
         assert_eq!(day["avgResponseTimeMs"], 600.0);
