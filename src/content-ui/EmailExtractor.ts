@@ -113,7 +113,7 @@ function fields(message: MessageView) {
     date = message.getDateString()
     body = message.getBodyElement()?.innerText
   } catch { /* a message Gmail has not drawn */ }
-  return { from, date, body }
+  return [from, date, body] as const
 }
 
 async function read(view: ThreadView, thread: string, signal: AbortSignal) {
@@ -130,7 +130,8 @@ async function read(view: ThreadView, thread: string, signal: AbortSignal) {
     thread,
     subject: view.getSubject(),
     count: messages.length,
-    messages: loaded.map((m, i) => ({ ...fields(m), to: to[i] })),
+    messages: loaded.map(fields),
+    to,
   }
 }
 
