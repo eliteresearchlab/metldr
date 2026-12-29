@@ -24,6 +24,7 @@ pub(crate) struct Backup {
 }
 
 struct Record {
+    value: JsValue,
     info: Backup,
     handle: JsValue,
     body: Blob,
@@ -73,7 +74,7 @@ fn decode(value: JsValue) -> Result<Record, JsValue> {
         return Err(JsValue::NULL);
     }
     let info = Backup { id, name, size: size as u32, saved_ms };
-    Ok(Record { info, handle, body, crc: crc as u32 })
+    Ok(Record { value, info, handle, body, crc: crc as u32 })
 }
 
 async fn records() -> Result<Vec<Record>, JsValue> {
@@ -89,12 +90,30 @@ async fn read(id: &str) -> Result<Record, JsValue> {
     Ok(record)
 }
 
-async fn replace(selected: &JsValue, snapshot: &Blob) -> Result<(), JsValue> {
+async fn swap(add: Option<&JsValue>, remove: Option<&str>) -> Result<(), JsValue> {
+    let (tx, store) = open(true).await?;
+    if let Some(value) = add { store.add(value)?; }
+    if let Some(id) = remove && let Err(error) = store.delete(&id.into()) {
+        let _ = tx.abort();
+        return Err(error);
+    }
+    idb::finished(&tx).await?;
+    Ok(())
+}
+
+/// The previous row stays in memory only until the write is cancelled or close starts.
+pub(super) struct Pending {
+    id: String,
+    crc: u32,
+    prior: Option<JsValue>,
+}
+
+async fn replace(selected: &JsValue, snapshot: &Blob) -> Result<Pending, JsValue> {
     check_kind(selected, "file")?;
     let mut prior = None;
     for row in records().await? {
-        let same = await_call(selected, "isSameEntry", &[row.handle]).await?;
-        if same.as_bool().ok_or(JsValue::NULL)? && prior.replace(row.info.id).is_some() {
+        let same = await_call(selected, "isSameEntry", std::slice::from_ref(&row.handle)).await?;
+        if same.as_bool().ok_or(JsValue::NULL)? && prior.replace(row).is_some() {
             return Err(JsValue::NULL);
         }
     }
@@ -109,24 +128,29 @@ async fn replace(selected: &JsValue, snapshot: &Blob) -> Result<(), JsValue> {
     ])?;
     decode(value.clone())?;
     // A new key makes an old confirmation harmless. No intermediate row survives a crash.
-    let (tx, store) = open(true).await?;
-    store.add(&value)?;
-    if let Some(old) = prior && let Err(error) = store.delete(&old.into()) {
-        let _ = tx.abort();
-        return Err(error);
-    }
-    idb::finished(&tx).await?;
-    let saved = read(&id).await?;
-    if saved.crc != crc || await_call(selected, "isSameEntry", &[saved.handle]).await? != JsValue::TRUE
-        || !save::same_bytes(snapshot, &saved.body).await {
-        return Err(JsValue::NULL);
-    }
-    Ok(())
+    swap(Some(&value), prior.as_ref().map(|r| r.info.id.as_str())).await?;
+    Ok(Pending { id, crc, prior: prior.map(|r| r.value) })
 }
 
 /// Call inside locked(), before touching the original.
-pub(crate) async fn store(selected: &JsValue, snapshot: &Blob) -> Result<(), String> {
+pub(super) async fn store(selected: &JsValue, snapshot: &Blob) -> Result<Pending, String> {
     replace(selected, snapshot).await.map_err(|_| FAILED.into())
+}
+
+impl Pending {
+    pub(super) async fn verify(&self, selected: &JsValue, snapshot: &Blob) -> Result<(), String> {
+        let saved = read(&self.id).await.map_err(|_| FAILED)?;
+        if saved.crc != self.crc || await_call(selected, "isSameEntry", &[saved.handle]).await.ok() != Some(JsValue::TRUE)
+            || !save::same_bytes(snapshot, &saved.body).await {
+            return Err(FAILED.into());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn restore(self) -> Result<(), String> {
+        swap(self.prior.as_ref(), Some(&self.id)).await
+            .map_err(|_| "The original was not updated. Could not restore the previous backup.".into())
+    }
 }
 
 pub(crate) async fn list() -> Result<Vec<Backup>, String> {
@@ -149,9 +173,7 @@ pub(crate) async fn remove(id: &str) -> Result<(), String> {
     let id = id.to_owned();
     locked(async move {
         read(&id).await.map_err(|_| REMOVE)?;
-        let (tx, store) = open(true).await.map_err(|_| REMOVE)?;
-        store.delete(&id.into()).map_err(|_| REMOVE)?;
-        idb::finished(&tx).await.map_err(|_| REMOVE)?;
+        swap(None, Some(&id)).await.map_err(|_| REMOVE)?;
         Ok(String::new())
     }).await.map(|_| ())
 }

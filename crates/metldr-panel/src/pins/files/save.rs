@@ -12,9 +12,17 @@ const VERIFY: &str = "The copy was written but could not be verified. Check the 
 const REFUSED: &str = "Allow editing this file to update the original.";
 const UPDATE_FAILED: &str = "Could not update the original. Check the file and its recovery copy.";
 
+fn write_access() -> Result<JsValue, JsValue> {
+    object(&[("mode", "readwrite".into())])
+}
+
 pub(crate) fn request_write(handle: &JsValue) -> Result<JsValue, JsValue> {
-    let options = object(&[("mode", "readwrite".into())])?;
-    call(handle, "requestPermission", &[options])
+    call(handle, "requestPermission", &[write_access()?])
+}
+
+pub(super) async fn writable(handle: &JsValue) -> bool {
+    let Ok(access) = write_access() else { return false };
+    await_call(handle, "queryPermission", &[access]).await.is_ok_and(|state| state == "granted")
 }
 
 // Call inside the button press so Chrome receives the original user activation.
@@ -63,27 +71,38 @@ impl Original {
         let Self::Sheet { snapshot, .. } = self else { return Err(REFUSED.into()) };
         if edited.size() > super::super::sheets::MAX_INPUT as f64 { return Err(DENIED.into()); }
         let unchanged = || async {
-            if !current().await || string_property(source, "name").as_deref() != Ok(name) { return false; }
-            let Ok(live) = file(source).await else { return false };
-            self.verify(snapshot, &live).await && current().await
+            if !current().await || string_property(source, "name").as_deref() != Ok(name) { return Err(CHANGED); }
+            if !writable(source).await { return Err(REFUSED); }
+            let live = file(source).await.map_err(|_| CHANGED)?;
+            if !self.verify(snapshot, &live).await { return Err(CHANGED); }
+            if !writable(source).await { return Err(REFUSED); }
+            if !current().await { return Err(CHANGED); }
+            Ok(())
         };
-        if !unchanged().await { return Err(CHANGED.into()); }
+        unchanged().await?;
         let exclusive = object(&[("mode", "exclusive".into())]).map_err(|_| REFUSED)?;
         let stream = await_call(source, "createWritable", &[exclusive]).await.map_err(|_| REFUSED)?;
+        let mut pending = None;
         let result = async {
             if !current().await { return Err(CHANGED.to_owned()); }
             await_call(&stream, "write", &[edited.clone().into()]).await.map_err(|_| UPDATE_FAILED)?;
             // Stage the write first so a rejected write leaves the previous backup intact.
-            if !unchanged().await { return Err(CHANGED.into()); }
-            super::backup::store(source, snapshot).await?;
-            if !unchanged().await { return Err(CHANGED.into()); }
-            await_call(&stream, "close", &[]).await.map_err(|_| UPDATE_FAILED)?;
+            unchanged().await?;
+            let backup = super::backup::store(source, snapshot).await?;
+            pending.insert(backup).verify(source, snapshot).await?;
+            unchanged().await?;
             Ok(())
         }.await;
         if let Err(error) = result {
             let _ = await_call(&stream, "abort", &[]).await;
+            if let Some(backup) = pending {
+                backup.restore().await?;
+            }
             return Err(error);
         }
+        // Once close starts the file may have changed, even if the promise rejects.
+        drop(pending);
+        await_call(&stream, "close", &[]).await.map_err(|_| UPDATE_FAILED)?;
         let saved = file(source).await.map_err(|_| UPDATE_FAILED)?;
         if !self.verify(edited, &saved).await { return Err(UPDATE_FAILED.into()); }
         Ok(name.to_owned())
