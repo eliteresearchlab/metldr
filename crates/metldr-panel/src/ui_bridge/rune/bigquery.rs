@@ -234,6 +234,7 @@ impl Panel {
                     .child(rows::action(s, "bq-new", "New query", false, true, Cue::Press, reset))
             }
         };
-        screen(s, "BigQuery", "bq", body, close)
+        // Never slide an approval button through the previous form's controls.
+        screen(s, "BigQuery", "bq", body, close).instant_changes()
     }
 }

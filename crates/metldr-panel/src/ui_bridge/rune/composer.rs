@@ -435,7 +435,8 @@ fn menu_line(
     row()
         .key(key)
         .w_full()
-        .h(TARGET)
+        // The menu starts at 95% scale. Keep each option tappable throughout.
+        .h(super::d::ROW)
         .gap(10.0)
         .px(8.0)
         .center_y()
