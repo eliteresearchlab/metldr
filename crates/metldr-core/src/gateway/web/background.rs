@@ -268,8 +268,9 @@ impl WordSource<'_> {
         let ask = to_js(&json!({"type": "WORD_CONTEXT", "id": self.id, "check": check}));
         let target = to_js(&json!({"documentId": self.document}));
         let reply = promise(tabs_send(self.tab, &ask, &target)).await.ok()?;
-        let text = reply.as_string()?;
-        (text.encode_utf16().count() <= 1024 && consented().await).then_some(text)
+        let text = reply.dyn_ref::<js_sys::JsString>()?;
+        if text.length() > 1024 || !consented().await { return None; }
+        text.as_string()
     }
 }
 
@@ -284,7 +285,7 @@ async fn word_answer(msg: &Value, sender: &Value) -> Value {
     // Older content scripts already supplied their sentence in the lookup.
     let source = if let Some(key) = msg.get("contextId") {
         let (Some(tab), Some(document), Some(id)) = (
-            sender["tab"]["id"].as_i64().and_then(|n| i32::try_from(n).ok()).filter(|n| *n >= 0),
+            sender["tab"]["id"].as_u64().and_then(|n| i32::try_from(n).ok()),
             sender["documentId"].as_str().filter(|s| !s.is_empty()),
             key.as_str().filter(|s| !s.is_empty()),
         ) else { return Value::Null };
