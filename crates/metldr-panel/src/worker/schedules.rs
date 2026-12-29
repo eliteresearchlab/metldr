@@ -129,7 +129,8 @@ pub fn cancel_notices() {
 pub fn take_notices() -> js_sys::Array {
     NOTICES.with_borrow_mut(|n| {
         n.sending.retain(|sent| replacement(&mut n.pending, sent).is_none());
-        n.sending.iter().map(|(name, msg)| js_sys::Array::of2(&name.into(), &(*msg).into())).collect()
+        let pair = |(name, message): &Notice| js_sys::Array::of2(&name.into(), &(*message).into());
+        n.sending.iter().map(pair).collect()
     })
 }
 
