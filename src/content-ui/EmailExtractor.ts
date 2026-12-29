@@ -136,7 +136,7 @@ async function read(view: ThreadView, thread: string, signal: AbortSignal) {
 
 export class EmailExtractor {
   private last: Awaited<ReturnType<typeof read>> = null
-  private latest: ThreadView | null = null
+  private active: AbortController | null = null
 
   // The URL can change before InboxSDK announces the new view.
   lastRead(id: string | null) {
@@ -153,32 +153,33 @@ export class EmailExtractor {
   }
 
   close(): void {
-    this.latest = null
+    this.active?.abort()
+    this.active = null
     this.last = null
     replyFrame.hide()
     summaryFrame.remove()
   }
 
   // A thread opened later takes over, so only the newest thread places its summary.
-  private async open(view: ThreadView, signal: AbortSignal): Promise<void> {
-    this.latest = view
+  private async open(view: ThreadView, consent: AbortSignal): Promise<void> {
+    this.active?.abort()
+    this.active = new AbortController()
+    const signal = AbortSignal.any([consent, this.active.signal])
     // Gmail can reuse a header across threads. Retire the old card and its pending work
     // before waiting for the next thread's messages, even when the header stays connected.
     const current = threadFromUrl()
     if (!current || current !== this.last?.thread) summaryFrame.remove()
     this.last = null
     view.once('destroy', () => {
-      if (!signal.aborted && this.latest === view) this.close()
+      if (!signal.aborted) this.close()
     })
     const thread = current ?? await view.getThreadIDAsync().catch(() => null)
-    if (!thread || signal.aborted || this.latest !== view) return
+    if (!thread || signal.aborted) return
     const email = await read(view, thread, signal).catch(() => null)
-    if (!email || signal.aborted || this.latest !== view) return
+    if (!email || signal.aborted) return
     this.last = email
-    const header = lastHeader() ?? (await pause(200), lastHeader())
-    if (header && !signal.aborted && this.latest === view) {
-      summaryFrame.show(header)
-    }
+    const header = lastHeader() ?? (await pause(200), !signal.aborted && lastHeader())
+    if (header && !signal.aborted) summaryFrame.show(header)
   }
 }
 
