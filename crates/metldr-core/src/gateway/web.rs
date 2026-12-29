@@ -146,6 +146,11 @@ fn saved<'a>(settings: &'a Value, route: &str, field: &str) -> Option<&'a str> {
 
 mod background;
 mod dictionary;
+
+pub fn stop_dictionary_downloads() {
+    dictionary::stop_downloads(None);
+}
+
 mod dictation;
 mod email;
 mod language;
@@ -330,6 +335,7 @@ async fn get_json(
     headers: &[(&'static str, String)],
     ms: u32,
     bound: usize,
+    stop: Option<&web_sys::AbortSignal>,
 ) -> Result<Vec<u8>, u16> {
     let init = web_sys::RequestInit::new();
     init.set_method("GET");
@@ -338,7 +344,12 @@ async fn get_json(
         list.set(name, value).map_err(|_| 0u16)?;
     }
     init.set_headers(&list);
-    init.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(ms)));
+    let timeout = web_sys::AbortSignal::timeout_with_u32(ms);
+    let signal = match stop {
+        Some(signal) => web_sys::AbortSignal::any(&js_sys::Array::of2(signal, &timeout)),
+        None => timeout,
+    };
+    init.set_signal(Some(&signal));
     init.set_redirect(web_sys::RequestRedirect::Manual);
     init.set_credentials(web_sys::RequestCredentials::Omit);
     init.set_cache(web_sys::RequestCache::NoStore);
@@ -381,6 +392,7 @@ async fn models(route: &Route, base: &str, key: Option<&str>, ms: u32) -> Result
         &auth_headers(route, key),
         ms,
         MODELS_BOUND,
+        None,
     )
     .await?;
     let list = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -1250,4 +1262,3 @@ async fn chrome_language(text: &str) -> Option<String> {
     let top = js_sys::Reflect::get(&found?, &0.into()).ok()?;
     get(&top, "detectedLanguage").as_string()
 }
-

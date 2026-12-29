@@ -1,5 +1,5 @@
 import '@inboxsdk/core/background';
-import initWorker, { accept_panel, address_bar_draft, background_message, withdraw_schedule_consent, gateway_accept, openrouter_return, schedule, schedule_index, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import initWorker, { accept_panel, address_bar_draft, background_message, withdraw_consent, gateway_accept, openrouter_return, schedule, schedule_index, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
 import { DATA_USE_VERSION } from '../content-ui/accepted';
 import { taskBridge } from '../../extension/tasks.js';
 import workerWasmUrl from '../../crates/metldr-panel/pkg/metldr_panel_bg.wasm?url';
@@ -241,7 +241,7 @@ chrome.storage.local.onChanged.addListener(changes => {
       titles.clear();
       titleUrls = undefined;
       if (!next) {
-        void worker?.then(withdraw_schedule_consent, () => {});
+        void worker?.then(withdraw_consent, () => {});
         noticeWanted.clear();
         void clearScheduleNotifications();
       }

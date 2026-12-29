@@ -4,13 +4,15 @@
 use super::*;
 use crate::dictionary::{self, LANGUAGES, LETTERS};
 use std::collections::BTreeMap;
-use web_sys::{IdbDatabase, IdbTransactionMode};
+use web_sys::{AbortController, AbortSignal, IdbDatabase, IdbTransactionMode};
 
 /// The database the word lookup reads, one store per language and `meta`.
 pub(super) const DATABASE: &str = "metldr-dictionary";
 const VERSION: u32 = 3;
 const META: &str = "meta";
 const SELECTED: &str = "selectedLanguages";
+// Earlier installations included English in the list without a download request.
+const ENGLISH: &str = "englishDictionaryRequested";
 /// Each unfinished download as `{code: {nextIndex, entriesProcessed}}`.
 const PROGRESS: &str = "dictDownloadProgress";
 const DOWNLOADING: &str = "downloadingLanguages";
@@ -23,7 +25,7 @@ struct Downloads {
     /// The unfinished downloads: the next letter and the records stored so far.
     progress: BTreeMap<&'static str, (usize, u32)>,
     /// The ones running in this worker.
-    running: Vec<&'static str>,
+    running: BTreeMap<&'static str, AbortController>,
     /// The ones that stopped, say offline: the reader choosing one again, or the next worker,
     /// goes on from the letter that failed.
     failed: Vec<&'static str>,
@@ -31,6 +33,7 @@ struct Downloads {
 }
 
 thread_local! {
+    static REQUESTS: RefCell<Option<js_sys::Promise>> = const { RefCell::new(None) };
     static DOWNLOADS: RefCell<Downloads> = RefCell::default();
 }
 
@@ -38,35 +41,43 @@ thread_local! {
 /// them: `{languages: [{code, name}], selected, downloaded, progress: {code: percent}}`.
 /// Before consent only reading state is allowed, with no downloads, resumes or deletes.
 pub(super) async fn dictionary_request(request: JsValue) -> Result<JsValue, JsValue> {
-    let request = from_js(&request);
+    idb::in_line(&REQUESTS, request_in_order(from_js(&request))).await
+}
+
+async fn request_in_order(request: Value) -> Result<JsValue, JsValue> {
     let action = request["action"].as_str();
     let code = request["code"].as_str().and_then(dictionary::language);
+    let mut downloaded = downloaded().await;
     let settings = settings().await.map_err(js_error)?;
     let allowed = consented(&settings);
     if !allowed && action != Some("state") {
         return Err(js_error("Accept how metldr uses your data first."));
     }
     let mut selected: Vec<String> = choices(&settings).map(String::from).collect();
-    let mut downloaded = downloaded().await;
-    // Keep previously installed English available without starting an implicit transfer.
-    if settings[SELECTED].is_null() && downloaded.iter().any(|c| c == "en") {
-        selected.push("en".into());
+    if downloaded.iter().any(|c| c == "en") {
+        if settings[SELECTED].is_null() { selected.push("en".into()); }
+    } else if settings[ENGLISH] != true {
+        selected.retain(|c| c != "en");
     }
     match (action, code) {
         (Some("state"), _) => {}
-        (Some("select"), Some(code)) => {
+        (Some("select" | "delete"), Some(code)) => {
+            let remove_files = action == Some("delete");
+            let on = !remove_files && request["on"] == true;
             selected.retain(|c| c != code);
-            if request["on"].as_bool() == Some(true) {
-                selected.push(code.into());
+            if on { selected.push(code.into()); }
+            let mut values = json!({SELECTED: selected});
+            if code == "en" { values[ENGLISH] = on.into(); }
+            JsFuture::from(storage_set(&to_js(&values))?).await?;
+            if on {
                 DOWNLOADS.with_borrow_mut(|d| d.failed.retain(|c| *c != code));
+            } else {
+                stop_downloads(Some(code));
             }
-            write(SELECTED, json!(selected)).await.map_err(js_error)?;
-        }
-        (Some("delete"), Some(code)) => {
-            selected.retain(|c| c != code);
-            write(SELECTED, json!(selected)).await.map_err(js_error)?;
-            remove(code).await.map_err(js_error)?;
-            downloaded.retain(|c| c != code);
+            if remove_files {
+                remove(code).await.map_err(js_error)?;
+                downloaded.retain(|c| c != code);
+            }
         }
         _ => return Err(js_error("That dictionary request is not valid.")),
     }
@@ -80,7 +91,7 @@ pub(super) async fn dictionary_request(request: JsValue) -> Result<JsValue, JsVa
     let progress: serde_json::Map<String, Value> = DOWNLOADS.with_borrow(|d| {
         selected.iter().filter_map(|code| {
             let (next, _) = d.progress.get(code.as_str())?;
-            (allowed && !d.failed.contains(&code.as_str()))
+            (allowed && !downloaded.contains(code) && !d.failed.contains(&code.as_str()))
                 .then(|| (code.clone(), json!(next * 100 / LETTERS.len())))
         }).collect()
     });
@@ -101,16 +112,17 @@ fn consented(settings: &Value) -> bool {
 }
 
 fn choices(settings: &Value) -> impl Iterator<Item = &str> {
-    settings[SELECTED].as_array().into_iter().flatten().filter_map(Value::as_str)
+    let selected = settings[SELECTED].as_array().map_or(&[][..], Vec::as_slice);
+    selected.iter().filter_map(Value::as_str)
 }
 
 // Read the choice and notice version together. Restore progress once per worker.
 async fn settings() -> Result<Value, Error> {
     let key = crate::gateway::DATA_USE.0;
     let keys = if DOWNLOADS.with_borrow(|d| d.loaded) {
-        json!([key, SELECTED])
+        json!([key, SELECTED, ENGLISH])
     } else {
-        json!([key, SELECTED, PROGRESS, DOWNLOADING])
+        json!([key, SELECTED, ENGLISH, PROGRESS, DOWNLOADING])
     };
     let items = JsFuture::from(storage_get(&to_js(&keys)).map_err(err)?).await.map_err(err)?;
     let settings = from_js(&items);
@@ -155,23 +167,32 @@ async fn save() -> Result<(), Error> {
     Ok(())
 }
 
-fn start(code: &'static str) {
-    let fresh = DOWNLOADS.with_borrow_mut(|d| {
-        if d.running.contains(&code) || d.failed.contains(&code) {
-            return false;
-        }
-        d.running.push(code);
-        d.progress.entry(code).or_insert((0, 0));
-        true
+pub(super) fn stop_downloads(code: Option<&str>) {
+    DOWNLOADS.with_borrow_mut(|d| {
+        d.running.retain(|name, controller| {
+            if code.is_some_and(|c| c != *name) { return true; }
+            controller.abort();
+            false
+        });
     });
-    if fresh {
+}
+
+fn start(code: &'static str) {
+    let signal = DOWNLOADS.with_borrow_mut(|d| {
+        if d.running.contains_key(code) || d.failed.contains(&code) { return None; }
+        let controller = AbortController::new().ok()?;
+        let signal = controller.signal();
+        d.running.insert(code, controller);
+        d.progress.entry(code).or_insert((0, 0));
+        Some(signal)
+    });
+    if let Some(signal) = signal {
         spawn_local(async move {
-            let stopped = download(code).await.is_err();
+            let failed = download(code, &signal).await.is_err();
+            if signal.aborted() { return; }
             DOWNLOADS.with_borrow_mut(|d| {
-                d.running.retain(|c| *c != code);
-                if stopped {
-                    d.failed.push(code);
-                }
+                d.running.remove(code);
+                if failed { d.failed.push(code); }
             });
         });
     }
@@ -179,44 +200,42 @@ fn start(code: &'static str) {
 
 async fn active(code: &str) -> Result<bool, Error> {
     let stored = settings().await?;
-    Ok(consented(&stored) && choices(&stored).any(|item| item == code))
+    let requested = code != "en" || stored[ENGLISH] == true;
+    Ok(requested && consented(&stored) && choices(&stored).any(|item| item == code))
 }
 
 /// Resume at the saved letter. A failed transfer stays paused until the reader retries.
-async fn download(code: &'static str) -> Result<(), Error> {
+async fn download(code: &'static str, signal: &AbortSignal) -> Result<(), Error> {
     let db = database().await?;
-    let filled = fill(&db, code).await;
+    let filled = fill(&db, code, signal).await;
     db.close();
     filled
 }
 
-async fn fill(db: &IdbDatabase, code: &'static str) -> Result<(), Error> {
+async fn fill(db: &IdbDatabase, code: &'static str, signal: &AbortSignal) -> Result<(), Error> {
     let progress = || DOWNLOADS.with_borrow(|d| d.progress.get(code).copied());
     while let Some((next, records)) = progress().filter(|(next, _)| *next < LETTERS.len()) {
-        if !active(code).await? || progress().is_none() {
+        if !active(code).await? || signal.aborted() {
             return Ok(());
         }
         let url = dictionary::letter_url(code, next).ok_or("No such letter.")?;
-        let body = match get_json(&url, &[], LETTER_MS, LETTER_BOUND).await {
+        let body = match get_json(&url, &[], LETTER_MS, LETTER_BOUND, Some(signal)).await {
             Ok(body) => Some(body),
             Err(404) => None,
             Err(status) => return Err(format!("The dictionary download stopped ({status}).")),
         };
-        if !active(code).await? || progress().is_none() {
+        if !active(code).await? || signal.aborted() {
             return Ok(());
         }
         let stored = match body {
             Some(body) => store(db, code, next, &body).await?,
             None => 0,
         };
-        if progress().is_none() {
-            // Deleted while this letter was stored: its words go too.
-            return clear(db, code).await;
-        }
+        if signal.aborted() { return Ok(()); }
         DOWNLOADS.with_borrow_mut(|d| d.progress.insert(code, (next + 1, records + stored)));
         save().await?;
     }
-    if !active(code).await? {
+    if !active(code).await? || signal.aborted() {
         return Ok(());
     }
     let Some((_, records)) = DOWNLOADS.with_borrow_mut(|d| d.progress.remove(code)) else {

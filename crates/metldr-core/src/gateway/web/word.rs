@@ -47,8 +47,9 @@ pub(super) async fn gateway_word_lookup(word: &str, context: Context) -> Result<
 async fn api(word: &str, languages: &[String]) -> Option<Lookup> {
     let encoded = String::from(js_sys::encode_uri_component(word));
     for language in languages {
+        if !background::consented().await { return None; }
         let url = format!("https://api.dictionaryapi.dev/api/v2/entries/{language}/{encoded}");
-        if let Ok(body) = get_json(&url, &[], API_MS, 1 << 20).await
+        if let Ok(body) = get_json(&url, &[], API_MS, 1 << 20, None).await
             && let Some(found) = word::from_api(&body, language)
         {
             return Some(found);
@@ -58,7 +59,9 @@ async fn api(word: &str, languages: &[String]) -> Option<Lookup> {
 }
 
 async fn model(word: &str, language: &str, context: &Context) -> Option<Lookup> {
+    if !background::consented().await { return None; }
     let target = target(None, None).await.ok()?;
+    if !background::consented().await { return None; }
     let route = target.route.id;
     let messages = [Message {
         pictures: Vec::new(),
