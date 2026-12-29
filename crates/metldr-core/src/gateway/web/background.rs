@@ -123,6 +123,9 @@ async fn answer(message: JsValue, sender: JsValue, stop: &Rc<StreamCancel>, cach
 async fn dispatch(
     kind: &str, message: JsValue, sender: JsValue, stop: &Rc<StreamCancel>, cache: &Rc<StreamCancel>,
 ) -> JsValue {
+    if kind == "INPAGE_PULL" {
+        return inpage_pull(&sender).await;
+    }
     if kind == "WORD_LOOKUP" {
         return to_js(&word_answer(&message, &sender, stop).await);
     }
@@ -153,7 +156,6 @@ async fn dispatch(
             Some(tab) => in_line(&SUMMARY_TAIL, summarize(tab, msg, stop)).await,
             None => json!({"success": false, "error": "no tab"}),
         },
-        "INPAGE_PULL" => return inpage_pull(&sender, tab).await,
         "DICTIONARY" if chat_page(&sender) => {
             return dictionary::dictionary_request(message).await.unwrap_or_else(|e| to_js(&json!({"error": err(e)})));
         }
@@ -281,23 +283,31 @@ async fn replies_answer(msg: &Value, sender: &Value, stop: &StreamCancel) -> Res
     Ok(thread::suggestions(replies))
 }
 
-/// An in-page frame's job, from the tab it sits in; the page never takes part, so it cannot
-/// choose what the frame shows. The PDF tools read the tab's own address; the word popup's and
-/// the Gmail reply card's jobs come from the tab's content script.
-async fn inpage_pull(sender: &Value, tab: Option<i32>) -> JsValue {
-    let url = sender["url"].as_str().unwrap_or_default();
-    let frame = url.rfind("/inpage/").map_or("", |at| &url[at..]);
-    match (tab, frame) {
-        (Some(tab), "/inpage/pdf.html") => {
-            let Some(url) = sender["tab"]["url"].as_str() else { return JsValue::NULL };
-            let Some(document) = main_document(tab, url).await else { return JsValue::NULL };
-            to_js(&json!({"url":url, "title":sender["tab"]["title"], "documentId":document}))
+fn tab_id(tab: &JsValue) -> Option<i32> {
+    let id = get(tab, "id").as_f64()?;
+    ((0.0..=i32::MAX as f64).contains(&id) && id.fract() == 0.0).then_some(id as i32)
+}
+
+/// Chrome identifies the extension frame and its tab. Only the PDF tools need the tab URL.
+async fn inpage_pull(sender: &JsValue) -> JsValue {
+    let extension = extension_id();
+    if extension.is_empty() || get(sender, "id") != extension { return JsValue::NULL; }
+    let tab = get(sender, "tab");
+    let Some(id) = tab_id(&tab) else { return JsValue::NULL };
+    let url = get(sender, "url").as_string().unwrap_or_default();
+    let prefix = format!("chrome-extension://{extension}/inpage/");
+    let frame = url.strip_prefix(&prefix).and_then(|file| file.strip_suffix(".html"));
+    match frame {
+        Some("pdf") => {
+            let Some(url) = get(&tab, "url").as_string() else { return JsValue::NULL };
+            let Some(document) = main_document(id, &url).await else { return JsValue::NULL };
+            let read_at_url = crate::gateway::can_fetch_pdf(&url);
+            to_js(&json!({"url":url, "documentId":document, "readAtUrl":read_at_url}))
         }
-        (Some(tab), "/inpage/word.html" | "/inpage/replies.html" | "/inpage/summary.html") => {
+        Some(kind @ ("word" | "replies" | "summary")) => {
             // Each frame's script answers only for its own frame.
-            let kind = frame.trim_start_matches("/inpage/").trim_end_matches(".html");
             let ask = to_js(&json!({"type": "INPAGE_PULL", "frame": kind}));
-            let job = promise(tabs_send(tab, &ask, &to_js(&json!({"frameId": 0})))).await.unwrap_or(JsValue::NULL);
+            let job = promise(tabs_send(id, &ask, &to_js(&json!({"frameId": 0})))).await.unwrap_or(JsValue::NULL);
             if kind != "summary" {
                 return job;
             }
@@ -344,13 +354,12 @@ async fn word_answer(msg: &JsValue, sender: &JsValue, stop: &StreamCancel) -> Va
         if get(sender, "frameId").as_f64() != Some(0.0) || get(sender, "id") != extension_id() {
             return Value::Null;
         }
-        let valid_tab = |n: &f64| (0.0..=i32::MAX as f64).contains(n) && n.fract() == 0.0;
         let (Some(tab), Some(document), Some(id)) = (
-            get(&tab, "id").as_f64().filter(valid_tab),
+            tab_id(&tab),
             get(sender, "documentId").as_string().filter(|s| !s.is_empty()),
             bounded(&key, 32).filter(|s| !s.is_empty()),
         ) else { return Value::Null };
-        Some(WordSource { tab: tab as i32, document, id })
+        Some(WordSource { tab, document, id })
     };
     let page = get(msg, "context");
     // Only older content scripts sent a sentence and a resolved language in the lookup.
@@ -397,7 +406,7 @@ async fn summarize(tab: i32, mut msg: Value, stop: &Rc<StreamCancel>) -> Value {
     if !stop.consented().await { return Value::Null; }
     let force = msg["force"].as_bool().unwrap_or(false);
     let manual = force || msg["trigger"].as_str() == Some("manual");
-    let Some(page) = page_of(tab, msg["page"].take(), &msg["source"]).await else {
+    let Some(mut page) = page_of(tab, msg["page"].take(), &msg["source"]).await else {
         let error = if msg["source"].is_null() {
             "That page is not valid."
         } else {
@@ -411,13 +420,18 @@ async fn summarize(tab: i32, mut msg: Value, stop: &Rc<StreamCancel>) -> Value {
         "prompt" => return json!({"success": false, "prompt": true, "reason": gate.reason}),
         _ => return json!({"success": false, "skip": true, "reason": gate.reason}),
     }
-    if let Err(error) = cache_ready().await {
+    // A picked file can differ from the open document. Never cache or index it under the tab.
+    let pdf = page["contentType"] == "application/pdf";
+    if pdf && (msg["source"]["picked"] == true || !crate::gateway::can_fetch_pdf(page["url"].as_str().unwrap_or_default())) {
+        page["url"] = Value::Null;
+        page["title"] = json!("Selected PDF");
+    } else if let Err(error) = cache_ready().await {
         return json!({"success": false, "error": error});
     }
     if stop.is_stopped() { return Value::Null; }
     let url = page["url"].as_str().unwrap_or_default();
     let title = page["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(url);
-    let kind = if page["contentType"] == "application/pdf" { "pdf" } else { "article" };
+    let kind = if pdf { "pdf" } else { "article" };
     let source = search_store::Source { stop: stop.clone(), id: url.into(), url: url.into(), kind, title: title.into() };
     if let Some(content) = page["content"].as_str().filter(|c| !url.is_empty() && !c.is_empty()) {
         spawn_local(index(search_store::search_index(content.to_owned(), source.clone())));

@@ -51,7 +51,7 @@ Local changes:
 * `text::add_fonts` registers fallback fonts on a running app: every text system on the thread (windows, overlays, the measurer) registers them as script and CJK fallbacks on its next frame and lays out again, and `font_epoch` moves.
 * Web input stops untrusted (`isTrusted` false) input types in the window capture phase, before the page's listeners and winit's. Mirror presses and focus name the browser's trust and the mirror revision they were rendered from, and the runtime refuses any other (`runtime/input/provenance.rs`).
 * The `examples` directory and its `[[example]]` entries are not vendored; metldr builds none of them.
-* On the web an app with `WindowOptions::transparent` configures its canvas with premultiplied alpha and clears to transparent, so an in-page frame shows only what it draws.
+* On the web an app with `WindowOptions::transparent` clears to transparent in both WebGPU and WebGL2. WebGPU requests premultiplied alpha. WebGL2 uses the canvas default even when the surface advertises only opaque mode.
 * On the web a WebGPU adapter is requested before the canvas surface is made, so a browser that has WebGPU but no adapter falls back to WebGL2 on the same canvas instead of finding it already claimed.
 * A lost WebGPU device or WebGL2 context gets up to three replacement attempts in five minutes. A new renderer uploads the live glyph and image atlases while the conversation, focus and draft stay in place. Notifications from retired devices are ignored. When WebGPU keeps losing its device the page loads once more and draws with WebGL2 for the rest of the session.
 * `text::fallbacks_seen` reports italic text, extended Latin, Greek and Cyrillic so the app can defer their fonts until needed.

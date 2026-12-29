@@ -11,13 +11,13 @@ const failed = error => phase({ phase: 'failed', error })
 const SCANNED = 'This PDF has no text to read. Scanned pages need text recognition, which is not available yet.'
 let tab = null
 
-// The text's summary from the extension's page summary pipeline: cached per PDF, counted in stats.
-async function summarize(text) {
+// Only a PDF read at the tab's address belongs in the page cache.
+async function summarize(text, picked) {
   if (!text) return failed(SCANNED)
   phase({ phase: 'summarizing' })
   const request = {
     type: 'SUMMARIZE_PAGE', trigger: 'manual',
-    source: { url: tab.url, documentId: tab.documentId },
+    source: { url: tab.url, documentId: tab.documentId, picked },
     page: { content: text, contentType: 'application/pdf' }
   }
   const reply = await chrome.runtime.sendMessage(request).catch(error => ({ error: error.message }))
@@ -26,10 +26,10 @@ async function summarize(text) {
   failed(reply?.error || (reply?.skip ? 'This PDF has too little text to summarize.' : 'The summary failed.'))
 }
 
-async function run(read) {
+async function run(read, picked = false) {
   phase({ phase: 'reading' })
   try {
-    await summarize(await read())
+    await summarize(await read(), picked)
   } catch (error) {
     failed(error?.message || 'This PDF could not be read.')
   }
@@ -41,7 +41,7 @@ Object.assign(picker, { type: 'file', accept: 'application/pdf,.pdf', hidden: tr
 picker.addEventListener('change', () => {
   const file = picker.files[0]
   picker.value = ''
-  if (file) run(() => readPdf(file))
+  if (file) run(() => readPdf(file), true)
 })
 document.body.append(picker)
 
@@ -49,8 +49,8 @@ const actions = {
   async summarize() {
     tab = await pulled
     if (!tab?.url) return
-    if (tab.url.startsWith('file:')) phase({ phase: 'choose' })
-    else run(() => readPdfAt(tab.url))
+    if (tab.readAtUrl === true) run(() => readPdfAt(tab.url))
+    else phase({ phase: 'choose' })
   },
   choose: () => picker.click(),
   async chat() {

@@ -490,13 +490,14 @@ impl<S: 'static> ApplicationHandler<Wake> for Browser<S> {
             };
             config.present_mode = wgpu::PresentMode::Fifo;
             let caps = surface.get_capabilities(&gpu.adapter);
-            // A transparent app composites over the page behind its canvas: premultiplied alpha,
-            // cleared to transparent black.
-            // WebGPU canvases always take "premultiplied" (wgpu lists only Opaque for them).
-            let webgpu = gpu.adapter.get_info().backend == wgpu::Backend::BrowserWebGpu;
-            if transparent && (webgpu || caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied)) {
+            // WebGL2 already composites premultiplied canvas pixels, even when the surface
+            // advertises only Opaque. Clear to transparent on both backends.
+            let backend = gpu.adapter.get_info().backend;
+            rt.transparent = transparent;
+            if transparent && (backend == wgpu::Backend::BrowserWebGpu
+                || caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied))
+            {
                 config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
-                rt.transparent = true;
             }
             config.usage |= caps.usages & wgpu::TextureUsages::COPY_SRC;
             let wanted = if srgb_blend { config.format.remove_srgb_suffix() } else { config.format.add_srgb_suffix() };
@@ -507,7 +508,7 @@ impl<S: 'static> ApplicationHandler<Wake> for Browser<S> {
             let mut renderer = Renderer::new(&gpu.device, wanted);
             renderer.set_srgb_blend(srgb_blend);
             self.watch(&gpu, &renderer);
-            let context = (gpu.adapter.get_info().backend == wgpu::Backend::Gl)
+            let context = (backend == wgpu::Backend::Gl)
                 .then(|| ContextWatch::new(window.canvas().unwrap(), &self.proxy));
             let cursor = crate::cursor::os::OsCursor::new(event_loop);
             let input = input::Bridge::new(&window.canvas().unwrap(), Rc::downgrade(&self.running), window.clone(), self.embedded, fit_height);
