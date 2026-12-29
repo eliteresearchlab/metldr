@@ -967,6 +967,7 @@ thread_local! {
 
 pub fn withdraw_consent() {
     CONTENT.take().stop();
+    search_store::reset();
     let streams: Vec<_> = CONNECTIONS.with_borrow(|all| {
         all.values().flat_map(|c| c.streams.values().cloned()).collect()
     });

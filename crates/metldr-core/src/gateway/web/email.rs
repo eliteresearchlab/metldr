@@ -6,9 +6,9 @@ use super::background::ReplyOpening;
 use crate::{email, stats as counts};
 use web_sys::IdbTransactionMode;
 
-const SUMMARIES: &str = "email_summaries";
-const REPLIES: &str = "email_replies";
-const SESSIONS: &str = "email_sessions";
+pub(super) const SUMMARIES: &str = "email_summaries";
+pub(super) const REPLIES: &str = "email_replies";
+pub(super) const SESSIONS: &str = "email_sessions";
 /// How long an email's summary, replies and message count are kept: 30 days.
 const KEEP_MS: f64 = 30.0 * 24.0 * 3_600_000.0;
 
@@ -167,7 +167,8 @@ pub(super) async fn email_summary(
     id: Option<String>,
     metadata: Value,
     force: bool,
-    stop: &Rc<StreamCancel>,
+    stop: &StreamCancel,
+    cache: &Rc<StreamCancel>,
 ) -> Result<Value, Error> {
     stop.check()?;
     let started = js_sys::Date::now();
@@ -178,7 +179,7 @@ pub(super) async fn email_summary(
         _ => None,
     };
     if let Some(id) = id.as_deref().filter(|_| !content.is_empty()) {
-        let (text, source) = (content.clone(), source(id, subject.unwrap_or("Email Thread"), stop));
+        let (text, source) = (content.clone(), source(id, subject.unwrap_or("Email Thread"), cache));
         spawn_local(async move {
             let _ = search_store::search_index(text, source).await;
         });
@@ -212,7 +213,7 @@ pub(super) async fn email_summary(
         let actions = summary["action_items"].as_array().into_iter().flatten().filter_map(Value::as_str);
         let indexed = std::iter::once(text).filter(|t| !t.is_empty())
             .chain(actions).collect::<Vec<_>>().join("\n");
-        let source = source(id, subject.unwrap_or("Email"), stop);
+        let source = source(id, subject.unwrap_or("Email"), cache);
         spawn_local(async move {
             let _ = search_store::search_index_summary(indexed, source).await;
         });

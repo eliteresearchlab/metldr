@@ -6,6 +6,7 @@
 //! memory for the first search a worker answers, and follows what is stored from then on.
 
 use super::*;
+use super::page_summary::PAGES;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet, VecDeque},
@@ -13,8 +14,7 @@ use std::{
 };
 use web_sys::{IdbKeyRange, IdbTransactionMode};
 
-const PAGES: &str = "page_cache";
-const HASHES: &str = "rag_metadata";
+pub(super) const HASHES: &str = "rag_metadata";
 const VECTORS: &str = "system:vectors";
 /// How long a chunk is meant to last, as the cache records it: 60 days.
 const CHUNK_KEEP_MS: f64 = 60.0 * 24.0 * 3_600_000.0;
@@ -86,11 +86,18 @@ struct Store {
 }
 
 thread_local! {
+    // Captured before a summary queues, including for the search copy of an email.
+    pub(super) static WORK: RefCell<Rc<StreamCancel>> = RefCell::default();
     static STORE: RefCell<Option<Rc<Store>>> = const { RefCell::new(None) };
     static LOADING: Cell<bool> = const { Cell::new(false) };
     static PRUNED: Cell<bool> = const { Cell::new(false) };
     /// One writer per source. Keep only its latest pending revision.
     static INDEXING: RefCell<HashMap<String, Option<(String, Source)>>> = RefCell::default();
+}
+
+pub(super) fn reset() {
+    WORK.take().stop();
+    STORE.take();
 }
 
 fn now() -> f64 {
@@ -267,14 +274,16 @@ async fn load() -> Rc<Store> {
 }
 
 /// The store, loaded once from cached chunks and any already-cached search model.
-async fn store() -> Rc<Store> {
+async fn store(stop: &StreamCancel) -> Rc<Store> {
     loaded().await;
     match STORE.with_borrow(Clone::clone) {
         Some(store) => store,
         None => {
             LOADING.set(true);
             let store = load().await;
-            STORE.with_borrow_mut(|slot| *slot = Some(Rc::clone(&store)));
+            if !stop.is_stopped() {
+                STORE.with_borrow_mut(|slot| *slot = Some(Rc::clone(&store)));
+            }
             LOADING.set(false);
             store
         }
@@ -288,10 +297,15 @@ async fn loaded() {
     }
 }
 
-async fn save(store: &Store) {
+async fn save(store: &Rc<Store>) {
     let Some(db) = page_summary::cache().await else {
         return;
     };
+    // A delayed save can wake after a clear, even while opening the database.
+    if !STORE.with_borrow(|slot| slot.as_ref().is_some_and(|current| Rc::ptr_eq(current, store))) {
+        db.close();
+        return;
+    }
     let blob = js_sys::Uint8Array::from(store.index.borrow().dense.blob().as_slice());
     let record = js_sys::Object::new();
     for (key, value) in [
@@ -319,9 +333,10 @@ fn save_soon(store: &Rc<Store>) {
     if store.saving.replace(true) {
         return;
     }
-    let store = Rc::clone(store);
+    let store = Rc::downgrade(store);
     spawn_local(async move {
         sleep(SAVE_DELAY_MS).await;
+        let Some(store) = store.upgrade() else { return };
         store.saving.set(false);
         save(&store).await;
     });
@@ -354,11 +369,12 @@ async fn kept_hash(db: &web_sys::IdbDatabase, id: &str, chunk_kind: Option<&str>
 /// loaded index follows.
 async fn keep(
     db: &web_sys::IdbDatabase,
-    id: &str,
+    source: &Source,
     hash: &str,
     entries: &[Value],
     removed: &[String],
 ) -> Result<(), Error> {
+    let id = &source.id;
     let names = js_sys::Array::of2(&PAGES.into(), &HASHES.into());
     let tx = db
         .transaction_with_str_sequence_and_mode(&names, IdbTransactionMode::Readwrite)
@@ -377,6 +393,7 @@ async fn keep(
     idb::finished(&tx).await?;
     // A load or model activation that began before the write may have missed it.
     loaded().await;
+    if source.stop.is_stopped() { return Ok(()); }
     let Some(store) = STORE.with_borrow(Clone::clone) else {
         return Ok(());
     };
@@ -384,6 +401,7 @@ async fn keep(
         store.index.borrow_mut().remove(gone);
     }
     for part in entries.chunks(BATCH) {
+        if source.stop.is_stopped() { return Ok(()); }
         for entry in part {
             store.index.borrow_mut().add(entry);
         }
@@ -440,7 +458,7 @@ async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result
         .collect();
     // A page that now cuts into fewer chunks drops the ones past its new end.
     let stale: Vec<String> = (total..before.max(whole)).map(chunk_id).collect();
-    keep(db, id, &hash, &entries, &stale).await
+    keep(db, source, &hash, &entries, &stale).await
 }
 
 /// Background captures can arrive while a write is pending. The current writer drains
@@ -498,7 +516,7 @@ pub(super) async fn search_index_summary(text: String, mut source: Source) -> Re
         && !source.stop.is_stopped()
     {
         let summary = entry(format!("{}:{id}", source.kind), &source, text, meta);
-        done = keep(&db, id, &hash, &[summary], &[]).await;
+        done = keep(&db, &source, &hash, &[summary], &[]).await;
     }
     db.close();
     prune().await;
@@ -561,7 +579,7 @@ pub(super) async fn sources(query: &str, limit: u32, stop: &Rc<StreamCancel>) ->
         let stop = stop.clone();
         wasm_bindgen_futures::future_to_promise(async move { Ok(focus(&query, &stop).await.into()) })
     });
-    let store = store().await;
+    let store = store(stop).await;
     if stop.is_stopped() { return Value::Null; }
     let Found { focused, dense } = found(&store, query, limit * 4, early, stop).await;
     if stop.is_stopped() { return Value::Null; }
