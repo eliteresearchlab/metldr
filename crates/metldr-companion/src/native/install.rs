@@ -461,10 +461,10 @@ mod checks {
         use std::{fs, os::unix::fs::{MetadataExt, PermissionsExt, symlink}};
         let base = std::env::temp_dir().join(format!("metldr-lifecycle-{}", std::process::id()));
         let (root, hosts) = (base.join("data"), base.join("chrome/NativeMessagingHosts"));
-        std::fs::create_dir_all(&base).unwrap();
+        fs::create_dir_all(&base).unwrap();
         let (first, second) = (base.join("first"), base.join("second"));
-        std::fs::write(&first, b"companion 1").unwrap();
-        std::fs::write(&second, b"companion 2").unwrap();
+        fs::write(&first, b"companion 1").unwrap();
+        fs::write(&second, b"companion 2").unwrap();
         let browsers = [("Chrome", hosts.clone())];
         let id = "a".repeat(32);
         let bin = root.join("bin");
@@ -472,18 +472,20 @@ mod checks {
         let previous = bin.join(super::PREVIOUS);
         let installed = || fs::read(&binary).unwrap();
         let kept = || fs::read(&previous).ok();
+        let versions = || (installed(), kept());
+        let install = |path: &std::path::Path| super::install_at(&root, &browsers, path, &id);
 
         super::uninstall_at(&root, &browsers).unwrap();
         assert!(!root.exists());
-        super::install_at(&root, &browsers, &first, &id).unwrap();
-        assert_eq!((installed(), kept()), (b"companion 1".to_vec(), None));
+        install(&first).unwrap();
+        assert_eq!(versions(), (b"companion 1".to_vec(), None));
         assert!(super::rollback_at(&root).is_err(), "nothing to roll back to yet");
-        super::install_at(&root, &browsers, &first, &id).unwrap();
+        install(&first).unwrap();
         assert_eq!(kept(), None, "the same companion again keeps nothing");
         let first_inode = fs::metadata(&binary).unwrap().ino();
-        super::install_at(&root, &browsers, &second, &id).unwrap();
+        install(&second).unwrap();
         assert_eq!(fs::metadata(&previous).unwrap().ino(), first_inode);
-        let updated = (installed(), kept());
+        let updated = versions();
         assert_eq!(updated, (b"companion 2".to_vec(), Some(b"companion 1".to_vec())));
 
         let apps = root.join("state/apps");
@@ -496,21 +498,21 @@ mod checks {
         fs::write(&receipt, &saved).unwrap();
         let guard = fs::File::open(&root).unwrap();
         guard.try_lock().unwrap();
-        assert!(super::install_at(&root, &browsers, &first, &id).is_err());
+        assert!(install(&first).is_err());
         assert!(super::rollback_at(&root).is_err());
         assert!(super::uninstall_at(&root, &browsers).is_err());
         assert_eq!(fs::read_to_string(&receipt).unwrap(), saved);
-        assert_eq!((installed(), kept()), updated);
+        assert_eq!(versions(), updated);
         drop(guard);
 
         let blocked = [browsers[0].clone(), ("Edge", first.join("NativeMessagingHosts"))];
         assert!(super::install_at(&root, &blocked, &first, &"b".repeat(32)).is_err());
-        assert_eq!((installed(), kept()), updated);
+        assert_eq!(versions(), updated);
 
         super::rollback_at(&root).unwrap();
-        assert_eq!((installed(), kept()), (b"companion 1".to_vec(), Some(b"companion 2".to_vec())));
+        assert_eq!(versions(), (b"companion 1".to_vec(), Some(b"companion 2".to_vec())));
         super::rollback_at(&root).unwrap();
-        assert_eq!((installed(), kept()), updated);
+        assert_eq!(versions(), updated);
 
         let third = base.join("third");
         fs::write(&third, b"companion 3").unwrap();
@@ -518,9 +520,9 @@ mod checks {
         let mut files = Vec::new();
         super::prepare(&mut files, binary.clone(), &fs::read(&third).unwrap(), 0o755, true).unwrap();
         let staged = files.pop().unwrap();
-        assert_eq!((installed(), kept()), updated);
+        assert_eq!(versions(), updated);
         super::exchange(&fs::File::open(&bin).unwrap(), &staged.temporary).unwrap();
-        assert_eq!((installed(), kept()), (b"companion 3".to_vec(), updated.1.clone()));
+        assert_eq!(versions(), (b"companion 3".to_vec(), updated.1.clone()));
         super::rollback_at(&root).unwrap();
         assert_eq!(installed(), b"companion 1");
         super::rollback_at(&root).unwrap();
@@ -528,25 +530,25 @@ mod checks {
         // A directory as the rename destination forces the second step to fail.
         assert!(staged.keep_displaced(&bin).is_err());
         assert!(!staged.temporary.exists());
-        assert_eq!((installed(), kept()), updated);
-        super::install_at(&root, &browsers, &third, &id).unwrap();
-        assert_eq!((installed(), kept()), (b"companion 3".to_vec(), Some(updated.0)));
+        assert_eq!(versions(), updated);
+        install(&third).unwrap();
+        assert_eq!(versions(), (b"companion 3".to_vec(), Some(updated.0)));
         assert_eq!(fs::metadata(&previous).unwrap().ino(), old_inode);
         super::rollback_at(&root).unwrap();
         assert_eq!(installed(), b"companion 2");
 
         fs::set_permissions(&previous, fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(super::install_at(&root, &browsers, &third, &id).is_err());
+        assert!(install(&third).is_err());
         fs::remove_file(&previous).unwrap();
         symlink(&first, &previous).unwrap();
-        assert!(super::install_at(&root, &browsers, &third, &id).is_err());
+        assert!(install(&third).is_err());
         assert!(previous.is_symlink());
         fs::remove_file(&previous).unwrap();
 
         // Retry a first update interrupted just after its hard link was made.
         fs::hard_link(&binary, &previous).unwrap();
         assert!(super::rollback_at(&root).is_err());
-        super::install_at(&root, &browsers, &third, &id).unwrap();
+        install(&third).unwrap();
         assert_eq!(kept(), Some(b"companion 2".to_vec()));
         assert_eq!(fs::read_dir(&bin).unwrap().count(), 3);
         let manifest = hosts.join("io.metldr.first_flow.json");
@@ -556,8 +558,8 @@ mod checks {
         assert!(!receipt.exists() && !manifest.exists() && !bin.exists());
         fs::rename(base.join("aside"), &bin).unwrap();
         super::uninstall_at(&root, &browsers).unwrap();
-        assert!(!manifest.exists() && !root.join("bin/metldr-companion").exists() && kept().is_none());
+        assert!(!manifest.exists() && !binary.exists() && kept().is_none());
         assert!(root.join("state").is_dir(), "saved history stays");
-        std::fs::remove_dir_all(base).unwrap();
+        fs::remove_dir_all(base).unwrap();
     }
 }
