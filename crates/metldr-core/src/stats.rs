@@ -328,8 +328,7 @@ pub fn record(day: serde_json::Value, date: &str, event: &Event) -> serde_json::
 
 /// The site of `url` as stats count it: its host without `www.`.
 pub fn site(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = metldr_retrieval::web_address(url).split('/').next().unwrap_or_default();
     host.strip_prefix("www.").unwrap_or(host)
 }
 
@@ -422,6 +421,7 @@ mod checks {
             (Some(1.0), Some(1.0), Some(12.0))
         );
         assert_eq!(day["topDomains"]["example.com"], 1.0);
-        assert_eq!(site("https://www.example.com/a?b"), "example.com");
+        assert_eq!(site("https://user:pass@www.example.com/a?b#c"), "example.com");
+        assert_eq!(site("file://host/path"), "");
     }
 }

@@ -183,16 +183,6 @@ pub struct Source<'a> {
     pub snippet: &'a str,
 }
 
-impl Doc {
-    /// The chunk's title, else its page address, else its id.
-    fn label(&self) -> &str {
-        [&self.title, &self.source_url]
-            .into_iter()
-            .find(|s| !s.is_empty())
-            .map_or(&self.id, |s| s)
-    }
-}
-
 /// JavaScript's Math.round for the non-negative scores here.
 fn whole(score: f64) -> u32 {
     (score + 0.5).floor() as u32
@@ -212,6 +202,44 @@ fn page_key(url: &str) -> &str {
 fn source_base(url: &str) -> &str {
     let end = url.find(['?', '#']).unwrap_or(url.len());
     &url[..end]
+}
+
+/// The HTTP(S) host and path for implicit source metadata. Keep the full
+/// address separately for opening the page and finding its cached entries.
+pub fn web_address(url: &str) -> &str {
+    let Some((scheme, rest)) = source_base(url.trim()).split_once("://") else { return "" };
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return "";
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    let address = authority.rfind('@').map_or(rest, |at| &rest[at + 1..]);
+    if address.starts_with(['/', ':']) || address.contains(['\\', '@']) || address.contains(char::is_whitespace) {
+        return "";
+    }
+    address
+}
+
+/// Older captures can have the address itself as a title, also prefixed by
+/// "Summary: ". A local document's title can be its decoded file name.
+pub fn source_label<'a>(title: &'a str, url: &'a str) -> &'a str {
+    let address = web_address(url);
+    if address.is_empty() && !url.starts_with("email://") {
+        return "Document";
+    }
+    let title = title.trim();
+    let name = match title.split_once(':') {
+        Some((prefix, name)) if prefix.eq_ignore_ascii_case("summary") => name.trim(),
+        _ => title,
+    };
+    if name.is_empty() || name.contains(":/") || name.starts_with(['/', '~'])
+        || name.contains(['\\', '@', '#']) || name.trim_end_matches('?').contains('?')
+        || name.split_once(':').is_some_and(|(scheme, _)| {
+            ["file", "blob", "data", "http", "https"].iter().any(|s| scheme.eq_ignore_ascii_case(s))
+        })
+    {
+        return if address.is_empty() { "Email" } else { address };
+    }
+    title
 }
 
 impl Index {
@@ -566,11 +594,12 @@ impl Index {
             if index > 1 {
                 out.context.push_str("\n\n");
             }
+            let label = source_label(&doc.title, &doc.source_url);
             out.context
-                .push_str(&format!("[{index}] {}:\n{}", doc.label(), doc.content));
+                .push_str(&format!("[{index}] {label}:\n{}", doc.content));
             out.sources.push(Source {
                 index,
-                title: doc.label(),
+                title: label,
                 url: &doc.source_url,
                 kind: match &*doc.kind {
                     "email" => "email",
@@ -671,6 +700,20 @@ mod tests {
             summary,
         };
         index.add(&chunk);
+    }
+
+    #[test]
+    fn source_labels_keep_web_paths_and_skip_local_names() {
+        let url = "https://name:pass@[2001:db8::1]:8443/path?key=1#section";
+        for title in ["", url, "Summary: https://a.test?key=1", "summary: file:notes.pdf", "C:/notes.pdf", "?key=1"] {
+            assert_eq!(source_label(title, url), "[2001:db8::1]:8443/path");
+        }
+        assert_eq!(source_label("How?", url), "How?");
+        assert_eq!(source_label("Summary: Tides", "email://1"), "Summary: Tides");
+        assert_eq!(web_address("HTTP://a.test?x=1"), "a.test");
+        for local in ["file:///home/a/notes.pdf", "file:notes.pdf", "blob:https://a.test/id", "?x=1"] {
+            assert_eq!(source_label("Summary: notes.pdf", local), "Document");
+        }
     }
 
     fn words(text: &str) -> Vec<String> {
@@ -820,7 +863,7 @@ mod tests {
         assert!(
             found
                 .context
-                .starts_with("[1] https://sea.test/tides?x=1:\ntides follow the moon\n\n[2] ")
+                .starts_with("[1] sea.test/tides:\ntides follow the moon\n\n[2] ")
         );
     }
 }
