@@ -316,7 +316,8 @@ fn script_json(value: &impl Serialize) -> Result<String, String> {
         .replace('\u{2029}', "\\u2029"))
 }
 
-fn escape_html(value: &str) -> String {
+/// Escape text for HTML content or quoted attributes.
+pub fn escape_html(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")

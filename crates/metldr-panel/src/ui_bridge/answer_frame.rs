@@ -536,15 +536,6 @@ fn js_source_literal(code: &str) -> Result<String, String> {
         .replace('<', "\\u003c"))
 }
 
-fn escape_html_attribute(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('\'', "&#39;")
-}
-
 const ANSWER_RUNTIME_PATH: &str = "/chat/answer-frame.js";
 const MAX_ANSWER_RUNTIME_BYTES: usize = 4 * 1024 * 1024;
 
@@ -611,7 +602,7 @@ fn source_html(
     let inner = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'nonce-{nonce}' 'unsafe-eval' blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; media-src 'none'; font-src data:\"></head><body><script type=\"application/json\" id=\"metldr-answer-program\">{program}</script><script type=\"module\" nonce=\"{nonce}\">const style=document.createElement('style');style.textContent={base_css};document.head.append(style);const script=document.createElement('script');script.type='module';script.nonce={nonce_literal};script.textContent={runtime};document.head.append(script);</script></body></html>"
     );
-    let inner = escape_html_attribute(&inner);
+    let inner = metldr_conversation::escape_html(&inner);
     Ok(format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'nonce-{nonce}' 'unsafe-eval' blob:; img-src data: blob:; style-src 'unsafe-inline'; frame-src about:; worker-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><style>body{{margin:0}}iframe{{display:block;inline-size:100%;block-size:100dvh;border:0}}</style><title>metldr answer</title></head><body><iframe title=\"Interactive answer\" sandbox=\"allow-scripts\" srcdoc=\"{inner}\"></iframe></body></html>"
     ))
