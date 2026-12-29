@@ -1,0 +1,11 @@
+{
+  "extensionName": { "message": "metldr: 브라우저용 AI 도우미" },
+  "extensionDescription": { "message": "AI 서비스, 로컬 모델 또는 설치된 에이전트로 페이지를 읽고 질문하고 브라우저 작업을 자동화하세요." },
+  "openMetldr": { "message": "metldr 열기" },
+  "stopRuns": { "message": "모든 실행 중지" },
+  "stopSending": { "message": "중지 요청을 보내는 중입니다." },
+  "stopUnconfirmed": { "message": "중지 요청의 수신 여부를 확인하지 못했습니다." },
+  "stopUnavailable": { "message": "연동 앱에 중지 요청을 보내지 못했습니다." },
+  "stopConfirmed": { "message": "연동 앱에서 모든 실행($1건)을 중지했습니다." },
+  "stopIncomplete": { "message": "일부 실행에 중지 요청이 전달되지 않았습니다." }
+}

@@ -1,0 +1,11 @@
+{
+  "extensionName": { "message": "metldr: ブラウザ用 AI アシスタント" },
+  "extensionDescription": { "message": "お使いの AI サービス、ローカルモデル、インストール済みのエージェントで、ページの閲覧や質問、ブラウザ操作の自動化ができます。" },
+  "openMetldr": { "message": "metldr を開く" },
+  "stopRuns": { "message": "すべての実行を停止" },
+  "stopSending": { "message": "停止リクエストを送信しています。" },
+  "stopUnconfirmed": { "message": "停止リクエストの受信を確認できませんでした。" },
+  "stopUnavailable": { "message": "連携アプリに停止リクエストを送信できませんでした。" },
+  "stopConfirmed": { "message": "連携アプリがすべての実行（$1 件）を停止しました。" },
+  "stopIncomplete": { "message": "一部の実行に停止リクエストが届きませんでした。" }
+}

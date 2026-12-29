@@ -1,0 +1,11 @@
+{
+  "extensionName": { "message": "metldr: KI-Assistent für den Browser" },
+  "extensionDescription": { "message": "Seiten lesen, Fragen stellen und Browseraufgaben mit KI-Diensten, lokalen Modellen oder installierten Agenten automatisieren." },
+  "openMetldr": { "message": "metldr öffnen" },
+  "stopRuns": { "message": "Alle Ausführungen stoppen" },
+  "stopSending": { "message": "Stoppanfrage wird gesendet." },
+  "stopUnconfirmed": { "message": "Der Empfang der Stoppanfrage wurde nicht bestätigt." },
+  "stopUnavailable": { "message": "Die Stoppanfrage konnte nicht an die Begleit-App gesendet werden." },
+  "stopConfirmed": { "message": "Die Begleit-App hat alle Ausführungen gestoppt ($1)." },
+  "stopIncomplete": { "message": "Die Stoppanfrage hat nicht alle Ausführungen erreicht." }
+}

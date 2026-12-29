@@ -1,0 +1,11 @@
+{
+  "extensionName": { "message": "metldr：AI 瀏覽器助理" },
+  "extensionDescription": { "message": "使用你的 AI 服務、本機模型或已安裝的代理程式閱讀網頁、提問並自動執行瀏覽器工作。" },
+  "openMetldr": { "message": "開啟 metldr" },
+  "stopRuns": { "message": "停止所有工作" },
+  "stopSending": { "message": "正在傳送停止要求。" },
+  "stopUnconfirmed": { "message": "無法確認停止要求是否已送達。" },
+  "stopUnavailable": { "message": "無法向配套應用程式傳送停止要求。" },
+  "stopConfirmed": { "message": "配套應用程式已停止全部 $1 項工作。" },
+  "stopIncomplete": { "message": "部分工作未收到停止要求。" }
+}

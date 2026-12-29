@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
   "version": "0.7.6",
-  "name": "metldr: AI browser assistant",
-  "description": "Read pages, ask questions and automate browser tasks with your AI provider, local models or installed agents.",
+  "default_locale": "en",
+  "name": "__MSG_extensionName__",
+  "description": "__MSG_extensionDescription__",
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; font-src 'self';",
     "sandbox": "sandbox allow-scripts; script-src 'self' 'unsafe-eval'; worker-src blob:; object-src 'none'; connect-src 'none';"
@@ -13,7 +14,7 @@
     ]
   },
   "action": {
-    "default_title": "Open metldr"
+    "default_title": "__MSG_openMetldr__"
   },
   "omnibox": { "keyword": "metldr" },
   "icons": {
@@ -107,13 +108,13 @@
       "suggested_key": {
         "default": "Alt+Shift+S"
       },
-      "description": "Stop all runs"
+      "description": "__MSG_stopRuns__"
     },
     "open-browser-agent": {
       "suggested_key": {
         "default": "Alt+Shift+M"
       },
-      "description": "Open metldr"
+      "description": "__MSG_openMetldr__"
     }
   }
 }
