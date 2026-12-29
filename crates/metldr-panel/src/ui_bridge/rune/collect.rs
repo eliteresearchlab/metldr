@@ -247,7 +247,7 @@ fn for_chat(saved: &str, chat: &str) -> Option<Collection> {
 }
 
 /// Ordinary chats keep the original slot; each validated project key gets its own.
-fn slot(chat: &str) -> Result<std::borrow::Cow<'static, str>, JsValue> {
+pub(super) fn slot(chat: &str) -> Result<std::borrow::Cow<'static, str>, JsValue> {
     if !chat.starts_with("project:") { return Ok(KEY.into()); }
     if !is_project_key(chat) { return Err(JsValue::NULL); }
     Ok(format!("{KEY}:{chat}").into())
@@ -280,13 +280,13 @@ pub(super) fn stage_rows(from: &str, to: &str) -> Result<(), JsValue> {
 }
 
 /// An interrupted move can leave staged rows without a committed chat.
-pub(super) fn sweep_rows(live: &[String]) -> Result<(), JsValue> {
+pub(super) fn sweep_rows(live: &gateway::LiveChats) -> Result<(), JsValue> {
     let storage = draft::storage().ok_or(JsValue::NULL)?;
     let prefix = format!("{KEY}:");
     for index in (0..storage.length()?).rev() {
         let Some(name) = storage.key(index)? else { continue };
         let Some(chat) = name.strip_prefix(&prefix) else { continue };
-        if is_project_key(chat) && !live.iter().any(|key| key == chat) {
+        if is_project_key(chat) && !live.contains(chat) {
             storage.remove_item(&name)?;
         }
     }

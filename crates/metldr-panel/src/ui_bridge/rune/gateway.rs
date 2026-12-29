@@ -181,6 +181,7 @@ pub(super) struct Gateway {
     preview_epoch: Cell<u64>,
     /// The page the shown chat belongs to, by [`page_key`].
     pub(super) key: RefCell<String>,
+    project_use: RefCell<Option<ProjectUse>>,
     snapshot: RefCell<Option<Snapshot>>,
     /// A page the reader moved to while an answer was on its way; its chat follows once idle.
     pending: RefCell<Option<PendingFollow>>,
@@ -271,6 +272,7 @@ impl Gateway {
             selection: RefCell::default(),
             preview_epoch: Cell::default(),
             key: RefCell::default(),
+            project_use: RefCell::default(),
             snapshot: RefCell::new(Some(Snapshot::default())),
             pending: RefCell::default(),
             sections: RefCell::default(),
@@ -1112,6 +1114,7 @@ impl Gateway {
             return;
         }
         self.clear_chat(updates);
+        self.project_use.take();
         key.clone_into(&mut self.key.borrow_mut());
         self.restore(updates).await;
         updates.changed();
@@ -1130,6 +1133,7 @@ impl Gateway {
             if self.busy() || updates.collecting() {
                 return Err(FlowError::Host("Wait for the current answer to finish before switching chats.".into()));
             }
+            let usage = ProjectUse::open(&key).await?;
             let loaded = locked(load(key.clone()))
                 .await
                 .map_err(|_| FlowError::Host("Chrome could not load this chat.".into()))?;
@@ -1143,6 +1147,7 @@ impl Gateway {
                 return Ok(());
             }
             self.clear_chat(updates);
+            self.project_use.replace(Some(usage));
             key.clone_into(&mut self.key.borrow_mut());
             updates.restore_rows(&key);
             self.snapshot.take();
@@ -1166,6 +1171,62 @@ impl Gateway {
             }
             self.switch(&key, updates).await;
             Ok(())
+        }).await
+    }
+
+    /// Remove the catalog link and journal its cleanup in one write. A committed
+    /// deletion must leave the chat even if a later store needs another try.
+    pub(super) async fn delete_project_chat(
+        self: &Rc<Self>, updates: Rc<Updates>, key: String, generation: u64,
+        catalog: (String, String), consent: Rc<Cell<u64>>, epoch: u64,
+    ) -> Result<bool, &'static str> {
+        const CHANGED: &str = "This chat changed. Reopen it before deleting it.";
+        if !is_project_key(&key) { return Err(CHANGED); }
+        in_line(&SAVES, async {
+            let (_, url) = active_tab().await.map_err(|_| "Select a browser tab first.")?;
+            let page = page_key(&url);
+            if page.is_empty() || is_project_key(&page) { return Err("Select a browser tab first."); }
+            let g = self.clone();
+            let u = updates.clone();
+            let retry = locked(async move {
+                if !finish_removals().await?.is_empty() || raw_value(MOVE_TO).await?.is_some() {
+                    return Ok(Err("Reopen Projects to finish the previous cleanup."));
+                }
+                let (expected, next) = catalog;
+                let saved = raw_value(&format!("{SAVED}{key}")).await?;
+                if raw_value(projects::KEY).await?.as_deref() != Some(expected.as_str())
+                    || saved.is_none() || !g.snapshot.borrow().as_ref().is_some_and(|s| s.matches(saved.as_deref()))
+                {
+                    return Ok(Err(CHANGED));
+                }
+                if !ProjectUse::only_here(&key).await? {
+                    return Ok(Err("Close this chat in the other panel first."));
+                }
+                if !store::accepted().await || consent.get() != epoch {
+                    return Ok(Err("Data access changed. Reopen the panel."));
+                }
+                if g.busy() || u.closed.get() || u.collecting() || g.generation() != Some(generation)
+                    || *g.key.borrow() != key || g.project_use.borrow().is_none() {
+                    return Ok(Err(CHANGED));
+                }
+                let pending = serde_json::to_string(&[&key]).map_err(|_| JsValue::NULL)?;
+                // Block new requests until the page chat has loaded.
+                let snapshot = g.snapshot.take();
+                if let Err(error) = store::keep(&[(projects::KEY, next.into()), (REMOVALS, pending.into())]).await {
+                    g.snapshot.replace(snapshot);
+                    return Err(error);
+                }
+                // Retire this panel's pending draft before releasing the lock.
+                let cleaned = finish_removals().await.is_ok_and(|left| left.is_empty());
+                Ok(Ok((!cleaned).then_some(key)))
+            }).await.map_err(|_| "Chrome could not delete this chat. Reopen Projects to check.")??;
+            // A tab change queued behind this save still names the deleted chat.
+            // Prefer the current tab, falling back to the verified page if it closed.
+            let page = active_tab().await.ok().map(|(_, url)| page_key(&url))
+                .filter(|key| !key.is_empty() && !is_project_key(key)).unwrap_or(page);
+            self.switch(&page, &updates).await;
+            let Some(key) = retry else { return Ok(true) };
+            Ok(list(REMOVALS).await.is_ok_and(|left| !left.contains(&key)))
         }).await
     }
 
@@ -1209,6 +1270,7 @@ impl Gateway {
             };
             let old_key = take_current.then(|| current_key.clone()).filter(|key| !key.is_empty());
             let raw: Rc<str> = raw.into();
+            let usage = ProjectUse::open(&target).await?;
             let outcome = locked(commit_start(
                 target.clone(),
                 old_key,
@@ -1221,6 +1283,7 @@ impl Gateway {
             .await
             .map_err(|_| FlowError::Host("Chrome could not save the project chat. Check your storage space.".into()))?;
             let warning = outcome?;
+            self.project_use.replace(Some(usage));
             self.snapshot.replace(Some(Snapshot { generation: self.next_id(), loaded: Some(raw), ..Default::default() }));
             target.clone_into(&mut self.key.borrow_mut());
             if take_current {
@@ -1430,12 +1493,53 @@ fn a_restore_cannot_authorize_an_earlier_save_or_retry_even_back_on_the_same_pag
     assert!(!answer.matches(Some("other panel")));
 }
 
+// A second panel can be answering before it has saved anything. Hold a shared
+// lock from before loading the project chat until that panel switches away.
+struct ProjectUse(js_sys::Function);
+
+impl Drop for ProjectUse {
+    fn drop(&mut self) { let _ = self.0.call0(&JsValue::NULL); }
+}
+
+fn locks() -> Result<JsValue, JsValue> {
+    crate::get(&crate::get(&js_sys::global(), "navigator")?, "locks")
+}
+
+impl ProjectUse {
+    async fn open(key: &str) -> Result<Self, FlowError> {
+        Self::acquire(key).await.map_err(|_| FlowError::Host("Chrome could not open this project chat.".into()))
+    }
+
+    async fn acquire(key: &str) -> Result<Self, JsValue> {
+        let mut grant = None;
+        let ready = Promise::new(&mut |done, _| grant = Some(done));
+        let grant = grant.ok_or(JsValue::NULL)?;
+        let run = Closure::once_into_js(move || Promise::new(&mut |release, _| {
+            let _ = grant.call1(&JsValue::NULL, &release);
+        }));
+        let options = crate::object(&[("mode", "shared".into())])?;
+        let held = crate::call(&locks()?, "request", &[format!("{SAVED}{key}").into(), options, run])?;
+        let first = Promise::race(&js_sys::Array::of2(&ready, &held));
+        Ok(Self(wasm_bindgen_futures::JsFuture::from(first).await?.dyn_into()?))
+    }
+
+    async fn only_here(key: &str) -> Result<bool, JsValue> {
+        let snapshot = crate::await_call(&locks()?, "query", &[]).await?;
+        let held = crate::get(&snapshot, "held")?.dyn_into::<js_sys::Array>()?;
+        let name = JsValue::from_str(&format!("{SAVED}{key}"));
+        let mut count = 0;
+        for lock in held.iter() {
+            if crate::get(&lock, "name")? == name { count += 1; }
+        }
+        Ok(count == 1)
+    }
+}
+
 /// Serialize the local chat write and its IndexedDB transaction across panels.
 /// The browser releases this lock when the returned promise settles or the panel closes.
 /// Another panel that holds it for ten seconds counts as a storage failure.
 pub(super) async fn locked<T: 'static>(work: impl std::future::Future<Output = Result<T, JsValue>> + 'static) -> Result<T, JsValue> {
-    let navigator = crate::get(&js_sys::global(), "navigator")?;
-    let locks = crate::get(&navigator, "locks")?;
+    let locks = locks()?;
     let result = Rc::new(RefCell::new(None));
     let output = result.clone();
     let run = Closure::once_into_js(move || wasm_bindgen_futures::future_to_promise(async move {
@@ -1449,13 +1553,33 @@ pub(super) async fn locked<T: 'static>(work: impl std::future::Future<Output = R
     result.take().ok_or(JsValue::NULL)
 }
 
+pub(super) struct LiveChats(Vec<String>);
+
+impl LiveChats {
+    // Small histories fit a linear scan. Larger ones share one index across both stores.
+    const LINEAR: usize = 64;
+
+    pub(super) fn new(mut keys: Vec<String>) -> Self {
+        if keys.len() > Self::LINEAR { keys.sort_unstable(); }
+        Self(keys)
+    }
+
+    pub(super) fn contains(&self, key: &str) -> bool {
+        if self.0.len() <= Self::LINEAR {
+            self.0.iter().any(|page| page == key)
+        } else {
+            self.0.binary_search_by(|page| page.as_str().cmp(key)).is_ok()
+        }
+    }
+}
+
 /// Sweep only with positive evidence from storage, never from a panel's page list.
 async fn sweep() -> Result<(), JsValue> {
     finish_removals().await?;
     let keys = crate::await_call(&store::local()?, "getKeys", &[]).await?;
     if !js_sys::Array::is_array(&keys) { return Err(JsValue::NULL); }
-    let pages: Vec<_> = js_sys::Array::from(&keys).iter()
-        .filter_map(|key| Some(key.as_string()?.strip_prefix(SAVED)?.to_owned())).collect();
+    let pages = LiveChats::new(js_sys::Array::from(&keys).iter()
+        .filter_map(|key| Some(key.as_string()?.strip_prefix(SAVED)?.to_owned())).collect());
     let _ = super::collect::sweep_rows(&pages);
     pictures::archive::update(pictures::archive::Change::Sweep(&pages), &[]).await
 }
@@ -1556,6 +1680,7 @@ fn chat_id(key: &str) -> String {
 async fn remove(gone: &[String], target: Option<&str>) -> Result<(), JsValue> {
     if gone.is_empty() { return Ok(()); }
     for key in gone {
+        if is_project_key(key) { draft::forget_project(key)?; }
         let mut request = json!({"type":"STATS_CHAT","chat":chat_id(key),"action":"delete"});
         if let Some(to) = target {
             request["action"] = "move".into();

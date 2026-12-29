@@ -361,11 +361,20 @@ impl State {
         self.replace_draft(text);
     }
 
+    fn draft_too_long(&self) {
+        self.fail(FlowError::Host("The full question did not fit in the draft.".into()));
+    }
+
     fn address_bar_draft(&mut self, question: String, tx: &mut Tx) {
-        let (suffix, clipped) = crate::prompt_suffix(&self.draft.text, question);
-        if clipped {
-            self.fail(FlowError::Host("The full question did not fit in the draft.".into()));
+        // Report clipping after the change of chat clears the previous errors.
+        if let Some((waiting, clipped)) = &mut self.projects.after_delete {
+            let (suffix, short) = crate::prompt_suffix(waiting, question);
+            waiting.push_str(&suffix);
+            *clipped |= short;
+            return;
         }
+        let (suffix, clipped) = crate::prompt_suffix(&self.draft.text, question);
+        if clipped { self.draft_too_long(); }
         if !suffix.is_empty() {
             let end = self.draft.text.len();
             (self.draft.anchor, self.draft.focus) = (end, end);
@@ -1287,6 +1296,12 @@ impl State {
 impl Drop for State {
     fn drop(&mut self) {
         self.preferences.close();
+        if let Some((waiting, _)) = self.projects.after_delete.take().filter(|(q, _)| !q.is_empty()) {
+            let mut text = draft::restore(draft::BROWSER).unwrap_or_default();
+            text.push_str(&crate::prompt_suffix(&text, waiting).0);
+            draft::changed(draft::BROWSER, &text);
+            draft::flush();
+        }
         if let Some(updates) = &self.updates {
             updates.closed.set(true);
         }

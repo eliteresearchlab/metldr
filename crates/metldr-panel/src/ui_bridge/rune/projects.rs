@@ -4,9 +4,13 @@ use crate::projects::{Catalog, ChatLink, Project, is_project_key};
 mod files;
 pub(super) use files::preview;
 
-const KEY: &str = "metldr.projects";
+pub(super) const KEY: &str = "metldr.projects";
 const CHANGED: &str = "Projects changed in another panel. Reopen Projects to load the changes.";
 const SAVE_ERROR: &str = "Chrome could not save the project. Your changes are still here.";
+const TRASH: ::rune::Icon = ::rune::Icon {
+    name: "delete-chat", view: 24.0,
+    body: r#"<path d="M4 6h16M9 6V3h6v3M6 6l1 14q0 1 1 1h8q1 0 1-1l1-14m-8 4v7m4-7v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 pub(super) const FOLDER: ::rune::Icon = ::rune::Icon {
     name: "metldr-projects",
     view: 24.0,
@@ -23,6 +27,8 @@ pub(super) struct Projects {
     selected: Option<String>,
     editing: bool,
     deleting: bool,
+    deleting_chat: Option<ChatDeletion>,
+    pub(super) after_delete: Option<(String, bool)>,
     files: Option<files::View>,
     export: Option<files::Export>,
     preview: preview::Tab,
@@ -31,6 +37,13 @@ pub(super) struct Projects {
     error: String,
     navigation: Option<crate::history::Change>,
     generation: Option<u64>,
+}
+
+struct ChatDeletion {
+    link: ChatLink,
+    number: u32,
+    draft_version: u64,
+    consent: u64,
 }
 
 impl Projects {
@@ -42,6 +55,7 @@ impl Projects {
         self.selected = id;
         self.editing = false;
         self.deleting = false;
+        self.deleting_chat = None;
         self.files = None;
         self.export = None;
         self.error.clear();
@@ -179,6 +193,7 @@ pub(super) fn open(state: &mut State, tx: &mut Tx) {
 
 pub(super) fn close(state: &mut State, tx: &mut Tx) {
     if state.projects.busy { return; }
+    if state.projects.deleting_chat.is_some() { return keep_chat(state, tx); }
     if matches!(state.projects.export, Some(files::Export::Ready { .. })) {
         return files::cancel_export(state, tx);
     }
@@ -277,7 +292,77 @@ fn delete(state: &mut State, _: &mut Tx) {
     save(state, catalog, After::Show(None));
 }
 
-fn guard(state: &State) -> Result<(), &'static str> {
+fn ask_delete_chat(state: &mut State, tx: &mut Tx) {
+    let Some(link @ ChatLink::Gateway { .. }) = current(state) else { return };
+    let Some(chat) = state.projects.catalog.chat(&link) else { return };
+    if chat.project != state.projects.selected || state.projects.busy { return; }
+    state.projects.deleting_chat = Some(ChatDeletion {
+        link, number: chat.number, draft_version: state.draft_version, consent: state.stats.consent.get(),
+    });
+    state.projects.error.clear();
+    tx.focus("chat-keep");
+}
+
+fn keep_chat(state: &mut State, tx: &mut Tx) {
+    state.projects.deleting_chat = None;
+    state.projects.error.clear();
+    tx.focus("project-chat-delete");
+}
+
+fn delete_chat(state: &mut State, tx: &mut Tx) {
+    if state.projects.busy { return; }
+    let Some(ask) = state.projects.deleting_chat.take() else { return };
+    if let Err(error) = guard(state, true) {
+        state.projects.error = error.into();
+        tx.focus("project-chat-delete");
+        return;
+    }
+    if current(state).as_ref() != Some(&ask.link) || state.draft_version != ask.draft_version {
+        state.projects.error = "The chat or draft changed. Check it before deleting.".into();
+        tx.focus("project-chat-delete");
+        return;
+    }
+    let (Some(g), Some(u), Some(generation)) = (state.gateway().cloned(), state.updates.clone(), state.projects.generation) else { return };
+    let mut catalog = state.projects.catalog.clone();
+    catalog.chats.retain(|chat| chat.link != ask.link);
+    let ChatLink::Gateway { key } = ask.link else { return };
+    let Ok(raw) = serde_json::to_string(&catalog) else {
+        state.projects.error = SAVE_ERROR.into();
+        return;
+    };
+    let change = (state.projects.raw.clone(), raw.clone());
+    let consent = state.stats.consent.clone();
+    state.projects.busy = true;
+    state.projects.after_delete = Some(Default::default());
+    spawn_local(async move {
+        let result = g.delete_project_chat(u, key, generation, change, consent, ask.consent).await;
+        update(move |s, tx| {
+            if result.is_ok() {
+                s.projects.catalog = catalog;
+                s.projects.raw = raw;
+                s.projects.generation = s.gateway().and_then(|g| g.generation());
+                s.replace_draft(draft::restore(draft::BROWSER).unwrap_or_default());
+            }
+            if let Some((text, clipped)) = s.projects.after_delete.take() {
+                if !text.is_empty() { s.address_bar_draft(text, tx); }
+                if clipped { s.draft_too_long(); }
+            }
+            match result {
+                Ok(true) => finish(s, tx),
+                Ok(false) => {
+                    s.projects.error = "Chat removed. Reopen the panel to finish clearing its data.".into();
+                    tx.focus("projects-back");
+                }
+                Err(e) => {
+                    s.projects.error = e.into();
+                    tx.focus("project-chat-delete");
+                }
+            }
+        });
+    });
+}
+
+fn guard(state: &State, deleting: bool) -> Result<(), &'static str> {
     if !idle(state) || state.conversations.busy || state.projects.busy || state.draft.preedit.is_some() {
         return Err("Wait for this chat to finish first.");
     }
@@ -286,7 +371,7 @@ fn guard(state: &State) -> Result<(), &'static str> {
             return Err("The page changed. Open Projects again.");
         }
         let attaching = g.pictures.loading.get() || !g.pictures.draft.borrow().is_empty();
-        if g.summarizing() || attaching || !state.draft.text.is_empty() {
+        if g.summarizing() || attaching || (!deleting && !state.draft.text.is_empty()) {
             return Err("Finish the current draft or page summary before switching chats.");
         }
     }
@@ -304,7 +389,7 @@ fn assign(state: &mut State, link: ChatLink, after: After) {
 }
 
 fn add(state: &mut State, take: bool) {
-    if let Err(e) = guard(state) {
+    if let Err(e) = guard(state, false) {
         state.projects.error = e.into();
         return;
     }
@@ -364,7 +449,7 @@ fn browser_arrived(state: &mut State, tx: &mut Tx) {
 }
 
 fn select(state: &mut State, link: Option<&ChatLink>, tx: &mut Tx) {
-    if let Err(e) = guard(state) {
+    if let Err(e) = guard(state, false) {
         state.projects.error = e.into();
         return;
     }
@@ -465,7 +550,7 @@ pub(super) fn view(state: &State) -> El {
     let (p, font) = (state.preferences.palette(), state.preferences.typography());
     let panel = &state.projects;
     let button = |title: &str, key: &str, action: fn(&mut State, &mut Tx)| {
-        if matches!(key, "project-delete" | "project-confirm") {
+        if matches!(key, "project-delete" | "project-confirm" | "chat-confirm") {
             return rows::danger(state, key, title, true, action).self_start();
         }
         let primary = matches!(key, "project-save" | "project-start" | "project-new" | "project-retry" | "export-choose");
@@ -480,6 +565,11 @@ pub(super) fn view(state: &State) -> El {
     }
     if panel.busy {
         body = body.child(font.text("Working…").role("status"));
+    } else if let Some(ask) = &panel.deleting_chat {
+        let title = format!("Delete Chat {}?", ask.number);
+        let detail = rows::hint(state, "This removes its draft, pictures, file links, collected rows and usage counts. Original files and recovery copies stay.");
+        body = body.child(rows::group(state, &title, 2, detail).role("alert"))
+            .child(rows::actions(button("Cancel", "chat-keep", keep_chat), button("Delete", "chat-confirm", delete_chat)));
     } else if let Some(files::Export::Ready { name, .. }) = &panel.export {
         body = body.child(font.text(name).wrap_anywhere().role("heading"))
             .child(font.text("Use a new name. Choosing an existing file can erase its contents.").wrap().role("alert"))
@@ -540,9 +630,17 @@ pub(super) fn view(state: &State) -> El {
         for chat in chats {
             let link = chat.link.clone();
             let mut label = format!("Chat {}", chat.number);
-            if Some(&link) == active.as_ref() { label.push_str(" (current)"); }
+            let current = Some(&link) == active.as_ref();
+            if current { label.push_str(" (current)"); }
             let key = format!("project-chat-{}-{}", chat.project.as_deref().unwrap_or_default(), chat.number);
-            body = body.child(conversations::chat_row(p, font, &label, None, key, true, move |s, tx| select(s, Some(&link), tx)));
+            let open = conversations::chat_row(p, font, &label, None, key, true, move |s, tx| select(s, Some(&link), tx));
+            body = body.child(if current && !panel.deleting && matches!(chat.link, ChatLink::Gateway { .. }) {
+                let delete = conversations::icon_button(&TRASH, d::ICON, d::TARGET, theme::chat::ROW, p)
+                    .key("project-chat-delete").label("Delete chat");
+                row().w_full().items_center().gap(d::HINT)
+                    .child(open.grow(1.0).shrink().min_w(0.0))
+                    .child(rows::button(state, delete, true, Cue::Press, ask_delete_chat))
+            } else { open });
         }
         if in_browser_chat(state) {
             body = body.child(button("Return to page chat", "project-leave", |s, tx| select(s, None, tx)));
