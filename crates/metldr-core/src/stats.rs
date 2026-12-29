@@ -197,22 +197,23 @@ impl<'a> Export<'a> {
                 Finite(s.tokens_input), Finite(s.tokens_output),
             );
         }
-        let detail_note = |value: Option<f64>, partial: bool| match (value, partial) {
-            (Some(_), true) => "partial",
-            (Some(_), false) => "",
-            (None, true) => "missing (partial)",
-            (None, false) => "missing",
-        };
+        let _ = write!(out, "metric,tokens_partial,{},\r\n", s.tokens_partial);
+        for (name, value, partial) in [
+            ("cached", s.tokens_cached, s.cached_partial),
+            ("written", s.tokens_written, s.written_partial),
+            ("reasoning", s.tokens_reasoning, s.reasoning_partial),
+        ] {
+            let note = match (value, partial) {
+                (Some(_), true) => "partial",
+                (Some(_), false) => "",
+                (None, true) => "missing (partial)",
+                (None, false) => "missing",
+            };
+            let _ = write!(out, "metric,tokens_{name},{},{note}\r\nmetric,{name}_partial,{partial},\r\n", OptFinite(value));
+        }
         let _ = write!(
             out,
-            "metric,tokens_partial,{},\r\n\
-             metric,tokens_cached,{},{}\r\n\
-             metric,cached_partial,{},\r\n\
-             metric,tokens_written,{},{}\r\n\
-             metric,written_partial,{},\r\n\
-             metric,tokens_reasoning,{},{}\r\n\
-             metric,reasoning_partial,{},\r\n\
-             metric,tokens_uncached,{},{}\r\n\
+            "metric,tokens_uncached,{},{}\r\n\
              metric,cache_hit_percent,{},{}\r\n\
              metric,cost_usd,{},{cost_note}\r\n\
              metric,cost_partial,{},\r\n\
@@ -220,13 +221,6 @@ impl<'a> Export<'a> {
              metric,fastest_response_ms,{},\r\n\
              metric,current_streak,{},{streak_note}\r\n\
              metric,longest_streak,{},\r\n",
-            s.tokens_partial,
-            OptFinite(s.tokens_cached), detail_note(s.tokens_cached, s.cached_partial),
-            s.cached_partial,
-            OptFinite(s.tokens_written), detail_note(s.tokens_written, s.written_partial),
-            s.written_partial,
-            OptFinite(s.tokens_reasoning), detail_note(s.tokens_reasoning, s.reasoning_partial),
-            s.reasoning_partial,
             OptFinite(s.tokens_uncached), if s.tokens_uncached.is_some() { "" } else { "unavailable" },
             OptFinite(s.cache_hit_percent), if s.cache_hit_percent.is_some() { "percent" } else { "unavailable" },
             OptFinite(s.cost_usd), s.cost_partial,
