@@ -327,8 +327,11 @@ pub fn record(day: serde_json::Value, date: &str, hour: usize, event: &Event) ->
         map.get(key).and_then(Value::as_f64).unwrap_or(0.0)
     }
     fn add(map: &mut Map<String, Value>, key: &str, by: f64) {
-        let sum = number(map, key) + by;
-        put(map, key, json!(sum));
+        if let Some(slot) = map.get_mut(key) {
+            *slot = Value::from(slot.as_f64().unwrap_or(0.0) + by);
+        } else {
+            map.insert(key.to_owned(), Value::from(by));
+        }
     }
     fn usage(map: &mut Map<String, Value>, meter: Meter, measured: &str, priced: &str) {
         if let Some(input) = meter.input {
@@ -359,11 +362,12 @@ pub fn record(day: serde_json::Value, date: &str, hour: usize, event: &Event) ->
         if key.is_empty() {
             return;
         }
-        if !map.get(field).is_some_and(Value::is_object) {
-            put(map, field, json!({}));
-        }
         if let Some(Value::Object(counts)) = map.get_mut(field) {
             add(counts, key, 1.0);
+        } else {
+            let mut counts = Map::new();
+            counts.insert(key.to_owned(), Value::from(1.0));
+            put(map, field, Value::Object(counts));
         }
     }
     let interactions = match *event {
