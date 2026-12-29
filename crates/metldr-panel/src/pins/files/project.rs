@@ -1,5 +1,5 @@
 //! A project export owns its destination only until the readback finishes.
-use super::{file, object, save::same_bytes};
+use super::{file, object, save::{same_bytes, writable}};
 use crate::{await_call, call, string_property};
 use std::future::Future;
 use wasm_bindgen::JsValue;
@@ -16,9 +16,7 @@ pub(crate) fn choose(name: &str) -> Result<JsValue, &'static str> {
 }
 
 async fn empty(handle: &JsValue, name: &str) -> Result<(), &'static str> {
-    let access = object(&[("mode", "readwrite".into())]).map_err(|_| WRITE)?;
-    let permission = await_call(handle, "queryPermission", &[access]).await.map_err(|_| WRITE)?;
-    if permission != "granted" { return Err(WRITE); }
+    if !writable(handle).await { return Err(WRITE); }
     let current = file(handle).await.map_err(|_| WRITE)?;
     if current.size() != 0.0 || string_property(handle, "name").as_deref() != Ok(name) {
         return Err("The destination changed or contains data. Choose a different name.");
