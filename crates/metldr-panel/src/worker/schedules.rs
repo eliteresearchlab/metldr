@@ -37,6 +37,7 @@ thread_local! {
     static LIST: RefCell<Option<(String, Vec<Schedule>)>> = const { RefCell::new(None) };
     static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
     static TITLE_EPOCH: Cell<u64> = const { Cell::new(0) };
+    static NOTICES: RefCell<Notices> = RefCell::default();
 }
 
 fn busy() -> bool {
@@ -45,7 +46,7 @@ fn busy() -> bool {
 
 /// Return the exact addresses to watch. Only the run path can authorize a match.
 #[wasm_bindgen]
-pub fn schedule_index(current: Option<String>, previous: Option<String>, notify: &Function) -> js_sys::Set {
+pub fn schedule_index(current: Option<String>, previous: Option<String>) -> js_sys::Set {
     let urls = js_sys::Set::new(&JsValue::UNDEFINED);
     let text = current.as_deref().unwrap_or("[]");
     LIST.with_borrow(|saved| {
@@ -62,13 +63,14 @@ pub fn schedule_index(current: Option<String>, previous: Option<String>, notify:
         };
         if let Some(before) = previous.and_then(|old| serde_json::from_str::<Vec<Schedule>>(&old).ok()) {
             let by_name: std::collections::BTreeMap<_, _> = list.iter().map(|s| (&s.task.name, s)).collect();
-            for old in &before {
-                let name = &old.task.name;
-                let next = by_name.get(name).copied();
-                if let Some(message) = notice(old, next) {
-                    let _ = notify.call2(&JsValue::UNDEFINED, &name.into(), &message.into());
+            NOTICES.with_borrow_mut(|notices| {
+                for old in before {
+                    let next = by_name.get(&old.task.name).copied();
+                    if let Some(message) = notice(&old, next) {
+                        notices.queue(old.task.name, message);
+                    }
                 }
-            }
+            });
         }
         for schedule in list {
             if schedule.title.is_some() && schedule.paused.is_none() {
@@ -76,6 +78,79 @@ pub fn schedule_index(current: Option<String>, previous: Option<String>, notify:
             }
         }
         urls
+    })
+}
+
+type Notice = (String, Option<&'static str>);
+
+#[derive(Default)]
+struct Notices {
+    pending: Vec<Notice>,
+    sending: Vec<Notice>,
+}
+
+impl Notices {
+    // Keep the first request's position and the most recent outcome for each task.
+    fn queue(&mut self, name: String, message: Option<&'static str>) {
+        if let Some((_, wanted)) = self.pending.iter_mut().find(|(task, _)| *task == name) {
+            *wanted = message;
+        } else {
+            self.pending.push((name, message));
+        }
+    }
+
+}
+
+// Fold an identical request into this batch. Leave a replacement or removal
+// for the next batch, which gets its own permission and visibility checks.
+fn replacement(pending: &mut Vec<Notice>, sent: &Notice) -> Option<Option<&'static str>> {
+    let i = pending.iter().position(|(name, _)| *name == sent.0)?;
+    if pending[i].1 != sent.1 { return Some(pending[i].1); }
+    pending.remove(i);
+    None
+}
+
+/// No work, removals only, or a batch that needs permission and visibility checks.
+#[wasm_bindgen]
+pub fn begin_notices() -> Option<bool> {
+    NOTICES.with_borrow_mut(|n| {
+        n.sending.clear();
+        std::mem::swap(&mut n.pending, &mut n.sending);
+        (!n.sending.is_empty()).then(|| n.sending.iter().any(|(_, msg)| msg.is_some()))
+    })
+}
+
+#[wasm_bindgen]
+pub fn cancel_notices() {
+    NOTICES.with_borrow_mut(|n| n.pending.clear());
+}
+
+#[wasm_bindgen]
+pub fn take_notices() -> js_sys::Array {
+    NOTICES.with_borrow_mut(|n| {
+        n.sending.retain(|sent| replacement(&mut n.pending, sent).is_none());
+        n.sending.iter().map(|(name, msg)| js_sys::Array::of2(&name.into(), &(*msg).into())).collect()
+    })
+}
+
+/// Chrome reports success in request order, even if the creates finished out of order.
+#[wasm_bindgen]
+pub fn finish_notices(created: &js_sys::Array, current: bool, visible: bool) -> js_sys::Array {
+    NOTICES.with_borrow_mut(|n| {
+        let stale = js_sys::Array::new();
+        for (i, sent) in n.sending.drain(..).enumerate() {
+            // Leave retries queued when Chrome failed to create the original.
+            if created.get(i as u32) != true { continue; }
+            if current {
+                match replacement(&mut n.pending, &sent) {
+                    Some(None) => continue, // The next pass clears it.
+                    None if !visible => continue,
+                    _ => {}
+                }
+            }
+            stale.push(&sent.0.into());
+        }
+        stale
     })
 }
 

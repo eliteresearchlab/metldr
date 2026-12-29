@@ -1,5 +1,5 @@
 import '@inboxsdk/core/background';
-import initWorker, { accept_panel, address_bar_draft, background_message, ensure_welcome_tab, inject_open_tabs, withdraw_consent, gateway_accept, openrouter_return, schedule, schedule_index, schedule_title, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import initWorker, { accept_panel, address_bar_draft, background_message, cancel_notices, ensure_welcome_tab, finish_notices, inject_open_tabs, withdraw_consent, gateway_accept, openrouter_return, begin_notices, schedule, schedule_index, schedule_title, stop_all_runs, take_notices } from '../../crates/metldr-panel/pkg/metldr_panel';
 import { DATA_USE_VERSION } from '../content-ui/accepted';
 import { taskBridge } from '../../extension/tasks.js';
 import workerWasmUrl from '../../crates/metldr-panel/pkg/metldr_panel_bg.wasm?url';
@@ -125,7 +125,6 @@ let accepted: boolean | undefined;
 let consentEpoch = 0;
 let reporting = false;
 let titleUrls: Set<string> | Promise<Set<string>> | undefined;
-const noticeWanted = new Map<string, string | null>();
 let notificationsOn: boolean | undefined;
 let noticeEpoch = 0;
 let flushingNotices: Promise<void> | undefined;
@@ -179,7 +178,8 @@ async function clearScheduleNotifications(): Promise<void> {
 function cancelNotices(): Promise<void> {
   noticeEpoch++;
   scheduleClick++;
-  noticeWanted.clear();
+  // Only an active flush can have queued work. A cold withdrawal stays synchronous.
+  if (flushingNotices) cancel_notices();
   return clearingNotices ??= clearScheduleNotifications();
 }
 
@@ -192,27 +192,25 @@ async function mayShowNotices(epoch: number): Promise<boolean> {
 async function flushNotices(): Promise<void> {
   try {
     await preferences;
-    while (noticeWanted.size) {
+    for (;;) {
       if (clearingNotices) {
         await clearingNotices;
         clearingNotices = undefined;
         continue;
       }
+      const hasAlerts = begin_notices();
+      if (hasAlerts === undefined) break;
       const epoch = noticeEpoch;
       // Check the permission and visible panels once for the whole batch.
-      const batch = [...noticeWanted];
-      const hasAlerts = batch.some(([, message]) => message !== null);
       const show = hasAlerts && await mayShowNotices(epoch);
       if (epoch !== noticeEpoch) continue;
       if (show) registerNotificationClick();
-      const created = new Map<string, string>();
-      await Promise.all(batch.map(async ([name, notice]) => {
-        if (noticeWanted.get(name) !== notice) return;
-        noticeWanted.delete(name);
+      const batch: [string, string | undefined][] = take_notices();
+      const created = await Promise.all(batch.map(async ([name, notice]) => {
         const id = noticeId(name);
-        if (!show || notice === null || !chrome.notifications) {
+        if (!show || !notice || !chrome.notifications) {
           await clearNotice(id);
-          return;
+          return false;
         }
         const made = await chrome.notifications.create(id, {
           type: 'basic',
@@ -220,26 +218,16 @@ async function flushNotices(): Promise<void> {
           title: 'metldr',
           message: notice,
         }).catch(() => '');
-        if (!made) return;
-        if (epoch !== noticeEpoch) await clearNotice(id);
-        else created.set(name, notice);
+        if (!made) return false;
+        if (epoch === noticeEpoch) return true;
+        await clearNotice(id);
+        return false;
       }));
       // getAll may already have missed a create in flight. A panel may
       // also have opened and shown the same result in the meantime.
-      if (!created.size) continue;
-      const visible = epoch === noticeEpoch && await schedulePanelVisible();
-      const stale = [];
-      for (const [name, notice] of created) {
-        const latest = noticeWanted.get(name);
-        if (epoch === noticeEpoch) {
-          if (latest === null) continue; // The next pass clears it.
-          // Only a successful create can satisfy a duplicate request.
-          if (latest === notice) noticeWanted.delete(name);
-          if (!visible && !noticeWanted.has(name)) continue;
-        }
-        stale.push(clearNotice(noticeId(name)));
-      }
-      if (stale.length) await Promise.all(stale);
+      const visible = created.some(Boolean) && epoch === noticeEpoch && await schedulePanelVisible();
+      const stale: string[] = finish_notices(created, epoch === noticeEpoch, visible);
+      if (stale.length) await Promise.all(stale.map(name => clearNotice(noticeId(name))));
     }
   } finally {
     flushingNotices = undefined;
@@ -257,9 +245,9 @@ async function indexSchedules(value: unknown, previous?: unknown): Promise<Set<s
   await loadWorker();
   if (!accepted || epoch !== consentEpoch) return new Set();
   const text = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v);
-  const urls = schedule_index(text(value), notificationsOn && notices === noticeEpoch ? text(previous) : undefined,
-    (name: string, message?: string) => noticeWanted.set(name, message ?? null));
-  if (noticeWanted.size) flushingNotices ??= flushNotices();
+  const before = notificationsOn && notices === noticeEpoch ? text(previous) : undefined;
+  const urls = schedule_index(text(value), before);
+  if (before !== undefined) flushingNotices ??= flushNotices();
   return urls;
 }
 
