@@ -798,8 +798,8 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         .children(super::dictation::notice(state));
     // Keep rounded field bounds clear of the controls below it at fractional scales.
     let lift = if inline { GAP } else { GAP - BORDER };
-    let mut keys = row().self_stretch().mx(-edge).mt(-lift).mb(-BELOW).items_end()
-        .child(row().size(TARGET, TARGET));
+    let controls = row().self_stretch().mx(-edge).mt(-lift).mb(-BELOW);
+    let mut keys = controls.items_end().child(row().size(TARGET, TARGET));
     if inline {
         frame_body = frame_body.children(next_chip(state));
         keys = keys.child(field.min_w(0.0).grow(1.0)).children(new_tab).child(model);

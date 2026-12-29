@@ -167,17 +167,13 @@ impl Conversations {
             let close_id = id.clone();
             let delete_id = id.clone();
             let active = id == core.scope.conversation;
-            let title = typography
-                .text(&tab.title)
-                .font(typography.font(12.5, 500.0))
-                .color(if active { p.ink } else { p.ink_2 })
-                .truncate()
-                .min_w(0.0);
+            let color = if active { p.ink } else { p.ink_2 };
+            let title = typography.text(&tab.title).font(typography.font(12.5, 500.0)).color(color);
             let select = row()
                 .h(theme::TARGET)
                 .items_center()
                 .label(&tab.title)
-                .child(title)
+                .child(title.truncate().min_w(0.0).grow(1.0))
                 .grow(1.0)
                 .min_w(0.0)
                 .key(format!("chat-tab-{id}"));
@@ -229,20 +225,14 @@ impl Conversations {
             chat_labels::chats(),
             metldr_ui::tabs::ListProps { activation: metldr_ui::tabs::Activation::Manual, ..Default::default() },
         );
-        row().gap(4.0).h(theme::TARGET).px(8.0).items_center().child(list).child(
-            metldr_ui::button::button(
-                super::theme::tip(icon_button(&super::composer::PLUS, 15.0, theme::TARGET, 7.0, p).key("chat-new"), "chat-new", chat_labels::new(), state)
-                    .ml(2.0)
-                    .native_activation(),
-                metldr_ui::button::Props {
-                    disabled: !enabled,
-                    ..Default::default()
-                },
-                |state: &mut State, _| action(state, Action::New),
-            ),
-        )
-        .w_full()
-        .scroll_x()
+        let plus = icon_button(&super::composer::PLUS, 15.0, theme::TARGET, 7.0, p).key("chat-new");
+        let new_chat = metldr_ui::button::button(
+            theme::tip(plus, "chat-new", chat_labels::new(), state).ml(2.0).native_activation(),
+            metldr_ui::button::Props { disabled: !enabled, ..Default::default() },
+            |state: &mut State, _| action(state, Action::New),
+        );
+        row().gap(4.0).h(theme::TARGET).px(8.0).items_center()
+            .child(list).child(new_chat).w_full().scroll_x()
     }
 
     pub(super) fn archive_epoch(&self) -> Rc<Cell<u64>> {
