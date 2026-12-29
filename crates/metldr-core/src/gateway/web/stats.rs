@@ -40,7 +40,7 @@ pub(super) async fn stats_summary(days: u32) -> JsValue {
 
 /// Adds one answered chat to today's record, priced when it went to a `remote` provider.
 pub(super) async fn record_chat(usage: &Value, ms: f64, model: &str, remote: Option<bool>) {
-    let usage: metldr_conversation::Usage = serde_json::from_value(usage.clone()).unwrap_or_default();
+    let usage: metldr_conversation::Usage = serde::Deserialize::deserialize(usage).unwrap_or_default();
     let cost = match remote {
         Some(true) => metldr_conversation::price(model).and_then(|price| usage.cost(price)),
         Some(false) => Some(0.0),
