@@ -36,20 +36,29 @@ fn accepted_now(state: &mut State, _: &mut Tx) {
 pub(super) fn view(state: &State) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
     let point = |(title, text): (&str, &str)| {
-        let title = typography.text(title).font(d::action(typography)).color(p.ink).role("heading").level(2);
-        col().w_full().gap(d::HINT).child(title).child(typography.text(text).wrap().color(p.ink_2))
+        let heading = typography.text(title).font(d::action(typography)).role("heading").level(2);
+        let description = typography.text(text).wrap().color(p.ink_2);
+        col().w_full().gap(d::HINT).child(heading).child(description)
     };
     let error = state.updates.as_ref().and_then(|updates| updates.presentation.borrow().error.clone());
     let label = "Accept and continue";
-    let accept = row().key("data-use-accept").min_h(d::TARGET).px(d::INSET).items_center().radius(p.action_radius()).fill(p.ink).label(label).child(typography.legend(label).color(p.surface));
+    let accept = row()
+        .key("data-use-accept").min_h(d::TARGET).px(d::INSET).items_center()
+        .radius(p.action_radius()).fill(p.ink).label(label)
+        .child(typography.legend(label).color(p.surface));
     let accept = metldr_ui::button::button(accept, Default::default(), accepted_now).press_scale(theme::PRESS_SCALE);
     let policy = conversations::sheet_button(p, typography, "Privacy policy", "data-use-policy".into(), true, open_policy);
-    col()
+    let actions = row().flex_wrap().items_center().gap(d::PAD).child(accept).child(policy);
+    let title = hero(typography, "How metldr uses your data", false).color(p.ink);
+    let body = col()
         .key("data-use")
-        .w_full()
+        .w_full().max_w(COLUMN).pb(d::INSET)
         .gap(d::INSET)
-        .child(hero(typography, "How metldr uses your data", false).color(p.ink).role("heading").level(1))
+        .child(title.role("heading").level(1))
         .children(POINTS.map(point))
         .children(error.map(|error| typography.text(error).role("status").wrap().color(p.red)))
-        .child(row().flex_wrap().items_center().gap(d::PAD).child(accept).child(policy))
+        .child(actions);
+    let scroll = col().key("data-use-scroll").w_full().grow(1.0).min_h(0.0)
+        .px(d::INSET).pt(d::SIDE).items_center().child(body);
+    metldr_ui::scroll_area::viewport(scroll, "Data use", false)
 }
