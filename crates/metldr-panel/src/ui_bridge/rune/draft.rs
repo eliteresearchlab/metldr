@@ -62,6 +62,20 @@ pub(super) fn close_chat(store: &str, conversation: &str) {
     super::collect::forget(&super::collect::companion_key(store, conversation));
 }
 
+pub(super) fn forget_project(chat: &str) -> Result<(), wasm_bindgen::JsValue> {
+    if !crate::projects::is_project_key(chat) { return Err(wasm_bindgen::JsValue::NULL); }
+    if let Some((timer, draft)) = PENDING.take() {
+        if draft.belongs_to(BROWSER.0, chat) {
+            if let Some(window) = web_sys::window() { window.clear_timeout_with_handle(timer); }
+        } else {
+            PENDING.set(Some((timer, draft)));
+        }
+    }
+    let storage = storage().ok_or(wasm_bindgen::JsValue::NULL)?;
+    storage.remove_item(&key(BROWSER.0, chat))?;
+    storage.remove_item(&super::collect::slot(chat)?)
+}
+
 fn remove(store: &str, conversation: &str) {
     let Some(storage) = storage() else { return };
     let slot = key(store, conversation);

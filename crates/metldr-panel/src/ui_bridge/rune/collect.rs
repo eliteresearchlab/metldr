@@ -247,7 +247,7 @@ fn for_chat(saved: &str, chat: &str) -> Option<Collection> {
 }
 
 /// Ordinary chats keep the original slot; each validated project key gets its own.
-fn slot(chat: &str) -> Result<std::borrow::Cow<'static, str>, JsValue> {
+pub(super) fn slot(chat: &str) -> Result<std::borrow::Cow<'static, str>, JsValue> {
     if !chat.starts_with("project:") { return Ok(KEY.into()); }
     if !is_project_key(chat) { return Err(JsValue::NULL); }
     Ok(format!("{KEY}:{chat}").into())
