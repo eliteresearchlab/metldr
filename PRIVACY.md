@@ -12,6 +12,8 @@ The use of information received by metldr adheres to the [Chrome Web Store User 
 
 Each route sends content only to the destination listed for it.
 
+For page summaries, page questions and Search everything, metldr can include a source title, site and path. When it adds a web address to a source label, it leaves out login details, the query string and the fragment. It uses a generic label for local documents. Links in your question, the page text or earlier messages can still contain those details. The original addresses stay available locally for citations and cache lookups.
+
 | Route | Destination |
 | --- | --- |
 | Chrome built-in AI and the bundled local models | Your computer |
