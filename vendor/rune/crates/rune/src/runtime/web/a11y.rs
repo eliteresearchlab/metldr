@@ -615,7 +615,10 @@ impl RuntimeCore {
                 last_flow_parent = None;
                 continue;
             }
-            if !self.allowed(i) || matches!(n.role, "none" | "presentation") {
+            let global_status = n.a11y.global_status && n.role == "status" && !n.inert
+                && n.input.is_none() && n.handlers.on_press.is_none()
+                && n.text.as_deref().is_some_and(|t| !t.redacted && t.links.is_empty());
+            if (!self.allowed(i) && !global_status) || matches!(n.role, "none" | "presentation") {
                 i += 1;
                 last_flow_parent = None;
                 continue;
@@ -811,7 +814,8 @@ impl RuntimeCore {
                 .filter(|t| !t.redacted && rect[2] > 0.0 && rect[3] > 0.0)
             {
                 let runs = text_runs(&n.path, spec);
-                if !runs.is_empty() {
+                // Mount live regions before their first announcement.
+                if !runs.is_empty() || matches!(n.role, "status" | "alert") {
                     let semantic_text = matches!(n.role, "heading" | "status" | "alert");
                     // Flowed word-by-word paragraphs (`pr_chips::flow`) put sibling words (or 1-word
                     // wrapper rows) inside one flex-wrap line row: merge consecutive inline text runs

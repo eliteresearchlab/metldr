@@ -62,6 +62,8 @@ Local changes:
 * The web accessibility mirror borrows element and parent paths from the current layout until it finishes writing each update.
 * `El::paint_inside_padding` draws a control’s face and focus ring inside its padding. Anchored overlays, including menus and tooltips, use that inset rectangle for layout and painting. Pointer input and the accessibility mirror use the full layout box.
 
+* The web accessibility tree keeps empty live regions mounted. A window can mark plain status text with `global_status` to announce it while a modal is open.
+
 The MIT license and bundled Inter and IBM Plex Mono font licenses remain beside their source assets.
 
 Line endings and trailing blank lines are normalized without changing source tokens or license wording.

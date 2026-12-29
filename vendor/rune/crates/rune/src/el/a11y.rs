@@ -71,6 +71,7 @@ pub(crate) struct A11y {
     pub checked: Option<Checked>,
     pub disabled: bool,
     pub hidden: bool,
+    pub global_status: bool,
     pub live: Option<LiveRegion>,
     pub more: Option<Box<A11yMore>>,
 }
@@ -78,6 +79,7 @@ pub(crate) struct A11y {
 impl A11y {
     pub(crate) const EMPTY: A11y = A11y {
         native_activation: false,
+        global_status: false,
         has_popup: None,
         level: None, expanded: None, secure: false, checked: None, disabled: false, hidden: false, live: None, more: None,
     };
@@ -201,6 +203,13 @@ impl El {
     pub fn live_region(mut self, live: LiveRegion) -> Self {
         self.a11y.live = Some(live);
         self
+    }
+
+    /// Announce plain status text for the whole window, even while a web dialog is open.
+    /// This does not give the status or its children focus or input outside the dialog.
+    pub fn global_status(mut self) -> Self {
+        self.a11y.global_status = true;
+        self.role("status").live_region(LiveRegion::Polite)
     }
     /// This element's place in its set, 1-based, and the set's size (ARIA `aria-posinset` and
     /// `aria-setsize`): a row of a list that builds only some of its rows says where it is.
