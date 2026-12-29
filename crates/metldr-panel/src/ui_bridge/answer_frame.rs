@@ -604,7 +604,7 @@ fn source_html(
     );
     let inner = metldr_conversation::escape_html(&inner);
     Ok(format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'nonce-{nonce}' 'unsafe-eval' blob:; img-src data: blob:; style-src 'unsafe-inline'; frame-src about:; worker-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><style>body{{margin:0}}iframe{{display:block;inline-size:100%;block-size:100dvh;border:0}}</style><title>metldr answer</title></head><body><iframe title=\"Interactive answer\" sandbox=\"allow-scripts\" srcdoc=\"{inner}\"></iframe></body></html>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'nonce-{nonce}' 'unsafe-eval' blob:; img-src data: blob:; style-src 'unsafe-inline'; frame-src about:; worker-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><style>:root{{color-scheme:light dark}}body{{margin:0}}iframe{{display:block;inline-size:100%;block-size:100dvh;border:0}}</style><title>metldr answer</title></head><body><iframe title=\"Interactive answer\" sandbox=\"allow-scripts\" srcdoc=\"{inner}\"></iframe></body></html>"
     ))
 }
 

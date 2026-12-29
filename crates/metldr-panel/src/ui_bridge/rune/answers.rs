@@ -211,6 +211,7 @@ impl Answers {
                     let style = host.style();
                     style.set_property("background-color", &palette.surface.hex())?;
                     style.set_property("color", &palette.ink.hex())?;
+                    style.set_property("color-scheme", if palette.light { "light" } else { "dark" })?;
                     style.set_property("font-family", "Inter, sans-serif")?;
                     style.set_property("font-size", &format!("{}px", 14.0 * typography.scale))?;
                     style.set_property("--chat-text-scale", &typography.scale.to_string())?;

@@ -321,27 +321,6 @@ impl Activities {
         };
         match &entry.value {
             Value::Pending => typography.text("Loading activity").role("status"),
-            Value::Waiting(_) => {
-                let completion = match &entry.activity {
-                    Activity::Generated(reference) => reference.completion,
-                    _ => unreachable!(),
-                };
-                let mut answer = col().child(
-                    typography
-                        .text(
-                            if completion == metldr_conversation::ArtifactCompletion::Streaming {
-                                "Creating answer"
-                            } else {
-                                "The saved answer is unfinished."
-                            },
-                        )
-                        .role("status"),
-                );
-                if completion == metldr_conversation::ArtifactCompletion::Interrupted {
-                    answer = answer.child(typography.text("Generation stopped"));
-                }
-                answer
-            }
             Value::Failed => {
                 let mut content = col().gap(8.0).child(
                     typography
@@ -361,16 +340,30 @@ impl Activities {
                 let save = Self::chart_export(id, typography, palette);
                 chart_view(chart, typography, palette).child(row().w_full().justify_end().child(copy).child(save))
             }
-            Value::Generated(frame) => {
+            Value::Waiting(_) | Value::Generated(_) => {
                 let completion = match &entry.activity {
                     Activity::Generated(reference) => reference.completion,
                     _ => unreachable!(),
+                };
+                let stopped = completion == metldr_conversation::ArtifactCompletion::Interrupted;
+                let content = match &entry.value {
+                    Value::Generated(frame) if frame.has_content() => Some(frame),
+                    _ => None,
+                };
+                let Some(frame) = content else {
+                    let status = match completion {
+                        metldr_conversation::ArtifactCompletion::Streaming => "Creating answer",
+                        metldr_conversation::ArtifactCompletion::Interrupted => "Generation stopped",
+                        _ => "The saved answer is unfinished.",
+                    };
+                    return typography.text(status).role("status");
                 };
                 let open = Self::focus_answer(id, typography, palette);
                 let mut actions = row()
                     .w_full()
                     .items_center()
                     .justify_between()
+                    .gap(theme::settings::MENU_PAD)
                     .flex_wrap()
                     .child(open);
                 if completion == metldr_conversation::ArtifactCompletion::Completed
@@ -379,26 +372,9 @@ impl Activities {
                     let save = self.answer_export(id, entry.saving, updates, typography, palette);
                     actions = actions.child(save);
                 }
-                let mut answer = col()
-                    .child(actions)
-                    .child(if frame.has_content() {
-                        ::rune::row()
-                            .w_full()
-                            .h(entry.height)
-                            .drawn_rect_into(&entry.rect)
-                    } else {
-                        typography
-                            .text(
-                                if completion == metldr_conversation::ArtifactCompletion::Streaming
-                                {
-                                    "Creating answer"
-                                } else {
-                                    "The saved answer is unfinished."
-                                },
-                            )
-                            .role("status")
-                    });
-                if completion == metldr_conversation::ArtifactCompletion::Interrupted {
+                let frame = row().w_full().h(entry.height).drawn_rect_into(&entry.rect);
+                let mut answer = col().child(actions).child(frame);
+                if stopped {
                     answer = answer.child(typography.text("Generation stopped"));
                 }
                 answer
@@ -603,11 +579,10 @@ impl Activities {
             .items_center()
             .gap(6.0)
             .radius(p.action_radius())
-            .hover(p.hover)
-            .press(p.hover_2)
             .label("Interact with answer")
             .child(::rune::el::icon(&POINTER, 15.0).color(p.ink_2))
             .child(t.legend("Interact").color(p.ink));
+        let open = rows::feedback(open, p, true);
         metldr_ui::button::button(open, Default::default(), move |state: &mut State, _| {
             state.sound(crate::interaction_audio::Cue::Press);
             if state.answers.focus(&id).is_err() {
@@ -628,8 +603,6 @@ impl Activities {
             .px(8.0)
             .items_center()
             .radius(p.action_radius())
-            .hover(p.hover)
-            .press(p.hover_2)
             .label(label)
             .gap(6.0)
             .child(::rune::el::icon(&DOWNLOAD, 15.0).color(p.ink_2))
@@ -639,6 +612,7 @@ impl Activities {
     fn chart_export(id: &str, t: preferences::Typography, p: &preferences::Palette) -> El {
         let id = id.to_owned();
         let save = Self::export_control(format!("chart-export:{id}:false"), "Save chart", t, p);
+        let save = rows::feedback(save, p, true);
         metldr_ui::button::button(save, Default::default(), move |state: &mut State, _| {
             state.sound(crate::interaction_audio::Cue::Press);
             let cache = state.activities.inner.borrow();
@@ -663,6 +637,7 @@ impl Activities {
         let updates = Rc::downgrade(updates);
         let id = id.to_owned();
         let props = metldr_ui::button::Props { disabled: saving, focusable_when_disabled: true };
+        let save = rows::feedback(save, palette, !saving);
         metldr_ui::button::button(save, props, move |state: &mut State, _| {
             let Some(cache) = cache.upgrade() else { return };
             let frame = {
@@ -692,7 +667,7 @@ impl Activities {
                     let html = frame.export_html().await?;
                     let current = cache.upgrade().is_some_and(|cache| cache.borrow().entries.get(&id)
                         .is_some_and(|entry| matches!(&entry.value, Value::Generated(now) if Rc::ptr_eq(now, &frame))));
-                    if !current { return Err(crate::err("Answer changed during export.")); }
+                    if !current { return Ok(()); }
                     if let Some(html) = html { download("metldr-answer.html", "text/html", &html)?; }
                     Ok::<(), JsValue>(())
                 }.await;
@@ -701,6 +676,8 @@ impl Activities {
                     && matches!(&entry.value, Value::Generated(now) if Rc::ptr_eq(now, &frame))
                 {
                     entry.saving = false;
+                } else {
+                    return;
                 }
                 if let Some(updates) = updates.upgrade() {
                     updates.changed();
@@ -713,7 +690,7 @@ impl Activities {
                     )));
                 }
             });
-        })
+        }).busy(saving)
     }
 }
 
@@ -932,6 +909,7 @@ impl AnswerMount {
         iframe.set_attribute("sandbox", "allow-scripts")?;
         iframe.set_attribute("referrerpolicy", "no-referrer")?;
         iframe.set_attribute("width", "100%")?;
+        iframe.set_attribute("style", "border:0")?;
         iframe.set_attribute("height", &answer.height().to_string())?;
         let channel = js_sys::Reflect::get(&js_sys::global(), &"MessageChannel".into())?
             .dyn_into::<js_sys::Function>()?;
