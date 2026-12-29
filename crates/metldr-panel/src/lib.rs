@@ -84,6 +84,24 @@ fn append_suffix(mut draft: String, suffix: String) -> String {
     draft
 }
 
+#[cfg(any(feature = "rune-ui", feature = "worker", test))]
+fn localized(key: &str, substitution: &str) -> Option<String> {
+    locale_message(key, substitution)?.as_string()
+}
+
+#[cfg(any(feature = "rune-ui", feature = "worker", test))]
+fn locale_message(key: &str, substitution: &str) -> Option<js_sys::JsString> {
+    let api = chrome_api("i18n").ok()?;
+    let message = get(&api, "getMessage").ok()?.dyn_into::<Function>().ok()?;
+    let result = if substitution.is_empty() {
+        message.call1(&api, &key.into())
+    } else {
+        message.call2(&api, &key.into(), &substitution.into())
+    };
+    let text = result.ok()?.dyn_into::<js_sys::JsString>().ok()?;
+    (text.trim().length() != 0).then_some(text)
+}
+
 fn chrome_api(name: &str) -> Result<JsValue, JsValue> {
     let chrome = Reflect::get(&js_sys::global(), &JsValue::from_str("chrome"))?;
     Reflect::get(&chrome, &JsValue::from_str(name))
