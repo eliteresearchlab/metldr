@@ -235,6 +235,11 @@ impl UiBridge {
 }
 
 impl Core {
+    fn chat_owner(&self) -> String {
+        let scope = &self.scope;
+        format!("companion:{}:{}{}", scope.store.len(), scope.store, scope.conversation)
+    }
+
     fn ensure_current(&self) -> Result<(), FlowError> {
         self.owner.borrow().readable()?;
         if self.page.invalidated.get()
@@ -500,16 +505,22 @@ impl Core {
         }
         let finished = run.status.is_terminal();
         if let Some(ledger) = run.ledger.as_ref().filter(|_| finished) {
-            record_run(ledger, &run.route);
+            record_run(ledger, &run.route, &self.chat_owner());
         }
         Ok(finished)
     }
 }
 
+// Keep page addresses and companion paths out of the analytics store.
+fn stats_id(owner: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(owner.as_bytes()))
+}
+
 /// Counts a finished companion run in the extension's Stats, as the gateway counts its chats.
-fn record_run(ledger: &metldr_conversation::Ledger, route: &crate::model::RunRoute) {
+fn record_run(ledger: &metldr_conversation::Ledger, route: &crate::model::RunRoute, owner: &str) {
     let message = serde_json::json!({"type":"STATS_RECORD","event":{
-        "kind":"run", "usage":ledger.total(), "ms":ledger.ms,
+        "kind":"run", "chat":stats_id(owner), "usage":ledger.total(), "ms":ledger.ms,
         "model":route.model(), "remote":crate::run_display::api_remote(route)
     }});
     let sent = crate::chrome_api("runtime").and_then(|runtime| {

@@ -39,6 +39,123 @@ pub(super) fn clear_undo() {
     }
 }
 
+// A date alone holds older totals and actions outside chat. New conversations
+// use a separate row per UTC day so they can be removed without subtraction.
+fn valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn day_key(key: &str) -> Option<(&str, Option<&str>)> {
+    let (date, chat) = match key.split_once('~') {
+        Some((date, chat)) if valid_id(chat) => (date, Some(chat)),
+        _ => (key, None),
+    };
+    stats::day_number(date).map(|_| (date, chat))
+}
+
+fn dates(from: &str, to: &str) -> Result<IdbKeyRange, Error> {
+    IdbKeyRange::bound(&from.into(), &format!("{to}~~").into()).map_err(err)
+}
+
+fn marker(chat: &str) -> JsValue {
+    JsValue::from_str(&format!("excluded:{chat}"))
+}
+
+async fn excluded(store: &web_sys::IdbObjectStore, chat: &str) -> Result<bool, Error> {
+    let found = idb::done(&store.get(&marker(chat)).map_err(err)?).await?;
+    Ok(!found.is_undefined())
+}
+
+fn hide(store: &web_sys::IdbObjectStore, chat: &str) -> Result<(), Error> {
+    store.put(&to_js(&json!({"date":format!("excluded:{chat}")}))).map_err(err)?;
+    Ok(())
+}
+
+async fn change_chat(msg: &Value, stop: &StreamCancel) -> Result<Value, Error> {
+    let id = |field: &str| msg[field].as_str().filter(|s| valid_id(s)).ok_or("Invalid chat.");
+    let chat = id("chat")?;
+    let action = msg["action"].as_str().ok_or("Missing action.")?;
+    let target = match action {
+        "move" => {
+            let target = id("target")?;
+            if target == chat { return Err("Same chat.".into()); }
+            Some(target)
+        }
+        "status" | "exclude" | "include" | "delete" => None,
+        _ => return Err("Invalid action.".into()),
+    };
+    let db = database().await?;
+    let transaction = db.transaction_with_str_and_mode(DAYS, IdbTransactionMode::Readwrite);
+    db.close();
+    let tx = transaction.map_err(err)?;
+    ACTIVE.replace(Some(tx.clone()));
+    let suffix = format!("~{chat}");
+    let work: Result<bool, Error> = async {
+        stop.check()?;
+        let store = tx.object_store(DAYS).map_err(err)?;
+        let hidden = excluded(&store, chat).await?;
+        match action {
+            "status" => return Ok(hidden),
+            "exclude" => {
+                hide(&store, chat)?;
+                return Ok(true);
+            }
+            "include" => {}
+            _ => {
+                let range = dates("0000-01-01", "9999-12-31")?;
+                let keys = store.get_all_keys_with_key(&range).map_err(err)?;
+                let keys: js_sys::Array = idb::done(&keys).await?.unchecked_into();
+                for key in keys.iter() {
+                    let Some(name) = key.as_string() else { continue };
+                    let Some(date) = name.strip_suffix(&suffix) else { continue };
+                    if stats::day_number(date).is_none() { continue; }
+                    if let Some(to) = target {
+                        let row = idb::done(&store.get(&key).map_err(err)?).await?;
+                        let new = format!("{date}~{to}");
+                        let key = JsValue::from_str(&new);
+                        js_sys::Reflect::set(&row, &"date".into(), &key).map_err(err)?;
+                        let current = idb::done(&store.get(&key).map_err(err)?).await?;
+                        store.put(&combine(&row, &current)?).map_err(err)?;
+                    }
+                    store.delete(&key).map_err(err)?;
+                }
+                if let Some(to) = target.filter(|_| hidden) {
+                    hide(&store, to)?;
+                }
+            }
+        }
+        store.delete(&marker(chat)).map_err(err)?;
+        Ok(false)
+    }.await;
+    let result = finish(&tx, work).await?;
+    if matches!(action, "delete" | "move") {
+        // A reset snapshot must never bring a deleted chat back.
+        UNDO.with_borrow_mut(|slot| {
+            if let Some(snapshot) = slot {
+                snapshot.days.retain(|row| {
+                    let Some(key) = get(row, "date").as_string() else { return true };
+                    let Some(date) = key.strip_suffix(&suffix) else { return true };
+                    let Some(to) = target else { return false };
+                    js_sys::Reflect::set(row, &"date".into(), &format!("{date}~{to}").into()).unwrap_or(false)
+                });
+            }
+        });
+    }
+    Ok(json!({"ok":true,"excluded":result}))
+}
+
+async fn finish<T>(tx: &web_sys::IdbTransaction, result: Result<T, Error>) -> Result<T, Error> {
+    let result = match result {
+        Ok(value) => idb::finished(tx).await.map(|_| value),
+        Err(error) => {
+            let _ = tx.abort();
+            Err(error)
+        }
+    };
+    ACTIVE.take();
+    result
+}
+
 // Page through values in key order. Leave non-date records in place.
 async fn daily_rows(store: &web_sys::IdbObjectStore, stop: &StreamCancel) -> Result<Vec<JsValue>, Error> {
     const BATCH: u32 = 128;
@@ -48,16 +165,16 @@ async fn daily_rows(store: &web_sys::IdbObjectStore, stop: &StreamCancel) -> Res
     let mut units = 0;
     loop {
         let range = IdbKeyRange::bound_with_lower_open_and_upper_open(
-            &lower, &"9999-12-31".into(), exclusive, false,
+            &lower, &"9999-12-31~~".into(), exclusive, false,
         ).map_err(err)?;
         let request = store.get_all_with_key_and_limit(&range, BATCH).map_err(err)?;
         let page: js_sys::Array = idb::done(&request).await?.unchecked_into();
         stop.check()?;
         for row in page.iter() {
             let Some(key) = get(&row, "date").as_string() else { continue };
-            if stats::day_number(&key).is_some() {
+            if day_key(&key).is_some() {
                 units += js_sys::JSON::stringify(&row).map_err(err)?.length() as u64;
-                if units > 2 * 1024 * 1024 || rows.len() >= stats::DAYS_KEPT as usize * 2 {
+                if units > 2 * 1024 * 1024 || rows.len() >= 8192 {
                     return Err("Too much activity to keep an undo copy. Nothing changed.".into());
                 }
                 rows.push(row);
@@ -71,9 +188,15 @@ async fn daily_rows(store: &web_sys::IdbObjectStore, stop: &StreamCancel) -> Res
     }
 }
 
+fn combine(old: &JsValue, new: &JsValue) -> Result<JsValue, Error> {
+    if new.is_undefined() { return Ok(old.clone()); }
+    let combined = stats::merge_day(from_js(old), from_js(new))?;
+    Ok(to_js(&combined))
+}
+
 fn restore(store: &web_sys::IdbObjectStore, fresh: Vec<JsValue>, document: &str, id: &str) -> Result<(), Error> {
     let by_date = |day: JsValue| (get(&day, "date").as_string(), day);
-    let recent: HashMap<_, _> = fresh.into_iter().map(by_date).collect();
+    let mut recent: HashMap<_, _> = fresh.into_iter().map(by_date).collect();
     UNDO.with_borrow(|slot| {
         let saved = slot.as_ref().ok_or(EXPIRED)?;
         if saved.id != id || saved.document != document || js_sys::Date::now() >= saved.until {
@@ -81,12 +204,10 @@ fn restore(store: &web_sys::IdbObjectStore, fresh: Vec<JsValue>, document: &str,
         }
         for row in &saved.days {
             let key = get(row, "date").as_string();
-            if let Some(new) = recent.get(&key) {
-                let combined = stats::merge_day(from_js(row), from_js(new))?;
-                store.put(&to_js(&combined)).map_err(err)?;
-            } else {
-                store.add(row).map_err(err)?;
-            }
+            // A move during the undo window can bring two saved rows to the same key.
+            let new = recent.entry(key).or_insert(JsValue::UNDEFINED);
+            *new = combine(row, new)?;
+            store.put(new).map_err(err)?;
         }
         Ok(())
     })
@@ -113,20 +234,10 @@ async fn change(document: &str, undo: Option<&str>, stop: &StreamCancel) -> Resu
         }
         Ok(Some((id, days)))
     }.await;
-    let saved = match work {
-        Ok(saved) => saved,
-        Err(error) => {
-            let _ = tx.abort();
-            ACTIVE.take();
-            return Err(error);
-        }
-    };
-    let committed = idb::finished(&tx).await;
-    ACTIVE.take();
-    committed?;
+    let saved = finish(&tx, work).await?;
+    UNDO.take();
     stop.check()?;
     let Some((id, days)) = saved else {
-        UNDO.take();
         return Ok(json!({"ok": true}));
     };
     if days.is_empty() {
@@ -143,19 +254,26 @@ async fn change(document: &str, undo: Option<&str>, stop: &StreamCancel) -> Resu
 }
 
 pub(super) async fn edit(sender: &Value, msg: &Value, stop: &StreamCancel) -> Value {
-    let Some(document) = sender["documentId"].as_str().filter(|s| !s.is_empty()) else {
-        return json!({"ok": false, "error": "Open Stats in a new panel."});
-    };
-    let undo = match msg["type"].as_str() {
-        Some("STATS_RESET") => None,
-        Some("STATS_UNDO") => Some(msg["undoId"].as_str().unwrap_or_default()),
-        _ => return Value::Null,
+    // Chrome can omit documentId in the side panel. Bind undo to that
+    // panel's in-memory nonce without accepting a tab's claimed identity.
+    let document = match sender["documentId"].as_str() {
+        Some(id) if !id.is_empty() => Some(id.to_owned()),
+        None if sender["tab"].is_null() => msg["panelId"].as_str()
+            .filter(|id| valid_id(id)).map(|id| format!("panel:{id}")),
+        _ => None,
     };
     idb::in_line(&CHANGES, async {
         if !stop.consented().await {
             return json!({"ok": false, "error": "Data access is required."});
         }
-        match change(document, undo, stop).await {
+        let result = match (msg["type"].as_str(), document.as_deref()) {
+            (Some("STATS_CHAT"), _) => change_chat(msg, stop).await,
+            (Some("STATS_RESET" | "STATS_UNDO"), None) => Err("Open Stats in a new panel.".into()),
+            (Some("STATS_RESET"), Some(id)) => change(id, None, stop).await,
+            (Some("STATS_UNDO"), Some(id)) => change(id, Some(msg["undoId"].as_str().unwrap_or_default()), stop).await,
+            _ => return Value::Null,
+        };
+        match result {
             Ok(reply) => reply,
             Err(error) => json!({"ok": false, "error": error}),
         }
@@ -179,7 +297,7 @@ pub(super) async fn stats_summary(request: &Value) -> JsValue {
         _ => return JsValue::NULL,
     };
     let first = stats::iso(now + 1 - i64::from(stats::DAYS_KEPT));
-    let Ok(range) = IdbKeyRange::bound(&first.into(), &end.into()) else { return JsValue::NULL };
+    let Ok(range) = dates(&first, end) else { return JsValue::NULL };
     let all: Option<Vec<Day>> = match database().await {
         Ok(db) => {
             let read = async {
@@ -187,11 +305,24 @@ pub(super) async fn stats_summary(request: &Value) -> JsValue {
                     .transaction_with_str(DAYS)
                     .and_then(|tx| tx.object_store(DAYS))
                     .map_err(err)?;
-                idb::done(&store.get_all_with_key(&range).map_err(err)?).await
+                let markers = IdbKeyRange::bound(&"excluded:".into(), &"excluded:~".into()).map_err(err)?;
+                let hidden = store.get_all_keys_with_key(&markers).map_err(err)?;
+                let data = store.get_all_with_key(&range).map_err(err)?;
+                let hidden: Vec<String> = decode_js(&idb::done(&hidden).await?).ok_or("Invalid exclusions.")?;
+                let hidden: std::collections::HashSet<_> = hidden.iter().filter_map(|s| s.strip_prefix("excluded:")).collect();
+                let mut rows: Vec<Day> = decode_js(&idb::done(&data).await?).ok_or("Invalid stats.")?;
+                rows.retain_mut(|row| {
+                    if let Some((_, Some(id))) = day_key(&row.date) {
+                        if hidden.contains(id) { return false; }
+                        row.date.truncate(10);
+                    }
+                    true
+                });
+                Ok::<_, Error>(rows)
             };
             let found = read.await;
             db.close();
-            found.ok().and_then(|records| decode_js(&records))
+            found.ok()
         }
         Err(_) => None,
     };
@@ -221,9 +352,9 @@ pub(super) fn meter(usage: Usage, model: &str, remote: Option<bool>) -> stats::M
     stats::Meter { input: usage.input, output: usage.output, cost }
 }
 
-pub(super) async fn record_chat(usage: Usage, ms: f64, model: &str, remote: Option<bool>) {
+pub(super) async fn record_chat(usage: Usage, ms: f64, model: &str, remote: Option<bool>, chat: Option<&str>) {
     let meter = meter(usage, model, remote);
-    record(&stats::Event::Chat { meter, ms, model }).await;
+    count(&stats::Event::Chat { meter, ms, model }, chat).await;
 }
 
 /// Count a model request separately from the action that prompted it.
@@ -238,9 +369,23 @@ pub(super) fn record_meter(meter: stats::Meter, model: String, suggestions: usiz
     });
 }
 
-/// `event` added to today's record in one read and one write; a failure only loses the count.
+/// Record an action outside a chat. A failed write only loses the count.
 pub(super) async fn record(event: &stats::Event<'_>) {
+    count(event, None).await;
+}
+
+async fn count(event: &stats::Event<'_>, chat: Option<&str>) {
+    if chat.is_some_and(|id| !valid_id(id)) { return; }
+    let consent = CONTENT.with_borrow(Rc::clone);
     let hour = utc_hour();
+    idb::in_line(&CHANGES, async {
+        if consent.consented().await {
+            write(event, chat, hour, &consent).await;
+        }
+    }).await
+}
+
+async fn write(event: &stats::Event<'_>, chat: Option<&str>, hour: i64, consent: &StreamCancel) {
     let date = stats::iso(hour.div_euclid(24));
     let Ok(db) = database().await else { return };
     let recorded = async {
@@ -248,11 +393,23 @@ pub(super) async fn record(event: &stats::Event<'_>) {
             .transaction_with_str_and_mode(DAYS, IdbTransactionMode::Readwrite)
             .map_err(err)?;
         let store = tx.object_store(DAYS).map_err(err)?;
-        let day = from_js(&idb::done(&store.get(&date.as_str().into()).map_err(err)?).await?);
-        let due = day[PRUNED].as_i64().is_none_or(|last| last < hour);
-        let updated = stats::record(day, &date, hour.rem_euclid(24) as usize, event);
+        let key = if let Some(id) = chat {
+            if excluded(&store, id).await? { return Ok(false); }
+            format!("{date}~{id}")
+        } else { date.clone() };
+        let day = from_js(&idb::done(&store.get(&key.as_str().into()).map_err(err)?).await?);
+        let marked = if chat.is_some() {
+            let base = idb::done(&store.get(&date.as_str().into()).map_err(err)?).await?;
+            get(&base, PRUNED).as_f64()
+        } else {
+            day[PRUNED].as_f64()
+        };
+        let due = marked.is_none_or(|last| last < hour as f64);
+        consent.check()?;
+        let updated = stats::record(day, &key, hour.rem_euclid(24) as usize, event);
         store.put(&to_js(&updated)).map_err(err)?;
-        idb::finished(&tx).await.map(|_| due)
+        ACTIVE.replace(Some(tx.clone()));
+        finish(&tx, Ok(due)).await
     };
     if let Ok(true) = recorded.await {
         let _ = retain_activity(&db, &date, hour).await;
@@ -264,6 +421,7 @@ pub(super) async fn record(event: &stats::Event<'_>) {
 /// ms, model, url}`, `{kind: "lookup"}` or `{kind: "replies", count}`; and a finished
 /// companion run, `{kind: "run", usage, remote, ms, model}`, as one chat.
 pub(super) async fn stats_record(event: &Value) {
+    let chat = event["chat"].as_str();
     let number = |key: &str| event[key].as_f64().unwrap_or(0.0);
     let text = |key: &str| event[key].as_str().unwrap_or_default();
     match text("kind") {
@@ -281,12 +439,12 @@ pub(super) async fn stats_record(event: &Value) {
         }
         "run" if event.get("usage").is_some() => {
             let usage = serde::Deserialize::deserialize(&event["usage"]).unwrap_or_default();
-            record_chat(usage, number("ms"), text("model"), event["remote"].as_bool()).await;
+            record_chat(usage, number("ms"), text("model"), event["remote"].as_bool(), chat).await;
         }
         // Panels still open during an update send counts without route information.
         "run" => {
             let meter = stats::Meter { input: event["input"].as_u64(), output: event["output"].as_u64(), cost: None };
-            record(&stats::Event::Chat { meter, ms: number("ms"), model: text("model") }).await;
+            count(&stats::Event::Chat { meter, ms: number("ms"), model: text("model") }, chat).await;
         }
         "lookup" => record(&stats::Event::Lookup).await,
         "replies" => record(&stats::Event::Replies(number("count"))).await,
@@ -311,6 +469,7 @@ async fn retain_activity(db: &IdbDatabase, date: &str, hour: i64) -> Result<(), 
         let store = tx.object_store(DAYS).map_err(err)?;
         let current = idb::done(&store.get(&date.into()).map_err(err)?).await?;
         let marked = get(&current, PRUNED).as_f64();
+        let current = if current.is_undefined() { to_js(&json!({"date":date})) } else { current };
         if !current.is_object() || marked.is_some_and(|last| last >= hour as f64) {
             return Ok(());
         }
@@ -332,7 +491,7 @@ async fn retain_activity(db: &IdbDatabase, date: &str, hour: i64) -> Result<(), 
             consent.check()?;
             for key in keys.iter() {
                 let Some(date) = key.as_string() else { continue };
-                if stats::day_number(&date).is_some() {
+                if day_key(&date).is_some() {
                     store.delete(&key).map_err(err)?;
                 }
             }
@@ -343,21 +502,14 @@ async fn retain_activity(db: &IdbDatabase, date: &str, hour: i64) -> Result<(), 
             lower = keys.get(BATCH - 1);
             exclusive = true;
         }
-        let rows: js_sys::Array = if marked.is_none() {
-            let range = IdbKeyRange::bound(&first.into(), &edge.as_str().into()).map_err(err)?;
-            let records = store.get_all_with_key(&range).map_err(err)?;
-            idb::done(&records).await?.unchecked_into()
-        } else {
-            let boundary = store.get(&edge.as_str().into()).map_err(err)?;
-            js_sys::Array::of1(&idb::done(&boundary).await?)
-        };
+        let range = dates(if marked.is_none() { &first } else { &edge }, &edge)?;
+        let records = store.get_all_with_key(&range).map_err(err)?;
+        let rows: js_sys::Array = idb::done(&records).await?.unchecked_into();
         consent.check()?;
         let cutoff = hour.rem_euclid(24) as u32 + 1;
         for row in rows.iter() {
             let Some(key) = get(&row, "date").as_string() else { continue };
-            if stats::day_number(&key).is_none() {
-                continue;
-            }
+            let Some((day, _)) = day_key(&key) else { continue };
             let hours = get(&row, "hourlyActivity");
             let object = row.unchecked_ref::<js_sys::Object>();
             let marker = !get(&row, PRUNED).is_undefined();
@@ -365,7 +517,7 @@ async fn retain_activity(db: &IdbDatabase, date: &str, hour: i64) -> Result<(), 
                 js_sys::Reflect::delete_property(object, &PRUNED.into()).map_err(err)?;
             }
             if let Ok(hours) = hours.dyn_into::<js_sys::Array>() {
-                if key == edge && cutoff < 24 {
+                if day == edge && cutoff < 24 {
                     if !marker && (0..cutoff).all(|i| hours.get(i).as_f64() == Some(0.0)) {
                         continue;
                     }

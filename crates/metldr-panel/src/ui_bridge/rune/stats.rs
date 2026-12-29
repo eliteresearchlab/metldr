@@ -42,7 +42,78 @@ async fn current_export(inbox: &std::rc::Weak<Receipt>, consent: &Cell<u64>, epo
     Ok(())
 }
 
+struct ChatSetting {
+    chat: Rc<pins::Chat>,
+    included: Option<bool>,
+    pending: bool,
+    inbox: Rc<Cell<Option<Option<bool>>>>,
+}
+
+impl ChatSetting {
+    fn request(&mut self, action: &'static str, wake: Option<::rune::Waker>) {
+        let chat = self.chat.clone();
+        let inbox = Rc::downgrade(&self.inbox);
+        self.pending = true;
+        spawn_local(async move {
+            let result = gateway::locked(async move {
+                let owner = chat.owner(action == "exclude").await?;
+                let id = super::super::stats_id(&owner);
+                let message = json!({"type":"STATS_CHAT","chat":id,"action":action});
+                let reply = gateway::ask_extension(&message).await.ok_or(JsValue::NULL)?;
+                if reply["ok"] != true { return Err(JsValue::NULL); }
+                reply["excluded"].as_bool().map(|hidden| !hidden).ok_or(JsValue::NULL)
+            }).await;
+            if let Some(inbox) = inbox.upgrade() {
+                inbox.set(Some(result.ok()));
+                if let Some(wake) = wake { wake(); }
+            }
+        });
+    }
+
+    fn control(&self, state: &State, enabled: bool) -> El {
+        let Some(on) = self.included else {
+            return if self.pending {
+                rows::status(state, "Checking chat settings…", false).busy(true)
+            } else {
+                rows::status(state, "Couldn’t check this chat. Reopen Stats to retry.", true)
+            };
+        };
+        let hint = if on {
+            "Turn off to hide this chat’s counts and skip new replies. Older combined totals stay."
+        } else {
+            "Earlier counts are hidden. Replies while this is off won’t count."
+        };
+        let toggle = rows::switch(state, "stats-chat", "Include this chat", on, enabled, |s, include, _| {
+            if let Some(setting) = &mut s.stats.chat {
+                setting.request(if include { "include" } else { "exclude" }, s.stats.wake.clone());
+                s.stats.invalidate_export();
+            }
+        }).description(hint);
+        col().w_full().gap(d::HINT).child(toggle).child(rows::hint(state, hint))
+    }
+}
+
+pub(super) fn sync_chat(state: &mut State, visible: bool) -> bool {
+    if !visible {
+        state.stats.chat = None;
+        return false;
+    }
+    if state.stats.chat.as_ref().is_some_and(|setting| setting.chat.current(state)) {
+        return false;
+    }
+    let changed = state.stats.chat.take().is_some();
+    if changed { state.stats.load(); }
+    let Some(chat) = pins::Chat::selected(state) else { return changed };
+    let mut setting = ChatSetting {
+        chat: Rc::new(chat), included: None, pending: false, inbox: Rc::default(),
+    };
+    setting.request("status", state.stats.wake.clone());
+    state.stats.chat = Some(setting);
+    true
+}
+
 pub(super) struct Stats {
+    chat: Option<ChatSetting>,
     reset: Reset,
     reset_inbox: Rc<RefCell<Option<Reset>>>,
     dates: Option<Box<Dates>>,
@@ -60,6 +131,7 @@ pub(super) struct Stats {
 impl Default for Stats {
     fn default() -> Self {
         Self {
+            chat: None,
             reset: Reset::Idle,
             reset_inbox: Rc::default(),
             dates: None,
@@ -85,17 +157,18 @@ impl Stats {
     pub(super) fn load(&mut self) {
         // Reopening Stats must not submit a draft.
         if self.dates.as_deref().is_none_or(Dates::applied) {
-            self.apply();
+            self.apply(false);
         }
     }
 
-    fn apply(&mut self) {
+    fn apply(&mut self, refresh: bool) {
         // Retire the previous request before it can overwrite a newer period.
         if Rc::weak_count(&self.inbox) != 0 {
             self.inbox = Rc::default();
         }
         self.inbox.borrow_mut().take();
-        self.summary = None;
+        // Keep the current layout in place while a chat toggle refreshes the same period.
+        if !refresh { self.summary = None; }
         self.invalidate_export();
         let request = if let Some(dates) = self.dates.as_mut() {
             let from = dates.from.text.trim();
@@ -138,6 +211,17 @@ impl Stats {
     pub(super) fn poll(&mut self, visible: bool, tx: &mut Tx) -> bool {
         let outcome = self.reset_inbox.borrow_mut().take();
         let mut updated = outcome.is_some();
+        if let Some(setting) = &mut self.chat
+            && let Some(included) = setting.inbox.take()
+        {
+            let changed = setting.included.is_some();
+            setting.included = included;
+            setting.pending = false;
+            updated = true;
+            if changed && self.dates.as_deref().is_none_or(Dates::applied) {
+                self.apply(true);
+            }
+        }
         if let Some(next) = outcome {
             self.reset = next;
             self.summary = None;
@@ -180,7 +264,7 @@ impl Stats {
     }
 
     fn export(&mut self, format: Format) {
-        if self.saving.is_some() || self.dates.as_deref().is_some_and(|d| !d.applied()) {
+        if !self.ready() || self.dates.as_deref().is_some_and(|d| !d.applied()) {
             return;
         }
         self.export_status = None;
@@ -387,7 +471,10 @@ impl Stats {
                 .child(typography.text(title).role("heading"))
                 .child(col().w_full().gap(4.0).children(rows));
         }
-        let ready = self.saving.is_none() && !matches!(self.reset, Reset::Pending | Reset::Confirm);
+        let ready = self.ready() && !matches!(self.reset, Reset::Pending | Reset::Confirm);
+        if let Some(chat) = &self.chat {
+            out = out.child(chat.control(state, ready));
+        }
         let verify = rows::switch(state, "stats-verify", "Save and verify", self.verify, ready,
             |s, on, _| {
                 s.stats.verify = on;
@@ -406,8 +493,8 @@ impl Stats {
             rows::pending(action.grow(1.0), self.saving == Some(format))
         };
         let buttons = rows::actions(button(Format::Csv, "stats-csv"), button(Format::Json, "stats-json"));
-        let section = col().w_full().gap(d::HINT);
-        let mut export = section.child(verify).child(buttons);
+        let mut export = col().w_full().gap(d::HINT)
+            .child(verify).child(buttons.min_h(d::TARGET));
         if self.verify {
             export = export.child(rows::hint(state, "Choose a new file. MetLDR reads it back to check the contents."));
         }
@@ -430,11 +517,15 @@ enum Reset {
 
 impl Stats {
     fn change(&mut self) {
-        let request = match &self.reset {
+        thread_local! {
+            static PANEL_ID: Option<String> = identity().ok();
+        }
+        let mut request = match &self.reset {
             Reset::Confirm => json!({"type": "STATS_RESET"}),
             Reset::Undo { id, .. } => json!({"type": "STATS_UNDO", "undoId": id}),
             _ => return,
         };
+        PANEL_ID.with(|id| request["panelId"] = json!(id));
         self.invalidate_export();
         self.reset = Reset::Pending;
         let inbox = Rc::downgrade(&self.reset_inbox);
@@ -457,8 +548,13 @@ impl Stats {
         });
     }
 
+    fn ready(&self) -> bool {
+        self.saving.is_none() && !self.chat.as_ref().is_some_and(|s| s.pending)
+            && Rc::weak_count(&self.inbox) == 0 && self.inbox.borrow().is_none()
+    }
+
     fn reset_controls(&self, s: &State) -> El {
-        let ready = self.saving.is_none();
+        let ready = self.ready();
         let reset = rows::danger(s, "stats-reset", "Reset stats", ready, |s, tx| {
             s.stats.reset = Reset::Confirm;
             tx.focus("stats-cancel");
@@ -497,7 +593,7 @@ impl Dates {
     }
 
     fn submit(s: &mut State, _: &mut Tx) {
-        s.stats.apply();
+        s.stats.apply(false);
     }
 
     fn form(&self, s: &State) -> El {

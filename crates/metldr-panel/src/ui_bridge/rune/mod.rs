@@ -1375,6 +1375,7 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     let stats_visible = state.stats_open || page == Some(Destination::Activity);
     let mut appearance_changed = state.preferences.poll()
         | state.page_tools.poll(tx, page)
+        | stats::sync_chat(state, stats_visible)
         | state.stats.poll(stats_visible, tx);
     if let Some(notice) = &mut state.stop_notice {
         let until = notice.expires.get_or_insert_with(|| {

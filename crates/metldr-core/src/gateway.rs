@@ -414,6 +414,7 @@ pub enum Request {
     },
     Stream {
         id: u64,
+        chat: Option<String>,
         route: Option<String>,
         model: Option<String>,
         system: String,

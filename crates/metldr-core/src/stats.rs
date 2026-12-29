@@ -300,12 +300,12 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
     let mut hours = [0.0; 24];
     let mut domains: HashMap<&str, f64> = HashMap::new();
     let mut models: HashMap<&str, f64> = HashMap::new();
-    let mut active: Vec<i64> = Vec::with_capacity(all.len());
+    let mut active: Vec<i64> = Vec::with_capacity(all.len().min(DAYS_KEPT as usize));
     for day in all {
         let Some(n) = day_number(&day.date) else {
             continue;
         };
-        if n <= today && day.active() {
+        if n <= today && day.active() && active.last() != Some(&n) {
             active.push(n);
         }
         if n < first || n > today {

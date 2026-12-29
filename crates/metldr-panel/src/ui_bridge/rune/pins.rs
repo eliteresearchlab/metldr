@@ -38,13 +38,12 @@ impl Chat {
         }
     }
 
-    async fn owner(&self, create: bool) -> Result<String, JsValue> {
+    pub(super) async fn owner(&self, create: bool) -> Result<String, JsValue> {
         match self {
             Self::Browser(g, generation) => g.pin_owner(*generation, create).await,
             Self::Companion(core) => {
                 core.ensure_current().map_err(|_| JsValue::NULL)?;
-                let scope = &core.scope;
-                Ok(format!("companion:{}:{}{}", scope.store.len(), scope.store, scope.conversation))
+                Ok(core.chat_owner())
             }
         }
     }
@@ -123,14 +122,19 @@ pub(super) fn available(state: &State) -> bool {
 }
 
 impl Chat {
+    pub(super) fn selected(state: &State) -> Option<Self> {
+        if let Some(core) = state.core() {
+            core.ensure_current().ok()?;
+            return Some(Self::Companion(core.clone()));
+        }
+        let g = state.gateway()?;
+        if g.key.borrow().is_empty() { return None; }
+        Some(Self::Browser(g.clone(), g.generation()?))
+    }
+
     pub(super) fn open(state: &mut State) -> Option<Self> {
         if !available(state) { return None; }
-        let chat = if let Some(core) = state.core() {
-            Self::Companion(core.clone())
-        } else {
-            let g = state.gateway()?;
-            Self::Browser(g.clone(), g.generation()?)
-        };
+        let chat = Self::selected(state)?;
         state.dictation.cancel();
         state.menu = None;
         state.source_engaged = false;
