@@ -1,7 +1,7 @@
 //! metldr's databases in this browser: one way to open one, wait on a request and wait on a
 //! transaction.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{IdbDatabase, IdbFactory, IdbObjectStoreParameters, IdbOpenDbRequest, IdbRequest, IdbTransaction};
@@ -20,11 +20,17 @@ pub async fn open(
 
 /// Opens `name` only when it is there: a database that would be new is given up before it exists.
 pub async fn existing(name: &str) -> Option<IdbDatabase> {
-    let request = factory().ok()?.open(name).ok()?;
-    let refuse = |_: &IdbDatabase, tx: &IdbTransaction| {
-        let _ = tx.abort();
-    };
-    opened(request, refuse).await.ok()
+    try_existing(name).await.ok().flatten()
+}
+
+/// With no requested version, an upgrade means the database would be new.
+/// Only our own refusal to create it counts as absent.
+pub(super) async fn try_existing(name: &str) -> Result<Option<IdbDatabase>, String> {
+    let request = factory()?.open(name).map_err(|_| FAILED.to_owned())?;
+    let missing = Rc::new(Cell::new(false));
+    let refused = missing.clone();
+    let result = opened(request, move |_, tx| refused.set(tx.abort().is_ok())).await;
+    if missing.get() { Ok(None) } else { result.map(Some) }
 }
 
 fn factory() -> Result<IdbFactory, String> {

@@ -99,13 +99,15 @@ pub(super) async fn consented() -> bool {
 pub fn background_message(message: JsValue, sender: JsValue) -> js_sys::Promise {
     // Capture before the first poll, even for messages buffered while the worker loaded.
     let stop = CONTENT.with_borrow(Rc::clone);
-    wasm_bindgen_futures::future_to_promise(async move { Ok(answer(message, sender, stop).await) })
+    let cache = search_store::WORK.with_borrow(Rc::clone);
+    wasm_bindgen_futures::future_to_promise(async move { Ok(answer(message, sender, &stop, &cache).await) })
 }
 
-async fn answer(message: JsValue, sender: JsValue, stop: Rc<StreamCancel>) -> JsValue {
+async fn answer(message: JsValue, sender: JsValue, stop: &Rc<StreamCancel>, cache: &Rc<StreamCancel>) -> JsValue {
     // An already open tab can still send a message while its listeners are being removed.
     // Check before copying a selection or mail thread into the worker.
     let kind = get(&message, "type").as_string().unwrap_or_default();
+    let stop = if matches!(kind.as_str(), "SUMMARIZE_PAGE" | "GLOBAL_CHAT") { cache } else { stop };
     let content = matches!(kind.as_str(), "SUMMARIZE_EMAIL" | "GENERATE_REPLY_SUGGESTIONS" | "INSERT_REPLY"
         | "SUMMARIZE_PAGE" | "INPAGE_PULL" | "WORD_LOOKUP" | "GET_EMAIL_CACHE" | "GLOBAL_CHAT"
     );
@@ -114,11 +116,13 @@ async fn answer(message: JsValue, sender: JsValue, stop: Rc<StreamCancel>) -> Js
     {
         return JsValue::NULL;
     }
-    let answer = dispatch(&kind, message, sender, &stop).await;
+    let answer = dispatch(&kind, message, sender, stop, cache).await;
     if content && stop.is_stopped() { JsValue::NULL } else { answer }
 }
 
-async fn dispatch(kind: &str, message: JsValue, sender: JsValue, stop: &Rc<StreamCancel>) -> JsValue {
+async fn dispatch(
+    kind: &str, message: JsValue, sender: JsValue, stop: &Rc<StreamCancel>, cache: &Rc<StreamCancel>,
+) -> JsValue {
     let msg = from_js(&message);
     let sender = from_js(&sender);
     let tab = sender["tab"]["id"].as_i64().map(|id| id as i32);
@@ -130,7 +134,7 @@ async fn dispatch(kind: &str, message: JsValue, sender: JsValue, stop: &Rc<Strea
             Ok(()) => json!({"ok": true}),
             Err(error) => json!({"ok": false, "error": error}),
         },
-        "SUMMARIZE_EMAIL" => email_summary_answer(msg, stop).await,
+        "SUMMARIZE_EMAIL" => email_summary_answer(msg, stop, cache).await,
         "GENERATE_REPLY_SUGGESTIONS" | "INSERT_REPLY" => match replies_answer(&msg, &sender, stop).await {
             Ok(answer) => answer,
             Err(error) => json!({"success": false, "error": error}),
@@ -163,7 +167,7 @@ async fn dispatch(kind: &str, message: JsValue, sender: JsValue, stop: &Rc<Strea
     to_js(&answer)
 }
 
-async fn email_summary_answer(mut msg: Value, stop: &Rc<StreamCancel>) -> Value {
+async fn email_summary_answer(mut msg: Value, stop: &StreamCancel, cache: &Rc<StreamCancel>) -> Value {
     let id = msg["emailId"].as_str().map(str::to_owned);
     let content = match msg["emailContent"].take() {
         Value::String(text) => text,
@@ -171,7 +175,7 @@ async fn email_summary_answer(mut msg: Value, stop: &Rc<StreamCancel>) -> Value 
     };
     let force = msg["forceRegenerate"].as_bool().unwrap_or(false);
     let summary = match cache_ready().await {
-        Ok(()) => email::email_summary(content, id, msg["metadata"].take(), force, stop).await,
+        Ok(()) => email::email_summary(content, id, msg["metadata"].take(), force, stop, cache).await,
         Err(error) => Err(error),
     };
     match summary {

@@ -148,18 +148,31 @@ pub(super) async fn gateway_page_summary(page: Value, force: bool, stop: &Stream
     Ok(summary)
 }
 
-/// Clears the cached page summaries. It never creates the cache.
+/// Page summaries, search chunks and vectors share one store. Clear their source
+/// hashes in the same transaction, leaving the separate email stores alone.
 pub(super) async fn summary_cache_clear() -> Result<(), JsValue> {
-    let Some(db) = cache().await else {
+    let Some(db) = idb::try_existing(CACHE).await.map_err(js_error)? else {
+        search_store::reset();
         return Ok(());
     };
     let cleared = async {
-        let tx = db
-            .transaction_with_str_and_mode(PAGES, IdbTransactionMode::Readwrite)
-            .map_err(err)?;
-        tx.object_store(PAGES)
-            .and_then(|s| s.clear())
-            .map_err(err)?;
+        let existing = db.object_store_names();
+        let stores = [PAGES, search_store::HASHES].into_iter().filter(|name| existing.contains(name));
+        let names: js_sys::Array = stores.clone().map(JsValue::from).collect();
+        if names.length() == 0 {
+            search_store::reset();
+            return Ok(());
+        }
+        let tx = db.transaction_with_str_sequence_and_mode(&names, IdbTransactionMode::Readwrite).map_err(err)?;
+        for name in stores {
+            if let Err(error) = tx.object_store(name).and_then(|s| s.clear()) {
+                let _ = tx.abort();
+                return Err(err(error));
+            }
+        }
+        // New reads and writes now queue behind the clear. Retire earlier work
+        // before yielding, so it cannot publish a result or refill either store.
+        search_store::reset();
         idb::finished(&tx).await
     };
     let cleared = cleared.await;
