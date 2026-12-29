@@ -48,7 +48,7 @@ pub(super) async fn stats_summary(request: &Value) -> JsValue {
         Err(_) => None,
     };
     let Some(all) = all else { return JsValue::NULL };
-    to_js(&json!(stats::summarize(&all, end, days)))
+    to_js(&stats::summarize(&all, end, days))
 }
 
 pub(super) fn meter(usage: Usage, model: &str, remote: Option<bool>) -> stats::Meter {
