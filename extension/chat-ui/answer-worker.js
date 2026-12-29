@@ -1,11 +1,7 @@
 export default createSession => {
   const post = JSON.stringify;
-  const loadScript = importScripts.bind(globalThis);
   let evaluate = globalThis.eval;
   const later = queueMicrotask.bind(globalThis);
-  const createUrl = URL.createObjectURL.bind(URL);
-  const revokeUrl = URL.revokeObjectURL.bind(URL);
-  const SourceBlob = Blob;
   const resolve = Promise.resolve.bind(Promise);
   const then = Function.prototype.call.bind(Promise.prototype.then);
   const readMessage = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get);
