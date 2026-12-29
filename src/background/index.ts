@@ -113,9 +113,9 @@ function runStep(command?: string, timeout?: number) {
 
 async function schedules(command?: unknown): Promise<string | undefined> {
   // Without a schedule the module stays unloaded.
-  if (!command && !(await chrome.storage.local.get(SCHEDULES))[SCHEDULES]) return;
+  if (command === undefined && !(await chrome.storage.local.get(SCHEDULES))[SCHEDULES]) return;
   await loadWorker();
-  return schedule(runStep, command ? JSON.stringify(command) : undefined);
+  return schedule(runStep, command);
 }
 const catchUp = () => {
   schedules().then(error => { if (error) console.error('metldr schedules:', error); },
@@ -457,7 +457,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.type === 'SCHEDULE') {
     // A schedule is the reader's consent: only the chat page may give or change it.
     if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('chat.html')) return false;
-    schedules(message.command).then(error => respond({ error }), error => respond({ error: String(error?.message ?? error) }));
+    // Only alarm and startup events may pass undefined to request catch-up.
+    schedules(message.command ?? null).then(error => respond({ error }), error => respond({ error: String(error?.message ?? error) }));
     return true;
   }
   // The banner and InboxSDK handle their own messages without the worker module.

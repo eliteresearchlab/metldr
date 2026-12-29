@@ -651,15 +651,65 @@ fn catch_up_soon(bridge: Function) {
     });
 }
 
-/// The alarm, a Chrome start and an update come here with no command; the chat page with one.
-/// Answers what went wrong, for the reader.
+const STALE_TITLE: &str = "That page title match is stale. Check the schedule again.";
+
+enum Edit { Delete, Pause, Resume, Stop }
+
+fn occurrence(command: &JsValue, field: &str) -> Option<(i64, u32)> {
+    let integer = |key: &str| {
+        let n = get(command, key).ok()?;
+        if !js_sys::Number::is_safe_integer(&n) { return None; }
+        Some(n.as_f64()? as i64)
+    };
+    Some((integer(field)?, u32::try_from(integer("version")?).ok()?))
+}
+
+// A lone surrogate would turn into a different task name during Wasm string conversion.
+fn task_name(command: &JsValue) -> Option<String> {
+    let raw = get(command, "name").ok()?;
+    let name = raw.as_string()?;
+    if name.trim().is_empty() || (name.contains('\u{fffd}') && raw != name.as_str()) { return None; }
+    Some(name)
+}
+
+/// Only save and restore carry a nested schedule. Decode it directly into its stored type.
+fn draft(command: &JsValue) -> Option<Schedule> {
+    let value = get(command, "schedule").ok()?;
+    if !value.is_object() || Array::is_array(&value) { return None; }
+    let text = js_sys::JSON::stringify(&value).ok()?.as_string()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Alarm and startup events carry no command. Chat sends the original Chrome object.
 #[wasm_bindgen]
-pub async fn schedule(bridge: Function, command: Option<String>) -> Option<String> {
-    let Some(command) = command else { return catch_up(bridge).await.err() };
-    let mut command: Value = serde_json::from_str(&command).ok()?;
-    // Only the tab listener can report a title. A chat command cannot trigger a match.
-    if command["op"] == "title" { return Some("Unknown command.".into()); }
-    let answer = obey(&mut command, &bridge).await;
+pub async fn schedule(bridge: Function, command: JsValue) -> Option<String> {
+    if command.is_undefined() { return catch_up(bridge).await.err(); }
+    if !command.is_object() || Array::is_array(&command) { return Some("Unknown command.".into()); }
+    let Ok(op) = string_property(&command, "op") else { return Some("Unknown command.".into()) };
+    let answer = if op == "save" || op == "restore" {
+        let Some(new) = draft(&command) else { return Some("Could not read the schedule.".into()) };
+        save_schedule(new, op == "save").await
+    } else {
+        let Some(name) = task_name(&command) else { return Some("Invalid task name.".into()) };
+        match op.as_str() {
+            "run" => run_now(&name, &bridge).await,
+            "skip" => {
+                let Some((due, version)) = occurrence(&command, "due") else {
+                    return Some("The next run changed. Check the schedule again.".into());
+                };
+                skip(&name, due, version).await
+            }
+            "title_approve" | "title_dismiss" => {
+                let Some((at, version)) = occurrence(&command, "at") else { return Some(STALE_TITLE.into()) };
+                answer_title(&name, at, version, op == "title_dismiss", &bridge).await
+            }
+            "delete" => edit(&name, Edit::Delete).await,
+            "pause" => edit(&name, Edit::Pause).await,
+            "resume" => edit(&name, Edit::Resume).await,
+            "stop" => edit(&name, Edit::Stop).await,
+            _ => return Some("Unknown command.".into()),
+        }
+    };
     catch_up_soon(bridge);
     answer.err()
 }
@@ -740,198 +790,182 @@ fn find(list: &[Schedule], name: &str) -> Result<usize, String> {
     list.iter().position(|s| s.task.name == name).ok_or_else(|| "That schedule is gone.".into())
 }
 
-async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
+async fn save_schedule(mut new: Schedule, save: bool) -> Result<(), String> {
     let now = schedule::now();
-    let op = command["op"].take();
-    if op == "save" || op == "restore" {
-        let mut new: Schedule = serde_json::from_value(command["schedule"].take()).map_err(|_| "Could not read the schedule.")?;
+    change(|list, tasks| {
+        if new.ended(tasks) {
+            return Err(EDITED.into());
+        }
+        if let Some(why) = new.refused() {
+            return Err(why);
+        }
+        let old_at = list.iter().position(|s| s.task.name == new.task.name);
+        if live(&new.task.name) || old_at.is_some_and(|at| list[at].running.is_some()) {
+            return Err("It is running now. Stop it first.".into());
+        }
+        if let Some(at) = old_at {
+            let old = &list[at];
+            new.runs.clone_from(&old.runs);
+            if save && (old.plan != new.plan || old.task.version != new.task.version) {
+                new.forget_skips();
+            }
+            if let (Some(old_title), Some(new_title)) = (&old.title, &mut new.title)
+                && old.task.version == new.task.version
+                && old_title.same_config(new_title)
+            {
+                new_title.matched = old_title.matched;
+                new_title.last = old_title.last;
+            }
+        }
+        if let Some(title) = &mut new.title {
+            title.pending = None;
+        }
+        // Undo keeps a finished Once schedule finished, even if the clock moved back.
+        new.running = None;
+        if new.title.is_some() {
+            new.next = None;
+        } else if save || new.next.is_some() {
+            new.next = new.next_unclaimed(now, &schedule::offset(&new.plan.zone));
+            if save && new.next.is_none() {
+                return Err("That time has passed.".into());
+            }
+        }
+        match old_at {
+            Some(at) => list[at] = new,
+            None => list.push(new),
+        }
+        Ok(())
+    })
+    .await?
+}
+
+fn launch(job: Option<Schedule>, bridge: &Function) {
+    let bridge = bridge.clone();
+    spawn_local(async move {
+        if let Some(job) = job {
+            let _ = work(&job, &bridge).await;
+        }
+        catch_up_soon(bridge);
+    });
+}
+
+async fn run_now(name: &str, bridge: &Function) -> Result<(), String> {
+    let now = schedule::now();
+    let (ready, held) = ready().await;
+    let job = claim(bridge, false, |list, tasks| {
+        if busy() {
+            return Err("A scheduled task is running. Try again when it ends.".into());
+        }
+        let at = find(list, name)?;
+        if list[at].ended(tasks) {
+            return Err(EDITED.into());
+        }
+        if held.iter().any(|task| task == name) {
+            return Err("This task is already running. Wait until it ends.".into());
+        }
+        if !ready {
+            return Err("A run needs a connection and a normal Chrome window.".into());
+        }
+        list[at].clear_title_pending();
+        list[at].running = Some(schedule::Attempt { due: now, step: 1, by_hand: true });
+        Ok(Some(at))
+    })
+    .await?;
+    launch(job, bridge);
+    Ok(())
+}
+
+async fn skip(name: &str, due: i64, version: u32) -> Result<(), String> {
+    change(|list, tasks| {
+        let at = find(list, name)?;
+        if live(name) {
+            return Err("This task is running. Wait until it ends.".into());
+        }
+        let offset = schedule::offset(&list[at].plan.zone);
+        list[at].skip_next(due, version, tasks, &offset)
+    })
+    .await?
+}
+
+fn pending_title(s: &mut Schedule, at: i64, version: u32) -> Result<&mut schedule::TitleTrigger, String> {
+    let Some(title) = &mut s.title else { return Err("That schedule has no page title trigger.".into()) };
+    if title.mode != schedule::TitleMode::Ask || title.pending.is_none() {
+        return Err("That page title match is no longer waiting.".into());
+    }
+    if s.task.version != version || title.pending != Some(schedule::TitlePending { at, version }) {
+        return Err(STALE_TITLE.into());
+    }
+    Ok(title)
+}
+
+async fn answer_title(
+    name: &str, pending_at: i64, version: u32, dismiss: bool, bridge: &Function,
+) -> Result<(), String> {
+    if dismiss {
         return change(|list, tasks| {
-            if new.ended(tasks) {
-                return Err(EDITED.into());
+            let at = find(list, name)?;
+            let s = &mut list[at];
+            if s.paused.is_some() || s.ended(tasks) {
+                s.clear_title_pending();
+                return Err("That page title match is no longer waiting.".into());
             }
-            if let Some(why) = new.refused() {
-                return Err(why);
-            }
-            let old_at = list.iter().position(|s| s.task.name == new.task.name);
-            if live(&new.task.name) || old_at.is_some_and(|at| list[at].running.is_some()) {
-                return Err("It is running now. Stop it first.".into());
-            }
-            if let Some(at) = old_at {
-                let old = &list[at];
-                new.runs.clone_from(&old.runs);
-                if op == "save" && (old.plan != new.plan || old.task.version != new.task.version) {
-                    new.forget_skips();
-                }
-                if let (Some(old_title), Some(new_title)) = (&old.title, &mut new.title)
-                    && old.task.version == new.task.version
-                    && old_title.same_config(new_title)
-                {
-                    new_title.matched = old_title.matched;
-                    new_title.last = old_title.last;
-                }
-            }
-            if let Some(title) = &mut new.title {
-                title.pending = None;
-            }
-            // Undo keeps a finished Once schedule finished, even if the clock moved back.
-            new.running = None;
-            if new.title.is_some() {
-                new.next = None;
-            } else if op == "save" || new.next.is_some() {
-                new.next = new.next_unclaimed(now, &schedule::offset(&new.plan.zone));
-                if op == "save" && new.next.is_none() {
-                    return Err("That time has passed.".into());
-                }
-            }
-            match old_at {
-                Some(at) => list[at] = new,
-                None => list.push(new),
-            }
+            pending_title(s, pending_at, version)?.pending = None;
             Ok(())
         })
         .await?;
     }
-    let name = command["name"].as_str().unwrap_or_default();
-    if op == "run" {
-        let (ready, held) = ready().await;
-        let job = claim(bridge, false, |list, tasks| {
-            if busy() {
-                return Err("A scheduled task is running. Try again when it ends.".into());
-            }
-            let at = find(list, name)?;
-            if list[at].ended(tasks) {
-                return Err(EDITED.into());
-            }
-            if held.iter().any(|task| task == name) {
-                return Err("This task is already running. Wait until it ends.".into());
-            }
-            if !ready {
-                return Err("A run needs a connection and a normal Chrome window.".into());
-            }
-            list[at].clear_title_pending();
-            list[at].running = Some(schedule::Attempt { due: now, step: 1, by_hand: true });
-            Ok(Some(at))
-        })
-        .await?;
-        let bridge = bridge.clone();
-        spawn_local(async move {
-            if let Some(job) = job {
-                let _ = work(&job, &bridge).await;
-            }
-            catch_up_soon(bridge);
-        });
-        return Ok(());
+    let epoch = TITLE_EPOCH.get();
+    if !store::accepted().await {
+        return Err(CONSENT.into());
     }
-    if op == "skip" {
-        let due = command["due"].as_i64().ok_or_else(|| "The next run changed. Check the schedule again.".to_owned())?;
-        let version = command["version"].as_u64().and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(|| "The next run changed. Check the schedule again.".to_owned())?;
-        return change(|list, tasks| {
-            let at = find(list, name)?;
-            if live(name) {
-                return Err("This task is running. Wait until it ends.".into());
-            }
-            let offset = schedule::offset(&list[at].plan.zone);
-            list[at].skip_next(due, version, tasks, &offset)
-        })
-        .await?;
-    }
-    if op == "title_approve" || op == "title_dismiss" {
-        const STALE: &str = "That page title match is stale. Check the schedule again.";
-        let pending_at = command["at"].as_i64().ok_or_else(|| STALE.to_owned())?;
-        let version = command["version"].as_u64().and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(|| STALE.to_owned())?;
-        if op == "title_dismiss" {
-            return change(|list, tasks| {
-                let at = find(list, name)?;
-                let s = &mut list[at];
-                if s.paused.is_some() || s.ended(tasks) {
-                    s.clear_title_pending();
-                    return Err("That page title match is no longer waiting.".into());
-                }
-                let version_now = s.task.version;
-                let Some(title) = &mut s.title else { return Err("That schedule has no page title trigger.".into()); };
-                let waiting = title.pending.as_ref().is_some_and(|p| p.at == pending_at && p.version == version)
-                    && version_now == version;
-                if !waiting {
-                    return Err(STALE.to_owned());
-                }
-                title.pending = None;
-                Ok(())
-            })
-            .await?;
+    let (ready, held) = ready().await;
+    let job = claim(bridge, true, |list, tasks| {
+        if TITLE_EPOCH.get() != epoch {
+            return Err(STALE_TITLE.to_owned());
         }
-        let epoch = TITLE_EPOCH.get();
-        if !store::accepted().await {
-            return Err(CONSENT.into());
+        if busy() {
+            return Err("A scheduled task is running. Try again when it ends.".into());
         }
-        let (ready, held) = ready().await;
-        let job = claim(bridge, true, |list, tasks| {
-            if TITLE_EPOCH.get() != epoch {
-                return Err(STALE.to_owned());
-            }
-            if busy() {
-                return Err("A scheduled task is running. Try again when it ends.".into());
-            }
-            let at = find(list, name)?;
-            let s = &mut list[at];
-            if s.paused.is_some() {
-                return Err("The schedule is paused.".into());
-            }
-            if s.ended(tasks) {
-                return Err(EDITED.into());
-            }
-            if s.task.version != version {
-                return Err(STALE.to_owned());
-            }
-            if held.iter().any(|task| task == name) {
-                return Err("This task is already running. Wait until it ends.".into());
-            }
-            let due = {
-                let Some(title) = &mut s.title else { return Err("That schedule has no page title trigger.".into()); };
-                if title.mode != schedule::TitleMode::Ask {
-                    return Err("That page title match is no longer waiting.".into());
-                }
-                let Some(pending) = title.pending.as_ref() else {
-                    return Err("That page title match is no longer waiting.".into());
-                };
-                if pending.at != pending_at || pending.version != version {
-                    return Err(STALE.to_owned());
-                }
-                if !ready {
-                    return Err("A run needs a connection and a normal Chrome window.".into());
-                }
-                let due = pending.at;
-                title.pending = None;
-                due
-            };
-            s.running = Some(schedule::Attempt { due, step: 1, by_hand: false });
-            Ok(Some(at))
-        })
-        .await?;
-        let bridge = bridge.clone();
-        spawn_local(async move {
-            if let Some(job) = job {
-                let _ = work(&job, &bridge).await;
-            }
-            catch_up_soon(bridge);
-        });
-        return Ok(());
-    }
-    if op != "resume" {
+        let at = find(list, name)?;
+        let s = &mut list[at];
+        if s.paused.is_some() {
+            return Err("The schedule is paused.".into());
+        }
+        if s.ended(tasks) {
+            return Err(EDITED.into());
+        }
+        let title = pending_title(s, pending_at, version)?;
+        if held.iter().any(|task| task == name) {
+            return Err("This task is already running. Wait until it ends.".into());
+        }
+        if !ready {
+            return Err("A run needs a connection and a normal Chrome window.".into());
+        }
+        title.pending = None;
+        s.running = Some(schedule::Attempt { due: pending_at, step: 1, by_hand: false });
+        Ok(Some(at))
+    })
+    .await?;
+    launch(job, bridge);
+    Ok(())
+}
+
+async fn edit(name: &str, edit: Edit) -> Result<(), String> {
+    let now = schedule::now();
+    if !matches!(edit, Edit::Resume) {
         stop(Some(name));
     }
     change(|list, tasks| {
         let at = find(list, name)?;
         let s = &mut list[at];
-        match op.as_str() {
-            Some("delete") => drop(list.remove(at)),
-            Some("pause") => {
+        match edit {
+            Edit::Delete => drop(list.remove(at)),
+            Edit::Pause => {
                 s.paused = Some(String::new());
                 s.clear_title_pending();
             }
-            Some("resume") if s.ended(tasks) => return Err(EDITED.into()),
-            Some("resume") => {
+            Edit::Resume if s.ended(tasks) => return Err(EDITED.into()),
+            Edit::Resume => {
                 s.paused = None;
                 s.failures = 0;
                 s.tries = 0;
@@ -942,8 +976,7 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
                     s.next = s.next_unclaimed(now, &schedule::offset(&s.plan.zone));
                 }
             }
-            Some("stop") => s.clear_title_pending(),
-            _ => return Err("Unknown command.".to_owned()),
+            Edit::Stop => s.clear_title_pending(),
         }
         Ok(())
     })
