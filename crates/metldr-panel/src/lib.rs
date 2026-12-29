@@ -106,6 +106,19 @@ fn chrome_api(name: &str) -> Result<JsValue, JsValue> {
     let chrome = Reflect::get(&js_sys::global(), &JsValue::from_str("chrome"))?;
     Reflect::get(&chrome, &JsValue::from_str(name))
 }
+
+#[cfg(any(feature = "rune-ui", feature = "worker", test))]
+async fn notification_permission(method: &str) -> Result<bool, JsValue> {
+    let permissions = chrome_api("permissions")?;
+    let query = object(&[("permissions", Array::of1(&"notifications".into()).into())])?;
+    Ok(await_call(&permissions, method, &[query]).await? == true)
+}
+
+#[cfg(any(feature = "rune-ui", feature = "worker", test))]
+async fn notifications_allowed() -> bool {
+    notification_permission("contains").await.unwrap_or(false)
+}
+
 fn object(fields: &[(&str, JsValue)]) -> Result<JsValue, JsValue> {
     let options = js_sys::Object::new();
     for (name, value) in fields {

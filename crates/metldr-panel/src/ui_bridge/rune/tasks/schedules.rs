@@ -96,32 +96,14 @@ fn share_result(result: &ResultNotice, shown: Option<DisplayOrder>) {
     });
 }
 
-async fn notifications_allowed() -> bool {
-    let Ok(permissions) = crate::chrome_api("permissions") else { return false };
-    let Ok(query) = js_sys::JSON::parse(r#"{"permissions":["notifications"]}"#) else { return false };
-    crate::await_call(&permissions, "contains", &[query])
-        .await
-        .ok()
-        .and_then(|value| value.as_bool())
-        == Some(true)
-}
-
 async fn notifications_enabled() -> bool {
     let opted_in = store::value(NOTIFY_KEY).await.ok().and_then(|value| value.as_bool()) == Some(true);
-    opted_in && notifications_allowed().await
-}
-
-async fn request_notifications() -> Result<bool, wasm_bindgen::JsValue> {
-    let query = js_sys::JSON::parse(r#"{"permissions":["notifications"]}"#)?;
-    let permissions = crate::chrome_api("permissions")?;
-    let pending = crate::promise(crate::call(&permissions, "request", &[query])?)?;
-    let granted = pending.await?;
-    Ok(granted.as_bool() == Some(true))
+    opted_in && crate::notifications_allowed().await
 }
 
 async fn change_notifications(on: bool) -> Result<bool, ()> {
     if on {
-        let granted = request_notifications().await.map_err(|_| ())?;
+        let granted = crate::notification_permission("request").await.map_err(|_| ())?;
         if !granted {
             return Ok(false);
         }
@@ -163,7 +145,7 @@ fn load_notifications() {
 
 pub(in super::super) fn notifications_changed(opted_in: bool) {
     spawn_local(async move {
-        let on = opted_in && notifications_allowed().await;
+        let on = opted_in && crate::notifications_allowed().await;
         update(move |t, _| t.notifications.on = on);
     });
 }

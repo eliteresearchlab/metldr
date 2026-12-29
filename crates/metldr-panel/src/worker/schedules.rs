@@ -108,9 +108,18 @@ type Notice = (String, Option<Alert>);
 struct Notices {
     pending: Vec<Notice>,
     sending: Vec<Notice>,
+    cancelled: bool,
 }
 
 impl Notices {
+    fn has_alerts(&mut self) -> bool {
+        if self.cancelled { return false; }
+        if !self.pending.is_empty() {
+            self.sending.retain(|sent| replacement(&mut self.pending, sent).is_none());
+        }
+        self.sending.iter().any(|(_, msg)| msg.is_some())
+    }
+
     // Keep the first request's position and the most recent outcome for each task.
     fn queue(&mut self, name: String, message: Option<Alert>) {
         if let Some((_, wanted)) = self.pending.iter_mut().find(|(task, _)| *task == name) {
@@ -130,44 +139,65 @@ fn replacement(pending: &mut Vec<Notice>, sent: &Notice) -> Option<Option<Alert>
     None
 }
 
-/// No work, removals only, or a batch that needs permission and visibility checks.
-#[wasm_bindgen]
-pub fn begin_notices() -> Option<bool> {
-    NOTICES.with_borrow_mut(|n| {
-        // An interrupted permission check can leave a batch here.
-        n.sending.clear();
-        std::mem::swap(&mut n.pending, &mut n.sending);
-        (!n.sending.is_empty()).then(|| n.sending.iter().any(|(_, msg)| msg.is_some()))
-    })
+async fn panel_visible() -> bool {
+    let Ok(runtime) = chrome_api("runtime") else { return false };
+    let Ok(query) = object(&[("type", "SCHEDULE_VISIBILITY_QUERY".into())]) else { return false };
+    let Ok(reply) = await_call(&runtime, "sendMessage", &[query]).await else { return false };
+    get(&reply, "visible").is_ok_and(|value| value == true)
 }
 
 #[wasm_bindgen]
 pub fn cancel_notices() {
-    NOTICES.with_borrow_mut(|n| n.pending.clear());
+    NOTICES.with_borrow_mut(|n| {
+        n.pending.clear();
+        n.cancelled = true;
+    });
 }
 
+/// Report an empty queue synchronously so a new event cannot miss the end of the flush.
 #[wasm_bindgen]
-pub fn take_notices(show: bool) -> js_sys::Array {
+pub fn take_notices(enabled: bool) -> Option<Promise> {
     NOTICES.with_borrow_mut(|n| {
-        n.sending.retain(|sent| replacement(&mut n.pending, sent).is_none());
+        n.sending.clear();
+        if n.pending.is_empty() { return None; }
+        n.cancelled = false;
+        std::mem::swap(&mut n.pending, &mut n.sending);
+        Some(wasm_bindgen_futures::future_to_promise(prepare_notices(enabled)))
+    })
+}
+
+async fn prepare_notices(enabled: bool) -> Result<JsValue, JsValue> {
+    // Removals and alerts superseded during the permission check need no panel query.
+    let show = enabled && NOTICES.with_borrow_mut(Notices::has_alerts)
+        && crate::notifications_allowed().await && NOTICES.with_borrow_mut(Notices::has_alerts)
+        && !panel_visible().await;
+    NOTICES.with_borrow_mut(|n| {
+        if n.cancelled { return Ok(js_sys::Array::new().into()); }
+        let show = n.has_alerts() && show;
         let pair = |(name, alert): &Notice| {
             let message = alert.filter(|_| show).map(Alert::message);
             js_sys::Array::of2(&name.into(), &message.into())
         };
-        n.sending.iter().map(pair).collect()
+        Ok(n.sending.iter().map(pair).collect::<js_sys::Array>().into())
     })
 }
 
 /// Return batch indices to clear. Ask about the panel only if a successful
 /// notification could stay up. Check replacements again after that await.
 #[wasm_bindgen]
-pub fn finish_notices(created: &js_sys::Array, current: bool, visible: Option<bool>) -> Option<js_sys::Array> {
+pub async fn finish_notices(created: js_sys::Array) -> js_sys::Array {
+    if let Some(stale) = stale_notices(&created, None) { return stale; }
+    let visible = panel_visible().await;
+    stale_notices(&created, Some(visible)).unwrap_or_default()
+}
+
+fn stale_notices(created: &js_sys::Array, visible: Option<bool>) -> Option<js_sys::Array> {
     NOTICES.with_borrow_mut(|n| {
         let stale = js_sys::Array::new();
         for (i, sent) in n.sending.iter().enumerate() {
             // Leave retries queued when Chrome failed to create the original.
             if created.get(i as u32) != true { continue; }
-            if current {
+            if !n.cancelled {
                 match replacement(&mut n.pending, sent) {
                     Some(None) => continue, // The next pass clears it.
                     None if visible.is_none() => return None,
