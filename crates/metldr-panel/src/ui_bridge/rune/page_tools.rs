@@ -14,7 +14,8 @@ const ROUTES: &str = "metldr.gateway";
 /// The page summary settings' key (summary_settings.rs).
 const SUMMARY_PREFS: &str = "summaryPrefs";
 /// The service worker's dictionary keys; a change to any of them is a new state to show.
-const DICTIONARY_KEYS: [&str; 3] = [
+const DICTIONARY_KEYS: [&str; 4] = [
+    metldr_core::gateway::DATA_USE.0,
     "dictDownloadProgress",
     "downloadingLanguages",
     "selectedLanguages",
@@ -93,7 +94,7 @@ impl Drop for PageTools {
 
 impl PageTools {
     /// Reads the word popup setting and the dictionaries, and follows their changes. Reading
-    /// the dictionaries resumes their downloads, as opening the panel always has.
+    /// the dictionaries resumes chosen downloads after acceptance.
     pub(super) fn setup(&mut self, wake: ::rune::Waker) {
         self.wake = Some(wake);
         self.summaries.load(self.wake.clone());
