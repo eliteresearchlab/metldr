@@ -1,0 +1,11 @@
+{
+  "extensionName": { "message": "metldr：AI 浏览器助手" },
+  "extensionDescription": { "message": "使用你的 AI 服务、本地模型或已安装的智能体阅读网页、提问并自动执行浏览器任务。" },
+  "openMetldr": { "message": "打开 metldr" },
+  "stopRuns": { "message": "停止所有任务" },
+  "stopSending": { "message": "正在发送停止请求。" },
+  "stopUnconfirmed": { "message": "无法确认停止请求是否已送达。" },
+  "stopUnavailable": { "message": "无法向配套应用发送停止请求。" },
+  "stopConfirmed": { "message": "配套应用已停止全部 $1 项任务。" },
+  "stopIncomplete": { "message": "部分任务未收到停止请求。" }
+}

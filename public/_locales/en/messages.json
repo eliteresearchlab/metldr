@@ -1,0 +1,11 @@
+{
+  "extensionName": { "message": "metldr: AI browser assistant" },
+  "extensionDescription": { "message": "Read pages, ask questions and automate browser tasks with your AI provider, local models or installed agents." },
+  "openMetldr": { "message": "Open metldr" },
+  "stopRuns": { "message": "Stop all runs" },
+  "stopSending": { "message": "Sending stop request." },
+  "stopUnconfirmed": { "message": "Stop delivery was not confirmed." },
+  "stopUnavailable": { "message": "Could not send the stop request to the companion." },
+  "stopConfirmed": { "message": "The companion stopped all runs ($1)." },
+  "stopIncomplete": { "message": "Stop did not reach every run." }
+}

@@ -1,0 +1,11 @@
+{
+  "extensionName": { "message": "metldr، مساعد ذكاء اصطناعي للمتصفح" },
+  "extensionDescription": { "message": "اقرأ الصفحات واطرح الأسئلة وشغّل المهام تلقائيًا في المتصفح باستخدام خدمات الذكاء الاصطناعي أو نماذج محلية أو وكلاء مثبّتين." },
+  "openMetldr": { "message": "فتح metldr" },
+  "stopRuns": { "message": "إيقاف جميع المهام" },
+  "stopSending": { "message": "جارٍ إرسال طلب الإيقاف." },
+  "stopUnconfirmed": { "message": "لم يتأكد استلام طلب الإيقاف." },
+  "stopUnavailable": { "message": "تعذر إرسال طلب الإيقاف إلى التطبيق المرافق." },
+  "stopConfirmed": { "message": "أوقف التطبيق المرافق جميع المهام ($1)." },
+  "stopIncomplete": { "message": "لم يصل طلب الإيقاف إلى بعض المهام." }
+}

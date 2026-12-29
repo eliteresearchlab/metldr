@@ -1,0 +1,11 @@
+{
+  "extensionName": { "message": "metldr : assistant IA pour le navigateur" },
+  "extensionDescription": { "message": "Lisez des pages, posez des questions et automatisez des tâches avec votre IA, vos modèles locaux ou vos agents installés." },
+  "openMetldr": { "message": "Ouvrir metldr" },
+  "stopRuns": { "message": "Tout arrêter" },
+  "stopSending": { "message": "Envoi de la demande d’arrêt." },
+  "stopUnconfirmed": { "message": "La réception de la demande d’arrêt n’a pas été confirmée." },
+  "stopUnavailable": { "message": "Impossible d’envoyer la demande d’arrêt à l’application compagnon." },
+  "stopConfirmed": { "message": "L’application compagnon a tout arrêté ($1)." },
+  "stopIncomplete": { "message": "Certaines tâches n’ont pas reçu la demande d’arrêt." }
+}

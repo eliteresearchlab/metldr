@@ -159,11 +159,8 @@ impl Loan {
 #[wasm_bindgen]
 pub fn stop_all_runs() {
     schedules::stop(None);
-    if let Err(error) = request_stop_all() {
-        stop_report(
-            &format!("Stop could not reach the companion: {}", js_message(&error)),
-            "ERR",
-        );
+    if request_stop_all().is_err() {
+        stop_report("stopUnavailable", "ERR");
     }
 }
 
@@ -190,52 +187,50 @@ fn request_stop_all() -> Result<(), JsValue> {
         });
         return Err(error);
     }
-    stop_report("Sending stop request.", "...");
+    stop_report("stopSending", "...");
     let timeout = Closure::once_into_js(move || {
         if BACKGROUND.with(|state| state.borrow_mut().stop_requests.remove(&request)) {
-            stop_report("Stop delivery was not confirmed.", "ERR");
+            stop_report("stopUnconfirmed", "ERR");
         }
     });
     call(&js_sys::global(), "setTimeout", &[timeout, 6000.into()])?;
     Ok(())
 }
 
-fn stop_report(message: &str, badge: &str) {
+fn localized(key: &str, substitution: &str) -> String {
+    chrome_api("i18n")
+        .and_then(|api| call(&api, "getMessage", &[key.into(), substitution.into()]))
+        .ok()
+        .and_then(|value| value.as_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "metldr".into())
+}
+
+fn set_action(badge: &str, title: &str) {
+    let Ok(action) = chrome_api("action") else { return };
+    if let Ok(options) = object(&[("text", badge.into())]) {
+        let _ = call(&action, "setBadgeText", &[options]);
+    }
+    if let Ok(options) = object(&[("title", title.into())]) {
+        let _ = call(&action, "setTitle", &[options]);
+    }
+}
+
+fn stop_report(key: &str, badge: &str) {
+    let message = localized(key, badge);
     let epoch = BACKGROUND.with(|state| {
         let mut state = state.borrow_mut();
         state.stop_badge_epoch = state.stop_badge_epoch.wrapping_add(1);
         state.stop_badge_epoch
     });
-    if let Ok(action) = chrome_api("action") {
-        let _ = call(
-            &action,
-            "setBadgeText",
-            &[js_sys::JSON::parse(&json!({"text":badge}).to_string()).unwrap_or(JsValue::NULL)],
-        );
-        let _ = call(
-            &action,
-            "setTitle",
-            &[js_sys::JSON::parse(&json!({"title":message}).to_string()).unwrap_or(JsValue::NULL)],
-        );
-    }
+    set_action(badge, &message);
     forward_panel(
         &json!({"v":WIRE_VERSION,"request":"stop-notice","kind":"stop_notice","message":message}),
     );
     if badge != "..." {
         let timeout = Closure::once_into_js(move || {
-            if BACKGROUND.with(|state| state.borrow().stop_badge_epoch == epoch)
-                && let Ok(action) = chrome_api("action")
-            {
-                let _ = call(
-                    &action,
-                    "setBadgeText",
-                    &[js_sys::JSON::parse(r#"{"text":""}"#).unwrap()],
-                );
-                let _ = call(
-                    &action,
-                    "setTitle",
-                    &[js_sys::JSON::parse(r#"{"title":"Open metldr"}"#).unwrap()],
-                );
+            if BACKGROUND.with(|state| state.borrow().stop_badge_epoch == epoch) {
+                set_action("", &localized("openMetldr", ""));
             }
         });
         let _ = call(&js_sys::global(), "setTimeout", &[timeout, 5000.into()]);

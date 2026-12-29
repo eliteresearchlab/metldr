@@ -1,0 +1,11 @@
+{
+  "extensionName": { "message": "metldr: asistente de IA para el navegador" },
+  "extensionDescription": { "message": "Lee páginas, haz preguntas y automatiza tareas con tu proveedor de IA, modelos locales o agentes instalados." },
+  "openMetldr": { "message": "Abrir metldr" },
+  "stopRuns": { "message": "Detener todas las ejecuciones" },
+  "stopSending": { "message": "Enviando la solicitud de detención." },
+  "stopUnconfirmed": { "message": "No se confirmó la recepción de la solicitud de detención." },
+  "stopUnavailable": { "message": "No se pudo enviar la solicitud de detención a la aplicación complementaria." },
+  "stopConfirmed": { "message": "La aplicación complementaria detuvo todas las ejecuciones ($1)." },
+  "stopIncomplete": { "message": "La solicitud de detención no llegó a todas las ejecuciones." }
+}
