@@ -26,6 +26,8 @@ pub struct Day {
     pub cost_usd: Option<f64>,
     pub priced_chats: f64,
     pub measured_chats: f64,
+    pub measured_summaries: f64,
+    pub priced_summaries: f64,
     pub emails_processed: f64,
     pub pages_processed: f64,
     pub pdfs_processed: f64,
@@ -125,8 +127,10 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
         if let Some(cost) = day.cost_usd {
             *out.cost_usd.get_or_insert(0.0) += cost;
         }
-        out.cost_partial |= day.priced_chats < day.chat_messages_received;
-        out.tokens_partial |= day.measured_chats < day.chat_messages_received;
+        out.cost_partial |= day.priced_chats < day.chat_messages_received
+            || day.priced_summaries < day.summaries_generated;
+        out.tokens_partial |= day.measured_chats < day.chat_messages_received
+            || day.measured_summaries < day.summaries_generated;
         if day.response_time_samples > 0.0 {
             weighted += day.avg_response_time_ms * day.response_time_samples;
             samples += day.response_time_samples;
@@ -214,13 +218,20 @@ pub fn day_number(date: &str) -> Option<i64> {
     Some(era * 146_097 + doe - 719_468)
 }
 
+/// Usage reported for one response. Costs include zero for a local route.
+#[derive(Clone, Copy, Default)]
+pub struct Meter {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cost: Option<f64>,
+}
+
 /// One thing metldr did, as the day's record counts it.
 pub enum Event<'a> {
     /// An answered chat: its tokens when the route reported them, its time and model, and its API
     /// cost when known, including zero for a local route.
     Chat {
-        tokens: Option<(u64, u64)>,
-        cost: Option<f64>,
+        meter: Meter,
         ms: f64,
         model: &'a str,
     },
@@ -229,7 +240,7 @@ pub enum Event<'a> {
         of: Read,
         words_in: f64,
         words_out: f64,
-        tokens_out: f64,
+        meter: Meter,
         ms: f64,
         model: &'a str,
         site: &'a str,
@@ -276,6 +287,21 @@ pub fn record(day: serde_json::Value, date: &str, hour: usize, event: &Event) ->
         let sum = number(map, key) + by;
         put(map, key, json!(sum));
     }
+    fn usage(map: &mut Map<String, Value>, meter: Meter, measured: &str, priced: &str) {
+        if let Some(input) = meter.input {
+            add(map, "tokensInput", input as f64);
+        }
+        if let Some(output) = meter.output {
+            add(map, "tokensOutput", output as f64);
+        }
+        if meter.input.is_some() && meter.output.is_some() {
+            add(map, measured, 1.0);
+        }
+        if let Some(cost) = meter.cost {
+            add(map, priced, 1.0);
+            add(map, "costUsd", cost);
+        }
+    }
     fn timed(map: &mut Map<String, Value>, ms: f64) {
         let samples = number(map, "responseTimeSamples");
         let average = number(map, "avgResponseTimeMs");
@@ -298,18 +324,10 @@ pub fn record(day: serde_json::Value, date: &str, hour: usize, event: &Event) ->
         }
     }
     let interactions = match *event {
-        Event::Chat { tokens, cost, ms, model } => {
+        Event::Chat { meter, ms, model } => {
             add(&mut map, "chatMessagesSent", 1.0);
             add(&mut map, "chatMessagesReceived", 1.0);
-            if let Some((input, output)) = tokens {
-                add(&mut map, "measuredChats", 1.0);
-                add(&mut map, "tokensInput", input as f64);
-                add(&mut map, "tokensOutput", output as f64);
-            }
-            if let Some(cost) = cost {
-                add(&mut map, "pricedChats", 1.0);
-                add(&mut map, "costUsd", cost);
-            }
+            usage(&mut map, meter, "measuredChats", "pricedChats");
             timed(&mut map, ms);
             put(&mut map, "usedChat", json!(true));
             count(&mut map, "modelUsage", model);
@@ -319,7 +337,7 @@ pub fn record(day: serde_json::Value, date: &str, hour: usize, event: &Event) ->
             of,
             words_in,
             words_out,
-            tokens_out,
+            meter,
             ms,
             model,
             site,
@@ -333,7 +351,7 @@ pub fn record(day: serde_json::Value, date: &str, hour: usize, event: &Event) ->
             add(&mut map, processed, 1.0);
             add(&mut map, "totalWordsRead", words_in);
             add(&mut map, "totalWordsSummarized", words_out);
-            add(&mut map, "tokensOutput", tokens_out);
+            usage(&mut map, meter, "measuredSummaries", "pricedSummaries");
             timed(&mut map, ms);
             put(&mut map, "usedSummary", json!(true));
             count(&mut map, "modelUsage", model);
@@ -412,8 +430,7 @@ mod checks {
     #[test]
     fn events_add_to_the_day_and_keep_its_other_fields() {
         let chat = Event::Chat {
-            tokens: Some((100, 20)),
-            cost: Some(0.25),
+            meter: Meter { input: Some(100), output: Some(20), cost: Some(0.25) },
             ms: 800.0,
             model: "m",
         };
@@ -446,11 +463,17 @@ mod checks {
             of: Read::Page,
             words_in: 900.0,
             words_out: 60.0,
-            tokens_out: 80.0,
+            meter: Meter { input: Some(200), output: Some(80), cost: Some(0.125) },
             ms: 400.0,
             model: "m",
             site: "example.com",
         };
+        let legacy = totals(json!({"date":"2026-11-18", "summariesGenerated":1, "tokensOutput":7}));
+        assert!(legacy.cost_partial && legacy.tokens_partial);
+        let combined = totals(record(old.clone(), "2026-11-18", 13, &summary));
+        assert_eq!((combined.tokens_input, combined.tokens_output), (300.0, 100.0));
+        assert_eq!(combined.cost_usd, Some(0.375));
+        assert!(!combined.cost_partial && !combined.tokens_partial);
         let day = record(
             record(old, "2026-11-18", 13, &summary),
             "2026-11-18",

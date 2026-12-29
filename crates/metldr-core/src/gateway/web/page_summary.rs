@@ -104,7 +104,7 @@ pub(super) async fn gateway_page_summary(page: Value, force: bool, stop: &Stream
     let asked = js_sys::Date::now();
     let written = summarized(&page.content, &page.title, url.unwrap_or_default(), stop).await;
     stop.check()?;
-    let (text, model) = match written {
+    let (text, model, meter) = match written {
         Ok(written) => written,
         // With no model to write one, the page's own central sentences, never cached, so the
         // first summary after a model is set up replaces it.
@@ -146,7 +146,7 @@ pub(super) async fn gateway_page_summary(page: Value, force: bool, stop: &Stream
         of: if page.content_type.as_deref() == Some("application/pdf") { counts::Read::Pdf } else { counts::Read::Page },
         words_in: page.word_count.unwrap_or(0.0),
         words_out,
-        tokens_out: (text.len() as f64 / 4.0).round(),
+        meter,
         ms: llm,
         model: &model,
         site: counts::site(url.unwrap_or_default()),

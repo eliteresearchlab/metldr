@@ -578,7 +578,7 @@ async fn focus(query: &str, stop: &StreamCancel) -> String {
             .ok(),
         _ => None,
     };
-    let terms = expanded.map(|text| metldr_retrieval::query::suggested_terms(&text).join(" "));
+    let terms = expanded.map(|(text, _)| metldr_retrieval::query::suggested_terms(&text).join(" "));
     let expanded = match terms.filter(|terms| !terms.is_empty()) {
         Some(terms) => format!("{query} {terms}"),
         None => metldr_retrieval::query::expand_locally(query),

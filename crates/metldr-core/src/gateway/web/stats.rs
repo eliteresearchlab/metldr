@@ -26,12 +26,9 @@ pub(super) async fn stats_summary(days: u32) -> JsValue {
                     .map_err(err)?;
                 idb::done(&store.get_all().map_err(err)?).await
             };
-            let found = read
-                .await
-                .map(|records| from_js(&records))
-                .unwrap_or(Value::Null);
+            let found = read.await;
             db.close();
-            serde_json::from_value(found).ok()
+            found.ok().and_then(|records| decode_js(&records))
         }
         Err(_) => None,
     };
@@ -39,15 +36,18 @@ pub(super) async fn stats_summary(days: u32) -> JsValue {
     to_js(&json!(stats::summarize(&all, &date_key(&js_sys::Date::new_0()), days)))
 }
 
-/// Adds one answered chat to today's record, priced when it went to a `remote` provider.
-pub(super) async fn record_chat(usage: &Value, ms: f64, model: &str, remote: Option<bool>) {
-    let usage: metldr_conversation::Usage = serde::Deserialize::deserialize(usage).unwrap_or_default();
+pub(super) fn meter(usage: Usage, model: &str, remote: Option<bool>) -> stats::Meter {
     let cost = match remote {
         Some(true) => metldr_conversation::price(model).and_then(|price| usage.cost(price)),
         Some(false) => Some(0.0),
         None => None,
     };
-    record(&stats::Event::Chat { tokens: usage.input.zip(usage.output), cost, ms, model }).await;
+    stats::Meter { input: usage.input, output: usage.output, cost }
+}
+
+pub(super) async fn record_chat(usage: Usage, ms: f64, model: &str, remote: Option<bool>) {
+    let meter = meter(usage, model, remote);
+    record(&stats::Event::Chat { meter, ms, model }).await;
 }
 
 /// `event` added to today's record in one read and one write; a failure only loses the count.
@@ -71,7 +71,7 @@ pub(super) async fn record(event: &stats::Event<'_>) {
 }
 
 /// Counts what the extension's page tools did: `{kind: "summary", email, wordsIn, wordsOut,
-/// tokensOut, ms, model, url}`, `{kind: "lookup"}` or `{kind: "replies", count}`; and a finished
+/// ms, model, url}`, `{kind: "lookup"}` or `{kind: "replies", count}`; and a finished
 /// companion run, `{kind: "run", usage, remote, ms, model}`, as one chat.
 pub(super) async fn stats_record(event: &Value) {
     let number = |key: &str| event[key].as_f64().unwrap_or(0.0);
@@ -82,7 +82,7 @@ pub(super) async fn stats_record(event: &Value) {
                 of: if event["email"] == true { stats::Read::Email } else { stats::Read::Page },
                 words_in: number("wordsIn"),
                 words_out: number("wordsOut"),
-                tokens_out: number("tokensOut"),
+                meter: stats::Meter::default(),
                 ms: number("ms"),
                 model: text("model"),
                 site: stats::site(text("url")),
@@ -90,12 +90,13 @@ pub(super) async fn stats_record(event: &Value) {
             record(&summary).await;
         }
         "run" if event.get("usage").is_some() => {
-            record_chat(&event["usage"], number("ms"), text("model"), event["remote"].as_bool()).await;
+            let usage = serde::Deserialize::deserialize(&event["usage"]).unwrap_or_default();
+            record_chat(usage, number("ms"), text("model"), event["remote"].as_bool()).await;
         }
         // Panels still open during an update send counts without route information.
         "run" => {
-            let tokens = event["input"].as_u64().zip(event["output"].as_u64());
-            record(&stats::Event::Chat { tokens, cost: None, ms: number("ms"), model: text("model") }).await;
+            let meter = stats::Meter { input: event["input"].as_u64(), output: event["output"].as_u64(), cost: None };
+            record(&stats::Event::Chat { meter, ms: number("ms"), model: text("model") }).await;
         }
         "lookup" => record(&stats::Event::Lookup).await,
         "replies" => record(&stats::Event::Replies(number("count"))).await,
