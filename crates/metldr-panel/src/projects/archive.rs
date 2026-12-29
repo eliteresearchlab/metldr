@@ -12,13 +12,13 @@ const DATE: u16 = 0x0021; // 1980-01-01, a fixed valid DOS timestamp.
 /// Returns each local file header in order, then the complete central directory and end record.
 /// `files` yields `(path, size, crc32)`; file bodies are not passed or copied.
 pub(crate) fn headers<'a>(
-    files: impl IntoIterator<Item = (&'a str, u32, u32)>,
+    files: impl IntoIterator<Item = (&'a str, u32, u32), IntoIter: ExactSizeIterator + Clone>,
 ) -> Result<(Vec<Vec<u8>>, Vec<u8>), &'static str> {
-    let files: Vec<_> = files.into_iter().collect();
+    let files = files.into_iter();
     let count = u16::try_from(files.len()).map_err(|_| "There are too many files for this ZIP.")?;
     let mut local_size = 0u64;
     let mut central_size = 0u64;
-    for &(path, size, _) in &files {
+    for (path, size, _) in files.clone() {
         let name_len = u16::try_from(path.len()).map_err(|_| "A file path is too long for this ZIP.")?;
         local_size = local_size
             .checked_add(30 + name_len as u64)
@@ -39,7 +39,7 @@ pub(crate) fn headers<'a>(
     let mut local_headers = Vec::with_capacity(files.len());
     let mut central = Vec::with_capacity(central_size as usize + 22);
     let mut offset = 0u64;
-    for &(path, size, crc) in &files {
+    for (path, size, crc) in files {
         let name = path.as_bytes();
         let name_len = u16::try_from(name.len()).map_err(|_| "A file path is too long for this ZIP.")?;
         let local_offset = u32::try_from(offset).map_err(|_| "The ZIP is too large.")?;
