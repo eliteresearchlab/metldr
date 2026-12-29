@@ -4,36 +4,12 @@
 use super::preferences::{Palette, Typography};
 use super::*;
 use ::rune::{El, col, row};
+use metldr_core::stats::Summary;
 use serde_json::json;
 
 /// The periods the screen offers, in days.
 const PERIODS: [(u32, &str); 3] = [(7, "7 days"), (30, "30 days"), (90, "90 days")];
 const CHART_HEIGHT: f32 = 72.0;
-
-#[derive(Default, serde::Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct Summary {
-    summaries: f64,
-    chat_messages: f64,
-    lookups: f64,
-    words_read: f64,
-    time_saved_seconds: f64,
-    pages: f64,
-    pdfs: f64,
-    emails: f64,
-    tokens_input: f64,
-    tokens_output: f64,
-    cost_usd: Option<f64>,
-    cost_partial: bool,
-    tokens_partial: bool,
-    avg_response_ms: Option<f64>,
-    fastest_response_ms: Option<f64>,
-    current_streak: u32,
-    longest_streak: u32,
-    per_day: Vec<f64>,
-    models: Vec<(String, f64)>,
-    top_domains: Vec<(String, f64)>,
-}
 
 pub(super) struct Stats {
     days: u32,
@@ -160,7 +136,8 @@ impl Stats {
             ),
             (
                 "Streak",
-                format!("{} days, longest {}", s.current_streak, s.longest_streak),
+                format!("{} {}, longest {}", s.current_streak,
+                    if s.current_streak == 1 { "day" } else { "days" }, s.longest_streak),
             ),
         ];
         let tiles = tiles
