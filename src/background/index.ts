@@ -189,16 +189,15 @@ async function flushNotices(): Promise<void> {
 // A storage event supersedes an outstanding startup read. Keep its URLs hot so
 // unrelated title changes need neither a storage read nor a call into Wasm.
 async function indexSchedules(value: unknown, previous?: unknown): Promise<Set<string>> {
+  const urls = new Set<string>();
   const epoch = consentEpoch;
   const notices = noticeEpoch;
   await preferences;
-  if (!accepted || epoch !== consentEpoch) return new Set();
-  if (value === undefined && previous === undefined) return new Set();
+  if (!accepted || epoch !== consentEpoch || (value === undefined && previous === undefined)) return urls;
   await loadWorker();
-  if (!accepted || epoch !== consentEpoch) return new Set();
+  if (!accepted || epoch !== consentEpoch) return urls;
   const text = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v);
   const before = notificationsOn && notices === noticeEpoch ? text(previous) : undefined;
-  const urls = new Set<string>();
   if (schedule_index(urls, text(value), before)) flushingNotices ??= flushNotices();
   return urls;
 }
