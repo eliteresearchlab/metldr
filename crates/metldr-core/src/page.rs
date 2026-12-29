@@ -223,7 +223,15 @@ impl Sections {
     /// its outline. Returns the bytes left for sections. The summary and the chat's first question
     /// open the same way, so a model that wrote the one has already read the page for the other.
     pub fn open(&self, title: &str, url: &str, out: &mut String) -> usize {
-        out.push_str(&format!("Source: {title} ({url})\n\n"));
+        let (label, address) = metldr_retrieval::source_header(title, url);
+        out.push_str("Source: ");
+        out.push_str(label);
+        if !address.is_empty() {
+            out.push_str(" (");
+            out.push_str(address);
+            out.push(')');
+        }
+        out.push_str("\n\n");
         if !self.fits(BUDGET.saturating_sub(out.len())) {
             out.push_str("The page is longer than this message. ");
             let bare = out.len();
@@ -360,9 +368,12 @@ mod tests {
     #[test]
     fn a_summary_and_a_first_question_open_with_the_same_page() {
         let short = Sections::new("# Bridges\n\nThe old bridge closed in May.".into());
-        let request = short.summary_request("Bridges", "https://example.com/");
+        let url = "https://name:pass@example.com/bridges?ticket=1#here";
+        let request = short.summary_request("Bridges", url);
+        assert!(request.starts_with("Source: Bridges (example.com/bridges)\n\n"));
+        assert!(short.summary_request(url, url).starts_with("Source: example.com/bridges\n\n"));
         let mut question = String::new();
-        let room = short.open("Bridges", "https://example.com/", &mut question);
+        let room = short.open("Bridges", url, &mut question);
         short.write_numbered(&short.central(room), &mut question);
         assert!(request.starts_with(&question) && question.ends_with("closed in May."));
         assert_eq!((shared(&request), shared("What is new?")), (question.len(), 0));

@@ -1195,7 +1195,7 @@ async fn summarized(content: &str, title: &str, url: &str, stop: &StreamCancel) 
     if target.route.protocol == Protocol::ChromeAi
         && notes.is_empty()
         && content.len() <= CHROME_SUMMARY_MAX
-        && let Some(text) = chrome_summary(content, title, stop).await
+        && let Some(text) = chrome_summary(content, metldr_retrieval::source_label(title, url), stop).await
     {
         return Ok((text, model));
     }
