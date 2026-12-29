@@ -32,7 +32,7 @@ whileAccepted(signal => {
       const current = threadFromUrl()
       const id = msg.emailId
       if (current && current !== id) respond(null)
-      else if (startup === id && current === id) respond(emailFromDom(id))
+      else if (msg.readPage === true && startup === id && current === id) respond(emailFromDom(id))
       else respond(emailExtractor.lastRead(id))
     }
     return false
