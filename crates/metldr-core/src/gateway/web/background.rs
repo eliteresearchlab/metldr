@@ -316,8 +316,7 @@ pub(super) struct WordSource {
 const SENTENCE_LIMIT: u32 = 1024;
 
 fn bounded(value: &JsValue, limit: u32) -> Option<String> {
-    let text = value.dyn_ref::<js_sys::JsString>()?;
-    (text.length() <= limit).then(|| text.as_string()).flatten()
+    value.dyn_ref::<js_sys::JsString>().filter(|s| s.length() <= limit)?.as_string()
 }
 
 impl WordSource {
@@ -339,12 +338,7 @@ async fn word_answer(msg: &JsValue, sender: &JsValue, stop: &StreamCancel) -> Va
     };
     let tab = get(sender, "tab");
     let key = get(msg, "contextId");
-    let context = get(msg, "context");
-    let mut hints = json!({"documentLang": bounded(&get(&context, "documentLang"), 3)});
-    // Older content scripts already supplied their sentence in the lookup.
     let source = if key.is_undefined() {
-        hints["fullSentence"] = bounded(&get(&context, "fullSentence"), SENTENCE_LIMIT).unwrap_or_default().into();
-        hints["pageLang"] = bounded(&get(&context, "pageLang"), 2).unwrap_or_default().into();
         None
     } else {
         if get(sender, "frameId").as_f64() != Some(0.0) || get(sender, "id") != extension_id() {
@@ -357,10 +351,21 @@ async fn word_answer(msg: &JsValue, sender: &JsValue, stop: &StreamCancel) -> Va
         ) else { return Value::Null };
         Some(WordSource { tab: tab as i32, document, id })
     };
-    let context = crate::word::Context::from_page(&hints, || {
-        get(&tab, "url").as_string().and_then(|url| web_sys::Url::new(&url).ok())
-            .map(|url| url.hostname()).unwrap_or_default()
-    });
+    let page = get(msg, "context");
+    // Only older content scripts sent a sentence and a resolved language in the lookup.
+    let legacy = |field: &str, limit| {
+        if source.is_some() { return String::new(); }
+        bounded(&get(&page, field), limit).unwrap_or_default()
+    };
+    let page_lang = match get(&page, "documentLang").dyn_ref::<js_sys::JsString>() {
+        // Two letters and a possible subtag boundary suffice even for an older, full tag.
+        Some(tag) => crate::word::page_language(&String::from(tag.slice(0, 3)), || {
+            get(&tab, "url").as_string().and_then(|url| web_sys::Url::new(&url).ok())
+                .map(|url| url.hostname()).unwrap_or_default()
+        }),
+        None => legacy("pageLang", 2),
+    };
+    let context = crate::word::Context { page_lang, full_sentence: legacy("fullSentence", SENTENCE_LIMIT) };
     match word::gateway_word_lookup(&word, context, source, stop).await {
         Ok(result) => {
             spawn_local(stats::record(&crate::stats::Event::Lookup));
