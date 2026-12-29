@@ -121,10 +121,29 @@ impl Stats {
         }
     }
 
+    fn selected(&self) -> u32 {
+        if self.dates.is_some() { 0 } else { self.days }
+    }
+
+    pub(super) fn selected_key(&self) -> String {
+        format!("stats-period-{}", self.selected())
+    }
+
+    pub(super) fn settings(&self, s: &State) -> El {
+        let t = s.preferences.typography();
+        let p = s.preferences.palette();
+        let limits = row().w_full().gap(d::GAP).flex_wrap()
+            .child(tile(t, p, "Daily totals", format!("{DAYS_KEPT} days")))
+            .child(tile(t, p, "Hourly activity", "48 hours".into()));
+        col().w_full().gap(d::GAP)
+            .child(rows::group(s, "Kept in this browser", 2, limits))
+            .child(self.view(s))
+    }
+
     pub(super) fn view(&self, state: &State) -> El {
         let typography = state.preferences.typography();
         let palette = state.preferences.palette();
-        let selected = if self.dates.is_some() { 0 } else { self.days };
+        let selected = self.selected();
         let choices = PERIODS.into_iter().map(|(days, label)| {
             let checked = selected == days;
             let key = format!("stats-period-{days}");
@@ -209,7 +228,7 @@ impl Stats {
                 s.fastest_response_ms.map_or("None yet".into(), duration),
             ),
             (
-                "Streak",
+                if self.dates.is_some() { "Streak through end date" } else { "Streak" },
                 format!("{} {}, longest {}", s.current_streak,
                     if s.current_streak == 1 { "day" } else { "days" }, s.longest_streak),
             ),

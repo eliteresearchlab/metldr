@@ -2131,6 +2131,7 @@ enum Destination {
     OfflineModels,
     Prompts,
     Notes,
+    Activity,
     Tasks,
     OpenRouter,
     Providers,
@@ -2156,6 +2157,7 @@ impl Destination {
             Self::OfflineModels => "Offline models",
             Self::Prompts => "Saved prompts",
             Self::Notes => "Your notes",
+            Self::Activity => chat_labels::stats(),
             Self::Tasks => tasks::LIST,
             Self::OpenRouter => "OpenRouter",
             Self::Providers => "Providers",
@@ -2173,6 +2175,7 @@ impl Destination {
             Self::OfflineModels => "settings-offline-models",
             Self::Prompts => "settings-section-prompts",
             Self::Notes => "settings-notes",
+            Self::Activity => "settings-stats",
             Self::Tasks => "settings-section-tasks",
             Self::OpenRouter => "settings-openrouter",
             Self::Providers => "settings-section-providers",
@@ -2191,6 +2194,7 @@ impl Destination {
             if self == Self::Tasks {
                 return s.tasks.choose("", tx);
             }
+            if self == Self::Activity { s.stats.load(); }
             if self == Self::OfflineModels { s.page_tools.check_models(); }
             s.destination = Some(self);
             if selected.is_none() { tx.focus("settings-up"); return; }
@@ -2200,6 +2204,7 @@ impl Destination {
                 Self::OfflineModels => tx.focus("offline-search"),
                 Self::Prompts => tx.focus(if s.page_tools.prompts.editor().is_some() { "prompt-name" } else { "prompt-import" }),
                 Self::Notes => tx.focus("notes-text"),
+                Self::Activity => tx.focus(s.stats.selected_key()),
                 Self::Providers => tx.focus(Self::Provider(0).key()),
                 Self::Agents => tx.focus(Self::Agent(0).key()),
                 Self::Apps => desktop_apps::focus(s, tx),
@@ -2250,6 +2255,7 @@ fn settings_index(s: &State, selected: Option<Destination>, popup: &mut Option<E
     let mut chat = vec![
         s.page_tools.prompts.index(s, selected),
         Notes.row(s, selected, s.page_tools.notes.value()),
+        Activity.row(s, selected, &format!("{} days", metldr_core::stats::DAYS_KEPT)),
         Tasks.row(s, selected, &tasks),
     ];
     match &s.session {
@@ -2330,6 +2336,7 @@ fn settings_view(s: &State, cx: &mut Cx<State>) -> El {
             OfflineModels => s.page_tools.offline_models(s),
             Prompts => s.page_tools.prompts.view(s),
             Notes => s.page_tools.notes.view(s),
+            Activity => s.stats.settings(s),
             OpenRouter => openrouter_controls(s),
             Apps => desktop_apps::page(s),
             _ => s.settings.view(s, page, &mut popup),
