@@ -44,63 +44,76 @@ pub(crate) const LANGUAGES: Pinned = Pinned {
 };
 
 thread_local! {
-    static SEARCH_READY: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+    // Chrome can stall a second open while the first aborts creation of a missing database.
+    static OPENING: RefCell<Option<js_sys::Promise>> = const { RefCell::new(None) };
+    static DOWNLOADING: RefCell<HashMap<&'static str, js_sys::Promise>> = RefCell::default();
 }
 
-/// Whether the search model is ready to take. False offline or on a mismatch; search then runs
-/// on keywords alone.
-pub(super) async fn search_model_fetch() -> bool {
-    if SEARCH_READY.with_borrow(Option::is_some) {
-        return true;
-    }
-    let bytes = fetch_pinned(&SEARCH).await;
-    let ready = bytes.is_some();
-    SEARCH_READY.with_borrow_mut(|slot| *slot = bytes);
-    ready
-}
-
-/// The fetched search model's bytes, once.
-pub(crate) fn take_search_model() -> Option<Vec<u8>> {
-    SEARCH_READY.with_borrow_mut(Option::take)
-}
-
-/// Keeps `model` for later use, downloading it when it is not kept yet; false when it could not.
-/// Its bytes never enter this module's memory, which does not shrink again.
-pub(crate) async fn ensure(model: &Pinned) -> bool {
-    let Ok(db) = database().await else {
-        return false;
-    };
-    let key = model.key();
-    let kept = has(&db, &key).await
-        || match download(model).await {
-            Ok(bytes) => store(&db, model.name, &key, &bytes).await.is_ok(),
-            Err(_) => false,
-        };
-    db.close();
-    kept
-}
-
-/// `model`'s bytes: from IndexedDB, else downloaded, checked and kept.
-pub(crate) async fn fetch_pinned(model: &Pinned) -> Option<Vec<u8>> {
-    let db = database().await.ok()?;
-    let key = model.key();
-    let kept = match stored(&db, &key).await {
-        Some(bytes) => Some(bytes),
-        None => match download(model).await {
-            Ok(bytes) => {
-                let _ = store(&db, model.name, &key, &bytes).await;
-                Some(bytes.to_vec())
-            }
-            Err(_) => None,
-        },
-    };
+async fn cached(model: &Pinned) -> Option<js_sys::Uint8Array> {
+    let db = idb::in_line(&OPENING, idb::existing(DATABASE)).await?;
+    let kept = stored(&db, &model.key()).await;
     db.close();
     let kept = kept?;
-    if model.gzip {
-        gunzip(&kept).await.ok()
-    } else {
-        Some(kept)
+    verify(&kept, model).await.ok()?;
+    Some(kept)
+}
+
+pub(super) async fn status() -> Value {
+    json!({"search": cached(&SEARCH).await.is_some(), "languages": cached(&LANGUAGES).await.is_some()})
+}
+
+/// Normal use reads only verified local data. A missing file leaves the fallback in place.
+pub(super) async fn stored_pinned(model: &Pinned) -> Option<Vec<u8>> {
+    let kept = cached(model).await?;
+    if model.gzip { gunzip(&kept).await.ok() } else { Some(kept.to_vec()) }
+}
+
+/// Two panels requesting the same file share one transfer, including any error.
+pub(super) async fn download_named(name: &str) -> Result<(), Error> {
+    let model = match name {
+        "search" => &SEARCH,
+        "languages" => &LANGUAGES,
+        _ => return Err("Unknown model.".into()),
+    };
+    let pending = DOWNLOADING.with_borrow_mut(|all| {
+        all.entry(model.name).or_insert_with(|| {
+            wasm_bindgen_futures::future_to_promise(async move {
+                let result = install(model).await;
+                DOWNLOADING.with_borrow_mut(|all| all.remove(model.name));
+                result.map(|_| JsValue::TRUE).map_err(JsValue::from)
+            })
+        }).clone()
+    });
+    JsFuture::from(pending).await.map(|_| ()).map_err(err)
+}
+
+async fn install(model: &Pinned) -> Result<(), Error> {
+    if cached(model).await.is_none() {
+        if !background::consented().await { return Err("Download cancelled.".into()); }
+        let bytes = download(model).await?;
+        if !background::consented().await { return Err("Download cancelled.".into()); }
+        let db = idb::in_line(&OPENING, database()).await?;
+        let saved = if background::consented().await {
+            store(&db, model.name, &model.key(), &bytes).await
+        } else {
+            Err("Download cancelled.".into())
+        };
+        db.close();
+        saved?;
     }
+    if model.name == LANGUAGES.name {
+        language::model_stored();
+    } else {
+        search_store::model_stored().await;
+    }
+    Ok(())
+}
+
+async fn verify(buffer: &JsValue, model: &Pinned) -> Result<(), Error> {
+    if subtle_digest(buffer).await? != model.sha256 {
+        return Err("A model did not match its pinned hash.".into());
+    }
+    Ok(())
 }
 
 async fn download(model: &Pinned) -> Result<js_sys::Uint8Array, Error> {
@@ -116,14 +129,12 @@ async fn download(model: &Pinned) -> Result<js_sys::Uint8Array, Error> {
     let buffer = JsFuture::from(response.array_buffer().map_err(err)?)
         .await
         .map_err(err)?;
-    if subtle_digest(&buffer).await? != model.sha256 {
-        return Err("A model did not match its pinned hash.".into());
-    }
+    verify(&buffer, model).await?;
     Ok(js_sys::Uint8Array::new(&buffer))
 }
 
 /// `bytes` expanded by the browser's own gzip decoder.
-async fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+async fn gunzip(bytes: &js_sys::Uint8Array) -> Result<Vec<u8>, Error> {
     let global = js_sys::global();
     let construct = |name: &str, args: &js_sys::Array| -> Result<JsValue, Error> {
         let class: js_sys::Function = get(&global, name)
@@ -133,7 +144,7 @@ async fn gunzip(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     };
     let source = construct(
         "Response",
-        &js_sys::Array::of1(&js_sys::Uint8Array::from(bytes)),
+        &js_sys::Array::of1(bytes),
     )?;
     let decoder = construct("DecompressionStream", &js_sys::Array::of1(&"gzip".into()))?;
     let body = get(&source, "body");
@@ -163,25 +174,13 @@ async fn subtle_digest(buffer: &JsValue) -> Result<String, Error> {
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Whether a file is kept under `key`, without reading it.
-async fn has(db: &IdbDatabase, key: &str) -> bool {
-    let count = async {
-        let tx = db.transaction_with_str(STORE).ok()?;
-        let count = tx.object_store(STORE).ok()?.count_with_key(&key.into()).ok()?;
-        idb::done(&count).await.ok()?.as_f64()
-    };
-    count.await > Some(0.0)
-}
-
-async fn stored(db: &IdbDatabase, key: &str) -> Option<Vec<u8>> {
+async fn stored(db: &IdbDatabase, key: &str) -> Option<js_sys::Uint8Array> {
     let store = db
         .transaction_with_str(STORE)
         .and_then(|tx| tx.object_store(STORE))
         .ok()?;
     let found = idb::done(&store.get(&key.into()).ok()?).await.ok()?;
-    found
-        .dyn_ref::<js_sys::Uint8Array>()
-        .map(js_sys::Uint8Array::to_vec)
+    found.dyn_into::<js_sys::Uint8Array>().ok()
 }
 
 /// Keeps `bytes` under `key`, removing any other version of model `name` in the same write.

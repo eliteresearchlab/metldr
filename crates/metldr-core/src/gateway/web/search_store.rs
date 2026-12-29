@@ -22,7 +22,6 @@ const CHUNK_KEEP_MS: f64 = 60.0 * 24.0 * 3_600_000.0;
 const BATCH: usize = 32;
 /// Stored chunks read at a time.
 const READ: u32 = 256;
-const MODEL_RETRY_MS: f64 = 30_000.0;
 const SAVE_DELAY_MS: i32 = 300;
 /// Recent searches' slow half (expansion, dense neighbours): at most this many, this long.
 const QUERIES: usize = 100;
@@ -43,11 +42,6 @@ struct SearchIndex {
 }
 
 impl SearchIndex {
-    /// Takes the search model fetched by `search_model_fetch`; false when none is ready.
-    fn use_search_model(&mut self) -> bool {
-        model::take_search_model().is_some_and(|bytes| self.dense.load_model(bytes))
-    }
-
     fn add(&mut self, entry: &Value) {
         let meta = &entry["metadata"];
         let chunk = metldr_retrieval::Chunk {
@@ -87,7 +81,6 @@ struct Found {
 struct Store {
     index: RefCell<SearchIndex>,
     queries: RefCell<VecDeque<(String, f64, Found)>>,
-    model_tried: Cell<f64>,
     saving: Cell<bool>,
 }
 
@@ -95,10 +88,6 @@ thread_local! {
     static STORE: RefCell<Option<Rc<Store>>> = const { RefCell::new(None) };
     static LOADING: Cell<bool> = const { Cell::new(false) };
     static PRUNED: Cell<bool> = const { Cell::new(false) };
-    /// Whether the search model is being read or downloaded now.
-    static FETCHING: Cell<bool> = const { Cell::new(false) };
-    /// When storing a source next checks that the search model is kept.
-    static MODEL_DUE: Cell<f64> = const { Cell::new(0.0) };
     /// One writer per source. Keep only its latest pending revision.
     static INDEXING: RefCell<HashMap<String, Option<(String, Source)>>> = RefCell::default();
 }
@@ -239,37 +228,22 @@ async fn prune() {
     db.close();
 }
 
-/// Reads the search model into memory, after a download that is already running.
-async fn fetch_model() -> bool {
-    while FETCHING.get() {
-        sleep(20).await;
-    }
-    FETCHING.set(true);
-    let ready = model::search_model_fetch().await;
-    FETCHING.set(false);
-    ready
-}
-
-/// Downloads the search model in the background once something is stored to search, so the first
-/// search does not wait for it. Neither the model nor the index is loaded.
-fn keep_model() {
-    if FETCHING.get() || now() < MODEL_DUE.get() {
-        return;
-    }
-    FETCHING.set(true);
-    spawn_local(async {
-        let kept = model::ensure(&model::SEARCH).await;
-        MODEL_DUE.set(if kept { f64::INFINITY } else { now() + MODEL_RETRY_MS });
-        FETCHING.set(false);
+/// Let the next query rebuild a lexical-only index from committed chunks and the new model.
+/// An in-flight save commits before it patches the index, so its chunks survive the reload.
+pub(super) async fn model_stored() {
+    loaded().await;
+    STORE.with_borrow_mut(|slot| {
+        if slot.as_ref().is_some_and(|s| !s.index.borrow().dense.has_model()) {
+            *slot = None;
+        }
     });
 }
 
 async fn load() -> Rc<Store> {
     prune().await;
     let store = Rc::new(Store::default());
-    store.model_tried.set(now());
-    if fetch_model().await {
-        store.index.borrow_mut().use_search_model();
+    if let Some(bytes) = model::stored_pinned(&model::SEARCH).await {
+        store.index.borrow_mut().dense.load_model(bytes);
     }
     if let Some(db) = page_summary::cache().await {
         let read = async {
@@ -291,10 +265,10 @@ async fn load() -> Rc<Store> {
     store
 }
 
-/// The store, loaded once; a search model that was missing is tried again now and then.
+/// The store, loaded once from cached chunks and any already-cached search model.
 async fn store() -> Rc<Store> {
     loaded().await;
-    let store = match STORE.with_borrow(Clone::clone) {
+    match STORE.with_borrow(Clone::clone) {
         Some(store) => store,
         None => {
             LOADING.set(true);
@@ -303,22 +277,7 @@ async fn store() -> Rc<Store> {
             LOADING.set(false);
             store
         }
-    };
-    if !store.index.borrow().dense.has_model() && now() - store.model_tried.get() > MODEL_RETRY_MS {
-        store.model_tried.set(now());
-        let later = Rc::clone(&store);
-        spawn_local(async move {
-            if fetch_model().await && later.index.borrow_mut().use_search_model() {
-                each_stored(|entry| {
-                    let text = |key: &str| entry[key].as_str().unwrap_or_default();
-                    later.index.borrow_mut().dense.add(text("id"), text("content"));
-                })
-                .await;
-                save_soon(&later);
-            }
-        });
     }
-    store
 }
 
 /// Waits for a load that is running.
@@ -415,8 +374,7 @@ async fn keep(
         .and_then(|s| s.put(&to_js(&record)))
         .map_err(err)?;
     idb::finished(&tx).await?;
-    keep_model();
-    // A load that began before the write may have missed it.
+    // A load or model activation that began before the write may have missed it.
     loaded().await;
     let Some(store) = STORE.with_borrow(Clone::clone) else {
         return Ok(());
@@ -431,6 +389,9 @@ async fn keep(
         sleep(0).await;
     }
     store.queries.borrow_mut().clear();
+    if store.index.borrow().dense.has_model() {
+        save_soon(&store);
+    }
     Ok(())
 }
 

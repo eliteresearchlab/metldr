@@ -2090,6 +2090,7 @@ fn finish_plan(pending: &RefCell<Option<(RunId, u32)>>, run: &RunId, revision: u
 enum Destination {
     Summaries,
     Dictionaries,
+    OfflineModels,
     Prompts,
     Notes,
     Tasks,
@@ -2114,6 +2115,7 @@ impl Destination {
         match self {
             Self::Summaries => "Page summaries",
             Self::Dictionaries => "Dictionaries",
+            Self::OfflineModels => "Offline models",
             Self::Prompts => "Saved prompts",
             Self::Notes => "Your notes",
             Self::Tasks => tasks::LIST,
@@ -2130,6 +2132,7 @@ impl Destination {
         match self {
             Self::Summaries => "settings-summaries",
             Self::Dictionaries => "settings-dictionaries",
+            Self::OfflineModels => "settings-offline-models",
             Self::Prompts => "settings-section-prompts",
             Self::Notes => "settings-notes",
             Self::Tasks => "settings-section-tasks",
@@ -2150,11 +2153,13 @@ impl Destination {
             if self == Self::Tasks {
                 return s.tasks.choose("", tx);
             }
+            if self == Self::OfflineModels { s.page_tools.check_models(); }
             s.destination = Some(self);
             if selected.is_none() { tx.focus("settings-up"); return; }
             match self {
                 Self::Summaries => tx.focus(format!("summary-mode-{}", s.page_tools.summaries.mode)),
                 Self::Dictionaries => tx.focus(s.page_tools.first_language()),
+                Self::OfflineModels => tx.focus("offline-search"),
                 Self::Prompts => tx.focus(if s.page_tools.prompts.editor().is_some() { "prompt-name" } else { "prompt-import" }),
                 Self::Notes => tx.focus("notes-text"),
                 Self::Providers => tx.focus(Self::Provider(0).key()),
@@ -2200,6 +2205,7 @@ fn settings_index(s: &State, selected: Option<Destination>, popup: &mut Option<E
         Summaries.row(s, selected, s.page_tools.summaries.saved_mode()),
         s.page_tools.lookup(s),
         Dictionaries.row(s, selected, &s.page_tools.selection()),
+        OfflineModels.row(s, selected, ""),
     ]);
     let count = s.tasks.list.len();
     let tasks = if count == 0 { "None".into() } else { count.to_string() };
@@ -2283,6 +2289,7 @@ fn settings_view(s: &State, cx: &mut Cx<State>) -> El {
         let body = match page {
             Summaries => s.page_tools.summaries.view(s, w),
             Dictionaries => s.page_tools.dictionaries(s),
+            OfflineModels => s.page_tools.offline_models(s),
             Prompts => s.page_tools.prompts.view(s),
             Notes => s.page_tools.notes.view(s),
             OpenRouter => openrouter_controls(s),
