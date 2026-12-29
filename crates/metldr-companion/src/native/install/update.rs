@@ -19,7 +19,7 @@ fn target() -> Result<&'static str> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::native) struct Release {
+struct Release {
     version: String,
     target: String,
     wire: u8,
@@ -27,19 +27,30 @@ pub(in crate::native) struct Release {
     sha256: String,
 }
 
-// A derived struct also accepts positional arrays. Only a named object is a release.
-pub(in crate::native) fn release<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Release>, D::Error> {
-    struct Object;
-    impl<'de> serde::de::Visitor<'de> for Object {
-        type Value = Release;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a release object")
-        }
-        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> std::result::Result<Release, M::Error> {
-            Release::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-        }
+const CALL: u64 = 9_007_199_254_740_991;
+const RUN: &str = "companion-update";
+
+// Older workers ignore unknown browser operations. Both versions can open the profile.
+pub(in crate::native) fn query() -> serde_json::Value {
+    serde_json::json!({"v": WIRE_VERSION, "kind": "browser_rpc", "call": CALL, "run": RUN,
+        "operation": {"op": "companion_release"}})
+}
+
+pub(in crate::native) fn receive(pending: &mut Option<Consent>, request: &crate::model::Request) -> bool {
+    let crate::model::Command::BrowserReply { call, run, result } = &request.command else {
+        return false;
+    };
+    if *call != CALL || run != RUN || request.v != WIRE_VERSION || request.request != "browser-9007199254740991" {
+        return false;
     }
-    d.deserialize_map(Object).map(Some)
+    if let Some(consent) = pending.take()
+        && let crate::browser_io::WireReply::Ok { value } = result
+        && value.is_object()
+        && let Ok(release) = Release::deserialize(value)
+    {
+        consent.start(release);
+    }
+    true
 }
 
 fn version(text: &str) -> Result<[u32; 3]> {
@@ -237,7 +248,8 @@ pub(super) fn command(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-pub(in crate::native) fn enabled(exe: &Path, origin: &str) -> Option<Consent> {
+pub(in crate::native) fn enabled(origin: &str) -> Option<Consent> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let consent = read(exe.parent()?).ok()??;
     if consent.origin != origin || target().is_err() { return None; }
     let root = exe.parent()?.parent()?;
@@ -262,7 +274,7 @@ impl Consent {
         Ok(lock)
     }
 
-    pub(in crate::native) fn start(self, release: Release) {
+    fn start(self, release: Release) {
         if !matches!(release.newer(), Ok(true)) { return; }
         if std::thread::Builder::new().spawn(move || {
             if self.apply(release).is_err() {

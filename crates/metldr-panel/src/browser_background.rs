@@ -69,6 +69,7 @@ struct Envelope {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
+    CompanionRelease {},
     Attach {
         tab: i32,
         document: String,
@@ -169,12 +170,33 @@ pub(super) fn disconnect() {
     }
 }
 
+// The extension supplies its own release record over the current native connection.
+async fn bundled_release() -> Option<serde_json::Value> {
+    let runtime = crate::chrome_api("runtime").ok()?;
+    let manifest = call(&runtime, "getManifest", &[]).ok()?;
+    let version = get(&manifest, "version").ok()?.as_string()?;
+    let url = call(&runtime, "getURL", &["companion-release.json".into()]).ok()?;
+    let response = crate::await_call(&js_sys::global(), "fetch", &[url]).await.ok()?;
+    if !get(&response, "ok").ok()?.as_bool()? { return None; }
+    let text = crate::await_call(&response, "text", &[]).await.ok()?.as_string()?;
+    if text.len() > 320 { return None; }
+    let record: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if record.as_object()?.len() != 5 || record["version"] != version
+        || record["wire"] != crate::WIRE_VERSION || !record["target"].is_string()
+        || !record["bytes"].is_u64() || !record["sha256"].is_string()
+    {
+        return None;
+    }
+    Some(record)
+}
+
 async fn handle(envelope: Envelope, connection: u64) -> Result<Value, String> {
     if envelope.call == 0 || envelope.call > MAX_SAFE_CALL {
         return Err("Invalid browser call number.".into());
     }
     ensure_connection(connection)?;
     match envelope.operation {
+        Operation::CompanionRelease {} => Ok(bundled_release().await.unwrap_or(Value::Null)),
         Operation::Attach { tab, document, url } => {
             attach(connection, envelope.call, envelope.run, tab, document, url).await
         }
