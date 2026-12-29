@@ -2,7 +2,6 @@
 // draws it (Rust and Rune, under the extension's policy on every site) and pulls its job through
 // the extension; this script reads the selection, places the frame and closes it.
 
-const WHITESPACE_REGEX = /\s/
 const VALID_WORD_REGEX = /^[\p{L}\p{M}'-]+$/u
 const SENTENCE_END_REGEX = /[.!?\n]/
 const EDITABLE_TAGS = ['input', 'textarea', 'select']
@@ -119,11 +118,9 @@ export class WordFrame {
       if (node.isContentEditable || EDITABLE_TAGS.includes(node.tagName?.toLowerCase())) return
     }
     const selection = window.getSelection()
-    const word = selection?.toString().trim() || ''
-    if (!word || WHITESPACE_REGEX.test(word) || word.length > 30 || word.length < 2 || !VALID_WORD_REGEX.test(word)) {
-      return
-    }
-    if (!selection || selection.rangeCount === 0) return
+    if (!selection?.rangeCount) return
+    const word = selection.toString().trim()
+    if (word.length < 2 || word.length > 30 || !VALID_WORD_REGEX.test(word)) return
     const range = selection.getRangeAt(0)
     const { startContainer: node, startOffset, endContainer, endOffset } = range
     const anchor = range.cloneRange()

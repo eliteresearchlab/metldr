@@ -12,7 +12,7 @@ const API_MS: u32 = 8_000;
 pub(super) async fn gateway_word_lookup(
     word: &str,
     mut context: Context,
-    source: Option<background::WordSource<'_>>,
+    source: Option<background::WordSource>,
     stop: &StreamCancel,
 ) -> Result<Lookup, Error> {
     let word = word::normalize(word);
@@ -71,7 +71,7 @@ async fn model(
     word: &str,
     language: &str,
     mut context: Context,
-    source: Option<background::WordSource<'_>>,
+    source: Option<background::WordSource>,
     stop: &StreamCancel,
 ) -> Option<Lookup> {
     if !stop.consented().await { return None; }

@@ -16,25 +16,15 @@ pub struct Context {
 }
 
 #[cfg(any(test, all(feature = "web", target_arch = "wasm32")))]
-impl Context {
-    /// A page's two-letter language takes precedence over a language subdomain.
-    /// Older lookups already have a resolved pageLang, or no hint at all.
-    pub(crate) fn from_page(value: &Value, hostname: impl FnOnce() -> String) -> Self {
-        let mut context = Self::deserialize(value).unwrap_or_default();
-        if let Some(tag) = value["documentLang"].as_str() {
-            let valid = |tag: &str| tag.len() == 2 && tag.bytes().all(|b| b.is_ascii_lowercase());
-            let declared = tag.split('-').next().unwrap_or_default().to_ascii_lowercase();
-            context.page_lang = if valid(&declared) {
-                declared
-            } else {
-                let host = hostname();
-                match host.split_once('.') {
-                    Some((label, _)) if valid(label) => label.to_owned(),
-                    _ => String::new(),
-                }
-            };
-        }
-        context
+/// A page's two-letter language takes precedence over a language subdomain.
+pub(crate) fn page_language(tag: &str, hostname: impl FnOnce() -> String) -> String {
+    let declared = tag.split('-').next().unwrap_or_default();
+    if declared.len() == 2 && declared.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return declared.to_ascii_lowercase();
+    }
+    match hostname().split_once('.') {
+        Some((label, _)) if label.len() == 2 && label.bytes().all(|b| b.is_ascii_lowercase()) => label.to_owned(),
+        _ => String::new(),
     }
 }
 
@@ -274,10 +264,10 @@ mod checks {
 
     #[test]
     fn lookup_from_an_older_page() {
-        let context = Context::from_page(&json!({
+        let context: Context = serde_json::from_value(json!({
             "fullSentence": "Set the table for dinner.",
             "contextBefore": "Set the", "contextAfter": "for dinner.", "pageLang": "en"
-        }), || panic!("older lookups need no hostname"));
+        })).unwrap();
         assert_eq!(context.page_lang, "en");
         assert_eq!(
             detection_text("table", &context),
@@ -291,7 +281,8 @@ mod checks {
 
     #[test]
     fn language_order() {
-        let hint = |tag: &str, host: &str| Context::from_page(&json!({"documentLang": tag}), || host.into()).page_lang;
+        let hint = |tag: &str, host: &str| page_language(tag, || host.into());
+        assert_eq!(page_language("en-US", || panic!("declared language")), "en");
         assert_eq!(hint("AR-", "de.example"), "ar");
         assert_eq!(hint("eng", "de.example"), "de");
         assert_eq!(hint("?#", "de.example"), "de");

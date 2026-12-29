@@ -123,6 +123,9 @@ async fn answer(message: JsValue, sender: JsValue, stop: &Rc<StreamCancel>, cach
 async fn dispatch(
     kind: &str, message: JsValue, sender: JsValue, stop: &Rc<StreamCancel>, cache: &Rc<StreamCancel>,
 ) -> JsValue {
+    if kind == "WORD_LOOKUP" {
+        return to_js(&word_answer(&message, &sender, stop).await);
+    }
     if kind == "GET_EMAIL_CACHE" {
         let id = get(&message, "emailId");
         if !id.is_string() || cache_ready().await.is_err() {
@@ -151,7 +154,6 @@ async fn dispatch(
             None => json!({"success": false, "error": "no tab"}),
         },
         "INPAGE_PULL" => return inpage_pull(&sender, tab).await,
-        "WORD_LOOKUP" => word_answer(&msg, &sender, stop).await,
         "DICTIONARY" if chat_page(&sender) => {
             return dictionary::dictionary_request(message).await.unwrap_or_else(|e| to_js(&json!({"error": err(e)})));
         }
@@ -305,13 +307,19 @@ async fn inpage_pull(sender: &Value, tab: Option<i32>) -> JsValue {
     }
 }
 
-pub(super) struct WordSource<'a> {
+pub(super) struct WordSource {
     tab: i32,
-    document: &'a str,
-    id: &'a str,
+    document: String,
+    id: String,
 }
 
-impl WordSource<'_> {
+const SENTENCE_LIMIT: u32 = 1024;
+
+fn bounded(value: &JsValue, limit: u32) -> Option<String> {
+    value.dyn_ref::<js_sys::JsString>().filter(|s| s.length() <= limit)?.as_string()
+}
+
+impl WordSource {
     // Never retry a lost document in the tab's new page. After detection, only
     // check that the same selection is live before using its sentence again.
     pub(super) async fn pull(&self, check: bool, stop: &StreamCancel) -> Option<String> {
@@ -319,33 +327,47 @@ impl WordSource<'_> {
         let ask = to_js(&json!({"type": "WORD_CONTEXT", "id": self.id, "check": check}));
         let target = to_js(&json!({"documentId": self.document}));
         let reply = promise(tabs_send(self.tab, &ask, &target)).await.ok()?;
-        let text = reply.dyn_ref::<js_sys::JsString>()?;
-        if text.length() > 1024 || !stop.consented().await { return None; }
-        text.as_string()
+        if !stop.consented().await { return None; }
+        bounded(&reply, SENTENCE_LIMIT)
     }
 }
 
-async fn word_answer(msg: &Value, sender: &Value, stop: &StreamCancel) -> Value {
-    let Some(word) = msg["word"].as_str() else {
+async fn word_answer(msg: &JsValue, sender: &JsValue, stop: &StreamCancel) -> Value {
+    let Some(word) = bounded(&get(msg, "word"), 30) else {
         return json!({"success": false, "error": "invalid word"});
     };
-    let context = crate::word::Context::from_page(&msg["context"], || {
-        sender["tab"]["url"].as_str().and_then(|url| web_sys::Url::new(url).ok())
-            .map(|url| url.hostname()).unwrap_or_default()
-    });
-    // Older content scripts already supplied their sentence in the lookup.
-    let source = if let Some(key) = msg.get("contextId") {
-        let (Some(tab), Some(document), Some(id)) = (
-            sender["tab"]["id"].as_u64().and_then(|n| i32::try_from(n).ok()),
-            sender["documentId"].as_str().filter(|s| !s.is_empty()),
-            key.as_str().filter(|s| !s.is_empty()),
-        ) else { return Value::Null };
-        if sender["frameId"] != 0 || sender["id"] != extension_id() { return Value::Null; }
-        Some(WordSource { tab, document, id })
-    } else {
+    let tab = get(sender, "tab");
+    let key = get(msg, "contextId");
+    let source = if key.is_undefined() {
         None
+    } else {
+        if get(sender, "frameId").as_f64() != Some(0.0) || get(sender, "id") != extension_id() {
+            return Value::Null;
+        }
+        let valid_tab = |n: &f64| (0.0..=i32::MAX as f64).contains(n) && n.fract() == 0.0;
+        let (Some(tab), Some(document), Some(id)) = (
+            get(&tab, "id").as_f64().filter(valid_tab),
+            get(sender, "documentId").as_string().filter(|s| !s.is_empty()),
+            bounded(&key, 32).filter(|s| !s.is_empty()),
+        ) else { return Value::Null };
+        Some(WordSource { tab: tab as i32, document, id })
     };
-    match word::gateway_word_lookup(word, context, source, stop).await {
+    let page = get(msg, "context");
+    // Only older content scripts sent a sentence and a resolved language in the lookup.
+    let legacy = |field: &str, limit| {
+        if source.is_some() { return String::new(); }
+        bounded(&get(&page, field), limit).unwrap_or_default()
+    };
+    let page_lang = match get(&page, "documentLang").dyn_ref::<js_sys::JsString>() {
+        // Two letters and a possible subtag boundary suffice even for an older, full tag.
+        Some(tag) => crate::word::page_language(&String::from(tag.slice(0, 3)), || {
+            let Some(url) = get(&tab, "url").as_string() else { return String::new() };
+            web_sys::Url::new(&url).map(|url| url.hostname()).unwrap_or_default()
+        }),
+        None => legacy("pageLang", 2),
+    };
+    let context = crate::word::Context { page_lang, full_sentence: legacy("fullSentence", SENTENCE_LIMIT) };
+    match word::gateway_word_lookup(&word, context, source, stop).await {
         Ok(result) => {
             spawn_local(stats::record(&crate::stats::Event::Lookup));
             json!({"success": true, "result": result})
