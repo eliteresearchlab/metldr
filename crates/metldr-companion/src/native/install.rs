@@ -266,20 +266,22 @@ fn uninstall() -> Result<()> {
 }
 
 fn uninstall_at(root: &Path, browsers: &[(&str, PathBuf)]) -> Result<()> {
-    let executable = root.join("bin").join(BINARY);
+    let bin = root.join("bin");
+    let executable = json!(bin.join(BINARY));
+    let filename = format!("{HOST}.json");
     for (name, hosts) in browsers {
-        let path = hosts.join(format!("{HOST}.json"));
-        let ours = fs::read(&path)
+        let path = hosts.join(&filename);
+        let ours = super::config::read_bounded(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|manifest| manifest["path"] == json!(executable));
+            .is_some_and(|manifest| manifest["name"] == HOST && manifest["path"] == executable);
         if ours {
             fs::remove_file(path)?;
             println!("unregistered from {name}");
         }
     }
     for file in [BINARY, PREVIOUS, "metldr-companion.json"] {
-        match fs::remove_file(root.join("bin").join(file)) {
+        match fs::remove_file(bin.join(file)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
