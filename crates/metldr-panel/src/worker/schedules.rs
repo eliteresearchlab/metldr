@@ -41,6 +41,59 @@ fn busy() -> bool {
     LIVE.with_borrow(Option::is_some)
 }
 
+/// Return the exact addresses to watch. Only the run path can authorize a match.
+#[wasm_bindgen]
+pub fn schedule_index(current: Option<String>, previous: Option<String>, notify: &Function) -> js_sys::Array {
+    let text = current.as_deref().unwrap_or("[]");
+    LIST.with_borrow(|saved| {
+        // Our own writes already have a decoded list. A cold start or a later
+        // in-flight edit needs the snapshot that accompanied this event.
+        let decoded;
+        let list = match saved {
+            Some((key, list)) if key == text => list,
+            _ => {
+                let Ok(items) = serde_json::from_str::<Vec<Schedule>>(text) else { return js_sys::Array::new() };
+                decoded = items;
+                &decoded
+            }
+        };
+        if let Some(before) = previous.and_then(|old| serde_json::from_str::<Vec<Schedule>>(&old).ok()) {
+            let by_name: std::collections::BTreeMap<_, _> = list.iter().map(|s| (&s.task.name, s)).collect();
+            for old in &before {
+                let name = &old.task.name;
+                let next = by_name.get(name).copied();
+                if let Some(message) = notice(old, next) {
+                    let _ = notify.call2(&JsValue::UNDEFINED, &name.into(), &message.into());
+                }
+            }
+        }
+        let urls = js_sys::Array::new();
+        for schedule in list {
+            if schedule.title.is_some() && schedule.paused.is_none() {
+                urls.push(&schedule.task.url.as_str().into());
+            }
+        }
+        urls
+    })
+}
+
+// No change, clear the existing notification, or show a generic message.
+fn notice(old: &Schedule, next: Option<&Schedule>) -> Option<Option<&'static str>> {
+    let Some(next) = next else { return Some(None) };
+    let was = old.title.as_ref().and_then(|t| t.pending.as_ref());
+    let pending = next.title.as_ref().and_then(|t| t.pending.as_ref());
+    let result = next.fresh_run(old);
+    if pending == was && result.is_none() { return None; }
+    if pending.is_some() { return Some(Some("A schedule is waiting for your approval.")); }
+    Some(result.map(|run| match run.outcome {
+        Outcome::Done => "A scheduled task finished.",
+        Outcome::Failed => "A scheduled task failed.",
+        Outcome::Stopped => "A scheduled task stopped.",
+        Outcome::Missed => "A scheduled task was missed.",
+        Outcome::Skipped => "A scheduled task was skipped.",
+    }))
+}
+
 fn live(name: &str) -> bool {
     LIVE.with_borrow(|live| live.as_ref().is_some_and(|live| live.name == name))
 }
@@ -661,6 +714,18 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
         Ok(())
     })
     .await?
+}
+
+#[test]
+fn reviewing_or_trimming_history_does_not_repeat_a_notice() {
+    let mut schedule = Schedule::default();
+    schedule.runs.push(schedule::Record { due: 1, outcome: Outcome::Done, why: String::new() });
+    let old = schedule.clone();
+    schedule.runs.insert(0, schedule::Record { due: 2, outcome: Outcome::Failed, why: String::new() });
+    assert_eq!(notice(&old, Some(&schedule)), Some(Some("A scheduled task failed.")));
+    assert_eq!(notice(&schedule, Some(&old)), None);
+    assert_eq!(notice(&schedule, Some(&schedule)), None);
+    assert_eq!(notice(&schedule, None), Some(None));
 }
 
 #[test]

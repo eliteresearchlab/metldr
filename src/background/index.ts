@@ -1,5 +1,5 @@
 import '@inboxsdk/core/background';
-import initWorker, { accept_panel, address_bar_draft, background_message, gateway_accept, openrouter_return, schedule, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import initWorker, { accept_panel, address_bar_draft, background_message, gateway_accept, openrouter_return, schedule, schedule_index, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
 import { taskBridge } from '../../extension/tasks.js';
 import workerWasmUrl from '../../crates/metldr-panel/pkg/metldr_panel_bg.wasm?url';
 
@@ -116,47 +116,13 @@ chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === SCHEDULES) catch
 // title much faster than Chrome can read storage. Only the worker can authorize a run.
 const titles = new Map<number, { url: string; title: string }>();
 let reporting = false;
-let titleUrls: Set<string> | undefined;
-
-type StoredRun = { due?: unknown; outcome?: unknown };
-type StoredTitle = { pending?: { at?: unknown; version?: unknown } | null };
-type StoredSchedule = { task?: { name?: unknown }; title?: StoredTitle | null; runs?: StoredRun[] | null };
+let titleUrls: Set<string> | Promise<Set<string>> | undefined;
 const noticeWanted = new Map<string, string | null>();
 let notificationsOn: boolean | undefined;
 let flushingNotices = false;
 
-function scheduleList(value: unknown): StoredSchedule[] | null {
-  try {
-    const parsed = typeof value === 'string' ? JSON.parse(value) : value;
-    return Array.isArray(parsed) ? parsed as StoredSchedule[] : null;
-  } catch {
-    return null;
-  }
-}
-
-function scheduleMap(list: StoredSchedule[]): Map<string, StoredSchedule> {
-  const map = new Map<string, StoredSchedule>();
-  for (const schedule of list) {
-    const name = schedule?.task?.name;
-    if (typeof name === 'string' && name) map.set(name, schedule);
-  }
-  return map;
-}
-
 function noticeId(name: string): string {
   return `${SCHEDULE_NOTICE_PREFIX}task:${name}`;
-}
-
-function noticeText(notice: string): string {
-  if (notice === 'pending') return 'A schedule is waiting for your approval.';
-  switch (notice) {
-    case 'Done': return 'A scheduled task finished.';
-    case 'Failed': return 'A scheduled task failed.';
-    case 'Stopped': return 'A scheduled task stopped.';
-    case 'Missed': return 'A scheduled task was missed.';
-    case 'Skipped': return 'A scheduled task was skipped.';
-    default: return 'A scheduled task updated.';
-  }
 }
 
 async function notificationsAllowed(): Promise<boolean> {
@@ -223,7 +189,7 @@ async function flushNotices(): Promise<void> {
           type: 'basic',
           iconUrl: chrome.runtime.getURL('icon-128.png'),
           title: 'metldr',
-          message: noticeText(notice),
+          message: notice,
         }).catch(() => '');
       }
     }
@@ -232,35 +198,31 @@ async function flushNotices(): Promise<void> {
   }
 }
 
-function scheduleNotices(oldValue: unknown, newValue: unknown): void {
-  if (notificationsOn === false) return;
-  const previous = scheduleList(oldValue);
-  const next = scheduleList(newValue);
-  if (!previous || !next) return;
-  const before = scheduleMap(previous);
-  const after = scheduleMap(next);
-  for (const [name, old] of before) {
-    const schedule = after.get(name);
-    if (!schedule) {
-      noticeWanted.set(name, null);
-      continue;
-    }
-    const oldPending = old.title?.pending;
-    const pending = schedule.title?.pending;
-    // Trimming history can uncover an earlier result. Never announce it again.
-    const first = schedule.runs?.[0];
-    const result = first && !old.runs?.some(run => run.due === first.due && run.outcome === first.outcome);
-    const pendingNew = pending && (!oldPending || pending.at !== oldPending.at || pending.version !== oldPending.version);
-    if (!pendingNew && !result && !(oldPending && !pending)) continue;
-    noticeWanted.set(name, pending ? 'pending' : result ? String(first?.outcome ?? '') : null);
-  }
+// A storage event supersedes an outstanding startup read. Keep its URLs hot so
+// unrelated title changes need neither a storage read nor a call into Wasm.
+async function indexSchedules(value: unknown, previous?: unknown): Promise<Set<string>> {
+  if (value === undefined && previous === undefined) return new Set();
+  await loadWorker();
+  const text = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v);
+  const urls = schedule_index(text(value), notificationsOn === false ? undefined : text(previous),
+    (name: string, message?: string) => noticeWanted.set(name, message ?? null));
   if (noticeWanted.size) void flushNotices();
+  return new Set(urls);
+}
+
+function watchSchedules(index: Promise<Set<string>>): void {
+  titleUrls = index;
+  index.then(urls => {
+    if (titleUrls === index) titleUrls = urls;
+  }, () => {
+    if (titleUrls === index) titleUrls = undefined;
+  });
 }
 
 chrome.storage.local.onChanged.addListener(changes => {
   if (changes[SCHEDULES]) {
-    titleUrls = undefined;
-    scheduleNotices(changes[SCHEDULES].oldValue, changes[SCHEDULES].newValue);
+    const { oldValue, newValue } = changes[SCHEDULES];
+    watchSchedules(indexSchedules(newValue, oldValue));
   }
   const setting = changes[SCHEDULE_NOTIFICATIONS];
   if (setting) {
@@ -283,17 +245,10 @@ async function reportTitles() {
         continue;
       }
       if (!titleUrls) {
-        const stored = (await chrome.storage.local.get(SCHEDULES))[SCHEDULES];
-        const list = typeof stored === 'string' ? JSON.parse(stored) : [];
-        titleUrls = new Set<string>();
-        if (Array.isArray(list)) {
-          for (const item of list) {
-            if (item?.title && item.paused == null && typeof item.task?.url === 'string') titleUrls.add(item.task.url);
-          }
-        }
+        watchSchedules(chrome.storage.local.get(SCHEDULES).then(saved => indexSchedules(saved[SCHEDULES])));
       }
-      const watched = titleUrls.has(update.url);
-      if (watched) await loadWorker();
+      while (titleUrls instanceof Promise) await titleUrls;
+      const watched = titleUrls?.has(update.url);
       if (titles.get(id) !== update) continue;
       titles.delete(id);
       if (!watched) continue;
@@ -307,7 +262,7 @@ async function reportTitles() {
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.url) titles.delete(tabId);
   if (tab.incognito || !tab.url || typeof changeInfo.title !== 'string' || scheduleTabs.has(tabId)) return;
-  if (titleUrls && !titleUrls.has(tab.url)) return;
+  if (titleUrls instanceof Set && !titleUrls.has(tab.url)) return;
   // Move a newer update behind other tabs, including when this tab is being checked.
   titles.delete(tabId);
   titles.set(tabId, { url: tab.url, title: changeInfo.title });
