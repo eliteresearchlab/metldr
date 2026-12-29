@@ -167,11 +167,17 @@ impl Conversations {
             let close_id = id.clone();
             let delete_id = id.clone();
             let active = id == core.scope.conversation;
-            let select = typography
+            let title = typography
                 .text(&tab.title)
                 .font(typography.font(12.5, 500.0))
                 .color(if active { p.ink } else { p.ink_2 })
                 .truncate()
+                .min_w(0.0);
+            let select = row()
+                .h(theme::TARGET)
+                .items_center()
+                .label(&tab.title)
+                .child(title)
                 .grow(1.0)
                 .min_w(0.0)
                 .key(format!("chat-tab-{id}"));
@@ -182,7 +188,7 @@ impl Conversations {
                 }
             });
             let close = metldr_ui::button::button(
-                icon_button(&CLOSE, 11.0, 24.0, 5.0, p)
+                icon_button(&CLOSE, 11.0, theme::TARGET, 5.0, p)
                     .key(format!("chat-close-{}", tab.id))
                     .label(format!("{} {}", chat_labels::close(), tab.title))
                     .native_activation(),
@@ -196,7 +202,7 @@ impl Conversations {
             .focusable(false);
             let tab = row()
                 .w(144.0)
-                .h(28.0)
+                .h(theme::TARGET)
                 .pl(10.0)
                 .pr(2.0)
                 .gap(2.0)
@@ -223,9 +229,9 @@ impl Conversations {
             chat_labels::chats(),
             metldr_ui::tabs::ListProps { activation: metldr_ui::tabs::Activation::Manual, ..Default::default() },
         );
-        row().gap(4.0).h(44.0).px(8.0).items_center().child(list).child(
+        row().gap(4.0).h(theme::TARGET).px(8.0).items_center().child(list).child(
             metldr_ui::button::button(
-                super::theme::tip(icon_button(&super::composer::PLUS, 15.0, 28.0, 7.0, p).key("chat-new"), "chat-new", chat_labels::new(), state)
+                super::theme::tip(icon_button(&super::composer::PLUS, 15.0, theme::TARGET, 7.0, p).key("chat-new"), "chat-new", chat_labels::new(), state)
                     .ml(2.0)
                     .native_activation(),
                 metldr_ui::button::Props {
@@ -818,7 +824,7 @@ pub(super) fn entry_toggle(
     let el = entry_row(p, typography, label, key.into(), icon);
     let el = if on { el.fill(p.hover_2) } else { el };
     let el = metldr_ui::toggle::toggle(el, metldr_ui::toggle::Props { disabled: !enabled }, on, move |state: &mut State, on, _| action(state, on));
-    if enabled { el } else { el.opacity(0.5) }
+    if enabled { el } else { el.opacity(theme::chat::DISABLED) }
 }
 
 /// A tool on the chat's bar: an icon named by its tooltip. On a theme with its own keys it is one.
@@ -846,7 +852,7 @@ pub(super) fn tool_toggle(
 ) -> El {
     let el = tool_icon(state, label, key, icon, on);
     let el = metldr_ui::toggle::toggle(el, metldr_ui::toggle::Props { disabled: !enabled }, on, move |state: &mut State, on, _| action(state, on));
-    if enabled { el } else { el.opacity(0.5) }
+    if enabled { el } else { el.opacity(theme::chat::DISABLED) }
 }
 
 fn tool_icon(state: &State, label: &'static str, key: &'static str, icon: &'static Icon, on: bool) -> El {
@@ -864,15 +870,14 @@ fn tool_icon(state: &State, label: &'static str, key: &'static str, icon: &'stat
     super::theme::tip(if on { el.fill(p.hover_2) } else { el }, key, label, state)
 }
 
-/// A button that turns a page of these screens: the page sound, then `action`; unavailable at
-/// half opacity, still focusable when `focusable_when_disabled`.
+/// A button that turns a page of these screens: the page sound, then `action`; dimmed when unavailable, still focusable when `focusable_when_disabled`.
 fn page_button(el: El, enabled: bool, focusable_when_disabled: bool, action: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let props = metldr_ui::button::Props { disabled: !enabled, focusable_when_disabled };
     let el = metldr_ui::button::button(el, props, move |state: &mut State, tx| {
         state.sound(crate::interaction_audio::Cue::Page);
         action(state, tx)
     });
-    if enabled { el } else { el.opacity(0.5) }
+    if enabled { el } else { el.opacity(theme::chat::DISABLED) }
 }
 
 /// New chat: a pen on a page (Lucide square-pen).

@@ -796,7 +796,9 @@ fn prompt_box(state: &State, cx: &Cx<State>, running: bool, task_tab: bool, corr
         .children(selection_chip(state))
         .children(state.gateway().map(|g| g.pictures.pending(state)).unwrap_or_default())
         .children(super::dictation::notice(state));
-    let mut keys = row().self_stretch().mx(-edge).mt(-GAP).mb(-BELOW).items_end()
+    // Keep rounded field bounds clear of the controls below it at fractional scales.
+    let lift = if inline { GAP } else { GAP - BORDER };
+    let mut keys = row().self_stretch().mx(-edge).mt(-lift).mb(-BELOW).items_end()
         .child(row().size(TARGET, TARGET));
     if inline {
         frame_body = frame_body.children(next_chip(state));
