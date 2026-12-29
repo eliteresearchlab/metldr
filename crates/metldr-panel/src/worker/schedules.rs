@@ -11,6 +11,8 @@ use js_sys::{Function, Promise};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 const STOPPED: &str = "You stopped it.";
+const CONSENT: &str = "Open metldr and accept how it uses your data.";
+const SAVE_FAILED: &str = "Could not save the schedule. Check available storage.";
 const LONGEST: i64 = 10 * 60_000;
 
 struct Live {
@@ -115,6 +117,13 @@ async fn saved_tasks() -> Result<Vec<Saved>, String> {
 
 /// Applies `edit` to the schedules and waits until Chrome has kept the result.
 async fn change<T>(edit: impl FnOnce(&mut Vec<Schedule>, &[Saved]) -> T) -> Result<T, String> {
+    change_checked(false, edit).await
+}
+
+async fn change_checked<T>(
+    from_title: bool,
+    edit: impl FnOnce(&mut Vec<Schedule>, &[Saved]) -> T,
+) -> Result<T, String> {
     let tasks = saved_tasks().await?;
     if LIST.with_borrow(Option::is_none) {
         let list: Vec<Schedule> = read(KEY).await?;
@@ -122,22 +131,26 @@ async fn change<T>(edit: impl FnOnce(&mut Vec<Schedule>, &[Saved]) -> T) -> Resu
             kept.get_or_insert_with(|| (serde_json::to_string(&list).unwrap(), list));
         });
     }
+    // The reader can withdraw while the worker waits for the saved task and schedule.
+    if from_title && !store::accepted().await {
+        return Err(CONSENT.into());
+    }
     let (result, save, next) = LIST.with_borrow_mut(|kept| {
-        let (text, list) = kept.as_mut().unwrap();
+        let (text, list) = kept.as_mut()?;
         // A run this worker does not own lost its worker.
         list.iter_mut().filter(|s| !live(&s.task.name)).for_each(Schedule::interrupted);
         list.iter_mut().filter(|s| s.paused.is_some() || s.ended(&tasks)).for_each(Schedule::clear_title_pending);
         let result = edit(list, &tasks);
         let new = serde_json::to_string(list).unwrap();
         let next = list.iter().filter(|s| s.paused.is_none() && s.title.is_none()).filter_map(|s| s.next).min();
-        (result, (new != *text).then(|| text.clone_from(&new)).map(|()| new), next)
-    });
+        Some((result, (new != *text).then(|| text.clone_from(&new)).map(|()| new), next))
+    }).ok_or(SAVE_FAILED)?;
     if let Some(text) = save
         && store::keep(&[(KEY, text.into())]).await.is_err()
     {
         // Nothing may act on a change Chrome did not keep. Start again from what it has.
         LIST.with_borrow_mut(Option::take);
-        return Err("Could not save the schedule. Check available storage.".into());
+        return Err(SAVE_FAILED.into());
     }
     // During a run the alarm notices a worker that was stopped half way. What is due already waits
     // for Chrome to be ready.
@@ -157,10 +170,11 @@ async fn change<T>(edit: impl FnOnce(&mut Vec<Schedule>, &[Saved]) -> T) -> Resu
 /// Starts the run of the schedule `pick` marks as running, once Chrome has kept the mark.
 async fn claim(
     bridge: &Function,
+    from_title: bool,
     pick: impl FnOnce(&mut Vec<Schedule>, &[Saved]) -> Result<Option<usize>, String>,
 ) -> Result<Option<Schedule>, String> {
     let taken = Cell::new(false);
-    let job = change(|list, tasks| {
+    let job = change_checked(from_title, |list, tasks| {
         pick(list, tasks).map(|at| {
             at.map(|at| {
                 taken.set(true);
@@ -229,8 +243,13 @@ async fn ready() -> (bool, Vec<String>) {
     look.await.unwrap_or_default()
 }
 
-/// Cancel a pending tab check too, before it can apply a step.
-pub(super) fn stop(name: Option<&str>) {
+#[wasm_bindgen]
+pub fn withdraw_schedule_consent() {
+    cancel(None);
+}
+
+/// Invalidate pending title checks and interrupt the active step without reading storage.
+fn cancel(name: Option<&str>) {
     TITLE_EPOCH.set(TITLE_EPOCH.get().wrapping_add(1));
     let bridge = LIVE.with_borrow_mut(|live| {
         live.as_mut().filter(|live| name.is_none_or(|name| name == live.name))?.bridge.take()
@@ -238,6 +257,10 @@ pub(super) fn stop(name: Option<&str>) {
     if let Some(bridge) = bridge {
         let _ = bridge.call0(&JsValue::UNDEFINED);
     }
+}
+
+pub(super) fn stop(name: Option<&str>) {
+    cancel(name);
     if name.is_none() {
         spawn_local(async {
             let _ = change(|list, _| {
@@ -252,7 +275,7 @@ pub(super) fn stop(name: Option<&str>) {
 /// but "perform" ends the run. `tab` is the one it opened.
 async fn perform(job: &Schedule, bridge: &Function, tab: &mut Value) -> Result<(), Halt> {
     if !store::accepted().await {
-        return Err("Open metldr and accept how it uses your data.".into());
+        return Err(CONSENT.into());
     }
     let task = &job.task;
     flow::check_access(&task.url, false).await.map_err(|e| e.to_string())?;
@@ -343,7 +366,7 @@ async fn catch_up(bridge: Function) -> Result<(), String> {
     loop {
         let (ready, mut held) = ready().await;
         held.extend_from_slice(&waiting);
-        let Some(job) = claim(&bridge, |list, tasks| due(list, tasks, ready, &held)).await? else { return Ok(()) };
+        let Some(job) = claim(&bridge, false, |list, tasks| due(list, tasks, ready, &held)).await? else { return Ok(()) };
         // Leave a failed first load for the next wake, without delaying other due tasks.
         if work(&job, &bridge).await? {
             waiting.push(job.task.name);
@@ -492,7 +515,7 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
     let name = command["name"].as_str().unwrap_or_default();
     if op == "run" {
         let (ready, held) = ready().await;
-        let job = claim(bridge, |list, tasks| {
+        let job = claim(bridge, false, |list, tasks| {
             if busy() {
                 return Err("A scheduled task is running. Try again when it ends.".into());
             }
@@ -540,13 +563,13 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
         }
         let url = command["url"].as_str().unwrap_or_default();
         let Some(title) = command["title"].as_str() else { return Ok(()); };
-        if url.is_empty() {
+        let epoch = TITLE_EPOCH.get();
+        if url.is_empty() || !store::accepted().await || TITLE_EPOCH.get() != epoch {
             return Ok(());
         }
-        let epoch = TITLE_EPOCH.get();
         let digest = schedule::title_digest(title);
         let (ready, held) = ready().await;
-        let job = claim(bridge, |list, tasks| {
+        let job = claim(bridge, true, |list, tasks| {
             // The run slot can change while Chrome reads windows, locks and storage.
             if busy() || TITLE_EPOCH.get() != epoch {
                 return Ok(None);
@@ -631,8 +654,11 @@ async fn obey(command: &mut Value, bridge: &Function) -> Result<(), String> {
             .await?;
         }
         let epoch = TITLE_EPOCH.get();
+        if !store::accepted().await {
+            return Err(CONSENT.into());
+        }
         let (ready, held) = ready().await;
-        let job = claim(bridge, |list, tasks| {
+        let job = claim(bridge, true, |list, tasks| {
             if TITLE_EPOCH.get() != epoch {
                 return Err(STALE.to_owned());
             }

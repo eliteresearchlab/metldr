@@ -1,5 +1,5 @@
 import '@inboxsdk/core/background';
-import initWorker, { accept_panel, address_bar_draft, background_message, gateway_accept, openrouter_return, schedule, schedule_index, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import initWorker, { accept_panel, address_bar_draft, background_message, withdraw_schedule_consent, gateway_accept, openrouter_return, schedule, schedule_index, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
 import { taskBridge } from '../../extension/tasks.js';
 import workerWasmUrl from '../../crates/metldr-panel/pkg/metldr_panel_bg.wasm?url';
 
@@ -114,7 +114,11 @@ const catchUp = () => {
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === SCHEDULES) catchUp(); });
 // Keep only the latest update per tab while the worker is busy. A page can change its
 // title much faster than Chrome can read storage. Only the worker can authorize a run.
-const titles = new Map<number, { url: string; title: string }>();
+// Until Chrome confirms consent, retain only the tab ID. Read its current title afterwards.
+const DATA_USE_VERSION = 1;
+const titles = new Map<number, { url: string; title: string } | null>();
+let accepted: boolean | undefined;
+let consentEpoch = 0;
 let reporting = false;
 let titleUrls: Set<string> | Promise<Set<string>> | undefined;
 const noticeWanted = new Map<string, string | null>();
@@ -134,9 +138,13 @@ async function notificationsAllowed(): Promise<boolean> {
 }
 
 // A result can wake the worker before its first storage read completes.
-const noticePreference = chrome.storage.local.get(SCHEDULE_NOTIFICATIONS).then(saved => {
+const preferences = chrome.storage.local.get([SCHEDULE_NOTIFICATIONS, 'dataUse']).then(saved => {
+  accepted ??= saved.dataUse === DATA_USE_VERSION;
   notificationsOn ??= saved[SCHEDULE_NOTIFICATIONS] === true;
-}, () => { notificationsOn ??= false; });
+}, () => {
+  accepted ??= false;
+  notificationsOn ??= false;
+});
 
 async function schedulePanelVisible(): Promise<boolean> {
   try {
@@ -164,8 +172,9 @@ async function flushNotices(): Promise<void> {
   if (flushingNotices) return;
   flushingNotices = true;
   try {
-    await noticePreference;
+    await preferences;
     while (noticeWanted.size) {
+      const epoch = consentEpoch;
       const batch = [...noticeWanted];
       noticeWanted.clear();
       for (const [name, notice] of batch) {
@@ -183,7 +192,7 @@ async function flushNotices(): Promise<void> {
           await clearNotice(id);
           continue;
         }
-        if (!notificationsOn || noticeWanted.has(name)) continue;
+        if (!accepted || epoch !== consentEpoch || !notificationsOn || noticeWanted.has(name)) continue;
         registerNotificationClick();
         await chrome.notifications.create(id, {
           type: 'basic',
@@ -201,8 +210,12 @@ async function flushNotices(): Promise<void> {
 // A storage event supersedes an outstanding startup read. Keep its URLs hot so
 // unrelated title changes need neither a storage read nor a call into Wasm.
 async function indexSchedules(value: unknown, previous?: unknown): Promise<Set<string>> {
+  const epoch = consentEpoch;
+  await preferences;
+  if (!accepted || epoch !== consentEpoch) return new Set();
   if (value === undefined && previous === undefined) return new Set();
   await loadWorker();
+  if (!accepted || epoch !== consentEpoch) return new Set();
   const text = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v);
   const urls = schedule_index(text(value), notificationsOn === false ? undefined : text(previous),
     (name: string, message?: string) => noticeWanted.set(name, message ?? null));
@@ -220,6 +233,20 @@ function watchSchedules(index: Promise<Set<string>>): void {
 }
 
 chrome.storage.local.onChanged.addListener(changes => {
+  if (changes.dataUse) {
+    const next = changes.dataUse.newValue === DATA_USE_VERSION;
+    if (next !== accepted) {
+      accepted = next;
+      consentEpoch++;
+      titles.clear();
+      titleUrls = undefined;
+      if (!next) {
+        void worker?.then(withdraw_schedule_consent, () => {});
+        noticeWanted.clear();
+        void clearScheduleNotifications();
+      }
+    }
+  }
   if (changes[SCHEDULES]) {
     const { oldValue, newValue } = changes[SCHEDULES];
     watchSchedules(indexSchedules(newValue, oldValue));
@@ -238,20 +265,30 @@ chrome.storage.local.onChanged.addListener(changes => {
 async function reportTitles() {
   reporting = true;
   try {
-    if (!await scheduleTabsReady) return;
-    for (const [id, update] of titles) {
+    await preferences;
+    if (!await scheduleTabsReady || !accepted) return;
+    for (const [id, event] of titles) {
       if (scheduleTabs.has(id)) {
         titles.delete(id);
         continue;
+      }
+      let update = event;
+      if (!update) {
+        const tab = await chrome.tabs.get(id).catch(() => undefined);
+        if (titles.get(id) !== event) continue;
+        if (!tab || tab.incognito || !tab.url || typeof tab.title !== 'string') {
+          titles.delete(id);
+          continue;
+        }
+        update = { url: tab.url, title: tab.title };
       }
       if (!titleUrls) {
         watchSchedules(chrome.storage.local.get(SCHEDULES).then(saved => indexSchedules(saved[SCHEDULES])));
       }
       while (titleUrls instanceof Promise) await titleUrls;
-      const watched = titleUrls?.has(update.url);
-      if (titles.get(id) !== update) continue;
+      if (titles.get(id) !== event) continue;
       titles.delete(id);
-      if (!watched) continue;
+      if (!accepted || scheduleTabs.has(id) || !titleUrls?.has(update.url)) continue;
       await schedule(runStep, JSON.stringify({ op: 'title', ...update }));
     }
   } finally {
@@ -261,11 +298,17 @@ async function reportTitles() {
 }
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.url) titles.delete(tabId);
-  if (tab.incognito || !tab.url || typeof changeInfo.title !== 'string' || scheduleTabs.has(tabId)) return;
-  if (titleUrls instanceof Set && !titleUrls.has(tab.url)) return;
+  if (accepted === false || !('title' in changeInfo) || tab.incognito || scheduleTabs.has(tabId)) return;
   // Move a newer update behind other tabs, including when this tab is being checked.
   titles.delete(tabId);
-  titles.set(tabId, { url: tab.url, title: changeInfo.title });
+  if (accepted === undefined) {
+    titles.set(tabId, null);
+  } else {
+    if (!tab.url || (titleUrls instanceof Set && !titleUrls.has(tab.url))) return;
+    const title = changeInfo.title;
+    if (typeof title !== 'string') return;
+    titles.set(tabId, { url: tab.url, title });
+  }
   if (!reporting) void reportTitles().catch(() =>
     console.error('metldr could not check a page title trigger.'));
 });
