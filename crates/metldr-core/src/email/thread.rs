@@ -98,17 +98,20 @@ fn append(content: &mut String, text: &str) {
 pub(crate) fn from_inbox(thread: &Value) -> Option<Value> {
     let id = field(thread, "thread")?;
     let messages = thread["messages"].as_array()?;
+    // InboxSDK returns recipients asynchronously. Keep both batches in the same thread
+    // order without attaching a second copy of each message's fields to its recipients.
+    let recipients = thread["to"].as_array().filter(|lists| lists.len() == messages.len())?;
     let count = thread["count"].as_u64().filter(|&count| count >= messages.len() as u64)?;
     let mut content = String::new();
+    let mut date = None;
     for message in messages {
-        let body = message["body"].as_str().unwrap_or_default();
-        if !long_enough(body, 21) {
-            continue;
-        }
-        let from = &message["from"];
+        let [from, when, body] = message.as_array()?.as_slice() else { return None };
+        let when = when.as_str().filter(|s| !s.is_empty());
+        date = when.or(date);
+        let Some(body) = body.as_str().filter(|text| long_enough(text, 21)) else { continue };
         let name = field(from, "name").or_else(|| field(from, "emailAddress")).unwrap_or("Unknown");
         let mut header = format!("--- Message from {name}");
-        if let Some(when) = field(message, "date") {
+        if let Some(when) = when {
             write!(header, " ({when})").unwrap();
         }
         header.push_str(" ---");
@@ -116,10 +119,9 @@ pub(crate) fn from_inbox(thread: &Value) -> Option<Value> {
         append(&mut content, body);
     }
     // Headers include short and partially drawn messages. The count includes collapsed ones too.
-    let senders = messages.iter().map(|m| &m["from"]).filter(|from| from.is_object());
+    let senders = messages.iter().map(|row| &row[0]).filter(|from| from.is_object());
     let sender = senders.clone().next().unwrap_or(&Value::Null);
-    let date = messages.iter().rev().find_map(|m| field(m, "date"));
-    let recipient_lists = messages.iter().filter_map(|m| m["to"].as_array());
+    let recipient_lists = recipients.iter().filter_map(Value::as_array);
     let mut email = finish(
         content,
         json!({
@@ -140,11 +142,11 @@ mod tests {
     fn headers_include_partial_and_short_messages_in_thread_order() {
         let sam = json!({"name": "Sam", "emailAddress": "s@test"});
         let thread = json!({"thread": "abc", "subject": "Plans", "count": 5, "messages": [
-            {"to": ["b@test", sam]},
-            {"from": sam, "date": "Mon", "body": "short", "to": [sam]},
-            {"from": {"emailAddress": "b@test"}, "date": "Tue", "body": "  Please confirm\n \n\u{feff}\nour plans. "},
-            {"from": sam, "body": "Thanks for confirming."}
-        ]});
+            [null, null, null],
+            [sam, "Mon", "short"],
+            [{"emailAddress": "b@test"}, "Tue", "  Please confirm\n \n\u{feff}\nour plans. "],
+            [sam, null, "Thanks for confirming."]
+        ], "to": [["b@test", sam], [sam], [], []]});
         let read = from_inbox(&thread).unwrap();
         assert_eq!(read["thread"], "abc");
         assert_eq!(read["count"], 5);
@@ -190,7 +192,11 @@ mod tests {
 
     #[test]
     fn incomplete_and_short_jobs_do_not_open_a_summary() {
-        let job = json!({"thread": "abc", "subject": "", "count": 1, "messages": [{"body": "😀".repeat(10)}]});
+        let mut job = json!({"thread": "abc", "subject": "", "count": 1, "messages": [[null, null, "😀".repeat(10)]], "to": [[]]});
+        assert!(from_inbox(&job).is_none());
+        job["messages"][0][2] = "😀".repeat(11).into();
+        assert!(from_inbox(&job).is_some());
+        job["to"] = json!([]);
         assert!(from_inbox(&job).is_none());
         assert!(from_inbox(&json!({"thread": "", "messages": []})).is_none());
         assert!(reply(&Value::Null, &request("abc", None).unwrap()).is_none());
