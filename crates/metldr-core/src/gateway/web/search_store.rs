@@ -6,6 +6,7 @@
 //! memory for the first search a worker answers, and follows what is stored from then on.
 
 use super::*;
+use super::page_summary::PAGES;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet, VecDeque},
@@ -13,7 +14,6 @@ use std::{
 };
 use web_sys::{IdbKeyRange, IdbTransactionMode};
 
-const PAGES: &str = "page_cache";
 pub(super) const HASHES: &str = "rag_metadata";
 const VECTORS: &str = "system:vectors";
 /// How long a chunk is meant to last, as the cache records it: 60 days.

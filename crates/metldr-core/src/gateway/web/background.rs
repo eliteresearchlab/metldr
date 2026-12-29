@@ -25,11 +25,11 @@ extern "C" {
 /// The cache's version and stores; its schema is exactly these (`cache_ready`).
 const CACHE_VERSION: u32 = 9;
 const CACHE_STORES: [(&str, &str); 5] = [
-    ("email_sessions", "emailId"),
-    ("email_summaries", "emailId"),
-    ("email_replies", "emailId"),
-    ("page_cache", "url"),
-    ("rag_metadata", "sourceId"),
+    (email::SESSIONS, "emailId"),
+    (email::SUMMARIES, "emailId"),
+    (email::REPLIES, "emailId"),
+    (page_summary::PAGES, "url"),
+    (search_store::HASHES, "sourceId"),
 ];
 
 thread_local! {

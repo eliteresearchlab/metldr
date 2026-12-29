@@ -6,9 +6,9 @@ use super::background::ReplyOpening;
 use crate::{email, stats as counts};
 use web_sys::IdbTransactionMode;
 
-const SUMMARIES: &str = "email_summaries";
-const REPLIES: &str = "email_replies";
-const SESSIONS: &str = "email_sessions";
+pub(super) const SUMMARIES: &str = "email_summaries";
+pub(super) const REPLIES: &str = "email_replies";
+pub(super) const SESSIONS: &str = "email_sessions";
 /// How long an email's summary, replies and message count are kept: 30 days.
 const KEEP_MS: f64 = 30.0 * 24.0 * 3_600_000.0;
 

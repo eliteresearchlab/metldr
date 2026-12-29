@@ -2,11 +2,10 @@
 //! with the numbered sources it cites.
 
 use super::*;
+use super::{email::SUMMARIES as EMAILS, page_summary::PAGES};
 use serde::Deserialize;
 use web_sys::IdbTransactionMode;
 
-const PAGES: &str = "page_cache";
-const EMAILS: &str = "email_summaries";
 /// Sources a question is answered from.
 const SOURCES: u32 = 8;
 /// Earlier messages the model sees beside the question.
