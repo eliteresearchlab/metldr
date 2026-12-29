@@ -19,18 +19,17 @@ pub struct Usage {
 }
 
 impl Usage {
-    /// Adds counts field by field; a field stays `None` only when both sides lack it.
+    /// A missing input or output count makes that total unknown. Keep reported
+    /// details such as cache reads even when another response omits them.
     pub fn add(self, other: Self) -> Self {
-        let sum = |a: Option<u64>, b: Option<u64>| match (a, b) {
-            (Some(a), Some(b)) => Some(a.saturating_add(b)),
-            (a, b) => a.or(b),
-        };
+        let total = |a: Option<u64>, b: Option<u64>| Some(a?.saturating_add(b?));
+        let detail = |a, b| total(a, b).or(a).or(b);
         Self {
-            input: sum(self.input, other.input),
-            cached: sum(self.cached, other.cached),
-            written: sum(self.written, other.written),
-            output: sum(self.output, other.output),
-            reasoning: sum(self.reasoning, other.reasoning),
+            input: total(self.input, other.input),
+            cached: detail(self.cached, other.cached),
+            written: detail(self.written, other.written),
+            output: total(self.output, other.output),
+            reasoning: detail(self.reasoning, other.reasoning),
         }
     }
 }
@@ -69,6 +68,8 @@ impl Ledger {
     pub fn total(&self) -> Usage {
         self.steps
             .iter()
-            .fold(Usage::default(), |sum, step| sum.add(step.usage))
+            .map(|step| step.usage)
+            .reduce(Usage::add)
+            .unwrap_or_default()
     }
 }

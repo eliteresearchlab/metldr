@@ -161,7 +161,7 @@ mod ledger_checks {
             output: Some(output),
             reasoning: None,
         };
-        let ledger = Ledger {
+        let mut ledger = Ledger {
             steps: vec![
                 Step {
                     usage: usage(6_000, 0, 200),
@@ -205,5 +205,13 @@ mod ledger_checks {
         assert_eq!(super::usd(0.004), "<$0.01");
         assert_eq!(super::duration(192_000), "3 min 12 s");
         assert_eq!(super::duration(3_900_000), "1 h 05 min");
+
+        // Each direction needs a count from every response, including explicit zeroes.
+        ledger.steps[0].usage.output = None;
+        assert_eq!(super::summary(&ledger, &gpt), "4.2 s");
+        assert_eq!(ledger.total().input, Some(12_500));
+        ledger.steps[1].usage.input = None;
+        let details = super::ledger(&ledger, &gpt);
+        assert!(!details.iter().any(|(key, _)| matches!(*key, "Tokens" | "Cost")));
     }
 }
