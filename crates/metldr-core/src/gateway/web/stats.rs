@@ -61,8 +61,13 @@ fn marker(chat: &str) -> JsValue {
     JsValue::from_str(&format!("excluded:{chat}"))
 }
 
+async fn read_row(store: &web_sys::IdbObjectStore, key: &JsValue) -> Result<JsValue, Error> {
+    let request = store.get(key).map_err(err)?;
+    idb::done(&request).await
+}
+
 async fn excluded(store: &web_sys::IdbObjectStore, chat: &str) -> Result<bool, Error> {
-    let found = idb::done(&store.get(&marker(chat)).map_err(err)?).await?;
+    let found = read_row(store, &marker(chat)).await?;
     Ok(!found.is_undefined())
 }
 
@@ -72,7 +77,10 @@ fn hide(store: &web_sys::IdbObjectStore, chat: &str) -> Result<(), Error> {
 }
 
 async fn change_chat(msg: &Value, stop: &StreamCancel) -> Result<Value, Error> {
-    let id = |field: &str| msg[field].as_str().filter(|s| valid_id(s)).ok_or("Invalid chat.");
+    let id = |field: &str| {
+        let value = msg[field].as_str().unwrap_or_default();
+        valid_id(value).then_some(value).ok_or("Invalid chat.")
+    };
     let chat = id("chat")?;
     let action = msg["action"].as_str().ok_or("Missing action.")?;
     let target = match action {
@@ -110,11 +118,11 @@ async fn change_chat(msg: &Value, stop: &StreamCancel) -> Result<Value, Error> {
                     let Some(date) = name.strip_suffix(&suffix) else { continue };
                     if stats::day_number(date).is_none() { continue; }
                     if let Some(to) = target {
-                        let row = idb::done(&store.get(&key).map_err(err)?).await?;
+                        let row = read_row(&store, &key).await?;
                         let new = format!("{date}~{to}");
                         let key = JsValue::from_str(&new);
                         js_sys::Reflect::set(&row, &"date".into(), &key).map_err(err)?;
-                        let current = idb::done(&store.get(&key).map_err(err)?).await?;
+                        let current = read_row(&store, &key).await?;
                         store.put(&combine(&row, &current)?).map_err(err)?;
                     }
                     store.delete(&key).map_err(err)?;
@@ -309,7 +317,9 @@ pub(super) async fn stats_summary(request: &Value) -> JsValue {
                 let hidden = store.get_all_keys_with_key(&markers).map_err(err)?;
                 let data = store.get_all_with_key(&range).map_err(err)?;
                 let hidden: Vec<String> = decode_js(&idb::done(&hidden).await?).ok_or("Invalid exclusions.")?;
-                let hidden: std::collections::HashSet<_> = hidden.iter().filter_map(|s| s.strip_prefix("excluded:")).collect();
+                let hidden: std::collections::HashSet<_> = hidden.iter()
+                    .filter_map(|name| name.strip_prefix("excluded:"))
+                    .collect();
                 let mut rows: Vec<Day> = decode_js(&idb::done(&data).await?).ok_or("Invalid stats.")?;
                 rows.retain_mut(|row| {
                     if let Some((_, Some(id))) = day_key(&row.date) {
@@ -397,9 +407,9 @@ async fn write(event: &stats::Event<'_>, chat: Option<&str>, hour: i64, consent:
             if excluded(&store, id).await? { return Ok(false); }
             format!("{date}~{id}")
         } else { date.clone() };
-        let day = from_js(&idb::done(&store.get(&key.as_str().into()).map_err(err)?).await?);
+        let day = from_js(&read_row(&store, &key.as_str().into()).await?);
         let marked = if chat.is_some() {
-            let base = idb::done(&store.get(&date.as_str().into()).map_err(err)?).await?;
+            let base = read_row(&store, &date.as_str().into()).await?;
             get(&base, PRUNED).as_f64()
         } else {
             day[PRUNED].as_f64()
@@ -467,7 +477,7 @@ async fn retain_activity(db: &IdbDatabase, date: &str, hour: i64) -> Result<(), 
     let tx = db.transaction_with_str_and_mode(DAYS, IdbTransactionMode::Readwrite).map_err(err)?;
     let clean: Result<(), Error> = async {
         let store = tx.object_store(DAYS).map_err(err)?;
-        let current = idb::done(&store.get(&date.into()).map_err(err)?).await?;
+        let current = read_row(&store, &date.into()).await?;
         let marked = get(&current, PRUNED).as_f64();
         let current = if current.is_undefined() { to_js(&json!({"date":date})) } else { current };
         if !current.is_object() || marked.is_some_and(|last| last >= hour as f64) {

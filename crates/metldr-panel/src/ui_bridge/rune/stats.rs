@@ -61,7 +61,8 @@ impl ChatSetting {
                 let message = json!({"type":"STATS_CHAT","chat":id,"action":action});
                 let reply = gateway::ask_extension(&message).await.ok_or(JsValue::NULL)?;
                 if reply["ok"] != true { return Err(JsValue::NULL); }
-                reply["excluded"].as_bool().map(|hidden| !hidden).ok_or(JsValue::NULL)
+                let excluded = reply["excluded"].as_bool().ok_or(JsValue::NULL)?;
+                Ok(!excluded)
             }).await;
             if let Some(inbox) = inbox.upgrade() {
                 inbox.set(Some(result.ok()));
