@@ -120,7 +120,7 @@ pub async fn background_message(message: JsValue, sender: JsValue) -> JsValue {
         },
         "INPAGE_PULL" => return inpage_pull(&sender, tab).await,
         "WORD_LOOKUP" => word_answer(&msg, &sender).await,
-        "DICTIONARY" => {
+        "DICTIONARY" if chat_page(&sender) => {
             return dictionary::dictionary_request(message).await.unwrap_or_else(|e| to_js(&json!({"error": err(e)})));
         }
         "STATS_RECORD" => {
