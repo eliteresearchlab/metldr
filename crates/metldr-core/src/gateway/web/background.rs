@@ -123,6 +123,13 @@ async fn answer(message: JsValue, sender: JsValue, stop: &Rc<StreamCancel>, cach
 async fn dispatch(
     kind: &str, message: JsValue, sender: JsValue, stop: &Rc<StreamCancel>, cache: &Rc<StreamCancel>,
 ) -> JsValue {
+    if kind == "GET_EMAIL_CACHE" {
+        let id = get(&message, "emailId");
+        if !id.is_string() || cache_ready().await.is_err() {
+            return to_js(&json!({"cached": null, "emailCount": 0}));
+        }
+        return email::email_cache(&id, get(&message, "count").as_f64()).await;
+    }
     let msg = from_js(&message);
     let sender = from_js(&sender);
     let tab = sender["tab"]["id"].as_i64().map(|id| id as i32);
@@ -158,10 +165,6 @@ async fn dispatch(
             Err(e) => json!({"ok": false, "error": err(e)}),
         },
         "GLOBAL_CHAT" => global_chat_answer(&msg, stop).await,
-        "GET_EMAIL_CACHE" => match cache_ready().await {
-            Ok(()) => return email::email_cache(text("emailId")).await,
-            Err(_) => json!({"cached": null, "emailCount": 0}),
-        },
         _ => return JsValue::UNDEFINED,
     };
     to_js(&answer)
