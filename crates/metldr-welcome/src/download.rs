@@ -12,7 +12,9 @@ use crate::{
 };
 
 pub fn start(app: Shared) -> Result<(), JsValue> {
-    let api = browser::summarizer().ok_or_else(|| JsValue::from_str("Chrome AI unavailable"))?;
+    use metldr_core::gateway::chrome;
+    let api = chrome::language_model().ok_or_else(|| JsValue::from_str("Chrome AI unavailable"))?;
+    let options = chrome::options(false);
     let abort = AbortController::new()?;
     let generation = {
         let mut app = app.borrow_mut();
@@ -58,13 +60,8 @@ pub fn start(app: Shared) -> Result<(), JsValue> {
             *monitor_target.borrow_mut() = Some(value);
         }
     });
-    let options = browser::object(&[
-        ("type", "key-points".into()),
-        ("format", "plain-text".into()),
-        ("length", "medium".into()),
-        ("signal", abort.signal().into()),
-        ("monitor", monitor.as_ref().clone()),
-    ])?;
+    js_sys::Reflect::set(&options, &"signal".into(), &abort.signal())?;
+    js_sys::Reflect::set(&options, &"monitor".into(), monitor.as_ref())?;
     // Invoke before yielding so Chrome receives the click's user activation.
     let pending = browser::call(&api, "create", &[options]);
     spawn_local(async move {

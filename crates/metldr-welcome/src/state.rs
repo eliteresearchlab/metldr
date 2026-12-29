@@ -238,9 +238,17 @@ impl Setup {
 
     pub fn availability(&mut self, value: &str) {
         let (status, detail) = match value {
+            "timeout" => (
+                Status::Error,
+                "Chrome did not answer in time. Check again or choose another connection.",
+            ),
+            "error" => (
+                Status::Error,
+                "Chrome AI could not be checked. Try again or choose another connection.",
+            ),
             "missing-api" => (
                 Status::Unavailable,
-                "Chrome does not expose the Summarizer API on this page. Check browser and device support in Help, or use what you have.",
+                "Chrome's built-in chat is unavailable on this page. Check browser and device support in Help, or use what you have.",
             ),
             "available" => (Status::Ready, "Chrome AI is ready on this device."),
             "downloadable" => (

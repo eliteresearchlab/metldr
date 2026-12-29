@@ -20,7 +20,7 @@ pub(super) fn remember(list: &Value) {
 
 pub(super) async fn supported(target: &Target, stop: &AtomicBool) -> Option<bool> {
     match target.route.id {
-        "chrome-ai" => Some(chrome_ai_state(&chrome_options(true)).await == "ready"),
+        "chrome-ai" => Some(chrome_ai_state(true).await == "ready"),
         "openrouter" => {
             if OPENROUTER.with_borrow(Option::is_none) {
                 models(target.route, &target.base, target.key.as_deref(), 3_000).await.ok()?;
@@ -47,11 +47,6 @@ pub(super) async fn supported(target: &Target, stop: &AtomicBool) -> Option<bool
         }
         _ => None,
     }
-}
-
-pub(super) fn chrome_options(pictures: bool) -> JsValue {
-    let inputs = if pictures { json!([{"type":"text"},{"type":"image"}]) } else { json!([{"type":"text"}]) };
-    to_js(&json!({"expectedInputs":inputs,"expectedOutputs":[{"type":"text"}]}))
 }
 
 /// Chrome takes actual image objects in a message, including in the initial conversation.

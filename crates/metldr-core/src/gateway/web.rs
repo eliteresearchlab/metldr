@@ -5,6 +5,7 @@
 //! ciphertext, bound to its route, sits in `chrome.storage.local`. Nothing here logs, syncs or
 //! returns a key.
 
+use super::chrome;
 use super::{Kind, Message, Protocol, ROUTES, Request, Role, Route, RouteState};
 use metldr_chat_completions::Chat;
 use metldr_conversation::{TextEvent, Usage};
@@ -25,9 +26,6 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 const SETTINGS: &str = "metldr.gateway";
 const KEYS: &str = "metldr.gateway.keys";
 const PROBE_MS: u32 = 600;
-/// Chrome's on-device model check can stay unresolved (headless Chrome, a model component that
-/// is still registering); past this it counts as absent so `detect` always answers.
-const CHROME_PROBE_MS: i32 = 3_000;
 /// How long a ready route waits for Chrome's answer, and a quick `detect` for a local server's.
 const GRACE_MS: i32 = 150;
 const CONNECT_MS: u32 = 10_000;
@@ -408,10 +406,6 @@ async fn models(route: &Route, base: &str, key: Option<&str>, ms: u32) -> Result
     Ok(super::listed_names(&list))
 }
 
-fn language_model() -> Option<JsValue> {
-    Some(get(&js_sys::global(), "LanguageModel")).filter(|value| value.is_function())
-}
-
 fn timer(ms: i32) -> js_sys::Promise {
     js_sys::Promise::new(&mut |resolve, _| {
         if let Ok(set_timeout) = get(&js_sys::global(), "setTimeout").dyn_into::<js_sys::Function>() {
@@ -420,11 +414,11 @@ fn timer(ms: i32) -> js_sys::Promise {
     })
 }
 
-async fn chrome_ai_state(options: &JsValue) -> &'static str {
-    let Some(model) = language_model() else {
+async fn chrome_ai_state(pictures: bool) -> &'static str {
+    let Some(model) = chrome::language_model() else {
         return "absent";
     };
-    availability(&model, options, None).await
+    availability(&model, &chrome::options(pictures), None).await
 }
 
 async fn availability(
@@ -438,7 +432,7 @@ async fn availability(
     else {
         return "absent";
     };
-    let waits = js_sys::Array::of2(&check, &timer(CHROME_PROBE_MS));
+    let waits = js_sys::Array::of2(&check, &timer(chrome::WAIT_MS));
     // Each availability wait needs its own onabort, even for concurrent requests
     // sharing the same consent signal.
     let signal = signal.map(|s| web_sys::AbortSignal::any(&js_sys::Array::of1(s)));
@@ -498,7 +492,7 @@ async fn state(route: &'static Route, settings: &Value) -> RouteState {
         model: saved(settings, route.id, "model").map(str::to_owned),
     };
     state.state = match route.kind {
-        Kind::Builtin => chrome_ai_state(&JsValue::UNDEFINED).await,
+        Kind::Builtin => chrome_ai_state(false).await,
         Kind::Local if base.is_some() => {
             match models(route, base.as_deref().unwrap_or_default(), None, PROBE_MS).await {
                 Ok(found) => {
@@ -577,6 +571,16 @@ async fn detect(chrome: bool, early: Option<(u32, u64)>) -> Value {
     json!({"routes": routes, "preferred": preferred})
 }
 
+fn change_choice() -> u64 {
+    let next = CHOICE.get().wrapping_add(1);
+    CHOICE.set(next);
+    next
+}
+
+fn check_choice(choice: u64) -> Result<(), Error> {
+    if CHOICE.get() == choice { Ok(()) } else { Err("The selected model changed.".into()) }
+}
+
 async fn connect(
     id: &str,
     key: Option<String>,
@@ -585,6 +589,7 @@ async fn connect(
     select: bool,
 ) -> Result<RouteState, Error> {
     let route = super::route(id).ok_or("Unknown route.")?;
+    let choice = change_choice();
     let mut settings = settings().await;
     let base = super::route_base(
         route,
@@ -603,7 +608,7 @@ async fn connect(
         return Err("That key has characters a key cannot have.".into());
     }
     let listed = match route.kind {
-        Kind::Builtin if chrome_ai_state(&JsValue::UNDEFINED).await != "ready" => {
+        Kind::Builtin if chrome_ai_state(false).await != "ready" => {
             return Err(CHROME_NOT_READY.into());
         }
         Kind::Builtin => Vec::new(),
@@ -621,8 +626,10 @@ async fn connect(
     if select && model.is_none() {
         return Err("The service listed no chat models.".into());
     }
+    check_choice(choice)?;
     if let Some(key) = &key {
         keys::save(route.id, key).await?;
+        check_choice(choice)?;
     }
     let custom = route.id == "chat" || route.kind == Kind::Local;
     let entry = json!({"endpoint": custom.then_some(&base), "model": model});
@@ -640,6 +647,7 @@ async fn connect(
 
 async fn forget(id: &str) -> Result<(), Error> {
     let route = super::route(id).ok_or("Unknown route.")?;
+    change_choice();
     keys::forget(route.id).await?;
     let mut settings = settings().await;
     if let Some(routes) = settings["routes"].as_object_mut() {
@@ -656,7 +664,12 @@ async fn prefer(id: &str, model: String) -> Result<(), Error> {
     if model.len() > 128 || !model.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("That model name is not valid.".into());
     }
+    let choice = change_choice();
+    if route.kind == Kind::Builtin && chrome_ai_state(false).await != "ready" {
+        return Err(CHROME_NOT_READY.into());
+    }
     let mut settings = settings().await;
+    check_choice(choice)?;
     settings["routes"][route.id]["model"] = json!(model);
     settings["preferred"] = json!({"route": route.id, "model": model});
     write(SETTINGS, settings).await
@@ -845,11 +858,11 @@ async fn chrome_ai(
     cancel: &StreamCancel,
     emit: &mut dyn FnMut(&str),
 ) -> Result<String, Error> {
-    let model = language_model().ok_or("Chrome's built-in AI is not available in this browser.")?;
+    let model = chrome::language_model().ok_or("Chrome's built-in AI is not available in this browser.")?;
     let (last, earlier) = messages.split_last().ok_or("Nothing to answer.")?;
     let signal = cancel.signal()?;
     let mut pictures = messages.iter().any(|m| !m.pictures.is_empty());
-    let mut options = pictures::chrome_options(pictures);
+    let mut options = chrome::options(pictures);
     let state = availability(&model, &options, Some(&signal)).await;
     if state != "ready" {
         cancel.check()?;
@@ -858,7 +871,7 @@ async fn chrome_ai(
             return Err(CHROME_NOT_READY.into());
         }
         pictures = super::send_pictures(messages, Some(false), "Chrome built-in AI")?;
-        options = pictures::chrome_options(pictures);
+        options = chrome::options(pictures);
         if availability(&model, &options, Some(&signal)).await != "ready" {
             return Err(CHROME_NOT_READY.into());
         }
@@ -969,10 +982,13 @@ thread_local! {
     // can start new work but cannot revive an earlier request or its queued writes.
     static CONTENT: RefCell<Rc<StreamCancel>> = RefCell::default();
     static CONNECTIONS: RefCell<HashMap<u32, Connection>> = RefCell::new(HashMap::new());
+    // A slow Chrome readiness check cannot overwrite a later selection.
+    static CHOICE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 pub fn withdraw_consent() {
+    change_choice();
     CONTENT.take().stop();
     search_store::reset();
     let streams: Vec<_> = CONNECTIONS.with_borrow(|all| {
