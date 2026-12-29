@@ -444,9 +444,16 @@ async fn keep(
     Ok(())
 }
 
-fn entry(id: String, source: &Source, content: &str, meta: Value) -> Value {
-    json!({"url": format!("rag:{id}"), "id": id, "type": source.kind, "content": content,
-        "metadata": meta, "timestamp": now(), "ttl": CHUNK_KEEP_MS})
+fn entry(id: String, source: &Source, content: String, meta: Value) -> Value {
+    Value::Object([
+        ("url".into(), format!("rag:{id}").into()),
+        ("id".into(), id.into()),
+        ("type".into(), source.kind.into()),
+        ("content".into(), content.into()),
+        ("metadata".into(), meta),
+        ("timestamp".into(), now().into()),
+        ("ttl".into(), CHUNK_KEEP_MS.into()),
+    ].into_iter().collect())
 }
 
 /// Stores `text` from `source` for search unless the same text is stored already.
@@ -470,12 +477,12 @@ async fn index(db: &web_sys::IdbDatabase, text: &str, source: &Source) -> Result
         return Ok(());
     }
     let entries: Vec<Value> = chunks
-        .iter()
+        .into_iter()
         .map(|chunk| {
             let meta = json!({"sourceId": id, "sourceUrl": source.url,
                 "title": source.title,
                 "chunkIndex": chunk.index, "totalChunks": total});
-            entry(chunk_id(chunk.index), source, &chunk.text, meta)
+            entry(chunk_id(chunk.index), source, chunk.text, meta)
         })
         .collect();
     // A page that now cuts into fewer chunks drops the ones past its new end.
@@ -519,7 +526,7 @@ pub(super) async fn search_index_summary(text: String, mut source: Source) -> Re
     let mut done = Ok(());
     let hash = fingerprint(&text);
     if kept_hash(&db, id, None).await.is_none_or(|(kept, _)| kept["contentHash"] != *hash) {
-        let summary = entry(format!("{}:{id}", source.kind), &source, &text, meta);
+        let summary = entry(format!("{}:{id}", source.kind), &source, text, meta);
         done = keep(&db, id, &hash, &[summary], &[]).await;
     }
     db.close();

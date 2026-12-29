@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
 pub enum ContentType {
@@ -18,7 +19,7 @@ pub struct Chunk {
 }
 
 pub fn chunk_for_embedding(text: &str, content_type: ContentType) -> Vec<Chunk> {
-    let text = normalize(text);
+    let text = normalize(text.trim_matches(js_whitespace));
     let (size, overlap) = match content_type {
         ContentType::Email => (800, 120),
         ContentType::Article => (1200, 200),
@@ -60,7 +61,11 @@ pub fn chunk_for_embedding(text: &str, content_type: ContentType) -> Vec<Chunk> 
     chunks
 }
 
-fn normalize(text: &str) -> String {
+fn normalize(text: &str) -> Cow<'_, str> {
+    // Already normalized pages can be split directly in the capture buffer.
+    if !text.contains('\t') && !text.contains("\r\n") && !text.contains("  ") && !text.contains("\n\n\n") {
+        return Cow::Borrowed(text);
+    }
     let mut output = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut newlines = 0;
@@ -85,7 +90,7 @@ fn normalize(text: &str) -> String {
         }
         output.push(ch);
     }
-    output.trim_matches(js_whitespace).to_owned()
+    Cow::Owned(output)
 }
 
 pub(crate) fn js_whitespace(ch: char) -> bool {
