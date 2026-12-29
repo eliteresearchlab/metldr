@@ -1677,20 +1677,25 @@ fn chat_id(key: &str) -> String {
     super::super::stats_id(&crate::pins::page_owner(key))
 }
 
+pub(super) async fn remove_usage(owner: &str, target: Option<&str>) -> Result<(), JsValue> {
+    let mut request = json!({"type":"STATS_CHAT","chat":super::super::stats_id(owner),"action":"delete"});
+    if let Some(to) = target {
+        request["action"] = "move".into();
+        request["target"] = chat_id(to).into();
+    }
+    if !ask_extension(&request).await.is_some_and(|reply| reply["ok"] == true) {
+        return Err(JsValue::NULL);
+    }
+    Ok(())
+}
+
 async fn remove(gone: &[String], target: Option<&str>) -> Result<(), JsValue> {
     if gone.is_empty() { return Ok(()); }
     for key in gone {
         if is_project_key(key) { draft::forget_project(key)?; }
-        let mut request = json!({"type":"STATS_CHAT","chat":chat_id(key),"action":"delete"});
-        if let Some(to) = target {
-            request["action"] = "move".into();
-            request["target"] = chat_id(to).into();
-        }
-        if !ask_extension(&request).await.is_some_and(|reply| reply["ok"] == true) {
-            return Err(JsValue::NULL);
-        }
+        remove_usage(&crate::pins::page_owner(key), target).await?;
     }
-    crate::pins::forget_pages(gone).await?;
+    crate::pins::forget_owners(gone.iter().map(|key| crate::pins::page_owner(key)).collect()).await?;
     let names: js_sys::Array = gone.iter().map(|page| JsValue::from_str(&format!("{SAVED}{page}"))).collect();
     crate::await_call(&store::local()?, "remove", &[names.into()]).await.map(|_| ())
 }

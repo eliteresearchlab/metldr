@@ -226,9 +226,8 @@ pub(crate) async fn confirm(owner: &str, id: &str, requested: &JsValue) -> Resul
     set_permit(id).await
 }
 
-pub(crate) async fn forget_pages(keys: &[String]) -> Result<(), JsValue> {
-    if keys.is_empty() { return Ok(()); }
-    let mut owners: Vec<String> = keys.iter().map(|key| page_owner(key)).collect();
+pub(crate) async fn forget_owners(mut owners: Vec<String>) -> Result<(), JsValue> {
+    if owners.is_empty() { return Ok(()); }
     owners.sort();
     owners.dedup();
     let (tx, store) = open(IdbTransactionMode::Readonly).await?;

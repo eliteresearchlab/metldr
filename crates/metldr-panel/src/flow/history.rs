@@ -13,9 +13,9 @@ use serde_json::json;
 
 #[derive(Clone)]
 pub(crate) struct ConversationRequest {
-    id: String,
-    scope: Scope,
-    change: Change,
+    pub(crate) id: String,
+    pub(crate) scope: Scope,
+    pub(crate) change: Change,
 }
 
 impl FlowClient {
@@ -47,6 +47,7 @@ impl FlowClient {
             .await?
         {
             Reply::History(Response::Changed(receipt)) => Ok(receipt),
+            Reply::History(Response::Stale(_)) => Err(FlowError::HistoryStale),
             Reply::History(Response::Busy) => Err(FlowError::HistoryBusy),
             _ => Err(FlowError::Protocol(
                 "Expected a conversation receipt.".into(),

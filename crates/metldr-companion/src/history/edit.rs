@@ -394,10 +394,43 @@ impl Edit<'_> {
                 .transpose()
         })?;
         let Some(start) = start else { return Ok(None) };
-        let run = storage(|| {
-            self.saved_run(&start.run)?
-                .ok_or_else(|| "saved start has no run".into())
+        storage(|| {
+            if let ReceiptFormat::Scoped { epoch, digest } = &start.format
+                && (*epoch == 0
+                    || digest.len() != 64
+                    || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            {
+                return Err("invalid saved scoped receipt".into());
+            }
+            Ok(())
         })?;
+        let wrong_scope = expected.store != self.profile.store
+            || expected.conversation != start.conversation
+            || matches!(&start.format, ReceiptFormat::Scoped { epoch, .. } if *epoch != expected.epoch);
+        let run = storage(|| self.saved_run(&start.run))?;
+        let Some(run) = run else {
+            storage(|| record_number(&self.profile, &start.run))?;
+            let deleted = self.conversation_deleted(&start.conversation)?;
+            let launch_absent = storage(|| {
+                Ok(self
+                    .write
+                    .open_table(LAUNCHES)?
+                    .get(start.run.as_str())?
+                    .is_none())
+            })?;
+            if let Some(delete_epoch) = deleted
+                && launch_absent
+            {
+                if matches!(&start.format, ReceiptFormat::Scoped { epoch, .. } if *epoch > delete_epoch) {
+                    return storage(|| Err("saved start receipt postdates deletion".into()));
+                }
+                if wrong_scope {
+                    return Err("request identity already names a different input route or scope".into());
+                }
+                return Err(crate::history_io::ReadError::Stale.into());
+            }
+            return storage(|| Err("saved start has no run".into()));
+        };
         let launch: Record<Launch> = storage(|| {
             record(self.write, LAUNCHES, &start.run)?
                 .ok_or_else(|| "saved start has no launch".into())
@@ -413,21 +446,7 @@ impl Edit<'_> {
             }
             Ok(())
         })?;
-
-        storage(|| {
-            if let ReceiptFormat::Scoped { epoch, digest } = &start.format
-                && (*epoch == 0
-                    || digest.len() != 64
-                    || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            {
-                return Err("invalid saved scoped receipt".into());
-            }
-            Ok(())
-        })?;
-        if expected.store != self.profile.store
-            || expected.conversation != start.conversation
-            || matches!(&start.format, ReceiptFormat::Scoped{epoch,..} if *epoch!=expected.epoch)
-        {
+        if wrong_scope {
             return Err("request identity already names a different input route or scope".into());
         }
         Ok(Some((start, launch.value)))
@@ -722,9 +741,7 @@ impl Edit<'_> {
     }
 
     fn valid_id(&self, id: &str) -> bool {
-        id.strip_prefix(&format!("{}:", self.profile.store))
-            .and_then(|id| id.parse::<u64>().ok())
-            .is_some_and(|id| id > 0 && id < self.profile.next)
+        record_number(&self.profile, id).is_ok()
     }
 
     fn checked<T>(&self, result: Result<T>) -> Result<T> {

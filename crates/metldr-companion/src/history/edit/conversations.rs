@@ -9,11 +9,15 @@ use metldr_history_pages::Counter;
 use redb::{ReadableTable, ReadableTableMetadata, Table};
 use serde::{Deserialize, Serialize};
 
+mod delete;
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ConversationChange {
     Create,
     Select { conversation: String },
+    Delete,
+    CheckDelete,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -103,30 +107,57 @@ impl Edit<'_> {
                     {
                         return Err("saved selection receipt differs".into());
                     }
-                    self.saved_conversation(&receipt.expected.conversation)?;
-                    self.saved_conversation(&receipt.original.conversation)?;
-                    match &receipt.change {
-                        ConversationChange::Create
-                            if receipt.original.conversation != receipt.expected.conversation =>
-                        {
-                            
-                        }
-                        ConversationChange::Select { conversation }
-                            if *conversation == receipt.original.conversation =>
-                        {
-                            
-                        }
-                        _ => return Err("saved selection outcome differs".into()),
-                    }
                     Ok(())
                 })?;
-                if receipt.expected != *expected || receipt.change != change {
+                let from = receipt.expected.conversation.as_str();
+                let to = receipt.original.conversation.as_str();
+                let valid = match &receipt.change {
+                    ConversationChange::Create | ConversationChange::Delete => from != to,
+                    ConversationChange::Select { conversation } => conversation == to,
+                    ConversationChange::CheckDelete => false,
+                };
+                if !valid {
+                    return storage(|| Err("saved selection outcome differs".into()));
+                }
+                let epoch = receipt.original.epoch;
+                let replacement_deleted = self.check_receipt_conversation(to, epoch)?;
+                let deleted = if receipt.change == ConversationChange::Delete {
+                    storage(|| {
+                        let number = conversation_number(&self.profile, from)?;
+                        if self.write.open_table(CONVERSATIONS)?.get(from)?.is_some()
+                            || self
+                                .write
+                                .open_table(CONVERSATION_ORDER)?
+                                .get(number)?
+                                .is_some()
+                        {
+                            return Err("deleted conversation is still present".into());
+                        }
+                        Ok(())
+                    })?;
+                    // A later deletion of the replacement does not undo this receipt.
+                    false
+                } else {
+                    self.check_receipt_conversation(from, epoch)? || replacement_deleted
+                };
+                let matches_change = if change == ConversationChange::CheckDelete {
+                    receipt.change == ConversationChange::Delete
+                } else {
+                    receipt.change == change
+                };
+                if receipt.expected != *expected || !matches_change {
                     return Err("request identity already names another conversation change".into());
+                }
+                if deleted {
+                    return Err(crate::history_io::ReadError::Stale.into());
                 }
                 return Ok(ConversationChanged {
                     original: receipt.original,
                     current: selection(&self.profile),
                 });
+            }
+            if change == ConversationChange::CheckDelete {
+                return Err(crate::history_io::ReadError::Stale.into());
             }
             if storage(|| Ok(self.write.open_table(STARTS)?.get(request)?.is_some()))? {
                 return Err("request identity already names a run".into());
@@ -145,32 +176,7 @@ impl Edit<'_> {
                 .checked_add(1)
                 .ok_or("selection epoch capacity reached")?;
             let conversation = match &change {
-                ConversationChange::Create => {
-                    let id = self.id()?;
-                    let row = Conversation {
-                        id: id.clone(),
-                        title: "New conversation".into(),
-                        source: None,
-                    };
-                    storage(|| {
-                        let number = conversation_number(&self.profile, &id)?;
-                        if self
-                            .write
-                            .open_table(CONVERSATIONS)?
-                            .insert(id.as_str(), encode(&row)?.as_slice())?
-                            .is_some()
-                            || self
-                                .write
-                                .open_table(CONVERSATION_ORDER)?
-                                .insert(number, id.as_str())?
-                                .is_some()
-                        {
-                            return Err("conversation identity already exists".into());
-                        }
-                        Ok(())
-                    })?;
-                    id
-                }
+                ConversationChange::Create => self.create_conversation()?,
                 ConversationChange::Select { conversation } => {
                     conversation_number(&self.profile, conversation)?;
                     if !storage(|| {
@@ -183,6 +189,20 @@ impl Edit<'_> {
                         return Err("unknown conversation".into());
                     }
                     self.saved_conversation(conversation)?.id
+                }
+                ConversationChange::Delete => {
+                    let next = self.create_conversation()?;
+                    storage(|| {
+                        delete::remove_conversation(
+                            self.write,
+                            &self.profile,
+                            &expected.conversation,
+                        )
+                    })?;
+                    next
+                }
+                ConversationChange::CheckDelete => {
+                    return Err(crate::history_io::ReadError::Stale.into());
                 }
             };
             self.profile.selected = conversation;
@@ -250,7 +270,10 @@ impl Edit<'_> {
                     continue;
                 }
                 if page.conversations.len() == PAGE {
-                    page.next = Some(Cursor { anchor: Counter(anchor), before: Counter(last) });
+                    page.next = Some(Cursor {
+                        anchor: Counter(anchor),
+                        before: Counter(last),
+                    });
                     break;
                 }
                 last = number;
@@ -373,11 +396,82 @@ impl Edit<'_> {
         })
     }
 
+    fn create_conversation(&mut self) -> Result<String> {
+        let id = self.id()?;
+        let row = Conversation {
+            id: id.clone(),
+            title: "New conversation".into(),
+            source: None,
+        };
+        storage(|| {
+            let number = conversation_number(&self.profile, &id)?;
+            if self
+                .write
+                .open_table(CONVERSATIONS)?
+                .insert(id.as_str(), encode(&row)?.as_slice())?
+                .is_some()
+                || self
+                    .write
+                    .open_table(CONVERSATION_ORDER)?
+                    .insert(number, id.as_str())?
+                    .is_some()
+            {
+                return Err("conversation identity already exists".into());
+            }
+            Ok(())
+        })?;
+        Ok(id)
+    }
+
     pub(super) fn require_run_request(&self, request: &str) -> Result<()> {
         if storage(|| Ok(self.write.open_table(SELECTIONS)?.get(request)?.is_some()))? {
             return Err("request identity already names a conversation change".into());
         }
         Ok(())
+    }
+
+    fn check_receipt_conversation(&self, id: &str, epoch: u64) -> Result<bool> {
+        if let Some(delete_epoch) = self.conversation_deleted(id)? {
+            if epoch > delete_epoch {
+                return storage(|| Err("saved selection receipt postdates deletion".into()));
+            }
+            return Ok(true);
+        }
+        self.saved_conversation(id)?;
+        Ok(false)
+    }
+
+    /// Returns the `Delete` receipt's `expected.epoch` only when `id` is absent from both
+    /// conversation tables and has a valid `Delete` receipt.
+    pub(super) fn conversation_deleted(&self, id: &str) -> Result<Option<u64>> {
+        let number = storage(|| conversation_number(&self.profile, id))?;
+        storage(|| {
+            if self.write.open_table(CONVERSATIONS)?.get(id)?.is_some()
+                || self
+                    .write
+                    .open_table(CONVERSATION_ORDER)?
+                    .get(number)?
+                    .is_some()
+            {
+                return Ok(None);
+            }
+            for entry in self.write.open_table(SELECTIONS)?.iter()? {
+                let (_, bytes) = entry?;
+                let receipt: Receipt = decode(bytes.value())?;
+                if matches!(receipt.change, ConversationChange::Delete)
+                    && receipt.expected.store == self.profile.store
+                    && receipt.original.store == self.profile.store
+                    && receipt.expected.conversation == id
+                    && receipt.original.conversation != id
+                    && receipt.expected.epoch > 0
+                    && receipt.expected.epoch.checked_add(1) == Some(receipt.original.epoch)
+                    && receipt.original.epoch <= self.profile.epoch
+                {
+                    return Ok(Some(receipt.expected.epoch));
+                }
+            }
+            Ok(None)
+        })
     }
 
     pub(super) fn saved_conversation(&self, id: &str) -> Result<Conversation> {
@@ -404,7 +498,10 @@ impl Edit<'_> {
             let row: Conversation = decode(rows.get(id)?.ok_or("conversation is absent")?.value())?;
             if row.id != id
                 || row.title.len() > TITLE
-                || row.source.as_ref().is_some_and(|source| !self.valid_id(source))
+                || row
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| !self.valid_id(source))
             {
                 return Err("saved conversation differs".into());
             }
