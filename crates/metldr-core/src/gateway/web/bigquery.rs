@@ -6,6 +6,7 @@ use web_sys::{AbortSignal, Headers, RequestCache, RequestCredentials, RequestIni
 
 const TIMEOUT_MS: u32 = 20_000;
 const MAX_TOKEN_BYTES: usize = 8_192;
+const TTL_MS: i32 = 300_000;
 
 fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= MAX_TOKEN_BYTES && token.bytes().all(|b| b.is_ascii_graphic())
@@ -52,8 +53,6 @@ async fn post(plan: &Plan, token: &str, preview: bool, signal: &AbortSignal) -> 
     Ok(bytes)
 }
 
-const TTL_MS: i32 = 300_000;
-
 // A ready estimate belongs to one panel and one unconsumed request.
 // The timer retains only a weak handle. Disconnect drops the token immediately.
 pub(super) struct Pending {
@@ -79,8 +78,9 @@ fn take_preview(connection: u32, preview: u64) -> Result<(Plan, String, f64), Er
 
 fn remember(connection: u32, stop: &Rc<StreamCancel>, plan: Plan, token: String) {
     CONNECTIONS.with_borrow_mut(|all| {
-        if let Some(q) = all.get_mut(&connection).and_then(|c| c.query.as_mut()).filter(|q| Rc::ptr_eq(&q.stop, stop)) {
-            q.ready = Some((plan, token, js_sys::Date::now() + TTL_MS as f64));
+        let Some(current) = all.get_mut(&connection).and_then(|c| c.query.as_mut()) else { return };
+        if Rc::ptr_eq(&current.stop, stop) {
+            current.ready = Some((plan, token, js_sys::Date::now() + TTL_MS as f64));
         }
     });
     let weak = Rc::downgrade(stop);

@@ -6,12 +6,6 @@ pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const ROWS: usize = 100;
 const FIELDS: usize = 32;
 
-pub enum Select<'a> {
-    Fields(&'a [&'a str]),
-    Count,
-    GroupCount(&'a str),
-}
-
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryBody<'a> {
@@ -49,18 +43,8 @@ pub enum Selection {
 }
 
 impl Selection {
-    pub fn plan(&self, source: &str, limit: &str) -> Result<Plan, Error> {
-        if !limit.bytes().all(|b| b.is_ascii_digit()) { return Err(Error::Limit); }
-        let names: Vec<&str>;
-        let select = match self {
-            Self::Fields(fields) => {
-                names = fields.iter().map(String::as_str).collect();
-                Select::Fields(&names)
-            }
-            Self::Count => Select::Count,
-            Self::GroupCount(name) => Select::GroupCount(name),
-        };
-        Plan::new(source, select, limit.parse().map_err(|_| Error::Limit)?)
+    pub fn plan(self, source: &str, limit: &str) -> Result<Plan, Error> {
+        Plan::new(source, self, decimal(Some(limit)).map_err(|_| Error::Limit)?)
     }
 }
 
@@ -98,7 +82,7 @@ fn identifier(s: &str, max: usize) -> bool {
 }
 
 impl Plan {
-    pub fn new(source: &str, select: Select<'_>, maximum_bytes_billed: u64) -> Result<Self, Error> {
+    pub fn new(source: &str, select: Selection, maximum_bytes_billed: u64) -> Result<Self, Error> {
         if !(1..=i64::MAX as u64).contains(&maximum_bytes_billed) { return Err(Error::Limit); }
         let mut parts = source.split('.');
         let (Some(project), Some(dataset), Some(table), None) = (parts.next(), parts.next(), parts.next(), parts.next())
@@ -108,27 +92,25 @@ impl Plan {
             || !identifier(dataset, 1024) || !identifier(table, 1024) {
             return Err(Error::Source);
         }
-        let (fields, count, group): (&[&str], _, _) = match &select {
-            Select::Fields(names) if (1..=FIELDS).contains(&names.len()) => (names, false, false),
-            Select::Fields(_) => return Err(Error::Fields),
-            Select::Count => (&[], true, false),
-            Select::GroupCount(name) => (std::slice::from_ref(name), true, true),
+        let (mut columns, count, group) = match select {
+            Selection::Fields(names) if (1..=FIELDS).contains(&names.len()) => (names, false, false),
+            Selection::Fields(_) => return Err(Error::Fields),
+            Selection::Count => (Vec::new(), true, false),
+            Selection::GroupCount(name) => (vec![name], true, true),
         };
-        let mut columns = Vec::<String>::with_capacity(fields.len() + usize::from(count));
         let mut sql = String::from("SELECT ");
-        for &field in fields {
-            if !identifier(field, 300) || columns.iter().any(|c| c.eq_ignore_ascii_case(field)) {
+        for (i, field) in columns.iter().enumerate() {
+            if !identifier(field, 300) || columns[..i].iter().any(|c| c.eq_ignore_ascii_case(field)) {
                 return Err(Error::Fields);
             }
-            if !columns.is_empty() { sql.push_str(", "); }
+            if i > 0 { sql.push_str(", "); }
             sql.push('`');
             sql.push_str(field);
             sql.push('`');
-            columns.push(field.to_owned());
         }
         if count {
             if group { sql.push_str(", "); }
-            let alias = if group && fields[0].eq_ignore_ascii_case("row_count") { "_row_count" } else { "row_count" };
+            let alias = if group && columns[0].eq_ignore_ascii_case("row_count") { "_row_count" } else { "row_count" };
             sql.push_str("COUNT(*) AS ");
             sql.push_str(alias);
             columns.push(alias.into());

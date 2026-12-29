@@ -99,7 +99,8 @@ impl Panel {
     fn receive(&mut self, reply: Option<Value>, tx: &mut Tx) -> Result<(), String> {
         let reply = reply.ok_or(INTERRUPTED)?;
         let preview = matches!(self.stage, Stage::Estimating);
-        if reply["id"] != (if preview { 1 } else { 2 }) { return Ok(()); }
+        let expected = if preview { 1 } else { 2 };
+        if reply["id"] != expected { return Ok(()); }
         if reply["ok"] != true {
             return Err(reply["error"].as_str().unwrap_or(INTERRUPTED).into());
         }
@@ -116,7 +117,11 @@ impl Panel {
                 serde_json::from_value(reply).map_err(|_| INTERRUPTED)?;
             self.link = None;
             let rows = data.rows.into_iter().map(|row| row.into_iter()
-                .map(|v| v.unwrap_or_else(|| "NULL".into())).collect()).collect();
+                .map(|v| match v {
+                    None => "NULL".into(),
+                    Some(text) if text == "NULL" || text.is_empty() || text.starts_with('"') => json!(text).to_string(),
+                    Some(text) => text,
+                }).collect()).collect();
             self.stage = Stage::Results { columns: data.columns, rows, truncated: data.truncated };
             tx.focus("bq-new");
         }
@@ -209,14 +214,15 @@ impl Panel {
                     .child(pins::plain(s, sql, true))
                     .child(cards::facts(p, [
                         cards::fact(p, t, "Send to", "bigquery.googleapis.com"),
-                        cards::fact(p, t, "Estimated bytes", estimate),
+                        cards::fact(p, t, "Estimate", format!("{estimate} bytes")),
                         cards::fact(p, t, "Billing limit", format!("{} bytes", self.limit.text.trim())),
                     ]))
                     .child(cards::note(p, t, "Google may bill the project up to your limit. The estimate expires in five minutes. Results stay out of chat."))
                     .child(rows::actions(cancel(), rows::action(s, "bq-run", "Run query", true, true, Cue::Press, Self::run)))
             }
             Stage::Results { columns, rows, truncated } => {
-                let appearance = s.preferences.snapshot().map(|look| (look.theme_key(), look.size_key(), look.key_color().key()));
+                let appearance = s.preferences.snapshot()
+                    .map(|look| (look.theme_key(), look.size_key(), look.key_color().key()));
                 let count = if *truncated { format!("Showing {} rows · More available", rows.len()) }
                     else if rows.len() == 1 { "1 row".into() } else { format!("{} rows", rows.len()) };
                 stack()
