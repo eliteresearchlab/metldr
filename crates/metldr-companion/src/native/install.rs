@@ -372,14 +372,17 @@ mod checks {
         super::install_at(&root, &browsers, &first, &id).unwrap();
         assert_eq!(kept(), None, "the same companion again keeps nothing");
         super::install_at(&root, &browsers, &second, &id).unwrap();
-        assert_eq!((installed(), kept()), (b"companion 2".to_vec(), Some(b"companion 1".to_vec())));
+        let updated = (installed(), kept());
+        assert_eq!(updated, (b"companion 2".to_vec(), Some(b"companion 1".to_vec())));
+
         let blocked = [browsers[0].clone(), ("Edge", first.join("NativeMessagingHosts"))];
         assert!(super::install_at(&root, &blocked, &first, &"b".repeat(32)).is_err());
-        assert_eq!((installed(), kept()), (b"companion 2".to_vec(), Some(b"companion 1".to_vec())));
+        assert_eq!((installed(), kept()), updated);
+
         super::rollback_at(&root).unwrap();
         assert_eq!((installed(), kept()), (b"companion 1".to_vec(), Some(b"companion 2".to_vec())));
         super::rollback_at(&root).unwrap();
-        assert_eq!(installed(), b"companion 2".to_vec());
+        assert_eq!((installed(), kept()), updated);
         let manifest = hosts.join("io.metldr.first_flow.json");
         assert!(manifest.is_file());
         super::uninstall_at(&root, &browsers).unwrap();
