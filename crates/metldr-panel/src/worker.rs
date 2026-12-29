@@ -7,7 +7,7 @@ use wasm_bindgen::{closure::Closure, prelude::*};
 
 use crate::{
     MAX_FRAME, PANEL_PORT, WIRE_VERSION, browser_background, call, chrome_api, err, get,
-    js_message, listen, model::RunId, string_property,
+    js_message, listen, model::RunId, object, string_property,
 };
 
 mod profile;
@@ -43,6 +43,58 @@ pub async fn ensure_welcome_tab() -> Result<bool, JsValue> {
         crate::await_call(&tabs, "create", &[options]).await?;
     }
     Ok(true)
+}
+
+// Pages open before installation need the same isolated script as a new page.
+// Keep the complete URLs in the browser, including file paths and query strings.
+#[wasm_bindgen]
+pub async fn inject_open_tabs(tabs: js_sys::Array) -> Result<(), JsValue> {
+    let url = get(&js_sys::global(), "URL")?.dyn_into::<js_sys::Function>()?;
+    let mut files = None;
+    for tab in tabs.iter() {
+        let Some(id) = get(&tab, "id")?.as_f64() else { continue };
+        if !(0.0..=i32::MAX as f64).contains(&id) || id.fract() != 0.0 { continue; }
+        let address = get(&tab, "url")?;
+        let Ok(parsed) = js_sys::Reflect::construct(&url, &js_sys::Array::of1(&address)) else { continue };
+        let parsed = parsed.unchecked_into::<web_sys::Url>();
+        if crate::site::protected(&parsed) { continue; }
+        let script = match parsed.protocol().as_str() {
+            "https:" if parsed.hostname() == "mail.google.com" => "gmail.js",
+            "https:" | "http:" => "content.js",
+            "file:" => {
+                if files.is_none() {
+                    files = Some(crate::await_call(&chrome_api("extension")?, "isAllowedFileSchemeAccess", &[])
+                        .await.is_ok_and(|v| v == true));
+                }
+                if files != Some(true) { continue; }
+                "content.js"
+            }
+            _ => continue,
+        };
+        // A tab can close, navigate or deny injection independently of the others.
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = inject_document(id as i32, address, script).await;
+        });
+    }
+    Ok(())
+}
+
+async fn inject_document(tab: i32, address: JsValue, script: &str) -> Result<(), JsValue> {
+    let target = object(&[("tabId", tab.into()), ("frameId", 0.into())])?;
+    let frame = crate::await_call(&chrome_api("webNavigation")?, "getFrame", &[target]).await?;
+    if get(&frame, "url")? != address || get(&frame, "errorOccurred")? != false
+        || get(&frame, "documentLifecycle")? != "active" {
+        return Ok(());
+    }
+    // Pin the document. A navigation after getFrame must never put Gmail's script on a different site.
+    let document = get(&frame, "documentId")?;
+    if !document.is_string() || !document.is_truthy() { return Ok(()); }
+    let documents = js_sys::Array::of1(&document);
+    let target = object(&[("tabId", tab.into()), ("documentIds", documents.into())])?;
+    let files = js_sys::Array::of1(&script.into());
+    let request = object(&[("target", target), ("files", files.into())])?;
+    crate::await_call(&chrome_api("scripting")?, "executeScript", &[request]).await?;
+    Ok(())
 }
 
 const HOST: &str = "io.metldr.first_flow";

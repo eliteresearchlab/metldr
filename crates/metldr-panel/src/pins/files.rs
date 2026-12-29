@@ -11,13 +11,7 @@ const BINARY: &str = "Choose text, DOCX, ODT, PDF, CSV, TSV, XLSX or ODS.";
 const LARGE: &str = "This file is too large for the prompt.";
 const EMPTY: &str = "This file is empty.";
 
-fn object(fields: &[(&str, JsValue)]) -> Result<JsValue, JsValue> {
-    let options = js_sys::Object::new();
-    for (name, value) in fields {
-        js_sys::Reflect::set(&options, &(*name).into(), value)?;
-    }
-    Ok(options.into())
-}
+use crate::object;
 
 fn kind(handle: &JsValue) -> Option<String> {
     crate::get(handle, "kind").ok()?.as_string()
