@@ -36,20 +36,20 @@ fn accepted_now(state: &mut State, _: &mut Tx) {
 pub(super) fn view(state: &State) -> El {
     let (p, typography) = (state.preferences.palette(), state.preferences.typography());
     let point = |(title, text): (&str, &str)| {
-        let title = typography.text(title).font(typography.font(13.0, 500.0)).color(p.ink).role("heading").level(2);
-        col().w_full().gap(4.0).child(title).child(typography.text(text).wrap().color(p.ink_2))
+        let title = typography.text(title).font(d::action(typography)).color(p.ink).role("heading").level(2);
+        col().w_full().gap(d::HINT).child(title).child(typography.text(text).wrap().color(p.ink_2))
     };
     let error = state.updates.as_ref().and_then(|updates| updates.presentation.borrow().error.clone());
     let label = "Accept and continue";
-    let accept = row().key("data-use-accept").min_h(44.0).px(16.0).items_center().radius(8.0).fill(p.ink).label(label).child(typography.legend(label).color(p.surface));
+    let accept = row().key("data-use-accept").min_h(d::TARGET).px(d::INSET).items_center().radius(p.action_radius()).fill(p.ink).label(label).child(typography.legend(label).color(p.surface));
     let accept = metldr_ui::button::button(accept, Default::default(), accepted_now).press_scale(theme::PRESS_SCALE);
     let policy = conversations::sheet_button(p, typography, "Privacy policy", "data-use-policy".into(), true, open_policy);
     col()
         .key("data-use")
         .w_full()
-        .gap(16.0)
+        .gap(d::INSET)
         .child(hero(typography, "How metldr uses your data", false).color(p.ink).role("heading").level(1))
         .children(POINTS.map(point))
         .children(error.map(|error| typography.text(error).role("status").wrap().color(p.red)))
-        .child(row().flex_wrap().items_center().gap(8.0).child(accept).child(policy))
+        .child(row().flex_wrap().items_center().gap(d::PAD).child(accept).child(policy))
 }
