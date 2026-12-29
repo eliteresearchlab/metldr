@@ -96,6 +96,21 @@ struct Node {
     listeners: u8,
 }
 
+fn detach_children(nodes: &mut Cow<'_, [Node]>, id: u32) {
+    // Parents precede their children. A detached parent removes its whole subtree.
+    for child in id as usize..nodes.len() {
+        let parent = nodes[child].parent;
+        if !nodes[child].present || parent == 0 {
+            continue;
+        }
+        if parent == id || !nodes[parent as usize - 1].present {
+            let child = &mut nodes.to_mut()[child];
+            child.present = false;
+            child.listeners = 0;
+        }
+    }
+}
+
 #[cfg_attr(feature = "guest", wasm_bindgen)]
 pub struct DomSession {
     binding: Binding,
@@ -183,18 +198,7 @@ impl DomSession {
             match operation {
                 Operation::SetText { text, .. } => {
                     bounded_text(text, MAX_TEXT_BYTES)?;
-                    let id = operation.node().get();
-                    for child in index + 1..nodes.len() {
-                        if !nodes[child].present {
-                            continue;
-                        }
-                        let parent = nodes[child].parent;
-                        if parent == id || (parent != 0 && !nodes[parent as usize - 1].present) {
-                            let child = &mut nodes.to_mut()[child];
-                            child.present = false;
-                            child.listeners = 0;
-                        }
-                    }
+                    detach_children(&mut nodes, operation.node().get());
                 }
                 Operation::SetValue { value, .. } => bounded_text(value, MAX_TEXT_BYTES)?,
                 Operation::SetDisabled { .. } => {}
