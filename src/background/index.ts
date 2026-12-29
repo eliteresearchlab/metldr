@@ -1,5 +1,6 @@
 import '@inboxsdk/core/background';
 import initWorker, { accept_panel, address_bar_draft, background_message, withdraw_schedule_consent, gateway_accept, openrouter_return, schedule, schedule_index, stop_all_runs } from '../../crates/metldr-panel/pkg/metldr_panel';
+import { DATA_USE_VERSION } from '../content-ui/accepted';
 import { taskBridge } from '../../extension/tasks.js';
 import workerWasmUrl from '../../crates/metldr-panel/pkg/metldr_panel_bg.wasm?url';
 
@@ -115,7 +116,6 @@ chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === SCHEDULES) catch
 // Keep only the latest update per tab while the worker is busy. A page can change its
 // title much faster than Chrome can read storage. Only the worker can authorize a run.
 // Until Chrome confirms consent, retain only the tab ID. Read its current title afterwards.
-const DATA_USE_VERSION = 1;
 const titles = new Map<number, { url: string; title: string } | null>();
 let accepted: boolean | undefined;
 let consentEpoch = 0;
