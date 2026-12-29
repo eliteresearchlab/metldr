@@ -291,9 +291,8 @@ async fn store(
         for (group, json) in groups {
             let record = js_sys::Object::new();
             let json = js_sys::Uint8Array::from(json.as_slice());
-            for (name, value) in [("word", group_key(group, letter)), ("json", json.into())] {
-                js_sys::Reflect::set(&record, &name.into(), &value)?;
-            }
+            js_sys::Reflect::set(&record, &"word".into(), &group_key(group, letter))?;
+            js_sys::Reflect::set(&record, &"json".into(), &json)?;
             store.put(&record)?;
         }
         Ok(())
