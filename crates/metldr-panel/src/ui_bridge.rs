@@ -500,18 +500,18 @@ impl Core {
         }
         let finished = run.status.is_terminal();
         if let Some(ledger) = run.ledger.as_ref().filter(|_| finished) {
-            record_run(ledger, run.route.model());
+            record_run(ledger, &run.route);
         }
         Ok(finished)
     }
 }
 
 /// Counts a finished companion run in the extension's Stats, as the gateway counts its chats.
-fn record_run(ledger: &metldr_conversation::Ledger, model: &str) {
-    let total = ledger.total();
-    let (input, output, ms) = (total.input, total.output, ledger.ms);
-    let event = serde_json::json!({"kind":"run","input":input,"output":output,"ms":ms,"model":model});
-    let message = serde_json::json!({"type":"STATS_RECORD","event":event});
+fn record_run(ledger: &metldr_conversation::Ledger, route: &crate::model::RunRoute) {
+    let message = serde_json::json!({"type":"STATS_RECORD","event":{
+        "kind":"run", "usage":ledger.total(), "ms":ledger.ms,
+        "model":route.model(), "remote":crate::run_display::api_remote(route)
+    }});
     let sent = crate::chrome_api("runtime").and_then(|runtime| {
         let message = js_sys::JSON::parse(&message.to_string())?;
         crate::call(&runtime, "sendMessage", &[message])

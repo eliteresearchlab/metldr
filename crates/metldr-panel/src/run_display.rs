@@ -79,20 +79,24 @@ pub(crate) fn usd(value: f64) -> String {
     }
 }
 
-/// The cost of a run on an API route: priced, local, or unpriced.
-fn cost(route: &RunRoute, usage: metldr_conversation::Usage) -> Option<String> {
-    let (endpoint, model) = match route {
-        RunRoute::HttpsMessages { endpoint, model, .. }
-        | RunRoute::HttpsChatCompletions { endpoint, model, .. }
-        | RunRoute::HttpsResponses { endpoint, model, .. }
-        | RunRoute::HttpsGoogleInteractions { endpoint, model, .. }
-        | RunRoute::Text { endpoint, model, .. } => (endpoint, model),
+/// Installed agents manage their own billing, even when their model name is familiar.
+pub(crate) fn api_remote(route: &RunRoute) -> Option<bool> {
+    let endpoint = match route {
+        RunRoute::HttpsMessages { endpoint, .. }
+        | RunRoute::HttpsChatCompletions { endpoint, .. }
+        | RunRoute::HttpsResponses { endpoint, .. }
+        | RunRoute::HttpsGoogleInteractions { endpoint, .. }
+        | RunRoute::Text { endpoint, .. } => endpoint,
         _ => return None,
     };
-    if endpoint.starts_with("http://") {
+    Some(!metldr_core::gateway::loopback_base(endpoint))
+}
+
+fn cost(route: &RunRoute, usage: metldr_conversation::Usage) -> Option<String> {
+    if !api_remote(route)? {
         return Some("local".into());
     }
-    Some(match metldr_conversation::price(model) {
+    Some(match metldr_conversation::price(route.model()) {
         Some(price) => usd(usage.cost(price)?),
         None => "Unpriced".into(),
     })

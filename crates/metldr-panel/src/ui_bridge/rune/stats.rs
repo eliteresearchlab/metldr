@@ -23,7 +23,9 @@ struct Summary {
     emails: f64,
     tokens_input: f64,
     tokens_output: f64,
-    cost_usd: f64,
+    cost_usd: Option<f64>,
+    cost_partial: bool,
+    tokens_partial: bool,
     avg_response_ms: Option<f64>,
     fastest_response_ms: Option<f64>,
     current_streak: u32,
@@ -140,10 +142,14 @@ impl Stats {
                 format!("{}, {}, {}", count(s.pages), count(s.pdfs), count(s.emails)),
             ),
             (
-                "Tokens in, out",
-                format!("{}, {}", count(s.tokens_input), count(s.tokens_output)),
+                if s.tokens_partial { "Tokens (partial)" } else { "Tokens in, out" },
+                if s.tokens_partial && s.tokens_input == 0.0 && s.tokens_output == 0.0 {
+                    "Unknown".into()
+                } else {
+                    format!("{}, {}", count(s.tokens_input), count(s.tokens_output))
+                },
             ),
-            ("API cost", crate::run_display::usd(s.cost_usd)),
+            chat_cost(s),
             (
                 "Average answer",
                 s.avg_response_ms.map_or("None yet".into(), duration),
@@ -185,6 +191,19 @@ impl Stats {
                 .child(col().w_full().gap(4.0).children(rows));
         }
         out
+    }
+}
+
+fn chat_cost(s: &Summary) -> (&'static str, String) {
+    match s.cost_usd {
+        Some(amount) if amount > 0.0 => {
+            let cost = crate::run_display::usd(amount);
+            let label = if s.cost_partial { "Est. API cost (partial)" } else { "Est. API cost" };
+            (label, cost)
+        }
+        Some(_) if !s.cost_partial => ("API cost", crate::run_display::usd(0.0)),
+        None if s.chat_messages == 0.0 => ("API cost", "No chats".into()),
+        _ => ("API cost", "Unpriced".into()),
     }
 }
 

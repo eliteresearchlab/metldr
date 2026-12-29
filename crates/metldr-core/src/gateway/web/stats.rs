@@ -39,9 +39,13 @@ pub(super) async fn stats_summary(days: u32) -> JsValue {
 }
 
 /// Adds one answered chat to today's record, priced when it went to a `remote` provider.
-pub(super) async fn record_chat(usage: &Value, ms: f64, model: &str, remote: bool) {
+pub(super) async fn record_chat(usage: &Value, ms: f64, model: &str, remote: Option<bool>) {
     let usage: metldr_conversation::Usage = serde_json::from_value(usage.clone()).unwrap_or_default();
-    let cost = metldr_conversation::price(model).filter(|_| remote).and_then(|price| usage.cost(price));
+    let cost = match remote {
+        Some(true) => metldr_conversation::price(model).and_then(|price| usage.cost(price)),
+        Some(false) => Some(0.0),
+        None => None,
+    };
     record(&stats::Event::Chat { tokens: usage.input.zip(usage.output), cost, ms, model }).await;
 }
 
@@ -66,7 +70,7 @@ pub(super) async fn record(event: &stats::Event<'_>) {
 
 /// Counts what the extension's page tools did: `{kind: "summary", email, wordsIn, wordsOut,
 /// tokensOut, ms, model, url}`, `{kind: "lookup"}` or `{kind: "replies", count}`; and a finished
-/// companion run, `{kind: "run", input, output, ms, model}`, as one chat.
+/// companion run, `{kind: "run", usage, remote, ms, model}`, as one chat.
 pub(super) async fn stats_record(event: &Value) {
     let number = |key: &str| event[key].as_f64().unwrap_or(0.0);
     let text = |key: &str| event[key].as_str().unwrap_or_default();
@@ -83,6 +87,10 @@ pub(super) async fn stats_record(event: &Value) {
             };
             record(&summary).await;
         }
+        "run" if event.get("usage").is_some() => {
+            record_chat(&event["usage"], number("ms"), text("model"), event["remote"].as_bool()).await;
+        }
+        // Panels still open during an update send counts without route information.
         "run" => {
             let tokens = event["input"].as_u64().zip(event["output"].as_u64());
             record(&stats::Event::Chat { tokens, cost: None, ms: number("ms"), model: text("model") }).await;
