@@ -483,17 +483,17 @@ async function injectOpenTabs(): Promise<void> {
 
 // Installation can precede the first normal window. Keep the request through a
 // worker restart, and serialize window events so only one can open the tab.
-let welcomeWork = Promise.resolve();
+let welcomeWork: Promise<void> | undefined;
 
 function openWelcome(install = false): void {
-  if (!install && welcomePending === false) return;
-  welcomeWork = welcomeWork.then(async () => {
-    if (install) {
-      welcomePending = true;
-      await chrome.storage.session.set({ [WELCOME_KEY]: true }).catch(() => {});
+  if (install) welcomePending = true;
+  else if (welcomePending === false) return;
+  welcomeWork = (welcomeWork ?? Promise.resolve()).then(async () => {
+    if (install) await chrome.storage.session.set({ [WELCOME_KEY]: true }).catch(() => {});
+    if (welcomePending === undefined) {
+      const saved = await chrome.storage.session.get(WELCOME_KEY);
+      welcomePending ??= saved[WELCOME_KEY] === true;
     }
-    if (welcomePending === undefined) await sessionReady;
-    welcomePending ??= (await chrome.storage.session.get(WELCOME_KEY))[WELCOME_KEY] === true;
     if (!welcomePending) return;
 
     await loadWorker();
@@ -504,7 +504,10 @@ function openWelcome(install = false): void {
 }
 
 chrome.windows.onCreated.addListener(window => {
-  if (window.type === 'normal' && !window.incognito) openWelcome();
+  if (window.type !== 'normal' || window.incognito) return;
+  // A cold window must not block an install from saving its request.
+  if (welcomePending === undefined && !welcomeWork) void sessionReady.then(() => openWelcome());
+  else openWelcome();
 });
 
 chrome.runtime.onInstalled.addListener((details) => {
