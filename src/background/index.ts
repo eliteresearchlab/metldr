@@ -229,12 +229,12 @@ async function flushNotices(): Promise<void> {
       }));
       // getAll may already have missed a create in flight. A panel may
       // also have opened and shown the same result in the meantime.
-      let stale: string[] | undefined = finish_notices(created, epoch === noticeEpoch, undefined);
+      let stale: number[] | undefined = finish_notices(created, epoch === noticeEpoch, undefined);
       if (stale === undefined) {
         const visible = await schedulePanelVisible();
         stale = finish_notices(created, epoch === noticeEpoch, visible)!;
       }
-      if (stale.length) await Promise.all(stale.map(name => clearNotice(noticeId(name))));
+      if (stale.length) await Promise.all(stale.map(i => clearNotice(noticeId(batch[i][0]))));
     }
   } finally {
     flushingNotices = undefined;

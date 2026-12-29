@@ -157,7 +157,7 @@ pub fn take_notices(show: bool) -> js_sys::Array {
     })
 }
 
-/// Return task names to clear. Ask about the panel only if a successful
+/// Return batch indices to clear. Ask about the panel only if a successful
 /// notification could stay up. Check replacements again after that await.
 #[wasm_bindgen]
 pub fn finish_notices(created: &js_sys::Array, current: bool, visible: Option<bool>) -> Option<js_sys::Array> {
@@ -174,7 +174,7 @@ pub fn finish_notices(created: &js_sys::Array, current: bool, visible: Option<bo
                     _ => {}
                 }
             }
-            stale.push(&sent.0.into());
+            stale.push(&(i as u32).into());
         }
         n.sending.clear();
         Some(stale)
