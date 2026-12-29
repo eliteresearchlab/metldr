@@ -45,7 +45,8 @@ fn busy() -> bool {
 
 /// Return the exact addresses to watch. Only the run path can authorize a match.
 #[wasm_bindgen]
-pub fn schedule_index(current: Option<String>, previous: Option<String>, notify: &Function) -> js_sys::Array {
+pub fn schedule_index(current: Option<String>, previous: Option<String>, notify: &Function) -> js_sys::Set {
+    let urls = js_sys::Set::new(&JsValue::UNDEFINED);
     let text = current.as_deref().unwrap_or("[]");
     LIST.with_borrow(|saved| {
         // Our own writes already have a decoded list. A cold start or a later
@@ -54,7 +55,7 @@ pub fn schedule_index(current: Option<String>, previous: Option<String>, notify:
         let list = match saved {
             Some((key, list)) if key == text => list,
             _ => {
-                let Ok(items) = serde_json::from_str::<Vec<Schedule>>(text) else { return js_sys::Array::new() };
+                let Ok(items) = serde_json::from_str::<Vec<Schedule>>(text) else { return urls };
                 decoded = items;
                 &decoded
             }
@@ -69,10 +70,9 @@ pub fn schedule_index(current: Option<String>, previous: Option<String>, notify:
                 }
             }
         }
-        let urls = js_sys::Array::new();
         for schedule in list {
             if schedule.title.is_some() && schedule.paused.is_none() {
-                urls.push(&schedule.task.url.as_str().into());
+                urls.add(&schedule.task.url.as_str().into());
             }
         }
         urls

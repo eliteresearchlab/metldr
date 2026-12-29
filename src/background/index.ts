@@ -224,7 +224,7 @@ async function indexSchedules(value: unknown, previous?: unknown): Promise<Set<s
   const urls = schedule_index(text(value), notificationsOn === false ? undefined : text(previous),
     (name: string, message?: string) => noticeWanted.set(name, message ?? null));
   if (noticeWanted.size) void flushNotices();
-  return new Set(urls);
+  return urls;
 }
 
 function watchSchedules(index: Promise<Set<string>>): void {
