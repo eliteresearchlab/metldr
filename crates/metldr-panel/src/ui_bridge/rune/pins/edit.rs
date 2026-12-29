@@ -1,4 +1,4 @@
-//! Changes stay local. A reviewed edit can only create a separate copy.
+//! Saving a copy is the default. Updating the original takes a second confirmation.
 use super::*;
 use crate::pins::{files::save::Original, sheets::delimited::edit::formula_like};
 use metldr_conversation::MAX_QUESTION_BYTES;
@@ -12,6 +12,7 @@ pub(super) struct Editor {
 pub(super) struct Review {
     values: String,
     bytes: web_sys::Blob,
+    replace: bool,
 }
 
 #[derive(Clone)]
@@ -35,7 +36,7 @@ impl Draft {
         // Validate and reopen the in-memory document before asking for a destination.
         let bytes = request.copy(&doc.blob, &doc.format, &self.sheet, &self.range, &self.values, self.formulas).await?;
         if !allowed().await { return Err(changed.into()); }
-        Ok(Review { values: self.values, bytes })
+        Ok(Review { values: self.values, bytes, replace: false })
     }
 }
 
@@ -45,25 +46,49 @@ pub(super) struct Save {
     selected: JsValue,
     original: Original,
     bytes: web_sys::Blob,
-    destination: JsValue,
+    destination: Destination,
+}
+
+#[derive(Clone)]
+enum Destination {
+    Copy(JsValue),
+    Original { permission: JsValue, name: String },
 }
 
 impl Save {
+    pub(super) fn copy(doc: cells::Document, bytes: web_sys::Blob, picker: JsValue) -> Self {
+        let original = Original::Sheet { format: doc.format, snapshot: doc.blob };
+        Self { id: doc.id, selected: doc.selected, original, bytes, destination: Destination::Copy(picker) }
+    }
+
     pub(super) fn pdf(
         id: String, selected: JsValue, snapshot: web_sys::Blob, bytes: web_sys::Blob, destination: JsValue,
     ) -> Self {
-        Self { id, selected, original: Original::Pdf(snapshot), bytes, destination }
+        Self { id, selected, original: Original::Pdf(snapshot), bytes, destination: Destination::Copy(destination) }
     }
 
     pub(super) async fn write(self, chat: Rc<Chat>, alive: std::sync::Weak<()>) -> Result<String, String> {
+        if let Destination::Original { permission, .. } = &self.destination {
+            let denied = "Allow editing this file to update the original.";
+            let access = crate::promise(permission.clone()).map_err(|_| denied)?.await.map_err(|_| denied)?;
+            if access.as_string().as_deref() != Some("granted") { return Err(denied.into()); }
+            return files::backup::locked(self.commit(chat, alive)).await;
+        }
+        self.commit(chat, alive).await
+    }
+
+    async fn commit(self, chat: Rc<Chat>, alive: std::sync::Weak<()>) -> Result<String, String> {
         let current = || async {
-            if alive.upgrade().is_none() { return false; }
+            if alive.upgrade().is_none() || !store::accepted().await { return false; }
             let Ok(root) = access(chat.clone(), self.id.clone()).await else { return false };
             files::current(&root, &self.selected).await
                 && self.original.metadata_current(&self.selected).await
                 && alive.upgrade().is_some()
         };
-        self.original.save(self.destination, &self.selected, &self.bytes, current).await
+        match self.destination {
+            Destination::Copy(picker) => self.original.save(picker, &self.selected, &self.bytes, current).await,
+            Destination::Original { name, .. } => self.original.update(&self.selected, &name, &self.bytes, current).await,
+        }
     }
 }
 
@@ -101,17 +126,24 @@ pub(super) fn ready(panel: &mut Panel, review: Review) {
     }
 }
 
-fn approve(s: &mut State, _: &mut Tx) {
+fn approve(s: &mut State, replace: bool) {
     let Some(panel) = s.pins.as_mut() else { return };
     let Some(book) = &panel.workbook else { return };
     let Some(table) = panel.preview.as_ref().and_then(|p| p.cells.as_ref()) else { return };
     let Some(edit) = &table.editor else { return };
     let Some(review) = &edit.review else { return };
-    if panel.busy || !edit.replacements(table).is_some_and(|(values, _)| values == review.values) { return; }
+    if panel.busy || review.replace != replace
+        || !edit.replacements(table).is_some_and(|(values, _)| values == review.values) { return; }
     let document = book.document.clone();
     let bytes = review.bytes.clone();
-    let Ok(destination) = files::save::choose(&document.name) else {
-        panel.error = "Chrome could not open the save dialog.".into();
+    let target = if replace {
+        files::save::request_write(&document.selected)
+            .map(|permission| Destination::Original { permission, name: document.name })
+    } else {
+        files::save::choose(&document.name).map(Destination::Copy)
+    };
+    let Ok(destination) = target else {
+        panel.error = "Chrome could not open the file dialog.".into();
         return;
     };
     let original = Original::Sheet { format: document.format, snapshot: document.blob };
@@ -149,7 +181,9 @@ impl Editor {
     }
 
     pub(super) fn view(&self, s: &State, file: &Preview, table: &cells::Grid) -> El {
-        let mut body = col().w_full().gap(d::EDGE).child(header(s, &file.name));
+        let back_label = if self.review.is_some() { "Back to editing" } else { "Back to cells" };
+        let top = rows::file_header(s, "pin-cancel", back_label, &file.name, back);
+        let mut body = col().w_full().gap(d::EDGE).child(top);
         let width = table.columns.len() - 1;
         let mut changed = false;
         const PAGE: usize = 8;
@@ -193,9 +227,26 @@ impl Editor {
         }
         let warn = replacements.as_ref().is_some_and(|(_, formulas)| *formulas);
         let label = if warn {
-            body = body.child(rows::status(s, "A spreadsheet app may run these values as formulas when you open the copy.", true));
+            body = body.child(rows::status(s, "A spreadsheet app may run these values as formulas when you open the file.", true));
             "Save copy with formula text…"
         } else { "Save new copy…" };
-        body.child(rows::action(s, "sheet-save", label, true, replacements.is_some(), Cue::Press, approve))
+        let enabled = replacements.is_some();
+        let mode = |replace, key, label| rows::action(s, key, label, false, enabled, Cue::Press, move |s, tx| {
+            if let Some(review) = &mut editor(s).review {
+                review.replace = replace;
+                tx.focus(if replace { "sheet-cancel" } else { "sheet-save" });
+            }
+        });
+        let Some(book) = s.pins.as_ref().and_then(|p| p.workbook.as_ref()) else { return body };
+        if self.review.as_ref().is_some_and(|r| r.replace) {
+            let name = &book.document.name;
+            let prompt = format!("Update {name}? metldr keeps one recovery copy in this browser until you remove it. This replaces any previous backup of this file.");
+            let confirm = rows::danger(s, "sheet-replace", "Replace original", enabled, |s, _| approve(s, true));
+            return body.child(rows::hint(s, prompt))
+                .child(rows::actions(mode(false, "sheet-cancel", "Cancel"), confirm));
+        }
+        let save = rows::action(s, "sheet-save", label, true, enabled, Cue::Press, |s, _| approve(s, false));
+        body.child(rows::hint(s, "Choose a new name for the copy. Choosing an existing file can erase it."))
+            .child(rows::actions(save, mode(true, "sheet-update", "Update original…")))
     }
 }

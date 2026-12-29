@@ -4,6 +4,7 @@ use super::*;
 use metldr_conversation::MAX_QUESTION_BYTES as ROOM;
 use serde_json::Value as Json;
 
+pub(crate) mod documents;
 mod metadata;
 mod package;
 mod strings;

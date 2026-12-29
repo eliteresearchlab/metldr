@@ -1,4 +1,4 @@
-//! A destination is short lived. No picker result is added to the persistent pins.
+//! Copy destinations are temporary. Updating a source requires fresh approval and a verified backup.
 use super::{bytes, file, object};
 use crate::{await_call, call, string_property};
 use std::future::Future;
@@ -9,6 +9,13 @@ const CHANGED: &str = "The file changed. Preview it again.";
 const TARGET: &str = "Choose a new file for this copy.";
 const DENIED: &str = "Could not write the copy. Check access and try again.";
 const VERIFY: &str = "The copy was written but could not be verified. Check the saved file.";
+const REFUSED: &str = "Allow editing this file to update the original.";
+const UPDATE_FAILED: &str = "Could not update the original. Check the file and its recovery copy.";
+
+pub(crate) fn request_write(handle: &JsValue) -> Result<JsValue, JsValue> {
+    let options = object(&[("mode", "readwrite".into())])?;
+    call(handle, "requestPermission", &[options])
+}
 
 // Call inside the button press so Chrome receives the original user activation.
 pub(crate) fn choose(name: &str) -> Result<JsValue, JsValue> {
@@ -50,6 +57,38 @@ pub(crate) enum Original {
 }
 
 impl Original {
+    pub(crate) async fn update<F: Future<Output = bool>>(
+        &self, source: &JsValue, name: &str, edited: &Blob, current: impl Fn() -> F,
+    ) -> Result<String, String> {
+        let Self::Sheet { snapshot, .. } = self else { return Err(REFUSED.into()) };
+        if edited.size() > super::super::sheets::MAX_INPUT as f64 { return Err(DENIED.into()); }
+        let unchanged = || async {
+            if !current().await || string_property(source, "name").as_deref() != Ok(name) { return false; }
+            let Ok(live) = file(source).await else { return false };
+            self.verify(snapshot, &live).await && current().await
+        };
+        if !unchanged().await { return Err(CHANGED.into()); }
+        let exclusive = object(&[("mode", "exclusive".into())]).map_err(|_| REFUSED)?;
+        let stream = await_call(source, "createWritable", &[exclusive]).await.map_err(|_| REFUSED)?;
+        let result = async {
+            if !current().await { return Err(CHANGED.to_owned()); }
+            await_call(&stream, "write", &[edited.clone().into()]).await.map_err(|_| UPDATE_FAILED)?;
+            // Stage the write first so a rejected write leaves the previous backup intact.
+            if !unchanged().await { return Err(CHANGED.into()); }
+            super::backup::store(source, snapshot).await?;
+            if !unchanged().await { return Err(CHANGED.into()); }
+            await_call(&stream, "close", &[]).await.map_err(|_| UPDATE_FAILED)?;
+            Ok(())
+        }.await;
+        if let Err(error) = result {
+            let _ = await_call(&stream, "abort", &[]).await;
+            return Err(error);
+        }
+        let saved = file(source).await.map_err(|_| UPDATE_FAILED)?;
+        if !self.verify(edited, &saved).await { return Err(UPDATE_FAILED.into()); }
+        Ok(name.to_owned())
+    }
+
     // A page is generated from the preview. Compare File metadata without reading the PDF again.
     pub(crate) async fn metadata_current(&self, source: &JsValue) -> bool {
         let Self::Pdf(snapshot) = self else { return true };

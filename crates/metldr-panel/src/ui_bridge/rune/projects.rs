@@ -24,6 +24,7 @@ pub(super) struct Projects {
     editing: bool,
     deleting: bool,
     files: Option<files::View>,
+    export: Option<files::Export>,
     preview: preview::Tab,
     name: TextEdit,
     brief: TextEdit,
@@ -42,6 +43,7 @@ impl Projects {
         self.editing = false;
         self.deleting = false;
         self.files = None;
+        self.export = None;
         self.error.clear();
     }
 
@@ -176,7 +178,11 @@ pub(super) fn open(state: &mut State, tx: &mut Tx) {
 }
 
 pub(super) fn close(state: &mut State, tx: &mut Tx) {
-    if state.projects.busy || files::confirm_discard(state, tx, close_now) { return; }
+    if state.projects.busy { return; }
+    if matches!(state.projects.export, Some(files::Export::Ready { .. })) {
+        return files::cancel_export(state, tx);
+    }
+    if files::confirm_discard(state, tx, close_now) { return; }
     close_now(state, tx);
 }
 
@@ -462,15 +468,23 @@ pub(super) fn view(state: &State) -> El {
         if matches!(key, "project-delete" | "project-confirm") {
             return rows::danger(state, key, title, true, action).self_start();
         }
-        let primary = matches!(key, "project-save" | "project-start" | "project-new" | "project-retry");
+        let primary = matches!(key, "project-save" | "project-start" | "project-new" | "project-retry" | "export-choose");
         rows::action(state, key, title, primary, true, Cue::Page, action).self_start()
     };
     let mut body = col().w_full().gap(12.0);
+    if let Some(files::Export::Verified(name)) = &panel.export {
+        body = body.child(rows::status(state, format!("Saved and verified {name}"), false));
+    }
     if !panel.error.is_empty() {
         body = body.child(font.text(&panel.error).wrap().role("alert").color(p.red));
     }
     if panel.busy {
         body = body.child(font.text("Working…").role("status"));
+    } else if let Some(files::Export::Ready { name, .. }) = &panel.export {
+        body = body.child(font.text(name).wrap_anywhere().role("heading"))
+            .child(font.text("Use a new name. Choosing an existing file can erase its contents.").wrap().role("alert"))
+            .child(button("Choose destination", "export-choose", files::choose_destination))
+            .child(button("Cancel", "export-cancel", files::cancel_export));
     } else if let Some(files) = &panel.files {
         body = body.child(files.view(state));
     } else if panel.navigation.is_some() {
@@ -535,8 +549,9 @@ pub(super) fn view(state: &State) -> El {
         }
         if panel.deleting {
             let message = if panel.selected().is_some_and(|p| !p.files.is_empty()) {
-                body = body.child(button("Download all files as ZIP", "project-backup", files::export_all));
-                "Delete this project, its brief and files? Check your download first. All chats will stay available."
+                body = body.child(button("Download all files as ZIP", "project-backup", files::export_all))
+                    .child(button("Save and verify ZIP", "project-verify", files::verify_zip));
+                "Delete this project, its brief and files? Check your backup first. All chats will stay available."
             } else {
                 "Delete this project and its brief? All chats will stay available."
             };

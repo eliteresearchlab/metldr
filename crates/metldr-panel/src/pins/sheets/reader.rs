@@ -7,7 +7,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, Worker, WorkerOptions, WorkerType};
 
 const FAILED: &str = "Could not read this spreadsheet. Check the file and try again.";
-const LIMIT: &str = "Choose a spreadsheet of 64 MiB or less.";
+const LIMIT: &str = "Choose a file of 64 MiB or less.";
 
 struct Job(Worker, Function);
 
@@ -77,6 +77,9 @@ impl Request {
 pub async fn read_sheet(file: Blob, format: String, sheet: String, address: String, room: usize, edits: Option<String>, formulas: Option<bool>) -> Result<JsValue, JsValue> {
     if file.size() > MAX_INPUT as f64 { return Err(LIMIT.into()); }
     let contents = super::super::files::bytes(&file).await?;
+    if matches!(format.as_str(), "docx" | "odt") {
+        return document(&contents, &format, &sheet, &address, edits);
+    }
     let room = room.min(metldr_conversation::MAX_QUESTION_BYTES);
     if address.is_empty() {
         let labels = workbook::sheet_names(&contents, &format).map_err(friendly)?;
@@ -119,6 +122,29 @@ pub async fn read_sheet(file: Blob, format: String, sheet: String, address: Stri
     let budget = room.checked_sub(prefix.len() + 1).ok_or_else(|| friendly(super::OVER))?;
     let rows = delimited::select(text, delimiter, range, budget).map_err(friendly)?;
     Ok(format!("{prefix}{rows}}}").into())
+}
+
+fn document(bytes: &[u8], format: &str, paragraph: &str, run: &str, edits: Option<String>) -> Result<JsValue, JsValue> {
+    use workbook::documents;
+    const INVALID: &str = "Could not verify the selected text. Open the document again.";
+    let paragraph = paragraph.parse::<usize>().map_err(|_| INVALID)?;
+    let run = run.parse::<usize>().map_err(|_| INVALID)?;
+    let Some(edits) = edits else {
+        let list = if paragraph == 0 && run == 0 {
+            documents::list(bytes, format)
+        } else {
+            documents::list_after(bytes, format, paragraph, run)
+        }.map_err(|_| "Could not read this document safely. Try an unprotected file with ordinary text.")?;
+        return serde_json::to_string(&list).map(JsValue::from).map_err(|_| INVALID.into());
+    };
+    let (before, after): (String, String) = serde_json::from_str(&edits).map_err(|_| INVALID)?;
+    let selection = documents::read(bytes, format, paragraph, run).map_err(|_| INVALID)?;
+    if selection.text() != before || before == after || after.len() > metldr_conversation::MAX_QUESTION_BYTES {
+        return Err(INVALID.into());
+    }
+    let edited = selection.copy(bytes, &after).map_err(|_| "This text could not be replaced safely. Try a shorter line of plain text.")?;
+    if edited.len() > MAX_INPUT { return Err(LIMIT.into()); }
+    blob(&edited)
 }
 
 fn replacements(edits: &str) -> Result<Vec<Vec<String>>, JsValue> {

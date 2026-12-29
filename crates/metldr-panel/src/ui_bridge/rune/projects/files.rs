@@ -1,5 +1,6 @@
 //! Files belong to the selected project. Only an explicit choice can change the prompt.
 use super::*;
+use crate::pins::files::project as destination;
 use crate::projects::{File, MAX_FILE, archive, blobs};
 use js_sys::{Array, Uint8Array};
 use std::collections::BTreeSet;
@@ -123,35 +124,9 @@ fn editor(state: &mut State) -> &mut Editor {
     state.projects.files.as_mut().unwrap().editor.as_mut().unwrap()
 }
 
-async fn bytes(blob: &Blob, start: u32, len: u32) -> Result<Uint8Array, JsValue> {
-    let part = blob.slice_with_i32_and_i32(start as i32, (start + len) as i32)?;
-    Ok(Uint8Array::new(&JsFuture::from(part.array_buffer()).await?))
-}
-
-async fn checksum(blob: &Blob, parts: Option<&Array>) -> Result<u32, JsValue> {
-    const CHUNK: u32 = 1 << 20;
-    if blob.size() > MAX_FILE as f64 { return Err(JsValue::NULL); }
-    let size = blob.size() as u32;
-    let mut crc = crc32fast::Hasher::new();
-    let mut buffer = vec![0; size.min(CHUNK) as usize];
-    for start in (0..size).step_by(CHUNK as usize) {
-        let len = (size - start).min(CHUNK);
-        let chunk = bytes(blob, start, len).await?;
-        if chunk.length() != len { return Err(JsValue::NULL); }
-        let slice = &mut buffer[..len as usize];
-        chunk.copy_to(slice);
-        crc.update(slice);
-        if let Some(parts) = parts {
-            let saved = Blob::new_with_u8_array_sequence(&Array::of1(&chunk))?;
-            parts.push(&saved);
-        }
-    }
-    Ok(crc.finalize())
-}
-
 async fn snapshot(blob: &Blob) -> Result<(Blob, u32), JsValue> {
     let parts = Array::new();
-    let crc = checksum(blob, Some(&parts)).await?;
+    let crc = store::checksum(blob, MAX_FILE, Some(&parts)).await?;
     Ok((Blob::new_with_blob_sequence(&parts)?, crc))
 }
 
@@ -203,7 +178,7 @@ fn remove(state: &mut State, _: &mut Tx) {
 async fn checked_body(id: &str, file: &File) -> Result<Blob, &'static str> {
     let body = blobs::read(id, &file.revision).await.map_err(|_| READ_ERROR)?;
     if body.size() != file.size as f64 { return Err(READ_ERROR); }
-    if checksum(&body, None).await.map_err(|_| READ_ERROR)? != file.crc { return Err(READ_ERROR); }
+    if store::checksum(&body, MAX_FILE, None).await.map_err(|_| READ_ERROR)? != file.crc { return Err(READ_ERROR); }
     Ok(body)
 }
 
@@ -211,7 +186,7 @@ async fn prepare(name: String, body: Blob, original: Option<String>) -> Result<E
     let mut e = Editor { original, ..Default::default() };
     e.path.replace_text(name);
     let limit = metldr_conversation::MAX_QUESTION_BYTES as u32;
-    let sample = bytes(&body, 0, limit).await?.to_vec();
+    let sample = store::blob_slice(&body, 0, limit).await?.to_vec();
     let kind = pictures::rune_picture_type(&sample);
     e.pdf = kind == "application/pdf";
     if kind.starts_with("image/") {
@@ -301,12 +276,65 @@ fn pick(state: &mut State, _: &mut Tx) {
 }
 
 pub(super) fn export_all(s: &mut State, _: &mut Tx) {
-    export(s, None);
+    export(s, None, false);
 }
 
-fn export(s: &mut State, single: Option<&str>) {
+pub(super) fn verify_zip(s: &mut State, _: &mut Tx) {
+    export(s, None, true);
+}
+
+pub(super) enum Export {
+    Ready { name: String, body: Blob, previous: String },
+    Verified(String),
+}
+
+fn focus_after_export(s: &State, tx: &mut Tx) {
+    tx.focus(if s.projects.files.is_none() { "project-delete" } else { "file-back" });
+}
+
+pub(super) fn cancel_export(s: &mut State, tx: &mut Tx) {
+    s.projects.export = None;
+    focus_after_export(s, tx);
+}
+
+async fn current_export(previous: &str) -> Result<(), &'static str> {
+    let local = store::local().map_err(|_| READ_ERROR)?;
+    let keys = Array::of2(&KEY.into(), &store::ACCEPTED.0.into());
+    let saved = crate::await_call(&local, "get", &[keys.into()]).await.map_err(|_| READ_ERROR)?;
+    if crate::get(&saved, store::ACCEPTED.0).ok().and_then(|v| v.as_f64()) != Some(store::ACCEPTED.1) {
+        return Err("Data access changed. Reopen the panel.");
+    }
+    if crate::string_property(&saved, KEY).as_deref() != Ok(previous) { return Err(CHANGED); }
+    Ok(())
+}
+
+pub(super) fn choose_destination(s: &mut State, tx: &mut Tx) {
     let p = &mut s.projects;
-    if p.busy { return; }
+    let Some(Export::Ready { name, body, previous }) = p.export.take() else { return };
+    let picker = match destination::choose(&name) {
+        Ok(picker) => picker,
+        Err(e) => {
+            p.error = e.into();
+            return focus_after_export(s, tx);
+        }
+    };
+    p.busy = true;
+    spawn_local(async move {
+        let saved = destination::save(picker, &body, || current_export(&previous)).await;
+        update(move |s, tx| {
+            match saved {
+                Ok(name) => s.projects.export = name.map(Export::Verified),
+                Err(e) => s.projects.error = e.into(),
+            }
+            focus_after_export(s, tx);
+        });
+    });
+}
+
+fn export(s: &mut State, single: Option<&str>, verify: bool) {
+    let p = &mut s.projects;
+    if p.busy || matches!(p.export, Some(Export::Ready { .. })) { return; }
+    p.export = None;
     let Some(id) = p.selected.clone() else { return };
     let Some(project) = p.selected() else { return };
     let selection = p.files.as_ref().and_then(|view| view.selection.as_ref());
@@ -343,15 +371,26 @@ fn export(s: &mut State, single: Option<&str>) {
             } else {
                 checked_body(&id, &files[0].1).await?
             };
+            if verify {
+                current_export(&previous).await?;
+                return Ok(Some(Export::Ready { name: filename, body: blob, previous }));
+            }
             gateway::locked(async move {
                 if stored().await? != previous { return Ok(Err(CHANGED)); }
                 activities::download_blob(&filename, &blob)?;
-                Ok(Ok(()))
+                Ok(Ok(None))
             }).await.map_err(|_| "Chrome could not start the download.")?
         }.await;
         update(move |s, tx| {
-            if let Err(e) = result { s.projects.error = e.into(); }
-            tx.focus(if s.projects.files.is_none() { "project-delete" } else { "file-back" });
+            match result {
+                Ok(Some(ready)) => {
+                    s.projects.export = Some(ready);
+                    return tx.focus("export-choose");
+                }
+                Ok(None) => {}
+                Err(e) => s.projects.error = e.into(),
+            }
+            focus_after_export(s, tx);
         });
     });
 }
@@ -483,7 +522,10 @@ impl View {
             if e.original.is_some() {
                 body = body.child(button("Download saved file", "file-download", |s, _| {
                     let name = editor(s).original.clone();
-                    if let Some(name) = name { export(s, Some(&name)); }
+                    if let Some(name) = name { export(s, Some(&name), false); }
+                })).child(button("Save and verify copy", "file-verify", |s, _| {
+                    let name = editor(s).original.clone();
+                    if let Some(name) = name { export(s, Some(&name), true); }
                 })).child(button("Replace from device", "file-replace", upload))
                     .child(button("Remove file", "file-remove", |s, tx| { editor(s).removing = true; tx.focus("file-keep"); }));
             }
@@ -499,7 +541,8 @@ impl View {
                     }
                 }));
             }
-            return body.child(button("Download selected as ZIP", "file-zip", export_all));
+            return body.child(button("Download selected as ZIP", "file-zip", export_all))
+                .child(button("Save and verify selected ZIP", "file-verify-zip", verify_zip));
         }
         body = body.child(row().w_full().items_center().gap(d::INSET).flex_wrap()
             .child(button("New text file", "file-new", |s, tx| edit(s, tx, "", "")))
@@ -513,7 +556,8 @@ impl View {
             }
         }
         if !project.files.is_empty() {
-            body = body.child(button("Download all as ZIP", "file-all", export_all));
+            body = body.child(button("Download all as ZIP", "file-all", export_all))
+                .child(button("Save and verify ZIP", "file-verify-all", verify_zip));
             if project.files.len() > 1 {
                 body = body.child(button("Choose files to download", "file-choose", |s, tx| {
                     if let Some(view) = &mut s.projects.files { view.selection = Some(BTreeSet::new()); }
