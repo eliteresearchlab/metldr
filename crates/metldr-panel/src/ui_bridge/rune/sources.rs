@@ -13,9 +13,9 @@ fn web(url: &str) -> bool {
 /// on some sites the part after `#` names another page.
 pub(super) async fn show_page(page: &str) -> Result<(), FlowError> {
     if !web(page) {
-        return Err(FlowError::Host("This page cannot be opened from here.".into()));
+        return Err(FlowError::Host(chat_labels::page_blocked().into()));
     }
-    go_to(page).await.map_err(|_| FlowError::Host("The page could not be opened.".into()))
+    go_to(page).await.map_err(|_| FlowError::Host(chat_labels::open_failed().into()))
 }
 
 async fn go_to(page: &str) -> Result<(), JsValue> {
@@ -36,7 +36,9 @@ async fn go_to(page: &str) -> Result<(), JsValue> {
 
 /// A quiet text action under the saved page.
 fn action(typography: super::preferences::Typography, label: &'static str, key: &'static str, enabled: bool, run: fn(&mut State, &mut Tx)) -> El {
-    let button = typography.text(label).key(key).role("button").min_h(44.0).padding(6.0).focusable(enabled).disabled(!enabled);
+    let button = typography.text(label).key(key).role("button")
+        .min_h(theme::TARGET).min_w(theme::TARGET).padding(6.0)
+        .focusable(enabled).disabled(!enabled);
     if !enabled {
         return button;
     }
@@ -209,7 +211,7 @@ impl Sources {
             let title = snapshot
                 .title()
                 .filter(|title| !title.is_empty())
-                .unwrap_or_else(|| "Untitled page".into());
+                .unwrap_or_else(|| chat_labels::untitled_page().into());
             result = result
                 .child(
                     typography
@@ -237,7 +239,7 @@ impl Sources {
                                 .text(
                                     self.captured_text
                                         .as_deref()
-                                        .unwrap_or("Loading captured text"),
+                                        .unwrap_or_else(|| chat_labels::loading_capture()),
                                 )
                                 .font(typography.font(13.0, 400.0).lh(19.5 * typography.scale))
                                 .w_full()
@@ -248,26 +250,26 @@ impl Sources {
         } else {
             result = result.child(
                 typography
-                    .text("Capture a page to use it in this conversation.")
+                    .text(chat_labels::capture_hint())
                     .wrap(),
             );
         }
         if let Some(error) = &self.error {
             result = result.child(
                 typography
-                    .text(format!("The saved page could not be read. {error}"))
+                    .text(format!("{} {error}", chat_labels::read_failed()))
                     .role("alert")
                     .wrap(),
             );
         }
         let enabled = !self.refreshing && self.owner.upgrade().is_some();
-        let check = if self.refreshing { chat_labels::checking_page() } else { "Check page" };
+        let check = if self.refreshing { chat_labels::checking_page() } else { chat_labels::check_page() };
         let url = self.snapshot.as_ref().and_then(UiSourceSnapshot::url);
         let open = url.is_some_and(|url| web(&url));
         result.child(
             row()
-                .gap(12.0)
-                .children(open.then(|| action(typography, "Open page", "saved-source-open", true, Self::open)))
+                .flex_wrap().gap(12.0)
+                .children(open.then(|| action(typography, chat_labels::open_page(), "saved-source-open", true, Self::open)))
                 .child(action(typography, check, "saved-source-refresh", enabled, Self::refresh)),
         )
     }

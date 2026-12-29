@@ -69,6 +69,14 @@ label!(reading, "chatReading", "Reading current page");
 label!(approval, "chatApproval", "Waiting for approval");
 label!(running, "chatRunning", "Running");
 label!(history, "chatHistory", "Loading history");
+label!(untitled_page, "chatUntitledPage", "Untitled page");
+label!(loading_capture, "chatLoadingCapture", "Loading captured text");
+label!(capture_hint, "chatCaptureHint", "Capture a page to use it in this conversation.");
+label!(read_failed, "chatReadFailed", "The saved page could not be read.");
+label!(check_page, "chatCheckPage", "Check page");
+label!(open_page, "chatOpenPage", "Open page");
+label!(page_blocked, "chatPageBlocked", "This page cannot be opened from here.");
+label!(open_failed, "chatOpenFailed", "The page could not be opened.");
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum ChatStatus {
