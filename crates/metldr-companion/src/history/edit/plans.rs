@@ -59,12 +59,14 @@ impl Edit<'_> {
             .or_else(|| state.view.runs.last());
         let Some(run) = run else { return Ok(None) };
         let execution = self.current_execution(scope, &run.id)?;
-        Ok(self.task_plan(&execution)?.map(|plan| {
-            serde_json::json!({
-                "run": run.id, "proposer": if plan.proposer.is_empty() { "Agent" } else { &plan.proposer }, "goal": plan.goal, "intended_effects": plan.intended_effects,
-                "scope": plan.scope, "revision": plan.revision, "state": plan.state
-            })
-        }))
+        let Some(plan) = self.task_plan(&execution)? else { return Ok(None) };
+        if plan.state == PlanState::Proposed && run.status != crate::model::Status::Running {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::json!({
+            "run": run.id, "proposer": if plan.proposer.is_empty() { "Agent" } else { &plan.proposer }, "goal": plan.goal, "intended_effects": plan.intended_effects,
+            "scope": plan.scope, "revision": plan.revision, "state": plan.state
+        })))
     }
 
     /// The chat's approval mode: Ask until the user picks another.

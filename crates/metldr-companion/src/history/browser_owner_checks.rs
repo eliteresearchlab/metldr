@@ -588,6 +588,34 @@ fn panel_plan_reply(owner: &mut Owner, run: &str, revision: u32, id: &str) -> cr
 }
 
 #[test]
+fn restart_retires_the_prompt_but_keeps_the_proposed_plan() -> crate::Result<()> {
+    for reviewed in [false, true] {
+        let directory = Directory::new("browser-owner")?;
+        let (mut owner, run) = make_owner_without_plan(&directory)?;
+        let proposed = propose_plan(&mut owner, &run)?;
+        if reviewed {
+            panel_plan_reply(&mut owner, &run, proposed.revision, "panel-1")?;
+        }
+        drop(owner);
+
+        let disk = Disk::lock(directory.0.clone())?;
+        let mut history = History::open(&directory.0.join("history.redb"), disk.lease())?;
+        let selection = history.selection()?;
+        history.edit(|edit| edit.recover(&selection))?;
+        history.edit(|edit| {
+            let state = edit.project_latest(&selection)?;
+            assert_eq!(state.view.runs.last().unwrap().status, Status::Interrupted);
+            let execution = edit.current_execution(&selection, &run)?;
+            let saved = edit.task_plan(&execution)?.unwrap();
+            assert_eq!(saved.approver_request.as_deref(), reviewed.then_some("panel-1"));
+            assert_eq!(edit.plan_view(&selection, &state)?.is_some(), reviewed);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn plan_approval_binds_revision_and_request() -> crate::Result<()> {
     use super::edit::plans::{PlanError, PlanState};
     let directory = Directory::new("browser-owner")?;
