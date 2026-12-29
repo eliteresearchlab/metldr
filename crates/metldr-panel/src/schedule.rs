@@ -3,6 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use metldr_core::stats::day_number;
+pub(crate) use metldr_core::stats::civil;
+#[cfg(feature = "rune-ui")]
+pub(crate) use metldr_core::stats::iso;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -156,18 +159,6 @@ fn weekday(day: i64) -> usize {
     (day + 3).rem_euclid(7) as usize
 }
 
-/// Year, month and day of the month (Howard Hinnant's civil-from-days).
-pub(crate) fn civil(day: i64) -> (i64, i64, i64) {
-    let z = day + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(month <= 2), month, doy - (153 * mp + 2) / 5 + 1)
-}
-
 impl Plan {
     fn on(&self, day: i64) -> bool {
         day >= self.from
@@ -231,12 +222,6 @@ pub fn date(day: i64) -> String {
 pub fn moment(at: i64, offset: &impl Fn(i64) -> i64) -> String {
     let local = at + offset(at);
     format!("{}, {}", date(local.div_euclid(DAY)), clock(local.rem_euclid(DAY) / MINUTE))
-}
-
-/// The form's own way to write a day, and back.
-pub fn iso(day: i64) -> String {
-    let (y, m, d) = civil(day);
-    format!("{y:04}-{m:02}-{d:02}")
 }
 
 pub fn read_day(text: &str) -> Option<i64> {

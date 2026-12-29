@@ -2366,7 +2366,7 @@ async fn apply_edit(edit: impl FnOnce(&mut State, &mut Tx) + Send + 'static) -> 
 
 /// The stats screen.
 fn stats_view(state: &State) -> El {
-    let body = state.stats.view(state.preferences.typography(), state.preferences.palette());
+    let body = state.stats.view(state);
     screen(state, chat_labels::stats(), "stats", body, State::close_stats)
 }
 

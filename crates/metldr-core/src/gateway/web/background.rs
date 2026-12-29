@@ -163,7 +163,7 @@ async fn dispatch(
             stats::stats_record(&msg["event"]).await;
             json!(true)
         }
-        "STATS_SUMMARY" => return stats::stats_summary(msg["days"].as_u64().unwrap_or(7) as u32).await,
+        "STATS_SUMMARY" => return stats::stats_summary(&msg).await,
         "CLEAR_SUMMARY_CACHE" => match page_summary::summary_cache_clear().await {
             Ok(()) => json!({"ok": true}),
             Err(e) => json!({"ok": false, "error": err(e)}),
