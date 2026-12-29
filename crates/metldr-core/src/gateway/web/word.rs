@@ -13,6 +13,7 @@ pub(super) async fn gateway_word_lookup(
     word: &str,
     mut context: Context,
     source: Option<background::WordSource<'_>>,
+    stop: &StreamCancel,
 ) -> Result<Lookup, Error> {
     let word = word::normalize(word);
     if word.is_empty() || word.len() > 100 {
@@ -33,9 +34,10 @@ pub(super) async fn gateway_word_lookup(
     if let Some(found) = local(&word, &word::priority(first, &chosen)).await {
         return Ok(found);
     }
+    stop.check()?;
     let detected = if context.page_lang.is_empty() {
         if let Some(source) = &source {
-            context.full_sentence = source.pull(false).await.ok_or("The selection changed.")?;
+            context.full_sentence = source.pull(false, stop).await.ok_or("The selection changed.")?;
         }
         detect_language(word::detection_text(&word, &context))
             .await
@@ -44,19 +46,19 @@ pub(super) async fn gateway_word_lookup(
         context.page_lang.clone()
     };
     let languages = word::priority(&detected, &chosen);
-    let found = match api(&word, &languages).await {
+    let found = match api(&word, &languages, stop).await {
         Some(found) => Some(found),
-        None => model(&word, &languages[0], context, source).await,
+        None => model(&word, &languages[0], context, source, stop).await,
     };
     found.ok_or_else(|| "That word was not found.".into())
 }
 
-async fn api(word: &str, languages: &[String]) -> Option<Lookup> {
+async fn api(word: &str, languages: &[String], stop: &StreamCancel) -> Option<Lookup> {
     let encoded = String::from(js_sys::encode_uri_component(word));
     for language in languages {
-        if !background::consented().await { return None; }
+        if !stop.consented().await { return None; }
         let url = format!("https://api.dictionaryapi.dev/api/v2/entries/{language}/{encoded}");
-        if let Ok(body) = get_json(&url, &[], API_MS, 1 << 20, None).await
+        if let Ok(body) = get_json(&url, &[], API_MS, 1 << 20, Some(&stop.signal().ok()?)).await
             && let Some(found) = word::from_api(&body, language)
         {
             return Some(found);
@@ -70,14 +72,15 @@ async fn model(
     language: &str,
     mut context: Context,
     source: Option<background::WordSource<'_>>,
+    stop: &StreamCancel,
 ) -> Option<Lookup> {
-    if !background::consented().await { return None; }
+    if !stop.consented().await { return None; }
     let target = target(None, None).await.ok()?;
     if let Some(source) = source {
         let detected = context.page_lang.is_empty();
-        let sentence = source.pull(detected).await?;
+        let sentence = source.pull(detected, stop).await?;
         if !detected { context.full_sentence = sentence; }
-    } else if !background::consented().await {
+    } else if !stop.consented().await {
         return None;
     }
     let route = target.route.id;
@@ -86,13 +89,12 @@ async fn model(
         role: Role::User,
         content: word::prompt(word, language, &context),
     }];
-    let stop = StreamCancel::default();
     let (text, _) = reply(
         target,
         word::SYSTEM,
         &messages,
         Some(&word::schema()),
-        &stop,
+        stop,
         &mut |_| {},
     )
     .await

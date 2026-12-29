@@ -38,6 +38,7 @@ pub(super) async fn transcribe(
     model: String,
     language: String,
     audio: String,
+    consent: &StreamCancel,
 ) -> Result<Value, Error> {
     let upload = CONNECTIONS
         .with_borrow_mut(|all| {
@@ -65,7 +66,7 @@ pub(super) async fn transcribe(
         return Err(FAILED.into());
     }
     let target = target(Some(route.id.into()), Some(model)).await?;
-    if target.base != endpoint || upload.signal().aborted() {
+    if target.base != endpoint || !consent.consented().await || upload.signal().aborted() {
         return Err(FAILED.into());
     }
     let bytes = from_base64(&audio).map_err(|_| FAILED)?;
@@ -93,7 +94,8 @@ pub(super) async fn transcribe(
     init.set_redirect(web_sys::RequestRedirect::Error);
     init.set_credentials(web_sys::RequestCredentials::Omit);
     init.set_cache(web_sys::RequestCache::NoStore);
-    let signals = js_sys::Array::of2(&upload.signal(), &AbortSignal::timeout_with_u32(20_000));
+    let signal = consent.signal()?;
+    let signals = js_sys::Array::of3(&upload.signal(), &signal, &AbortSignal::timeout_with_u32(20_000));
     init.set_signal(Some(&AbortSignal::any(&signals)));
     let url = format!("{}/audio/transcriptions", target.base);
     let response: web_sys::Response = JsFuture::from(fetch(&url, &init))
@@ -111,6 +113,7 @@ pub(super) async fn transcribe(
         text: String,
     }
     let body = read_bounded(&response, 128 * 1024).await.map_err(|_| FAILED)?;
+    consent.check()?;
     let Transcript { text } = serde_json::from_slice(&body).map_err(|_| FAILED)?;
     if text.len() > metldr_conversation::MAX_QUESTION_BYTES {
         return Err("The transcript is too long. Dictate a shorter message.".into());

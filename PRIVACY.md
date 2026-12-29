@@ -32,6 +32,7 @@ Each route sends content only to the destination listed for it.
 | Document edits | metldr reads the selected document locally. You can review and save changes to a new copy. Only text you add to a draft and send goes to the chat provider. |
 | Save and verify | When you choose this option, metldr reads back the saved file or ZIP on this device and compares it with the export. It does not keep the destination handle. |
 | Dictionary lookups | Selecting a dictionary downloads language files from media.githubusercontent.com. MetLDR checks local dictionaries first. If they have no match, it sends the word and a language code to api.dictionaryapi.dev. Neither request includes cookies. If the word is still missing, your preferred model can receive the word and its surrounding sentence. |
+| Search everything | Your preferred model can receive your question to suggest search terms, even if there are no matches. To answer, it can also receive your saved notes, up to six recent messages, and excerpts and summaries from up to eight matching sources. These can include Gmail threads, pages and PDFs. |
 | Search and language models | In Settings, open Offline models to download the search model (8 MB, WhiteHades/blink-8M-int8) or language detector (5.2 MB, WhiteHades/py3langid-compact). Each download requests a fixed revision from huggingface.co and may follow a redirect to its file delivery network. These requests omit cookies. MetLDR checks its SHA-256 before saving it in this browser. The request contains no page text or search terms. Both models run on your device. Keyword search works without either download. |
 | Gmail features | On mail.google.com, an open thread goes to your preferred model for its summary, and for replies when you ask for them. Your saved notes go with both. The bundled InboxSDK library places metldr's cards in Gmail. metldr turns off its usage events and error reports, so it sends nothing to its makers. |
 
@@ -52,8 +53,10 @@ The extension keeps these in your browser:
 | Pictures in page chats | The file name and a reference stay with the question in Chrome’s local extension storage. The resized picture and preview stay in the extension’s IndexedDB until you delete the chat, the question leaves the saved history or the extension is removed. Pictures are limited to 4 MiB per chat and 64 MiB in total. At the total limit, metldr removes pictures from the oldest chats first and keeps their text. |
 | Page summaries | 7 days |
 | Email summaries and suggested replies | 30 days |
-| The text of pages you summarized, with its search index | 60 days |
+| Search index, including text from pages, PDFs and Gmail threads, source titles and addresses, summaries and email action items | 60 days for each search copy. Indexing starts when a summary is requested, even if the summary fails. |
 | Daily totals: summaries, questions, words read, tokens, models used, the names of the sites and how many actions fell in each hour | Until you remove the extension |
+
+The search index has its own copies. A search can still find text after its cached summary expires. The extension removes expired entries during cache maintenance, which requires the extension to run.
 
 The totals hold site names, never page addresses or what you read or asked.
 

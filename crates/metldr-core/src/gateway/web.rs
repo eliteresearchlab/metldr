@@ -95,13 +95,17 @@ async fn read(key: &str) -> Result<Value, Error> {
     let found = JsFuture::from(storage_get(&key.into()).map_err(err)?)
         .await
         .map_err(err)?;
-    Ok(from_js(&found)[key].clone())
+    Ok(from_js(&get(&found, key)))
 }
 
-/// What the reader wrote for every answer.
-async fn notes() -> String {
-    let stored = read(crate::page::NOTES).await.unwrap_or_default();
-    stored.as_str().unwrap_or_default().to_owned()
+/// Read the current acceptance with the notes used for each answer.
+async fn notes() -> Result<String, Error> {
+    let keys = js_sys::Array::of2(&crate::page::NOTES.into(), &super::DATA_USE.0.into());
+    let stored = JsFuture::from(storage_get(&keys).map_err(err)?).await.map_err(err)?;
+    if !background::accepted(&from_js(&get(&stored, super::DATA_USE.0))) {
+        return Err("Data use was declined.".into());
+    }
+    Ok(get(&stored, crate::page::NOTES).as_string().unwrap_or_default())
 }
 
 async fn write(key: &str, value: Value) -> Result<(), Error> {
@@ -146,11 +150,6 @@ fn saved<'a>(settings: &'a Value, route: &str, field: &str) -> Option<&'a str> {
 
 mod background;
 mod dictionary;
-
-pub fn stop_dictionary_downloads() {
-    dictionary::stop_downloads(None);
-}
-
 mod dictation;
 mod email;
 mod language;
@@ -433,8 +432,10 @@ async fn availability(
         return "absent";
     };
     let waits = js_sys::Array::of2(&check, &timer(CHROME_PROBE_MS));
-    // availability() has no signal parameter. Stop must also wake this wait.
-    if let Some(signal) = signal {
+    // Each availability wait needs its own onabort, even for concurrent requests
+    // sharing the same consent signal.
+    let signal = signal.map(|s| web_sys::AbortSignal::any(&js_sys::Array::of1(s)));
+    if let Some(signal) = &signal {
         if signal.aborted() {
             return "absent";
         }
@@ -799,6 +800,7 @@ async fn reply(
             provider_reply::<Interactions>(&url, &model, key, system, &turns, stop, &mut on_event).await
         }
     }?;
+    cancel.check()?;
     drop(on_event);
     // Every count, cached and written prompt tokens too, so the stats can price the answer.
     Ok((text, json!(usage)))
@@ -838,9 +840,7 @@ async fn chrome_ai(
 ) -> Result<String, Error> {
     let model = language_model().ok_or("Chrome's built-in AI is not available in this browser.")?;
     let (last, earlier) = messages.split_last().ok_or("Nothing to answer.")?;
-    let controller = web_sys::AbortController::new().map_err(err)?;
-    let signal = controller.signal();
-    cancel.abort.set(controller).map_err(|_| "The model session already started.")?;
+    let signal = cancel.signal()?;
     let mut pictures = messages.iter().any(|m| !m.pictures.is_empty());
     let mut options = pictures::chrome_options(pictures);
     let state = availability(&model, &options, Some(&signal)).await;
@@ -919,6 +919,21 @@ struct StreamCancel {
 }
 
 impl StreamCancel {
+    fn signal(&self) -> Result<web_sys::AbortSignal, Error> {
+        self.check()?;
+        if let Some(controller) = self.abort.get() {
+            return Ok(controller.signal());
+        }
+        let controller = web_sys::AbortController::new().map_err(err)?;
+        let signal = controller.signal();
+        let _ = self.abort.set(controller);
+        Ok(signal)
+    }
+
+    async fn consented(&self) -> bool {
+        !self.is_stopped() && background::consented().await && !self.is_stopped()
+    }
+
     fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
         if let Some(abort) = self.abort.get() {
@@ -943,8 +958,20 @@ struct Connection {
 }
 
 thread_local! {
+    // Background work shares one stop signal until withdrawal. A later acceptance
+    // can start new work but cannot revive an earlier request or its queued writes.
+    static CONTENT: RefCell<Rc<StreamCancel>> = RefCell::default();
     static CONNECTIONS: RefCell<HashMap<u32, Connection>> = RefCell::new(HashMap::new());
     static NEXT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+pub fn withdraw_consent() {
+    CONTENT.take().stop();
+    let streams: Vec<_> = CONNECTIONS.with_borrow(|all| {
+        all.values().flat_map(|c| c.streams.values().cloned()).collect()
+    });
+    for stream in streams { stream.stop(); }
+    dictionary::stop_downloads(None);
 }
 
 fn register_stream(connection: u32, id: u64) -> Option<Rc<StreamCancel>> {
@@ -1026,6 +1053,7 @@ fn handle(connection: u32, message: Value) {
         }
         return;
     }
+    let consent = CONTENT.with_borrow(Rc::clone);
     spawn_local(async move {
         let answer = match request {
             Request::Detect { chrome, quick, .. } => Ok(detect(chrome, quick.then_some((connection, id))).await),
@@ -1035,7 +1063,7 @@ fn handle(connection: u32, message: Value) {
             },
             Request::Dictation { .. } => Ok(dictation::offer().await),
             Request::Transcribe { route, endpoint, model, language, audio, .. } => {
-                dictation::transcribe(connection, route, endpoint, model, language, audio).await
+                dictation::transcribe(connection, route, endpoint, model, language, audio, &consent).await
             }
             Request::Connect {
                 route,
@@ -1111,7 +1139,7 @@ async fn stream(
     let mut remote = false;
     let result = async {
         stop.check()?;
-        let system = crate::page::with_notes(&system, &notes().await);
+        let system = crate::page::with_notes(&system, &notes().await?);
         stop.check()?;
         super::check_conversation(&system, &messages).map_err(str::to_owned)?;
         let target = target(route.as_deref(), model).await?;
@@ -1157,43 +1185,46 @@ const CHROME_SUMMARY_MAX: usize = 12_000;
 
 /// A summary of the page `content` on the preferred route, and the model that wrote it. One
 /// request, whatever the page's length: a long page goes as its outline and central sections.
-async fn summarized(content: &str, title: &str, url: &str) -> Result<(String, String), Error> {
+async fn summarized(content: &str, title: &str, url: &str, stop: &StreamCancel) -> Result<(String, String), Error> {
     let target = target(None, None).await?;
-    let notes = notes().await;
+    let notes = notes().await?;
+    stop.check()?;
     let model = target.model.clone();
     // Chrome's summarizer takes no instructions, so notes need the prompt.
     if target.route.protocol == Protocol::ChromeAi
         && notes.is_empty()
         && content.len() <= CHROME_SUMMARY_MAX
-        && let Some(text) = chrome_summary(content, title).await
+        && let Some(text) = chrome_summary(content, title, stop).await
     {
         return Ok((text, model));
     }
     let page = crate::page::Sections::new(content.to_owned());
     let system = crate::page::with_notes(crate::page::ANSWER, &notes);
-    let text = ask(target, &system, page.summary_request(title, url)).await?;
+    let text = ask(target, &system, page.summary_request(title, url), stop).await?;
     Ok((text, model))
 }
 
-async fn ask(target: Target, system: &str, input: String) -> Result<String, Error> {
+async fn ask(target: Target, system: &str, input: String, stop: &StreamCancel) -> Result<String, Error> {
     let messages = [Message {
         pictures: Vec::new(),
         role: Role::User,
         content: input,
     }];
     super::check_conversation(system, &messages).map_err(str::to_owned)?;
-    Ok(reply(target, system, &messages, None, &StreamCancel::default(), &mut |_| {})
+    Ok(reply(target, system, &messages, None, stop, &mut |_| {})
         .await?
         .0)
 }
 
 /// Chrome's Summarizer, when this browser offers it; `None` lets the prompt path answer.
-async fn chrome_summary(content: &str, title: &str) -> Option<String> {
+async fn chrome_summary(content: &str, title: &str, stop: &StreamCancel) -> Option<String> {
     let summarizer = Some(get(&js_sys::global(), "Summarizer")).filter(JsValue::is_function)?;
     let options = to_js(
         &json!({"type": "key-points", "length": "medium", "format": "markdown", "outputLanguage": "en"}),
     );
-    if availability(&summarizer, &options, None).await != "ready" {
+    let signal = stop.signal().ok()?;
+    js_sys::Reflect::set(&options, &"signal".into(), &signal).ok()?;
+    if availability(&summarizer, &options, Some(&signal)).await != "ready" || stop.is_stopped() {
         return None;
     }
     let create: js_sys::Function = get(&summarizer, "create").dyn_into().ok()?;
@@ -1206,15 +1237,19 @@ async fn chrome_summary(content: &str, title: &str) -> Option<String> {
     )
     .await
     .ok()?;
-    let summarize: js_sys::Function = get(&session, "summarize").dyn_into().ok()?;
-    let context = to_js(&json!({"context": format!("This article is titled \"{title}\"")}));
-    let done = summarize
-        .call2(&session, &content.into(), &context)
-        .ok()?;
-    let text = JsFuture::from(done.dyn_into::<js_sys::Promise>().ok()?)
-        .await
-        .ok()
-        .and_then(|v| v.as_string());
+    let text = async {
+        stop.check().ok()?;
+        let summarize: js_sys::Function = get(&session, "summarize").dyn_into().ok()?;
+        let context = to_js(&json!({"context": format!("This article is titled \"{title}\"")}));
+        js_sys::Reflect::set(&context, &"signal".into(), &signal).ok()?;
+        let done = summarize
+            .call2(&session, &content.into(), &context)
+            .ok()?;
+        JsFuture::from(done.dyn_into::<js_sys::Promise>().ok()?)
+            .await
+            .ok()
+            .and_then(|v| v.as_string())
+    }.await;
     if let Ok(destroy) = get(&session, "destroy").dyn_into::<js_sys::Function>() {
         let _ = destroy.call0(&session);
     }

@@ -60,11 +60,12 @@ async fn cached(url: &str) -> Option<Value> {
     found
 }
 
-async fn keep(url: &str, summary: &Value) {
+async fn keep(url: &str, summary: &Value, stop: &StreamCancel) {
     let Some(db) = cache().await else { return };
     let entry =
         json!({"url": url, "summary": summary, "timestamp": js_sys::Date::now(), "ttl": KEEP_MS});
     let written = async {
+        stop.check()?;
         let tx = db
             .transaction_with_str_and_mode(PAGES, IdbTransactionMode::Readwrite)
             .map_err(err)?;
@@ -78,7 +79,7 @@ async fn keep(url: &str, summary: &Value) {
 }
 
 /// The summary of `page`: `{title, bullets, timing, ...}`, the cached one unless `force`.
-pub(super) async fn gateway_page_summary(page: Value, force: bool) -> Result<Value, Error> {
+pub(super) async fn gateway_page_summary(page: Value, force: bool, stop: &StreamCancel) -> Result<Value, Error> {
     let started = js_sys::Date::now();
     let page: Page = serde_json::from_value(page).map_err(|_| "That page is not valid.")?;
     let url = page.url.as_deref().filter(|url| !url.is_empty());
@@ -92,8 +93,10 @@ pub(super) async fn gateway_page_summary(page: Value, force: bool) -> Result<Val
         summary["timing"]["total"] = json!((js_sys::Date::now() - started).round());
         return Ok(summary);
     }
+    stop.check()?;
     let asked = js_sys::Date::now();
-    let written = summarized(&page.content, &page.title, url.unwrap_or_default()).await;
+    let written = summarized(&page.content, &page.title, url.unwrap_or_default(), stop).await;
+    stop.check()?;
     let (text, model) = match written {
         Ok(written) => written,
         // With no model to write one, the page's own central sentences, never cached, so the
@@ -129,7 +132,8 @@ pub(super) async fn gateway_page_summary(page: Value, force: bool) -> Result<Val
         "wordCount": page.word_count, "timestamp": js_sys::Date::now(),
         "timing": timing});
     if let Some(url) = url {
-        keep(url, &summary).await;
+        keep(url, &summary, stop).await;
+        stop.check()?;
     }
     let event = counts::Event::Summary {
         of: if page.content_type.as_deref() == Some("application/pdf") { counts::Read::Pdf } else { counts::Read::Page },
