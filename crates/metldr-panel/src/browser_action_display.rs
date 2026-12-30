@@ -31,6 +31,7 @@ fn act_title(tool: &str, args: &Value) -> (&'static str, &'static str) {
         "select" => ("Approve option choice", "Option choice"),
         "hover" => ("Approve hover", "Hover"),
         "drag" => ("Approve drag", "Drag"),
+        "call_page_tool" => ("Approve website tool", "Website tool"),
         _ => ("Approve scroll", "Scroll"),
     }
 }
@@ -116,6 +117,12 @@ pub(crate) fn display(action: &BrowserActionView) -> Display {
             }
             let target = |index: usize| elements.get(index).map(named);
             match tool.as_str() {
+                "call_page_tool" => {
+                    if let Some(element) = elements.first() {
+                        add("tool", "Website tool", element.name.clone());
+                    }
+                    add("input", "Input", args["input"].to_string());
+                }
                 "fill" if args["fields"].is_array() => {
                     for (field, element) in args["fields"]
                         .as_array()

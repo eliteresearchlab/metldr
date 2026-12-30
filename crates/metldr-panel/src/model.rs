@@ -2026,7 +2026,7 @@ fn valid_browser_intent(intent: &BrowserActionIntent) -> bool {
         } => {
             matches!(
                 tool.as_str(),
-                "click" | "fill" | "type" | "press" | "select" | "hover" | "drag" | "scroll"
+                "click" | "fill" | "type" | "press" | "select" | "hover" | "drag" | "scroll" | "call_page_tool"
             ) && args.is_object()
                 && serde_json::to_vec(args).is_ok_and(|bytes| bytes.len() <= MAX_ACT_ARGS)
                 && elements.len() <= 33
