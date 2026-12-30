@@ -95,13 +95,14 @@ pub(super) enum Route {
     Refused,
 }
 
-/// These helpers can change a field and dispatch events without an Input command.
+/// These helpers can change the page without an Input command.
 pub(super) fn script_input(method: &str, params: &Value) -> bool {
     static WRITES: OnceLock<[String; 3]> = OnceLock::new();
     method == "Runtime.callFunctionOn"
-        && WRITES.get_or_init(|| ["pasteText", "selectOptions", "fill"].map(|name| {
-            browse_page::page::encode_call(name, &[]).1
-        })).iter().any(|declaration| params["functionDeclaration"] == *declaration)
+        && (params["functionDeclaration"] == super::website::CALL
+            || WRITES.get_or_init(|| ["pasteText", "selectOptions", "fill"].map(|name| {
+                browse_page::page::encode_call(name, &[]).1
+            })).iter().any(|declaration| params["functionDeclaration"] == *declaration))
 }
 
 pub(super) fn route(method: &str, params: &Value) -> Route {
@@ -355,6 +356,8 @@ mod tests {
 
     #[test]
     fn page_writes_count_as_input_but_reading_choices_does_not() {
+        let call = json!({"functionDeclaration":super::super::website::CALL});
+        assert!(matches!(route("Runtime.callFunctionOn", &call), Route::Input));
         for name in ["pasteText", "selectOptions", "fill", "choiceLabels", "choicesMatch"] {
             let params = json!({"functionDeclaration":browse_page::page::encode_call(name, &[]).1});
             assert_eq!(matches!(route("Runtime.callFunctionOn", &params), Route::Input), matches!(name, "pasteText" | "selectOptions" | "fill"));

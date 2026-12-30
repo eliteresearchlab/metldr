@@ -1166,6 +1166,7 @@ mod tests {
                             ("network_requests", true, false, true),
                             ("enter_secret", false, true, false),
                             ("run_steps", false, true, false),
+                            ("call_page_tool", false, true, false),
                         ];
                         assert_eq!(
                             tools.len(),

@@ -24,6 +24,7 @@ mod events;
 mod network;
 mod page;
 mod runtime;
+mod website;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 type Reply = oneshot::Sender<runtime::Result<Value>>;
@@ -73,6 +74,7 @@ enum Kind {
     },
     Navigate(Action),
     PageLogs,
+    WebsiteContext,
     NetworkRequests,
 }
 
@@ -88,6 +90,7 @@ pub(super) struct Engine {
     client: Client,
     tab: i32,
     page: page::Page,
+    website: website::Catalog,
     /// The controls the agent named in its latest actions, newest last, for the element scout.
     acted: std::sync::Mutex<Vec<String>>,
 }
@@ -184,6 +187,7 @@ impl Engine {
                 client,
                 tab: source.tab,
                 page,
+                website: Default::default(),
                 acted: Default::default(),
             }),
             _ => {
@@ -225,7 +229,11 @@ impl Engine {
             .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
         Ok(serde_json::from_value(value)?)
     }
-    pub(super) async fn snapshot(&self, args: Value) -> Result<Value> {
+    pub(super) async fn snapshot(&mut self, args: Value) -> Result<Value> {
+        self.website = Default::default();
+        if args["websiteTools"] == true {
+            return self.website_tools().await;
+        }
         let previous: Vec<String> = match self.acted.lock() {
             Ok(acted) => acted.iter().rev().cloned().collect(),
             Err(_) => Vec::new(),
@@ -267,12 +275,16 @@ impl Engine {
         Ok(elements)
     }
     pub(super) async fn prepare_act(
-        &self,
+        &mut self,
         tool: &str,
         act: &str,
         args: &Value,
     ) -> Result<Proposal> {
-        let mut elements = self.elements(&named_refs(args)).await?;
+        let mut elements = if act == "call_page_tool" {
+            vec![(self.website.take_target(args)?, None)]
+        } else {
+            self.elements(&named_refs(args)).await?
+        };
         let mut selects = std::collections::HashSet::new();
         for (i, (element, _)) in elements.iter_mut().enumerate() {
             let values = match act {
@@ -288,13 +300,17 @@ impl Engine {
                 }
             }
         }
-        self.request(Kind::PrepareAct {
+        let proposal: Proposal = self.request(Kind::PrepareAct {
             tool: tool.into(),
             act: act.into(),
             args: args.clone(),
             elements,
         })
-        .await
+        .await?;
+        if act == "call_page_tool" && self.website.context != proposal.binding.unique_context {
+            return Err(super::Refusal("The website tool's document changed.".into()).into());
+        }
+        Ok(proposal)
     }
     async fn effect(&self, kind: Kind, lost_reason: &str) -> Outcome {
         let guard = admission::CancelOnDrop::default();
@@ -343,16 +359,29 @@ impl Engine {
                 field["approvedLabels"] = serde_json::json!(element.option_labels);
             }
         }
-        let result = self.page.tool(tool, args).await;
+        let result = if tool == "call_page_tool" {
+            self.call_website_tool(&action.proposal.binding.unique_context, &args).await
+        } else {
+            self.page.tool(tool, args).await.map(Some)
+        };
         self.close_window(action).await;
         let sent = progress.sent.load(Ordering::Acquire);
-        if sent && progress.navigated.load(Ordering::Acquire) {
+        let navigated = progress.navigated.load(Ordering::Acquire);
+        if sent && tool == "call_page_tool" && (navigated || result.is_err()) {
+            return Outcome::Uncertain {
+                reason: "Website tool result unconfirmed. Do not retry automatically.".into(),
+            };
+        }
+        if sent && navigated {
             return Outcome::Uncertain {
                 reason: "The page navigated. Inspecting the result needs a fresh browser grant.".into(),
             };
         }
         match result {
-            Ok(result) => {
+            Ok(None) => Outcome::Prevented {
+                reason: "The website tool changed or was withdrawn. Take a new snapshot.".into(),
+            },
+            Ok(Some(result)) => {
                 // Partial input must stop the task even when the page reported why it stopped.
                 if let Ok(report) = serde_json::from_str::<Value>(&result)
                     && let Some(reason) = report["interrupted"].as_str()

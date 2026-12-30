@@ -50,8 +50,8 @@ pub(crate) struct Tools {
 }
 
 impl Tools {
-    fn attached(&self) -> Result<&Engine> {
-        Ok(self.engine.as_ref().ok_or("browser is not attached")?)
+    fn attached(&mut self) -> Result<&mut Engine> {
+        Ok(self.engine.as_mut().ok_or("browser is not attached")?)
     }
     pub(crate) fn client(&self) -> &Client {
         &self.client

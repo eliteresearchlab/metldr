@@ -58,10 +58,11 @@ pub enum ActTool {
     Hover,
     Drag,
     Scroll,
+    CallPageTool,
 }
 
 impl ActTool {
-    pub const ALL: [ActTool; 8] = [
+    pub const ALL: [ActTool; 9] = [
         ActTool::Click,
         ActTool::Fill,
         ActTool::Type,
@@ -70,6 +71,7 @@ impl ActTool {
         ActTool::Hover,
         ActTool::Drag,
         ActTool::Scroll,
+        ActTool::CallPageTool,
     ];
 
     /// The tool name, which is also the name of the handler that runs it.
@@ -83,6 +85,7 @@ impl ActTool {
             ActTool::Hover => "hover",
             ActTool::Drag => "drag",
             ActTool::Scroll => "scroll",
+            ActTool::CallPageTool => "call_page_tool",
         }
     }
 
