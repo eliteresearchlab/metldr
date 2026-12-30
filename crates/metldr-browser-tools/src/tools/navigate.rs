@@ -6,7 +6,7 @@ pub const NAME: &str = NAVIGATE_TOOL;
 pub fn definition() -> Definition {
     Definition {
         name: NAME,
-        description: "Propose navigation to an exact URL. The user must approve. Success returns a fresh snapshot; use only its new refs.",
+        description: "Navigate to an exact URL with user approval. On success use only the returned snapshot's new refs.",
         input_schema: json!({"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}),
     }
 }

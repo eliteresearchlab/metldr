@@ -6,7 +6,7 @@ pub const NAME: &str = SECRET_TOOL;
 pub fn definition() -> Definition {
     Definition {
         name: NAME,
-        description: "Ask the user to type a password or one-time code into a secret field from the latest snapshot. You never see or send the secret. The user consents to each entry and types it in MetLDR. The result is an opaque reference.",
+        description: "Ask the user to enter a password or one-time code in MetLDR for a secret field from the latest snapshot. Each entry needs consent. You get an opaque ref and never see or send the secret.",
         input_schema: json!({
             "type":"object",
             "properties":{

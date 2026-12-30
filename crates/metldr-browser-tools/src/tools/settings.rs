@@ -6,7 +6,7 @@ pub const NAME: &str = SETTINGS_TOOL;
 pub fn definition() -> Definition {
     Definition {
         name: NAME,
-        description: "Read provider and agent setting states, revisions, sources, runtime availability and Pi offline mode for this run. Read-only. Free-form values, credentials, endpoints and file paths are never returned. An agent cannot change any setting; changes belong to the user's settings view.",
+        description: "Read this run's provider and agent setting states, revisions, sources, runtime availability and Pi offline mode. No free text, credentials, endpoints or paths. Only the user can edit in Settings.",
         input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
     }
 }

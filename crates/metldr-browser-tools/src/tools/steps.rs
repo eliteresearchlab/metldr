@@ -9,7 +9,7 @@ pub const MAX_STEPS: usize = 12;
 pub fn definition() -> Definition {
     Definition {
         name: NAME,
-        description: "Run 2 to 12 browser tools in order with known arguments. Plan separately. Finish actions before snapshot_page or navigate_page. Each approval still applies. Returns an array through the first prevented step. No nesting.",
+        description: "Run 2 to 12 tools in order with known arguments and normal approvals. Plan separately. Act before snapshot_page or navigate_page. No nesting. Returns an array through the first prevented step.",
         input_schema: json!({
             "type":"object",
             "properties":{
