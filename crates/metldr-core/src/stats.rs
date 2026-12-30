@@ -259,10 +259,13 @@ impl<'a> Export<'a> {
                 (",interactions\r\n", &s.per_day), (",tokens\r\n", &s.tokens_per_day), (",USD\r\n", &s.cost_per_day),
             ];
             for i in 0..s.per_day.len() {
-                let start = format!("daily,{},", iso(first + i as i64));
+                let (y, m, d) = civil(first + i as i64);
+                let start = out.len();
+                let _ = write!(out, "daily,{y:04}-{m:02}-{d:02},");
+                let start = start..out.len();
                 for (end, values) in series {
                     let Some(&value) = values.get(i) else { continue };
-                    out.push_str(&start);
+                    if !out.ends_with(',') { out.extend_from_within(start.clone()); }
                     let _ = write!(out, "{}", Finite(value));
                     out.push_str(end);
                 }

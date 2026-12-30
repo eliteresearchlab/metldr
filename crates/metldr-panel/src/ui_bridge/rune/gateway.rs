@@ -1677,12 +1677,22 @@ fn chat_id(key: &str) -> String {
     super::super::stats_id(&crate::pins::page_owner(key))
 }
 
-pub(super) async fn remove_usage(owner: &str, target: Option<&str>) -> Result<(), JsValue> {
-    let mut request = json!({"type":"STATS_CHAT","chat":super::super::stats_id(owner),"action":"delete"});
-    if let Some(to) = target {
-        request["action"] = "move".into();
-        request["target"] = chat_id(to).into();
-    }
+/// What becomes of the counts kept for a chat that goes away.
+pub(super) enum Usage<'a> {
+    /// The reader deleted the chat.
+    Delete,
+    /// A new chat took its place or it was the oldest: its use still happened.
+    Close,
+    Move(&'a str),
+}
+
+pub(super) async fn retire_usage(owner: &str, usage: Usage<'_>) -> Result<(), JsValue> {
+    let (action, target) = match usage {
+        Usage::Delete => ("delete", None),
+        Usage::Close => ("close", None),
+        Usage::Move(to) => ("move", Some(chat_id(to))),
+    };
+    let request = json!({"type":"STATS_CHAT","chat":super::super::stats_id(owner),"action":action,"target":target});
     if !ask_extension(&request).await.is_some_and(|reply| reply["ok"] == true) {
         return Err(JsValue::NULL);
     }
@@ -1692,8 +1702,15 @@ pub(super) async fn remove_usage(owner: &str, target: Option<&str>) -> Result<()
 async fn remove(gone: &[String], target: Option<&str>) -> Result<(), JsValue> {
     if gone.is_empty() { return Ok(()); }
     for key in gone {
-        if is_project_key(key) { draft::forget_project(key)?; }
-        remove_usage(&crate::pins::page_owner(key), target).await?;
+        // Only the reader deletes a project chat. A page chat goes when a new one replaces it.
+        let deleted = is_project_key(key);
+        if deleted { draft::forget_project(key)?; }
+        let usage = match target {
+            Some(to) => Usage::Move(to),
+            None if deleted => Usage::Delete,
+            None => Usage::Close,
+        };
+        retire_usage(&crate::pins::page_owner(key), usage).await?;
     }
     crate::pins::forget_owners(gone.iter().map(|key| crate::pins::page_owner(key)).collect()).await?;
     let names: js_sys::Array = gone.iter().map(|page| JsValue::from_str(&format!("{SAVED}{page}"))).collect();

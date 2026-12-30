@@ -181,7 +181,7 @@ async fn finish_deletion(scope: &Scope, slot: &str) -> Result<(), JsValue> {
         let next = serde_json::to_string(&catalog).map_err(|_| JsValue::NULL)?;
         store::keep(&[(KEY, next.into())]).await?;
     }
-    gateway::remove_usage(&owner, None).await?;
+    gateway::retire_usage(&owner, gateway::Usage::Delete).await?;
     crate::pins::forget_owners(vec![owner]).await?;
     clear_marker(slot).await
 }
