@@ -3,6 +3,7 @@ use super::{State, Tx, theme::{self, settings as d, ThemeCaret, Palette}};
 use ::rune::{El, Icon, TextEdit, row, col, el, text_input};
 use crate::interaction_audio::Cue;
 use metldr_ui::{button, choice, dialog, field, select};
+use super::glyphs;
 use std::rc::Rc;
 
 const PAIR: Icon = Icon {
@@ -34,8 +35,19 @@ pub(super) fn group(s: &State, name: &str, level: u32, body: El) -> El {
     col().w_full().gap(d::HINT).child(heading).child(body)
 }
 
+/// One group's ground: the same edged surface the data notice uses.
+pub(super) fn surface(s: &State) -> El {
+    let p = s.preferences.palette();
+    col().w_full().radius(if p.crafted() { d::RADIUS } else { theme::chat::MENU })
+        .fill(theme::chat::prompt(p)).border(d::RULE, p.line)
+}
+
+pub(super) fn card(s: &State, body: El) -> El {
+    surface(s).px(d::EDGE).child(body)
+}
+
 pub(super) fn list(s: &State, items: impl IntoIterator<Item=El>) -> El {
-    let mut out = col().w_full();
+    let mut out = surface(s).px(d::EDGE).py(d::MENU_PAD);
     for (i, item) in items.into_iter().enumerate() {
         if i > 0 {
             out = out.child(el().w_full().h(d::RULE).mt(-d::RULE).fill(s.preferences.palette().line));
@@ -70,7 +82,8 @@ pub(super) fn button(s: &State, el: El, enabled: bool, cue: Cue, run: impl Fn(&m
 }
 
 pub(super) fn highlight(item: El) -> El {
-    item.mx(-d::EDGE).px(d::EDGE).radius(d::RADIUS)
+    // Inside a group its hover and focus stay clear of the edge.
+    item.mx(-d::PAD).px(d::PAD).radius(theme::chat::ROW)
 }
 
 pub(super) fn entry(item: El, delete: El) -> El {
@@ -80,7 +93,9 @@ pub(super) fn entry(item: El, delete: El) -> El {
 fn line(s: &State, key: impl Into<String>, label: &str, enabled: bool) -> El {
     let t = s.preferences.typography();
     let ink = if enabled { t.ink } else { s.preferences.palette().ink_2 };
-    highlight(row()).key(key).label(label).self_stretch().min_h(d::ROW).py(d::PAD).gap(d::GAP).items_center()
+    let key = key.into();
+    let glyph = glyphs::of(&key).map(|icon| el::icon(icon, d::ICON).color(ink));
+    highlight(row()).key(key).label(label).self_stretch().min_h(d::ROW).py(d::PAD).gap(d::EDGE).items_center().children(glyph)
         .child(t.legend(label).font(d::label(t)).color(ink).grow(1.0).min_w(0.0).wrap_anywhere())
 }
 
@@ -102,6 +117,13 @@ pub(super) fn value(s: &State, key: impl Into<String>, label: &str, value: &str,
         el = el.label(format!("{label}, {value}")).child(t.text(value).font(d::label(t)).color(ink).shrink().truncate());
     }
     button(s, el.child(chevron(p, false)), true, Cue::Press, run)
+}
+
+/// A row that does one thing here, with what it does drawn at its end.
+pub(super) fn command(s: &State, key: &str, label: &str, icon: &'static Icon, enabled: bool,
+    run: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let el = line(s, key, label, enabled).child(el::icon(icon, d::GLYPH).color(s.preferences.palette().ink_2));
+    button(s, el, enabled, Cue::Press, run)
 }
 
 pub(super) fn external(s: &State, key: &'static str, label: &str, enabled: bool, run: fn(&mut State, &mut Tx)) -> El {

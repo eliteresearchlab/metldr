@@ -23,6 +23,7 @@ mod dictation;
 mod draft;
 use metldr_ui::fonts;
 mod gateway;
+mod glyphs;
 mod gmail_replies;
 mod gmail_summary;
 mod inpage;
@@ -2306,37 +2307,39 @@ fn settings_index(s: &State, selected: Option<Destination>, popup: &mut Option<E
         Summaries.row(s, selected, s.page_tools.summaries.saved_mode()),
         s.page_tools.lookup(s),
         Dictionaries.row(s, selected, &s.page_tools.selection()),
-        OfflineModels.row(s, selected, ""),
     ]);
     let count = s.tasks.list.len();
     let tasks = if count == 0 { "None".into() } else { count.to_string() };
-    let mut chat = vec![
+    let chat = rows::list(s, [
         s.page_tools.prompts.index(s, selected),
         Notes.row(s, selected, s.page_tools.notes.value()),
-        Activity.row(s, selected, &format!("{} days", metldr_core::stats::DAYS_KEPT)),
         Tasks.row(s, selected, &tasks),
-    ];
+    ]);
+    let mut models = Vec::with_capacity(4);
     match &s.session {
         Session::Ready(core) => {
             let view = core.page.view.borrow();
             let ready = view.provider_settings.connections.iter().filter(|c| c.state == crate::model::ProviderConnectionState::Ready).count();
             let n = view.agent_settings.agents.iter().filter(|a| a.profile.is_some()).count();
-            chat.push(Providers.row(s, selected, &format!("{ready} ready")));
-            chat.push(Agents.row(s, selected, &format!("{n} profile{}", if n == 1 { "" } else { "s" })));
-            chat.extend(desktop_apps::index(s, selected, &view.agent_settings.apps));
+            models.push(Providers.row(s, selected, &format!("{ready} ready")));
+            models.push(Agents.row(s, selected, &format!("{n} profile{}", if n == 1 { "" } else { "s" })));
+            models.extend(desktop_apps::index(s, selected, &view.agent_settings.apps));
         }
         Session::Gateway(_) | Session::Failed => {
             let connected = matches!(s.openrouter, self::OpenRouter::Connected);
-            chat.push(OpenRouter.row(s, selected, if connected { "Connected" } else { "" }));
+            models.push(OpenRouter.row(s, selected, if connected { "Connected" } else { "Not connected" }));
         }
         _ => {}
     }
+    models.push(OfflineModels.row(s, selected, ""));
     let guide = rows::external(s, "page-tools-guide", "Setup guide", true, |s, _| s.open_setup());
     col().w_full().gap(d::GROUP)
+        .child(rows::group(s, "Models", 2, rows::list(s, models)))
         .child(rows::group(s, "Reading", 2, reading))
-        .child(rows::group(s, "Chat", 2, rows::list(s, chat)))
+        .child(rows::group(s, "Chat", 2, chat))
         .child(rows::group(s, "Appearance and sound", 2, s.preferences.view(s, popup)))
-        .child(guide).children(s.setup_error.then(|| rows::status(s, "The setup page could not open.", true)))
+        .child(rows::group(s, "Activity and help", 2, rows::list(s, [Activity.row(s, selected, ""), guide])))
+        .children(s.setup_error.then(|| rows::status(s, "The setup page could not open.", true)))
 }
 
 fn settings_pane(s: &State, title: &str, body: El, wide: bool, index: bool, back: bool) -> El {
@@ -2394,7 +2397,7 @@ fn settings_view(s: &State, cx: &mut Cx<State>) -> El {
             OfflineModels => s.page_tools.offline_models(s),
             Prompts => s.page_tools.prompts.view(s),
             Notes => s.page_tools.notes.view(s),
-            Activity => s.stats.settings(s),
+            Activity => s.stats.view(s),
             OpenRouter => openrouter_controls(s),
             Apps => desktop_apps::page(s),
             _ => s.settings.view(s, page, &mut popup),

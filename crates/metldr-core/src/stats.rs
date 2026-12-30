@@ -61,8 +61,27 @@ pub struct Day {
     /// Stored as Infinity until a response is timed, which reads back as null.
     pub fastest_response_ms: Option<f64>,
     pub hourly_activity: Vec<f64>,
-    pub top_domains: HashMap<String, f64>,
-    pub model_usage: HashMap<String, f64>,
+    #[serde(deserialize_with = "counts")]
+    pub top_domains: Vec<(String, f64)>,
+    #[serde(deserialize_with = "counts")]
+    pub model_usage: Vec<(String, f64)>,
+}
+
+/// A JSON object of counts in its own order. A day is only ever walked, so it needs no hash table.
+fn counts<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<(String, f64)>, D::Error> {
+    struct Pairs;
+    impl<'de> serde::de::Visitor<'de> for Pairs {
+        type Value = Vec<(String, f64)>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object of counts")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut pairs = Vec::with_capacity(8);
+            while let Some(pair) = map.next_entry()? { pairs.push(pair); }
+            Ok(pairs)
+        }
+    }
+    from.deserialize_map(Pairs)
 }
 
 impl Day {
@@ -113,6 +132,10 @@ pub struct Summary {
     pub peak_hour: Option<u8>,
     /// Interactions on each day of the period, oldest first.
     pub per_day: Vec<f64>,
+    /// Input and output tokens on each of those days.
+    pub tokens_per_day: Vec<f64>,
+    /// API cost in USD of each day's priced answers.
+    pub cost_per_day: Vec<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub per_hour: Vec<f64>,
     pub top_domains: Vec<(String, f64)>,
@@ -162,7 +185,7 @@ impl<'a> Export<'a> {
         let s = self.summary;
         let names = s.models.iter().chain(&s.top_domains);
         let extra: usize = names.map(|(name, _)| name.len() + 20).sum();
-        let mut out = String::with_capacity(1024 + s.per_day.len() * 38 + s.per_hour.len() * 28 + extra);
+        let mut out = String::with_capacity(1024 + s.per_day.len() * 114 + s.per_hour.len() * 28 + extra);
         let tokens_unknown = s.unknown_tokens();
         let tokens_note = if tokens_unknown { "unknown (partial)" } else if s.tokens_partial { "partial" } else { "" };
         let cost_note = if s.cost_partial { "partial" } else { "" };
@@ -232,9 +255,20 @@ impl<'a> Export<'a> {
             None => out.write_str("metric,peak_hour,,UTC\r\n"),
         };
         if let Some(first) = day_number(self.from) {
-            for (i, &value) in s.per_day.iter().enumerate() {
+            let series = [
+                (",interactions\r\n", &s.per_day), (",tokens\r\n", &s.tokens_per_day), (",USD\r\n", &s.cost_per_day),
+            ];
+            for i in 0..s.per_day.len() {
                 let (y, m, d) = civil(first + i as i64);
-                let _ = write!(out, "daily,{y:04}-{m:02}-{d:02},{},interactions\r\n", Finite(value));
+                let start = out.len();
+                let _ = write!(out, "daily,{y:04}-{m:02}-{d:02},");
+                let start = start..out.len();
+                for (end, values) in series {
+                    let Some(&value) = values.get(i) else { continue };
+                    if !out.ends_with(',') { out.extend_from_within(start.clone()); }
+                    let _ = write!(out, "{}", Finite(value));
+                    out.push_str(end);
+                }
             }
         }
         if s.days == 1 {
@@ -257,6 +291,12 @@ impl<'a> Export<'a> {
 struct Finite(f64);
 impl std::fmt::Display for Finite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Most values are whole counts, and integer digits cost far less than shortest-float digits.
+        // The bits must match, so -0.0 and anything past 2^53 keep the float path.
+        let whole = self.0 as i64;
+        if whole.unsigned_abs() < 1 << 53 && (whole as f64).to_bits() == self.0.to_bits() {
+            return std::fmt::Display::fmt(&whole, f);
+        }
         if self.0.is_finite() { std::fmt::Display::fmt(&self.0, f) } else { Ok(()) }
     }
 }
@@ -324,6 +364,8 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
         through: iso(today),
         days: period,
         per_day: vec![0.0; period as usize],
+        tokens_per_day: vec![0.0; period as usize],
+        cost_per_day: vec![0.0; period as usize],
         ..Summary::default()
     };
     let mut weighted = 0.0;
@@ -343,7 +385,10 @@ pub fn summarize(all: &[Day], today: &str, period: u32) -> Summary {
         if n < first || n > today {
             continue;
         }
-        out.per_day[(n - first) as usize] += day.interactions();
+        let at = (n - first) as usize;
+        out.per_day[at] += day.interactions();
+        out.tokens_per_day[at] += day.tokens_input + day.tokens_output;
+        out.cost_per_day[at] += day.cost_usd.unwrap_or(0.0);
         out.summaries += day.summaries_generated;
         out.chat_messages += day.chat_messages_sent + day.chat_messages_received;
         out.lookups += day.words_looked_up;
@@ -778,7 +823,8 @@ mod checks {
             day(
                 json!({"date":"2026-11-16","chatMessagesSent":2,"chatMessagesReceived":2,
                 "totalWordsRead":400,"avgResponseTimeMs":900,"responseTimeSamples":2,
-                "fastestResponseMs":null,"modelUsage":{"m":2}}),
+                "fastestResponseMs":null,"modelUsage":{"m":2},
+                "tokensInput":900,"tokensOutput":100,"costUsd":0.25}),
             ),
             day(
                 json!({"date":"2026-11-17","wordsLookedUp":3,"avgResponseTimeMs":300,
@@ -787,6 +833,8 @@ mod checks {
         ];
         let s = summarize(&all, "2026-11-18", 7);
         assert_eq!(s.per_day, [0.0, 0.0, 0.0, 0.0, 4.0, 3.0, 0.0]);
+        assert_eq!(s.tokens_per_day, [0.0, 0.0, 0.0, 0.0, 1000.0, 0.0, 0.0]);
+        assert_eq!(s.cost_per_day, [0.0, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0]);
         assert_eq!((s.chat_messages, s.lookups, s.summaries), (4.0, 3.0, 0.0));
         assert_eq!(s.time_saved_seconds, 120.0);
         assert_eq!(s.avg_response_ms, Some(700.0));
@@ -956,6 +1004,8 @@ mod checks {
             tokens_partial: true,
             cost_partial: true,
             per_day: vec![3.0],
+            tokens_per_day: vec![1e16],
+            cost_per_day: vec![0.25],
             per_hour: vec![1.0; 2],
             models: vec![("=SUM(1,2)".into(), 1.0)],
             top_domains: vec![("+evil.example".into(), 1.0)],
@@ -969,6 +1019,8 @@ mod checks {
         assert!(csv.contains("period,custom,true,\r\n"));
         assert!(csv.contains("metric,tokens_input,,unknown (partial)\r\n"));
         assert!(csv.contains("metric,cost_usd,,partial\r\n"));
+        assert!(csv.contains("daily,2026-11-18,3,interactions\r\n\
+            daily,2026-11-18,10000000000000000,tokens\r\ndaily,2026-11-18,0.25,USD\r\n"));
         assert!(csv.contains("hourly,00:00,1,partial UTC\r\n"));
         assert!(csv.contains("model,\"'=SUM(1,2)\",1,\r\n"));
         assert!(csv.contains("domain,'+evil.example,1,\r\n"));

@@ -89,7 +89,7 @@ async fn change_chat(msg: &Value, stop: &StreamCancel) -> Result<Value, Error> {
             if target == chat { return Err("Same chat.".into()); }
             Some(target)
         }
-        "status" | "exclude" | "include" | "delete" => None,
+        "status" | "exclude" | "include" | "delete" | "close" => None,
         _ => return Err("Invalid action.".into()),
     };
     let db = database().await?;
@@ -98,10 +98,16 @@ async fn change_chat(msg: &Value, stop: &StreamCancel) -> Result<Value, Error> {
     let tx = transaction.map_err(err)?;
     ACTIVE.replace(Some(tx.clone()));
     let suffix = format!("~{chat}");
+    let mut hidden = false;
+    // A closed chat leaves its counts in the day's own totals, unless it was excluded.
+    let destination = |date: &str, hidden: bool| match target {
+        Some(to) => Some(format!("{date}~{to}")),
+        None => (action == "close" && !hidden).then(|| date.to_owned()),
+    };
     let work: Result<bool, Error> = async {
         stop.check()?;
         let store = tx.object_store(DAYS).map_err(err)?;
-        let hidden = excluded(&store, chat).await?;
+        hidden = excluded(&store, chat).await?;
         match action {
             "status" => return Ok(hidden),
             "exclude" => {
@@ -117,9 +123,8 @@ async fn change_chat(msg: &Value, stop: &StreamCancel) -> Result<Value, Error> {
                     let Some(name) = key.as_string() else { continue };
                     let Some(date) = name.strip_suffix(&suffix) else { continue };
                     if stats::day_number(date).is_none() { continue; }
-                    if let Some(to) = target {
+                    if let Some(new) = destination(date, hidden) {
                         let row = read_row(&store, &key).await?;
-                        let new = format!("{date}~{to}");
                         let key = JsValue::from_str(&new);
                         js_sys::Reflect::set(&row, &"date".into(), &key).map_err(err)?;
                         let current = read_row(&store, &key).await?;
@@ -136,15 +141,15 @@ async fn change_chat(msg: &Value, stop: &StreamCancel) -> Result<Value, Error> {
         Ok(false)
     }.await;
     let result = finish(&tx, work).await?;
-    if matches!(action, "delete" | "move") {
+    if matches!(action, "delete" | "move" | "close") {
         // A reset snapshot must never bring a deleted chat back.
         UNDO.with_borrow_mut(|slot| {
             if let Some(snapshot) = slot {
                 snapshot.days.retain(|row| {
                     let Some(key) = get(row, "date").as_string() else { return true };
                     let Some(date) = key.strip_suffix(&suffix) else { return true };
-                    let Some(to) = target else { return false };
-                    js_sys::Reflect::set(row, &"date".into(), &format!("{date}~{to}").into()).unwrap_or(false)
+                    let Some(new) = destination(date, hidden) else { return false };
+                    js_sys::Reflect::set(row, &"date".into(), &new.into()).unwrap_or(false)
                 });
             }
         });

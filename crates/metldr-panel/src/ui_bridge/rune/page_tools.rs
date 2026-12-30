@@ -294,7 +294,7 @@ impl PageTools {
                 run: Box::new(|s, _| s.page_tools.clear_summaries()),
             });
         }).has_popup("dialog"), self.clearing);
-        col().w_full().gap(d::HINT).child(clear).children(self.cleared.map(|ok| {
+        col().w_full().gap(d::HINT).child(rows::list(s, [clear])).children(self.cleared.map(|ok| {
             rows::status(s, if ok { "Cached summaries cleared." } else { "Couldn’t clear cached summaries. Try again." }, !ok)
         }))
     }

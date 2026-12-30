@@ -81,7 +81,7 @@ pub(super) const TABLE: Icon = Icon {
     view: 24.0,
     body: "<path d=\"M4 5h16v14H4zM4 10h16M4 14.5h16M10 5v14\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/>",
 };
-const TEACH: Icon = Icon {
+pub(super) const TEACH: Icon = Icon {
     name: "metldr-teach",
     view: 24.0,
     body: "<circle cx=\"12\" cy=\"12\" r=\"8.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/><circle cx=\"12\" cy=\"12\" r=\"3.5\" fill=\"currentColor\"/>",

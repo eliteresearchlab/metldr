@@ -592,11 +592,6 @@ impl Activities {
     }
 
     pub(super) fn export_control(key: String, label: &'static str, t: preferences::Typography, p: &preferences::Palette) -> El {
-        const DOWNLOAD: ::rune::Icon = ::rune::Icon {
-            name: "answer-download",
-            view: 16.0,
-            body: r#"<path d="M8 2v8m-3.5-3.5L8 10l3.5-3.5M2 10v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
-        };
         row()
             .key(key)
             .min_h(theme::TARGET)
@@ -605,7 +600,7 @@ impl Activities {
             .radius(p.action_radius())
             .label(label)
             .gap(6.0)
-            .child(::rune::el::icon(&DOWNLOAD, 15.0).color(p.ink_2))
+            .child(::rune::el::icon(&glyphs::DOWNLOAD, 15.0).color(p.ink_2))
             .child(t.legend(label).color(p.ink_2))
     }
 
