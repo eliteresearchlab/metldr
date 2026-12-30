@@ -13,11 +13,11 @@ const MAIL: Icon = Icon {
     name: "privacy-mail", view: 24.0,
     body: r#"<rect x="2.5" y="5" width="19" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m3.5 6.5 8.5 6.2 8.5-6.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>"#,
 };
-const BOOK: Icon = Icon {
+pub(super) const BOOK: Icon = Icon {
     name: "privacy-book", view: 24.0,
     body: r#"<path d="M12 6Q8 3 2.5 4.5V19Q8 17.5 12 20Q16 17.5 21.5 19V4.5Q16 3 12 6V20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>"#,
 };
-const DRIVE: Icon = Icon {
+pub(super) const DRIVE: Icon = Icon {
     name: "privacy-drive", view: 24.0,
     body: r#"<path d="M2.5 14 6 5.5Q6.4 4.5 8 4.5h8q1.6 0 2 1L21.5 14M6 16h.1M9 16h.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><rect x="2.5" y="12.5" width="19" height="7" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/>"#,
 };

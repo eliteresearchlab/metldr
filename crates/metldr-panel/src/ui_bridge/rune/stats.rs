@@ -1,19 +1,24 @@
 //! The Stats screen: what metldr did for the reader over a period, from the extension's local
 //! records. It reads once when opened or when the period changes, never on a timer.
 
-use super::preferences::{Palette, Typography};
 use super::*;
 use crate::pins::files::project as destination;
 use ::rune::{El, col, row};
-use metldr_core::stats::{DAYS_KEPT, Export, Summary, day_number, iso, range_days};
+use metldr_core::stats::{DAYS_KEPT, Export, Summary, civil, day_number, iso, range_days};
 use serde_json::json;
 use std::cell::Cell;
 
-const PERIODS: [(u32, &str); 6] = [
-    (1, "Today"), (7, "7 days"), (30, "30 days"), (90, "90 days"),
-    (DAYS_KEPT, "All time"), (0, "Custom"),
+const PERIODS: [(u32, &str, &str); 6] = [
+    (1, "Today", "Today"), (7, "7 days", "7d"), (30, "30 days", "30d"), (90, "90 days", "90d"),
+    (DAYS_KEPT, "All time", "All"), (0, "Custom dates", "Custom"),
 ];
-const CHART_HEIGHT: f32 = 72.0;
+const CHART_HEIGHT: f32 = 104.0;
+/// More bars than this become weeks, so each stays wide enough to read and point at.
+const MOST_BARS: usize = 90;
+
+/// What the chart and the facts under it are about.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Metric { #[default] Activity, Tokens, Cost }
 
 struct Dates {
     from: TextEdit,
@@ -72,21 +77,20 @@ impl ChatSetting {
     }
 
     fn control(&self, state: &State, enabled: bool) -> El {
-        let Some(on) = self.included else {
-            return if self.pending {
-                rows::status(state, "Checking chat settings…", false).busy(true)
-            } else {
-                rows::status(state, "Couldn’t check this chat. Reopen Stats to retry.", true)
-            };
-        };
+        let known = self.included.is_some();
+        if !known && !self.pending {
+            return rows::status(state, "Couldn’t check this chat. Reopen Stats to retry.", true);
+        }
+        // The row keeps its place while the answer is on its way, so nothing below it moves.
+        let (on, enabled) = (self.included.unwrap_or(true), enabled && known);
         let hint = "When off, Stats hides this chat and skips new replies. Older combined totals stay.";
         let toggle = rows::switch(state, "stats-chat", "Include this chat", on, enabled, |s, include, _| {
             if let Some(setting) = &mut s.stats.chat {
                 setting.request(if include { "include" } else { "exclude" }, s.stats.wake.clone());
                 s.stats.invalidate_export();
             }
-        }).description(hint);
-        col().w_full().gap(d::HINT).child(toggle).child(rows::hint(state, hint))
+        }).description(hint).busy(!known);
+        col().w_full().pb(d::EDGE).child(toggle).child(rows::hint(state, hint))
     }
 }
 
@@ -115,6 +119,9 @@ pub(super) struct Stats {
     reset_inbox: Rc<RefCell<Option<Reset>>>,
     dates: Option<Box<Dates>>,
     days: u32,
+    metric: Metric,
+    /// The bar under the pointer.
+    at: Option<usize>,
     summary: Option<Summary>,
     inbox: Rc<RefCell<Option<Summary>>>,
     save_inbox: Rc<Receipt>,
@@ -133,6 +140,8 @@ impl Default for Stats {
             reset_inbox: Rc::default(),
             dates: None,
             days: 30,
+            metric: Metric::default(),
+            at: None,
             summary: None,
             inbox: Rc::default(),
             save_inbox: Rc::default(),
@@ -154,18 +163,17 @@ impl Stats {
     pub(super) fn load(&mut self) {
         // Reopening Stats must not submit a draft.
         if self.dates.as_deref().is_none_or(Dates::applied) {
-            self.apply(false);
+            self.apply();
         }
     }
 
-    fn apply(&mut self, refresh: bool) {
+    fn apply(&mut self) {
         // Retire the previous request before it can overwrite a newer period.
         if Rc::weak_count(&self.inbox) != 0 {
             self.inbox = Rc::default();
         }
         self.inbox.borrow_mut().take();
-        // Keep the current layout in place while a chat toggle refreshes the same period.
-        if !refresh { self.summary = None; }
+        self.at = None;
         self.invalidate_export();
         let request = if let Some(dates) = self.dates.as_mut() {
             let from = dates.from.text.trim();
@@ -216,12 +224,11 @@ impl Stats {
             setting.pending = false;
             updated = true;
             if changed && self.dates.as_deref().is_none_or(Dates::applied) {
-                self.apply(true);
+                self.apply();
             }
         }
         if let Some(next) = outcome {
             self.reset = next;
-            self.summary = None;
             self.inbox = Rc::default();
             self.load();
             if visible && matches!(self.reset, Reset::Undo { .. }) {
@@ -333,154 +340,159 @@ impl Stats {
         format!("stats-period-{}", self.selected())
     }
 
-    pub(super) fn settings(&self, s: &State) -> El {
-        let t = s.preferences.typography();
-        let p = s.preferences.palette();
-        let limits = row().w_full().gap(d::GAP).flex_wrap()
-            .child(tile(t, p, "Daily totals", format!("{DAYS_KEPT} days")))
-            .child(tile(t, p, "Hourly activity", "48 hours".into()));
-        col().w_full().gap(d::GAP)
-            .child(rows::group(s, "Kept in this browser", 2, limits))
-            .child(self.view(s))
+    pub(super) fn view(&self, state: &State) -> El {
+        let mut out = col().w_full().gap(d::GROUP).child(self.report(state));
+        // Everything below the report arrives with it, so Reset is never where another control lands.
+        if self.summary.is_none() { return out; }
+        if self.summary.as_ref().is_some_and(|s| s.days > 0 && !blank(s)) && self.dates.as_deref().is_none_or(Dates::applied) {
+            out = out.child(self.keep(state));
+        }
+        out.child(rows::list(state, [self.reset_controls(state)]))
+            .child(rows::hint(state, format!("Only in this browser. Daily totals stay for {DAYS_KEPT} days and hourly activity for 48 hours. Days start at midnight UTC.")))
     }
 
-    pub(super) fn view(&self, state: &State) -> El {
-        self.report(state).child(self.reset_controls(state))
+    fn periods(&self, state: &State) -> El {
+        let (p, t) = (state.preferences.palette(), state.preferences.typography());
+        let radius = if p.crafted() { p.action_radius() } else { theme::chat::ROW };
+        let selected = self.selected();
+        let choices = PERIODS.map(|(days, label, short)| {
+            let checked = selected == days;
+            let words = t.legend(short).font(d::segment(t)).color(if checked { p.ink } else { p.ink_2 });
+            let el = row().key(format!("stats-period-{days}")).label(label).center()
+                .grow(1.0).px(d::HINT).min_h(d::TARGET).radius(radius).child(words);
+            let el = if checked { el.fill(p.surface).border(d::RULE, p.line_strong) } else { el.hover(p.hover) };
+            metldr_ui::choice::radio(el, false, checked, move |state: &mut State, _| state.stats.period(days)).press(p.press)
+        });
+        let group = metldr_ui::choice::GroupProps { axis: ::rune::FocusAxis::Horizontal, ..Default::default() };
+        let track = row().key("stats-period").w_full().padding(d::FOCUS).radius(radius + d::FOCUS).fill(p.field);
+        metldr_ui::choice::radio_group(track, "Period", group).children(choices)
     }
 
     fn report(&self, state: &State) -> El {
-        let typography = state.preferences.typography();
-        let palette = state.preferences.palette();
-        let selected = self.selected();
-        let choices = PERIODS.into_iter().map(|(days, label)| {
-            let checked = selected == days;
-            let key = format!("stats-period-{days}");
-            let el = row().items_center().justify_center()
-                .w(0.0).min_w(d::TARGET * 2.0).grow(1.0)
-                .child(typography.legend(label)).label(label).key(key)
-                .px(10.0).min_h(super::theme::TARGET).radius(palette.action_radius()).fill(typography.field);
-            let el = match (typography.lip, typography.neon) {
-                (Some(lip), _) => super::theme::on_lip(el, lip, false),
-                (None, Some(accent)) => super::theme::neon_key(el, accent),
-                _ => el,
-            }.border(
-                if checked { 1.5 } else { 1.0 },
-                if checked {
-                    typography.ink
-                } else {
-                    typography.line
-                },
-            );
-            metldr_ui::choice::radio(el, false, checked, move |state: &mut State, _| {
-                state.stats.period(days)
-            })
-            .press(typography.press)
-        });
-        let group = metldr_ui::choice::GroupProps {
-            axis: ::rune::FocusAxis::Horizontal,
-            ..Default::default()
-        };
-        let options = row()
-            .key("stats-period").w_full()
-            .gap(6.0)
-            .flex_wrap();
-        let periods = metldr_ui::choice::radio_group(options, "Period", group);
-        let mut out = col().w_full().gap(12.0).child(periods.children(choices));
+        let mut out = col().w_full().gap(d::INSET).child(self.periods(state));
         if let Some(dates) = self.dates.as_deref() {
             out = out.child(dates.form(state));
-            if !dates.applied() {
-                return out;
-            }
-        } else if self.days == DAYS_KEPT {
-            out = out.child(rows::hint(state, "Up to 400 days of local activity (UTC)"));
+            if !dates.applied() { return out; }
         }
         let Some(s) = &self.summary else {
-            return out.child(
-                typography
-                    .text("Loading stats.")
-                    .key("stats-status")
-                    .role("status"),
-            );
+            return out.child(rows::status(state, "Loading stats…", false).key("stats-status"));
         };
         if s.days == 0 {
-            return out.child(typography.text("Couldn’t load stats. Reopen Stats to retry.").role("status"));
+            return out.child(rows::status(state, "Couldn’t load stats. Reopen Stats to try again.", true));
         }
-        let tiles = [
-            ("Summaries", count(s.summaries)),
-            ("Chat messages", count(s.chat_messages)),
-            ("Words looked up", count(s.lookups)),
-            ("Words read", count(s.words_read)),
-            (
-                "Reading time saved",
-                duration(s.time_saved_seconds * 1000.0),
-            ),
-            (
-                "Pages, PDFs, emails",
-                format!("{}, {}, {}", count(s.pages), count(s.pdfs), count(s.emails)),
-            ),
-            (
-                if s.tokens_partial { "Tokens (partial)" } else { "Tokens in, out" },
-                if s.unknown_tokens() {
-                    "Unknown".into()
-                } else {
-                    format!("{}, {}", count(s.tokens_input), count(s.tokens_output))
-                },
-            ),
-            api_cost(s),
-            (
-                "Average answer",
-                s.avg_response_ms.map_or("None yet".into(), duration),
-            ),
-            (
-                "Fastest answer",
-                s.fastest_response_ms.map_or("None yet".into(), duration),
-            ),
-            (
-                if self.dates.is_some() { "Streak through end date" } else { "Streak" },
-                format!("{} {}, longest {}", s.current_streak,
-                    if s.current_streak == 1 { "day" } else { "days" }, s.longest_streak),
-            ),
+        if blank(s) {
+            let t = state.preferences.typography();
+            let empty = col().w_full().gap(d::HINT).py(d::INSET).role("status")
+                .child(t.text("Nothing in this period yet").font(d::action(t)).wrap())
+                .child(rows::hint(state, "Ask about a page, summarize one or look up a word, and it shows up here."));
+            return out.child(rows::card(state, empty));
+        }
+        let (p, t) = (state.preferences.palette(), state.preferences.typography());
+        let points = |list: &[(String, f64)]| list.iter()
+            .map(|(name, n)| chart::Point { label: name.clone(), value: *n, shown: count(*n) }).collect::<Vec<_>>();
+        let ranked = [("Replies by model", &s.models), ("Summaries by site", &s.top_domains)].into_iter()
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(title, list)| {
+                let bars = chart::bars(&points(list), t, p).py(d::EDGE);
+                rows::group(state, title, 2, rows::card(state, bars)).w(0.0).min_w(d::FACT).grow(1.0)
+            });
+        out.child(self.lead(state, s)).child(row().w_full().gap(d::GROUP).pt(d::EDGE).flex_wrap().children(ranked))
+    }
+
+    /// The three totals, the chosen one drawn over the period, and what it is made of.
+    fn lead(&self, state: &State, s: &Summary) -> El {
+        let (p, t) = (state.preferences.palette(), state.preferences.typography());
+        let panel = "stats-panel";
+        let totals = [
+            (Metric::Activity, "Activity", count(s.per_day.iter().sum())),
+            (Metric::Tokens, if s.tokens_partial { "Tokens, partial" } else { "Tokens" },
+                if s.unknown_tokens() { "Unknown".into() } else { count(s.tokens_input + s.tokens_output) }),
+            (Metric::Cost, if s.cost_partial { "Cost, partial" } else { "Est. cost" }, cost(s)),
         ];
-        let tiles = tiles
-            .into_iter()
-            .map(|(label, value)| tile(typography, palette, label, value));
-        out = out.child(
-            row()
-                .key("stats-tiles")
-                .w_full()
-                .gap(8.0)
-                .flex_wrap()
-                .children(tiles),
-        );
-        out = out.child(chart(typography, palette, s));
-        if s.tokens_cached.is_some() || s.tokens_written.is_some() || s.tokens_reasoning.is_some() {
-            out = out.child(typography.text("Token details").role("heading"))
-                .child(token_details(typography, palette, s));
-        }
-        for (title, list) in [("Models", &s.models), ("Sites", &s.top_domains)] {
-            if list.is_empty() {
-                continue;
-            }
-            let rows = list.iter().map(|(name, n)| {
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(typography.text(name.as_str()).grow(1.0).truncate())
-                    .child(typography.text(count(*n)).color(palette.ink_2))
-            });
-            out = out
-                .child(typography.text(title).role("heading"))
-                .child(col().w_full().gap(4.0).children(rows));
-        }
+        let name = totals.iter().find(|x| x.0 == self.metric).map_or("", |x| x.1);
+        let tabs = totals.map(|(metric, label, value)| {
+            let on = self.metric == metric;
+            let mark = ::rune::el().w_full().h(d::FOCUS).fill(if on { p.accent } else { p.line });
+            let words = col().w_full().px(d::EDGE).pt(d::EDGE).pb(d::PAD).gap(d::FOCUS)
+                .child(t.legend(label).font(d::hint(t)).color(p.ink_2).single_line().truncate().a11y_hidden())
+                .child(t.legend(value.as_str()).font(d::total(t)).color(if on { p.ink } else { p.ink_2 }).single_line().a11y_hidden());
+            let el = col().key(format!("stats-metric-{label}")).label(format!("{label}, {value}"))
+                .w(0.0).grow(1.0).min_h(d::LIST_ROW).justify_between().child(words).child(mark)
+                .hover(p.hover).press(p.press);
+            metldr_ui::tabs::tab(el, on, false, Some(panel), move |s: &mut State, _| {
+                s.sound(Cue::Tick);
+                s.stats.metric = metric;
+                s.stats.at = None;
+            })
+        });
+        let tabs = metldr_ui::tabs::list(row().w_full(), "Total", Default::default()).children(tabs);
+        let body = col().key(panel).w_full().gap(d::INSET).px(d::EDGE).py(d::INSET)
+            .children(self.chart(state, s)).child(facts(state, self.metric, s));
+        rows::surface(state).clip_rounded(if p.crafted() { d::RADIUS } else { theme::chat::MENU }).child(tabs).child(metldr_ui::tabs::panel(body, name))
+    }
+
+    fn chart(&self, state: &State, s: &Summary) -> Option<El> {
+        let (p, t) = (state.preferences.palette(), state.preferences.typography());
+        let hourly = s.days == 1;
+        let values = match self.metric {
+            Metric::Activity if hourly => &s.per_hour,
+            Metric::Activity => &s.per_day,
+            Metric::Tokens => &s.tokens_per_day,
+            Metric::Cost => &s.cost_per_day,
+        };
+        // Only activity has hours, and one bar is no chart.
+        if values.len() < 2 || values.iter().all(|&n| n <= 0.0) { return None; }
+        // All time starts at the first recorded day, not at 400 days ago.
+        let idle = if s.days == DAYS_KEPT { s.per_day.iter().take_while(|&&n| n <= 0.0).count().min(values.len() - 7) } else { 0 };
+        let values = &values[idle..];
+        let size = if values.len() > MOST_BARS { 7 } else { 1 };
+        // Weeks end today, so only the oldest can be short.
+        let short = values.len() % size;
+        let (head, rest) = values.split_at(short);
+        let bars: Vec<f64> = (!head.is_empty()).then_some(head).into_iter().chain(rest.chunks(size))
+            .map(|part| part.iter().sum::<f64>() / part.len() as f64).collect();
+        let last = day_number(&s.through)?;
+        let first = last + 1 - values.len() as i64;
+        let name = |i: usize| match (hourly, size) {
+            (true, _) => format!("{i:02}:00"),
+            (_, 1) => short_day(first + i as i64),
+            _ => format!("Week of {}", short_day((last + 1 - 7 * (bars.len() - i) as i64).max(first))),
+        };
+        let shown = |n: f64| match self.metric {
+            Metric::Activity => format!("{} {}", count(n), if n == 1.0 { "action" } else { "actions" }),
+            Metric::Tokens => format!("{} tokens", count(n)),
+            Metric::Cost => crate::run_display::usd(n),
+        };
+        let say = |i: usize| format!("{}, {}{}", name(i), shown(bars[i]), if size > 1 { " a day" } else { "" });
+        let top = (0..bars.len()).max_by(|&a, &b| bars[a].total_cmp(&bars[b]))?;
+        let most = bars[top];
+        let missing = if hourly && s.hourly_partial() { ". Some actions have no hour" } else { "" };
+        let peak = format!("Most: {}{missing}", say(top));
+        let caption = self.at.filter(|&i| i < bars.len()).map_or_else(|| peak.clone(), say);
+        let gap = if bars.len() > 31 { d::RULE } else { d::FOCUS };
+        let plot = row().key("stats-chart").w_full().items_end().role("img").label(format!("Chart. {peak}"))
+            .children(bars.iter().enumerate().map(|(i, &n)| {
+                let bar = ::rune::el().w_full().radius(d::FOCUS)
+                    .h(if n > 0.0 { ((n / most) as f32 * CHART_HEIGHT).max(d::FOCUS) } else { d::RULE })
+                    .fill(if self.at == Some(i) { p.ink } else if n > 0.0 { p.accent } else { p.line_strong });
+                // The whole column answers the pointer, gaps included.
+                col().w(0.0).grow(1.0).h(CHART_HEIGHT).px(gap / 2.0).justify_end().child(bar).a11y_hidden()
+                    .on_hover_change(move |s: &mut State, inside, _| {
+                        if inside { s.stats.at = Some(i); } else if s.stats.at == Some(i) { s.stats.at = None; }
+                    })
+            }));
+        let end = |text: String| t.legend(text).font(d::hint(t)).color(p.ink_2);
+        let ends = row().w_full().justify_between().a11y_hidden()
+            .child(end(if hourly { name(0) } else { short_day(first) }))
+            .child(end(if hourly { name(23) } else if last == utc_today() { "Today".into() } else { short_day(last) }));
+        Some(col().w_full().gap(d::HINT)
+            .child(t.legend(caption).font(d::hint(t)).color(p.ink_2).single_line().truncate().a11y_hidden())
+            .child(plot).child(ends))
+    }
+
+    /// What the reader can do with these numbers: leave this chat out, or take a copy.
+    fn keep(&self, state: &State) -> El {
         let ready = self.ready() && !matches!(self.reset, Reset::Pending | Reset::Confirm);
-        if let Some(chat) = &self.chat {
-            out = out.child(chat.control(state, ready));
-        }
-        let verify = rows::switch(state, "stats-verify", "Save and verify", self.verify, ready,
-            |s, on, _| {
-                s.stats.verify = on;
-                s.stats.export_status = None;
-            });
         let button = |format, key: &str| {
             let label = match (format, self.verify) {
                 (Format::Csv, false) => "Download CSV",
@@ -488,21 +500,23 @@ impl Stats {
                 (Format::Json, false) => "Download JSON",
                 (Format::Json, true) => "Save JSON",
             };
-            let control = activities::Activities::export_control(key.into(), label, typography, palette)
-                .justify_center().fill(typography.field);
-            let action = rows::button(state, control, ready, Cue::Press, move |s, _| s.stats.export(format));
-            rows::pending(action.grow(1.0), self.saving == Some(format))
+            rows::pending(rows::command(state, key, label, &glyphs::DOWNLOAD, ready,
+                move |s, _| s.stats.export(format)), self.saving == Some(format))
         };
-        let buttons = rows::actions(button(Format::Csv, "stats-csv"), button(Format::Json, "stats-json"));
-        let mut export = col().w_full().gap(d::HINT)
-            .child(verify).child(buttons.min_h(d::TARGET));
+        let verify = rows::switch(state, "stats-verify", "Save and verify", self.verify, ready, |s, on, _| {
+            s.stats.verify = on;
+            s.stats.export_status = None;
+        });
+        let mut export = col().w_full().gap(d::HINT).child(rows::list(state,
+            [button(Format::Csv, "stats-csv"), button(Format::Json, "stats-json"), verify]));
         if self.verify {
-            export = export.child(rows::hint(state, "Choose a new file. MetLDR reads it back to check the contents."));
+            export = export.child(rows::hint(state, "Choose a new file. metldr reads it back to check the contents."));
         }
         if let Some((error, message)) = &self.export_status {
             export = export.child(rows::status(state, message.as_str(), *error));
         }
-        out.child(typography.text("Export").role("heading")).child(export)
+        let chat = self.chat.as_ref().map(|chat| rows::group(state, "This chat", 2, rows::list(state, [chat.control(state, ready)])));
+        col().w_full().gap(d::GROUP).children(chat).child(rows::group(state, "Export this period", 2, export))
     }
 }
 
@@ -560,7 +574,7 @@ impl Stats {
             s.stats.reset = Reset::Confirm;
             tx.focus("stats-cancel");
         });
-        let section = col().w_full().gap(d::HINT);
+        let section = col().w_full().gap(d::HINT).pt(d::EDGE);
         match &self.reset {
             Reset::Idle => reset,
             Reset::Confirm => {
@@ -594,7 +608,7 @@ impl Dates {
     }
 
     fn submit(s: &mut State, _: &mut Tx) {
-        s.stats.apply(false);
+        s.stats.apply();
     }
 
     fn form(&self, s: &State) -> El {
@@ -621,156 +635,109 @@ impl Dates {
     }
 }
 
-fn api_cost(s: &Summary) -> (&'static str, String) {
+fn blank(s: &Summary) -> bool {
+    s.per_day.iter().all(|&n| n <= 0.0) && s.models.is_empty() && s.tokens_input + s.tokens_output <= 0.0
+}
+
+fn cost(s: &Summary) -> String {
     match s.cost_usd {
-        Some(amount) if amount > 0.0 => {
-            let cost = crate::run_display::usd(amount);
-            let label = if s.cost_partial { "Partial estimate" } else { "Est. API cost" };
-            (label, cost)
+        Some(amount) if amount > 0.0 || !s.cost_partial => crate::run_display::usd(amount),
+        None if !s.cost_partial && s.models.is_empty() => crate::run_display::usd(0.0),
+        _ => "Unpriced".into(),
+    }
+}
+
+/// `3 Dec`, with the year when it is not this one.
+fn short_day(day: i64) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (year, month, day) = civil(day);
+    let month = MONTHS[month as usize - 1];
+    if year == civil(utc_today()).0 { format!("{day} {month}") } else { format!("{day} {month} {year}") }
+}
+
+/// What the chosen total is made of. A zero that says nothing is left out; an unknown is named.
+fn facts(state: &State, metric: Metric, s: &Summary) -> El {
+    let (p, t) = (state.preferences.palette(), state.preferences.typography());
+    let mut note = None;
+    let items: Vec<(&str, String)> = match metric {
+        Metric::Activity => {
+            let counts = [
+                ("Chat messages", s.chat_messages), ("Summaries", s.summaries), ("Words looked up", s.lookups),
+                ("Pages read", s.pages), ("PDFs read", s.pdfs), ("Emails read", s.emails), ("Words read", s.words_read),
+            ];
+            let mut items: Vec<_> = counts.into_iter().filter(|x| x.1 > 0.0).map(|(name, n)| (name, count(n))).collect();
+            if s.time_saved_seconds >= 60.0 { items.push(("Reading time saved", estimate(s.time_saved_seconds))); }
+            items.extend(s.avg_response_ms.map(|ms| ("Average answer", duration(ms))));
+            items.extend(s.fastest_response_ms.map(|ms| ("Fastest answer", duration(ms))));
+            if s.current_streak > 0 { items.push(("Days in a row", s.current_streak.to_string())); }
+            if s.longest_streak > s.current_streak { items.push(("Most days in a row", s.longest_streak.to_string())); }
+            items
         }
-        Some(_) if !s.cost_partial => ("API cost", crate::run_display::usd(0.0)),
-        None if !s.cost_partial && s.chat_messages == 0.0 && s.summaries == 0.0 => {
-            ("API cost", "No usage".into())
+        Metric::Tokens => {
+            let value = |n: Option<f64>, partial| match n {
+                None => "Unknown".into(),
+                Some(n) if partial => format!("{} (partial)", count(n)),
+                Some(n) => count(n),
+            };
+            let hit = match s.cache_hit_percent {
+                Some(n) if n > 0.0 && n < 0.1 => "<0.1%".into(),
+                Some(n) => format!("{n:.1}%"),
+                None => "Unknown".into(),
+            };
+            if s.tokens_partial { note = Some("Some replies did not report their tokens."); }
+            let known = !s.unknown_tokens();
+            vec![
+                ("Input", value(known.then_some(s.tokens_input), s.tokens_partial)),
+                ("Output", value(known.then_some(s.tokens_output), s.tokens_partial)),
+                ("Cached input", value(s.tokens_cached, s.cached_partial)),
+                ("Uncached input", value(s.tokens_uncached, false)),
+                ("Cache hit", hit),
+                ("Cache writes", value(s.tokens_written, s.written_partial)),
+                ("Reasoning", value(s.tokens_reasoning, s.reasoning_partial)),
+            ]
         }
-        _ => ("API cost", "Unpriced".into()),
-    }
-}
-
-fn token_details(t: Typography, p: &Palette, s: &Summary) -> El {
-    let value = |n: Option<f64>, partial| match n {
-        None => "Unknown".into(),
-        Some(n) if partial => format!("{} (partial)", count(n)),
-        Some(n) => count(n),
+        Metric::Cost => {
+            note = Some(if s.cost_partial { "Some replies have no known price, so the real cost can be higher. Your provider’s bill is the exact figure." }
+                else { "From each model’s listed price. Local models cost nothing. Your provider’s bill is the exact figure." });
+            let answers = s.chat_messages / 2.0 + s.summaries;
+            let busy = s.cost_per_day.iter().filter(|&&n| n > 0.0).count();
+            match s.cost_usd.filter(|&n| n > 0.0 && !s.cost_partial && answers >= 1.0) {
+                Some(total) => vec![
+                    ("Average per answer", small_usd(total / answers)),
+                    ("Average per paid day", crate::run_display::usd(total / busy.max(1) as f64)),
+                ],
+                None => Vec::new(),
+            }
+        }
     };
-    let hit = match s.cache_hit_percent {
-        Some(n) if n > 0.0 && n < 0.1 => "<0.1%".into(),
-        Some(n) => format!("{n:.1}%"),
-        None => "Unknown".into(),
-    };
-    let mut details = col().w_full().gap(d::HINT);
-    if let Some(percent) = s.cache_hit_percent {
-        let bar = ::rune::el().h_full().w_frac((percent / 100.0) as f32)
-            .radius(d::RADIUS).fill(p.accent);
-        let track = row().w_full().h(d::HINT).radius(d::RADIUS).fill(p.line);
-        details = details.child(track.a11y_hidden().child(bar));
-    }
-    let items = [
-        ("Cached input", value(s.tokens_cached, s.cached_partial)),
-        ("Uncached input", value(s.tokens_uncached, false)),
-        ("Cache hit", hit),
-        ("Cache writes", value(s.tokens_written, s.written_partial)),
-        ("Reasoning", value(s.tokens_reasoning, s.reasoning_partial)),
-    ];
-    details.children(items.into_iter().map(|(name, amount)| {
-        row().w_full().gap(d::GAP).justify_between().flex_wrap()
-            .label(format!("{name}: {amount}"))
-            .child(t.text(name).color(p.ink_2).a11y_hidden())
-            .child(t.text(amount).a11y_hidden())
-    }))
-}
-
-/// One number with its label.
-fn tile(typography: Typography, palette: &Palette, label: &str, value: String) -> El {
-    let label_text = format!("{label}: {value}");
-    col()
-        .min_w(140.0)
-        .grow(1.0)
-        .gap(2.0)
-        .padding(10.0)
-        .radius(8.0)
-        .fill(palette.field)
-        .label(label_text)
-        .child(
-            typography
-                .legend(label)
-                .wrap()
-                .font(typography.font(11.5, 500.0))
-                .color(palette.ink_2)
-                .a11y_hidden(),
-        )
-        .child(
-            typography
-                .legend(value)
-                .wrap()
-                .font(typography.font(16.0, 600.0).features("'tnum' 1"))
-                .a11y_hidden(),
-        )
-}
-
-/// Today's bars use UTC hours, the same clock as the daily totals.
-fn chart(typography: Typography, palette: &Palette, summary: &Summary) -> El {
-    let hourly = summary.days == 1;
-    let values = if hourly { &summary.per_hour } else { &summary.per_day };
-    // Long ranges need fewer bars to stay legible in the narrow side panel.
-    let total: f64 = values.iter().sum();
-    let weeks: Vec<f64>;
-    let grouped = values.len() > 90;
-    let values = if grouped {
-        weeks = values.chunks(7).map(|days| {
-            days.iter().sum::<f64>() / days.len() as f64
-        }).collect();
-        &weeks
-    } else { values };
-    let most = values.iter().copied().fold(0.0, f64::max);
-    let bars = values.iter().map(|&n| {
-        let h = if most > 0.0 {
-            (n / most) as f32 * CHART_HEIGHT
-        } else {
-            0.0
-        };
-        col().grow(1.0).h(CHART_HEIGHT).justify_end().child(
-            ::rune::el()
-                .w_full()
-                .h(h.max(if n > 0.0 { 2.0 } else { 1.0 }))
-                .radius(2.0)
-                .fill(if n > 0.0 {
-                    palette.accent
-                } else {
-                    palette.line
-                }),
-        )
-    });
-    let (title, label) = if hourly {
-        let missing = summary.hourly_partial();
-        let title = if missing { "Hourly activity (partial, UTC)" } else { "Hourly activity (UTC)" };
-        let peak = summary.peak_hour.map(|h| format!(", busiest at {h:02}:00 UTC")).unwrap_or_default();
-        (title, format!("{} interactions with a recorded hour{peak}", count(total)))
-    } else if grouped {
-        ("Daily average by week", format!("{} interactions over {} days, daily averages in groups of up to seven days", count(total), summary.days))
-    } else {
-        let label = format!(
-            "Interactions per day over {} days: {} in all, at most {} in a day",
-            values.len(), count(total), count(most)
-        );
-        ("Activity", label)
-    };
-    let plot = col()
-        .w_full()
-        .gap(6.0)
-        .child(typography.text(title).wrap().role("heading"))
-        .child(
-            row()
-                .key("stats-chart")
-                .w_full()
-                .gap(2.0)
-                .items_end()
-                .role("img")
-                .label(label)
-                .children(bars.map(El::a11y_hidden)),
-        );
-    if !hourly {
-        return plot;
-    }
-    let labels = ["00:00", "06:00", "12:00", "18:00"].map(|hour| {
-        typography.legend(hour).color(palette.ink_2).w_frac(0.25)
-    });
-    let axis = row().w_full().children(labels);
-    plot.child(axis.a11y_hidden())
+    let odd = items.len() % 2 == 1;
+    let line = |name: &str, value: &str| row().w(0.0).min_w(d::FACT).grow(1.0).min_h(d::FOOT)
+        .items_center().justify_between().gap(d::GAP).label(format!("{name}: {value}"))
+        .child(t.legend(name).w(0.0).grow(1.0).font(d::label(t)).color(p.ink_2).wrap().a11y_hidden())
+        .child(t.legend(value).font(d::number(t)).a11y_hidden());
+    // Two columns where they fit; an empty last cell keeps an odd one in its column.
+    let list = row().w_full().gaps(0.0, d::GROUP).flex_wrap()
+        .children(items.iter().map(|(name, value)| line(name, value)))
+        .children(odd.then(|| ::rune::el().w(0.0).min_w(d::FACT).grow(1.0)));
+    col().w_full().gap(d::HINT).child(list).children(note.map(|text| rows::hint(state, text)))
 }
 
 /// A count as people read it: 980, 1.25K, 12.5M, 125B.
 fn count(n: f64) -> String {
     crate::run_display::tokens(n.max(0.0).round() as u64)
+}
+
+/// An estimate, no finer than it can be: about 36 min, about 14 h.
+fn estimate(seconds: f64) -> String {
+    let minutes = (seconds / 60.0).round();
+    if minutes < 60.0 { format!("about {minutes} min") } else { format!("about {} h", (minutes / 60.0).round()) }
+}
+
+/// One answer often costs less than a cent, so this keeps two significant digits.
+fn small_usd(value: f64) -> String {
+    if !(1e-6..0.01).contains(&value) { return crate::run_display::usd(value); }
+    let places = (1.0 - value.log10().floor()) as usize;
+    format!("${value:.places$}")
 }
 
 /// A duration as people read it: 850 ms, 4.2 s, 3 min 12 s, 1 h 05 min.
@@ -806,6 +773,8 @@ mod checks {
             ["980", "1.25K", "12.5M", "125B"]
         );
         assert_eq!(count(2000.0), "2K");
+        assert_eq!([estimate(2184.0), estimate(51_180.0)], ["about 36 min", "about 14 h"]);
+        assert_eq!([small_usd(0.00137), small_usd(0.25), small_usd(0.0)], ["$0.0014", "$0.25", "$0.00"]);
         assert_eq!(
             [
                 duration(850.0),

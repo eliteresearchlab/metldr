@@ -645,6 +645,7 @@ pub mod settings {
     pub const SITE_COLUMNS: f32 = 484.0;
     pub const PROMPT: f32 = 180.0;
     pub const MENU: f32 = 176.0;
+    pub const FACT: f32 = 240.0;
     pub const MENU_PAD: f32 = 4.0;
     pub const MENU_RADIUS: f32 = 10.0;
     pub const RADIO: f32 = 5.0;
@@ -656,6 +657,9 @@ pub mod settings {
     pub fn label(t: Typography) -> TextStyle { t.font(15.0, 400.0).lh(23.0 * t.scale) }
     pub fn action(t: Typography) -> TextStyle { t.font(15.0, 500.0).lh(23.0 * t.scale) }
     pub fn hint(t: Typography) -> TextStyle { t.font(13.0, 400.0).lh(20.0 * t.scale) }
+    pub fn segment(t: Typography) -> TextStyle { t.font(13.5, 500.0).lh(20.0 * t.scale) }
+    pub fn number(t: Typography) -> TextStyle { t.font(15.0, 500.0).lh(23.0 * t.scale).features("'tnum' 1") }
+    pub fn total(t: Typography) -> TextStyle { t.font(22.0, 600.0).lh(28.0 * t.scale).features("'tnum' 1") }
     pub fn code(t: Typography) -> TextStyle { t.font(14.0, 400.0).mono().lh(21.0 * t.scale).features("'tnum' 1") }
     pub fn input(t: Typography, sites: bool) -> TextStyle {
         t.input().lh((if sites { 25.0 } else { 24.0 }) * t.scale.max(1.0))

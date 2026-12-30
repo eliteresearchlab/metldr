@@ -206,7 +206,7 @@ impl SummarySettings {
         };
         let a = format!("Minimum of {} words in Smart and Automatic.", stored.min_prompt_words);
         let allow = sites("Priority sites", &a, input("summary-allow", &self.allow, d::SITES, |s| &mut s.page_tools.summaries.allow));
-        let deny = sites("Excluded sites", "Skip these sites even when I ask.", input("summary-deny", &self.deny, d::SITES, |s| &mut s.page_tools.summaries.deny));
+        let deny = sites("Excluded sites", "Never summarize these, even when you ask.", input("summary-deny", &self.deny, d::SITES, |s| &mut s.page_tools.summaries.deny));
         let lists = if side { row().gap(d::INSET).child(allow.grow(1.0)).child(deny.grow(1.0)) }
             else { col().gap(d::FIELD_GAP).child(allow).child(deny) };
         let sites = col().w_full().gap(d::PAD).child(lists.w_full())
