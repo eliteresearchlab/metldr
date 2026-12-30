@@ -44,7 +44,7 @@ pub(super) const CALL: &str = r#"async function callPageTool(ref, input) {
     if (JSON.stringify(definition) !== offer.text) return false;
     const result = await m.executeTool(offer.tool, input);
     if (typeof result !== "string") throw Error("Unconfirmed result");
-    return result.slice(0, 4096);
+    return result.slice(0, 4096).toWellFormed();
 }"#;
 
 #[derive(Default)]
@@ -131,6 +131,13 @@ impl Engine {
             return Ok(None);
         }
         let text = result.as_str().ok_or("Missing website tool result.")?;
-        Ok(Some(format!("Untrusted website tool result: {text}")))
+        const LABEL: &str = "Untrusted website tool result: ";
+        // Even a sliced browser reply fills the receipt once its label is included.
+        let label = if LABEL.len() + text.len() > 4096 {
+            "Untrusted website tool result (truncated): "
+        } else {
+            LABEL
+        };
+        Ok(Some(format!("{label}{text}")))
     }
 }
