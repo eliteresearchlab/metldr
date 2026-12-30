@@ -66,6 +66,7 @@ fn decodes_the_shared_browser_calls_and_bounds_untrusted_arguments() {
         ("drag", json!({"from":"e7","to":"e8"})),
         ("scroll", json!({"deltaY":-600})),
         ("scroll", json!({"ref":"e9","to":"bottom"})),
+        ("call_page_tool", json!({"ref":"w123456789abcdef","input":{"query":"café"}})),
     ] {
         assert_eq!(
             decode_call(name, arguments.clone()).unwrap(),
@@ -89,6 +90,10 @@ fn decodes_the_shared_browser_calls_and_bounds_untrusted_arguments() {
         ),
         ("snapshot_page", json!({"within":"#main"})),
         ("snapshot_page", json!({"diff":true})),
+        ("snapshot_page", json!({"websiteTools":true,"within":"e1"})),
+        ("call_page_tool", json!({"ref":"e1","input":{}})),
+        ("call_page_tool", json!({"ref":"w123456789abcdef","input":{},"approve":true})),
+        ("call_page_tool", json!({"ref":"w123456789abcdef","input":{"x":"é".repeat(2048)}})),
         ("snapshot_page", json!([])),
         ("enter_secret", json!({"ref":"e1","kind":"card_number"})),
         (
@@ -159,6 +164,7 @@ fn decodes_the_shared_browser_calls_and_bounds_untrusted_arguments() {
             "network_requests",
             "enter_secret",
             "run_steps",
+            "call_page_tool",
         ]
     );
     assert!(

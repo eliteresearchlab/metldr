@@ -474,6 +474,7 @@ async fn command(
         let script_input = method == "Runtime.callFunctionOn"
             && params["functionDeclaration"].as_str().is_some_and(|s| {
                 s.ends_with("return this.pasteText(...args) }")
+                    || s.starts_with("async function callPageTool(")
                     || s.ends_with("return this.selectOptions(...args) }")
                     || s.ends_with("return this.fill(...args) }")
             });

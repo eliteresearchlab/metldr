@@ -25,6 +25,13 @@ impl Actor {
         self.busy = true;
         match kind {
             Kind::Page { .. } => Err("browser page command took the action path".into()),
+            Kind::WebsiteContext => match self.context() {
+                Ok(context) => self.value(job, context.unique_context_id()),
+                Err(error) => {
+                    self.finish(job, Err(error));
+                    Ok(())
+                }
+            },
             Kind::PageLogs => match self.page_logs.snapshot() {
                 Ok(snapshot) => self.value(job, snapshot),
                 Err(error) => {

@@ -164,6 +164,8 @@ mod tests {
             assert!(ApprovalMode::Full.approves(&intent));
         }
         let mut risky = vec![click("Place order"), click("Delete account"), fill(true), typed("yes\n", "textbox"), typed(" ", "button")];
+        risky.push(Intent::act("call_page_tool", json!({"ref":"w123456789abcdef","input":{}}),
+            &[("w123456789abcdef", "website tool", "read_only")]));
         risky.push(Intent::act("select", json!({"ref":"e1","values":"Delete account"}), &[("e1", "combobox", "Actions")]));
         // Return and Space press a focused button; a bare letter can be the page's own shortcut.
         risky.extend(["Enter", "Shift+Enter", "Return", "Space", " ", "Backspace", "Delete", "e", "Control+Enter", "Alt+ArrowLeft"].map(|key| press(json!(["Tab", key]))));

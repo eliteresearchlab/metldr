@@ -105,6 +105,7 @@ tools! {
     15 network::NAME, READ, network::definition, network::decode;
     16 secret::NAME, WRITE, secret::definition, secret::decode;
     17 steps::NAME, WRITE, steps::definition, steps::decode;
+    18 "call_page_tool", WRITE, act::page_tool_definition, act::page_tool_decode;
 }
 
 /// Every definition in advertised order.
